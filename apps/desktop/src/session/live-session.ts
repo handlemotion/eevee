@@ -1,6 +1,6 @@
 import { GoogleGenAI, InteractionWebRTCTransport, type InteractionWebRTCConnection } from '@google/genai';
 import type { DeferredToolResult, LiveSessionState, LiveTeardownReason } from '@granola/shared';
-import type { LiveInteractionGrant } from '../live/interactions.js';
+import { END_CALL_TOOL_NAME, type LiveInteractionGrant } from '../live/interactions.js';
 import { RollingCaptions, type CaptionRow, type TranscriptWireEvent } from './rolling-captions.js';
 
 /**
@@ -16,8 +16,9 @@ import { RollingCaptions, type CaptionRow, type TranscriptWireEvent } from './ro
  *      RTP and receiving Granola's voice directly into an <audio> element.
  *   4. Overlapping user/model transcripts, tool calls, and reconnection
  *      notices stream over the `"events"` DataChannel.
- *   5. Explicit `session.complete()` on sign-off, silence timeout, or user
- *      stop — so billing stops the moment the conversation ends.
+ *   5. Explicit `session.complete()` on model `end_call` tool, sign-off,
+ *      silence timeout, or user stop — so billing stops the moment the
+ *      conversation ends without clipping Granola's final goodbye.
  */
 
 export interface LiveToolHandler {
@@ -29,6 +30,8 @@ export interface LiveToolHandler {
 
 export interface LiveSessionCallbacks {
   onState: (state: LiveSessionState, detail?: string) => void;
+  /** Fires once when the initial WebRTC connection opens (used to drain buffered startup speech). */
+  onConnected?: () => void;
   onCaptions?: (rows: CaptionRow[]) => void;
   onTranscript?: (source: 'user' | 'model', text: string) => void;
   onActivity?: () => void;
@@ -36,18 +39,41 @@ export interface LiveSessionCallbacks {
   onLog?: (message: string) => void;
 }
 
+export interface LiveConnectionLike {
+  transport: { setAudioEnabled(enabled: boolean): boolean };
+  receive(): AsyncIterable<unknown>;
+  send(event: never): Promise<void>;
+  complete(): Promise<unknown>;
+  detach(): void;
+}
+
 export interface LiveSessionDeps {
   createGrant: () => Promise<LiveInteractionGrant>;
   revokeGrant?: (grant: { interactionId: string; authToken: string }) => Promise<void>;
   onToolCall?: LiveToolHandler;
-  audioElement: HTMLAudioElement;
+  audioElement: Pick<HTMLAudioElement, 'srcObject'>;
   callbacks: LiveSessionCallbacks;
+  /** Audio-drain grace period (ms) before closing after a goodbye/end_call. */
+  autoCloseGraceMs?: number;
+  /** Max time (ms) to wait for a final reply before auto-closing. */
+  autoCloseMaxWaitMs?: number;
+  /** Optional connection factory override for deterministic unit tests. */
+  connectInteraction?: (
+    grant: LiveInteractionGrant,
+    mediaStream: MediaStream,
+  ) => Promise<{ connection: LiveConnectionLike; transport?: { close(): void } }>;
 }
 
-const SIGN_OFF = /\b(thanks granola|thank you granola|that'?s all|that is all|we'?re done|goodbye|bye granola|stop listening)\b/i;
+const EXPLICIT_SIGN_OFF =
+  /\b(thanks granola|thank you granola|that'?s all|that is all|we'?re done|i'?m done|goodbye|bye granola|bye[- ]?bye|stop listening|hang up|end(?: the)? call|close(?: the)? call|see ya|talk(?: to you)? later|catch you later|good ?night granola)\b/i;
+
+const STANDALONE_SIGN_OFF =
+  /^(?:(?:oh|ok|okay|alright|all right|cool|great|awesome|perfect|got it|sounds good|actually|well)[,\s]+)*(?:thanks|thank you|appreciate it|all good(?:,?\s*thanks)?|that'?s it|never\s?mind|bye|later|good ?night)(?:[,\s]+(?:granola|for now))?[.!?]*$/i;
 
 export function detectSignOff(text: string): boolean {
-  return SIGN_OFF.test(text);
+  const trimmed = text.trim();
+  if (trimmed === '') return false;
+  return EXPLICIT_SIGN_OFF.test(trimmed) || STANDALONE_SIGN_OFF.test(trimmed);
 }
 
 interface RawServerEvent extends TranscriptWireEvent {
@@ -58,15 +84,25 @@ interface RawServerEvent extends TranscriptWireEvent {
   error?: { code?: unknown; message?: unknown };
 }
 
+interface PendingAutoClose {
+  timer: ReturnType<typeof setTimeout> | undefined;
+  maxTimer: ReturnType<typeof setTimeout>;
+  waitingForModelTurn: boolean;
+  source: 'tool' | 'sign_off';
+}
+
 export class LiveSession {
-  private connection: InteractionWebRTCConnection | undefined;
-  private transport: InteractionWebRTCTransport | undefined;
+  private connection: LiveConnectionLike | undefined;
+  private transport: { close(): void } | undefined;
   private grant: LiveInteractionGrant | undefined;
   private closed = false;
   private completing = false;
   private muted = false;
+  private connectedNotified = false;
   private currentState: LiveSessionState = 'idle';
   private readonly captions = new RollingCaptions();
+  private readonly openModelTranscriptIds = new Set<string>();
+  private pendingAutoClose: PendingAutoClose | undefined;
 
   constructor(private readonly deps: LiveSessionDeps) {}
 
@@ -87,10 +123,58 @@ export class LiveSession {
     this.deps.callbacks.onState(state, detail);
   }
 
+  private notifyConnectedOnce(): void {
+    if (this.connectedNotified) return;
+    this.connectedNotified = true;
+    this.deps.callbacks.onConnected?.();
+  }
+
+  private clearPendingAutoClose(): void {
+    if (this.pendingAutoClose === undefined) return;
+    if (this.pendingAutoClose.timer !== undefined) {
+      globalThis.clearTimeout(this.pendingAutoClose.timer);
+    }
+    globalThis.clearTimeout(this.pendingAutoClose.maxTimer);
+    this.pendingAutoClose = undefined;
+  }
+
+  private scheduleAutoClose(source: 'tool' | 'sign_off', detail?: string): void {
+    if (this.closed || this.completing) return;
+    this.clearPendingAutoClose();
+
+    const graceMs = this.deps.autoCloseGraceMs ?? 900;
+    const maxWaitMs = this.deps.autoCloseMaxWaitMs ?? (source === 'tool' ? 3_500 : 2_600);
+    const waitingForModelTurn = source === 'sign_off' || this.openModelTranscriptIds.size > 0;
+
+    this.deps.callbacks.onLog?.(
+      source === 'tool'
+        ? `Granola ending call${detail ? ` (${detail})` : ''}…`
+        : 'Sign-off detected; closing cleanly after reply…',
+    );
+
+    const triggerClose = (): void => {
+      this.clearPendingAutoClose();
+      void this.complete('sign_off');
+    };
+
+    const maxTimer = globalThis.setTimeout(triggerClose, maxWaitMs);
+    const timer = waitingForModelTurn ? undefined : globalThis.setTimeout(triggerClose, graceMs);
+
+    this.pendingAutoClose = {
+      timer,
+      maxTimer,
+      waitingForModelTurn,
+      source,
+    };
+  }
+
   async start(mediaStream: MediaStream): Promise<void> {
     this.closed = false;
     this.completing = false;
     this.muted = false;
+    this.connectedNotified = false;
+    this.openModelTranscriptIds.clear();
+    this.clearPendingAutoClose();
     this.captions.clear();
     this.deps.callbacks.onCaptions?.([]);
     this.setState('connecting', 'Minting ephemeral token');
@@ -104,25 +188,37 @@ export class LiveSession {
     this.deps.callbacks.onLog?.(`Interaction ${grant.interactionId.slice(0, 14)}… (${grant.model}, voice ${grant.voice})`);
     this.setState('connecting', 'Connecting WebRTC');
 
-    const clientAi = new GoogleGenAI({
-      apiKey: grant.authToken,
-      apiVersion: 'v1beta',
-    });
+    let clientAi: GoogleGenAI | undefined;
+    let transport: InteractionWebRTCTransport | { close(): void } | undefined;
+    let connection: LiveConnectionLike;
 
-    const transport = new InteractionWebRTCTransport({
-      mediaStream,
-      audioElement: this.deps.audioElement,
-    });
+    if (this.deps.connectInteraction !== undefined) {
+      const result = await this.deps.connectInteraction(grant, mediaStream);
+      connection = result.connection;
+      transport = result.transport;
+    } else {
+      clientAi = new GoogleGenAI({
+        apiKey: grant.authToken,
+        apiVersion: 'v1beta',
+      });
+
+      const webrtcTransport = new InteractionWebRTCTransport({
+        mediaStream,
+        audioElement: this.deps.audioElement as HTMLAudioElement,
+      });
+      transport = webrtcTransport;
+
+      connection = (await clientAi.interactions.connect(
+        grant.interactionId,
+        {
+          transport: webrtcTransport,
+          api_version: 'v1beta',
+        },
+        { timeout: 30_000 },
+      )) as InteractionWebRTCConnection;
+    }
+
     this.transport = transport;
-
-    const connection = await clientAi.interactions.connect(
-      grant.interactionId,
-      {
-        transport,
-        api_version: 'v1beta',
-      },
-      { timeout: 30_000 },
-    );
 
     if (this.closed) {
       connection.detach();
@@ -130,6 +226,7 @@ export class LiveSession {
     }
 
     this.connection = connection;
+    this.notifyConnectedOnce();
     this.setState('live');
     void this.runReceiveLoop(clientAi, grant, transport, connection);
   }
@@ -143,12 +240,12 @@ export class LiveSession {
   }
 
   private async runReceiveLoop(
-    clientAi: GoogleGenAI,
+    clientAi: GoogleGenAI | undefined,
     grant: LiveInteractionGrant,
-    transport: InteractionWebRTCTransport,
-    initialConnection: InteractionWebRTCConnection,
+    transport: InteractionWebRTCTransport | { close(): void } | undefined,
+    initialConnection: LiveConnectionLike,
   ): Promise<void> {
-    let activeConnection: InteractionWebRTCConnection | undefined = initialConnection;
+    let activeConnection: LiveConnectionLike | undefined = initialConnection;
 
     try {
       while (!this.closed && activeConnection !== undefined) {
@@ -160,6 +257,7 @@ export class LiveSession {
           const etype = event.event_type;
 
           if (etype === 'interaction.connected') {
+            this.notifyConnectedOnce();
             this.deps.callbacks.onActivity?.();
             this.setState('live');
             continue;
@@ -171,12 +269,42 @@ export class LiveSession {
             etype === 'output.transcript.stop'
           ) {
             this.deps.callbacks.onActivity?.();
+
+            if (etype === 'output.transcript.start') {
+              if (event.source === 'user') {
+                if (this.pendingAutoClose !== undefined) {
+                  this.clearPendingAutoClose();
+                  this.deps.callbacks.onLog?.('Auto-close cancelled (user kept speaking).');
+                }
+              } else if (typeof event.transcript_id === 'string' && event.transcript_id !== '') {
+                this.openModelTranscriptIds.add(event.transcript_id);
+              }
+            } else if (etype === 'output.transcript.stop' && typeof event.transcript_id === 'string') {
+              this.openModelTranscriptIds.delete(event.transcript_id);
+            }
+
             const update = this.captions.handleEvent(event);
             this.deps.callbacks.onCaptions?.(update.rows);
+
             if (update.completedTurn !== undefined) {
               this.deps.callbacks.onTranscript?.(update.completedTurn.source, update.completedTurn.text);
               if (update.completedTurn.source === 'user' && detectSignOff(update.completedTurn.text)) {
-                void this.complete('sign_off');
+                this.scheduleAutoClose('sign_off');
+              } else if (
+                update.completedTurn.source === 'model' &&
+                this.pendingAutoClose !== undefined &&
+                this.pendingAutoClose.waitingForModelTurn &&
+                this.openModelTranscriptIds.size === 0
+              ) {
+                const graceMs = this.deps.autoCloseGraceMs ?? 900;
+                this.pendingAutoClose.waitingForModelTurn = false;
+                if (this.pendingAutoClose.timer !== undefined) {
+                  globalThis.clearTimeout(this.pendingAutoClose.timer);
+                }
+                this.pendingAutoClose.timer = globalThis.setTimeout(() => {
+                  this.clearPendingAutoClose();
+                  void this.complete('sign_off');
+                }, graceMs);
               }
             }
             continue;
@@ -224,7 +352,7 @@ export class LiveSession {
           }
         }
 
-        if (shouldReconnect && !this.closed) {
+        if (shouldReconnect && !this.closed && clientAi !== undefined && transport instanceof InteractionWebRTCTransport) {
           this.setState('connecting', 'Reconnecting');
           activeConnection = await clientAi.interactions.connect(
             grant.interactionId,
@@ -257,13 +385,28 @@ export class LiveSession {
     }
   }
 
-  private async handleFunctionCall(connection: InteractionWebRTCConnection, event: RawServerEvent): Promise<void> {
+  private async handleFunctionCall(connection: LiveConnectionLike, event: RawServerEvent): Promise<void> {
     const callId = typeof event.call_id === 'string' ? event.call_id : '';
     const name = typeof event.name === 'string' ? event.name : '';
     const args = typeof event.arguments === 'object' && event.arguments !== null ? event.arguments : {};
     if (callId === '' || name === '') return;
 
     this.deps.callbacks.onLog?.(`Tool call: ${name}`);
+
+    if (name === END_CALL_TOOL_NAME) {
+      const reason = typeof args.reason === 'string' && args.reason.trim() !== '' ? args.reason.trim() : 'end_call';
+      await connection
+        .send({
+          event_type: 'function_result',
+          call_id: callId,
+          name,
+          is_error: false,
+          result: { ended: true, reason },
+        } as never)
+        .catch(() => undefined);
+      this.scheduleAutoClose('tool', reason);
+      return;
+    }
 
     if (this.deps.onToolCall === undefined) {
       await connection
@@ -315,13 +458,14 @@ export class LiveSession {
   async complete(reason: LiveTeardownReason): Promise<void> {
     if (this.closed || this.completing) return;
     this.completing = true;
+    this.clearPendingAutoClose();
     this.setState('closing', reason);
 
     try {
       if (this.connection !== undefined) {
         await Promise.race([
           this.connection.complete().catch(() => undefined),
-          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+          new Promise<void>((resolve) => globalThis.setTimeout(resolve, 1500)),
         ]);
       }
     } finally {
@@ -333,6 +477,8 @@ export class LiveSession {
     if (this.closed) return;
     this.closed = true;
     this.completing = false;
+    this.openModelTranscriptIds.clear();
+    this.clearPendingAutoClose();
 
     const conn = this.connection;
     this.connection = undefined;

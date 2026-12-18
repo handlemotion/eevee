@@ -59,6 +59,14 @@ test('createLiveInteraction creates a gemini-live-duplex-1 interaction and mints
   assert.equal(createBody.store, false);
   assert.equal(createBody.input, 'User prefers espresso.');
   assert.equal(createBody.input_mode, 'silent');
+  assert.match(String(createBody.system_instruction), /Be concise\./);
+  assert.match(String(createBody.system_instruction), /end_call/);
+  assert.ok(
+    Array.isArray(createBody.tools) &&
+      createBody.tools.some((t) => (t as { type?: string }).type === 'google_search') &&
+      createBody.tools.some((t) => (t as { type?: string; name?: string }).type === 'function' && (t as { name?: string }).name === 'end_call'),
+    'default tools include both google_search and end_call',
+  );
   assert.deepEqual(createBody.generation_config, {
     thinking_level: 'medium',
     speech_config: [{ voice: 'Fola', language: 'en-US' }],
