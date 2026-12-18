@@ -15,12 +15,44 @@ import type { LiveModelId, ThinkingLevel } from '../secrets.js';
 
 export const LIVE_INTERACTIONS_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 export const DEFAULT_AUTH_TOKEN_TTL_SECONDS = 900; // 15 minutes
+export const END_CALL_TOOL_NAME = 'end_call';
 
 export interface LiveInteractionTool {
   type: 'google_search' | 'function';
   name?: string;
   description?: string;
   parameters?: Record<string, unknown>;
+}
+
+export const END_CALL_TOOL: LiveInteractionTool = {
+  type: 'function',
+  name: END_CALL_TOOL_NAME,
+  description:
+    'End the live voice call cleanly once the conversation is finished, the user says goodbye/thanks/that is all/never mind, or asks to hang up or stop listening. Say a brief goodbye first if appropriate, then call this tool.',
+  parameters: {
+    type: 'object',
+    properties: {
+      reason: {
+        type: 'string',
+        description: 'Short reason for ending the call (for example "user_goodbye", "task_complete", or "user_requested").',
+      },
+    },
+  },
+};
+
+export const DEFAULT_LIVE_TOOLS: LiveInteractionTool[] = [{ type: 'google_search' }, END_CALL_TOOL];
+
+const END_CALL_INSTRUCTION_ADDENDUM =
+  'If the user is already speaking or asking a question as the session opens, answer directly without a filler greeting. ' +
+  'When the conversation is naturally over or the user says goodbye, thanks/that is all, or asks to hang up, say a brief goodbye and call the end_call tool so the call closes cleanly.';
+
+export function buildEffectiveSystemInstruction(baseInstruction: string, tools: LiveInteractionTool[]): string {
+  const trimmed = baseInstruction.trim();
+  const hasEndCallTool = tools.some((tool) => tool.type === 'function' && tool.name === END_CALL_TOOL_NAME);
+  if (!hasEndCallTool || trimmed.includes(END_CALL_TOOL_NAME)) {
+    return trimmed;
+  }
+  return trimmed === '' ? END_CALL_INSTRUCTION_ADDENDUM : `${trimmed} ${END_CALL_INSTRUCTION_ADDENDUM}`;
 }
 
 export interface CreateLiveInteractionParams {
@@ -109,11 +141,12 @@ export async function createLiveInteraction(params: CreateLiveInteractionParams)
   const ttlSeconds = params.tokenTtlSeconds ?? DEFAULT_AUTH_TOKEN_TTL_SECONDS;
   const expireTimeIso = new Date(now + ttlSeconds * 1000).toISOString();
 
+  const tools = params.tools ?? DEFAULT_LIVE_TOOLS;
   const createBody: Record<string, unknown> = {
     model: params.model,
     store: false,
-    system_instruction: params.systemInstruction,
-    tools: params.tools ?? [{ type: 'google_search' }],
+    system_instruction: buildEffectiveSystemInstruction(params.systemInstruction, tools),
+    tools,
     generation_config: {
       thinking_level: params.thinkingLevel,
       speech_config: [

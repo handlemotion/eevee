@@ -49,5 +49,11 @@ test('detectSignOff matches explicit sign-off phrases without false-firing on ca
   assert.equal(detectSignOff('Okay, that is all'), true);
   assert.equal(detectSignOff('Stop listening please'), true);
   assert.equal(detectSignOff('Goodbye'), true);
+  assert.equal(detectSignOff('Great, thanks!'), true);
+  assert.equal(detectSignOff('Hang up please'), true);
+  assert.equal(detectSignOff('Okay, never mind.'), true);
+  assert.equal(detectSignOff('Cool, bye.'), true);
   assert.equal(detectSignOff('Can you check my calendar?'), false);
+  assert.equal(detectSignOff('Thanks for checking, can you also check my calendar?'), false);
+  assert.equal(detectSignOff('Never mind the first one, look at the second'), false);
 });

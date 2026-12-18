@@ -274,8 +274,11 @@ function startConfirmationPolling(): void {
 
 async function fetchOptionalMemoryContext(): Promise<string | undefined> {
   try {
-    const session = await backend.registerSession('recent preferences, active tasks and last conversation');
-    return session.context.trim() !== '' ? session.context : undefined;
+    const session = await Promise.race([
+      backend.registerSession('recent preferences, active tasks and last conversation'),
+      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 400)),
+    ]);
+    return session !== undefined && session.context.trim() !== '' ? session.context : undefined;
   } catch {
     return undefined;
   }

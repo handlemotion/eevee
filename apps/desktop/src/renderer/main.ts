@@ -1,5 +1,6 @@
 import { playCloseChime, playTickChime, playWakeChime } from '../audio/chimes.js';
 import { openMicrophone, type MicStream } from '../audio/mic.js';
+import { createStartupAudioBuffer, type StartupAudioBuffer } from '../audio/startup-buffer.js';
 import { WakeWordBridge } from '../audio/wakeword.js';
 import type { DesktopBootstrap, GranolaBridge, WakeWordEngineState } from '../bridge.js';
 import type { ApiKeyStatus, UserSettings } from '../secrets.js';
@@ -144,9 +145,9 @@ function renderVisualizer(level: number, phase: AppPhase, muted: boolean): void 
     for (const bar of bars) bar.style.height = '6px';
     return;
   }
-  const active = phase === 'live' || phase === 'listening';
-  const base = phase === 'live' ? 12 : 9;
-  const maxAdd = phase === 'live' ? 34 : 20;
+  const active = phase === 'live' || phase === 'listening' || phase === 'connecting';
+  const base = phase === 'live' ? 12 : phase === 'connecting' ? 10 : 9;
+  const maxAdd = phase === 'live' ? 34 : phase === 'connecting' ? 28 : 20;
   const clamped = active ? Math.max(0, Math.min(1, level)) : 0;
 
   bars.forEach((bar, index) => {
@@ -262,6 +263,10 @@ async function boot(): Promise<void> {
   let mic: MicStream | undefined;
   let wakeBridge: WakeWordBridge | undefined;
   let session: LiveSession | undefined;
+  let startupBuffer: StartupAudioBuffer | undefined;
+  let capturedPreConnectSpeech = false;
+  let connectingDetailText: string | undefined;
+  let startingSession = false;
   let watchdog: IdleWatchdog | undefined;
   let unsubscribeMicLevel: (() => void) | undefined;
 
@@ -397,8 +402,15 @@ async function boot(): Promise<void> {
       dom.btnTalk.textContent = 'End call';
       dom.btnTalk.disabled = false;
     } else if (phase === 'connecting') {
-      dom.stageTitle.textContent = 'Connecting…';
-      dom.stageSubtitle.textContent = connectingDetail ?? 'Negotiating WebRTC duplex audio';
+      if (connectingDetail !== undefined) {
+        connectingDetailText = connectingDetail;
+      }
+      dom.stageTitle.textContent = capturedPreConnectSpeech ? 'Recording — connecting…' : 'Listening — connecting…';
+      dom.stageSubtitle.textContent = capturedPreConnectSpeech
+        ? 'Speech buffered · Sending as soon as connected'
+        : connectingDetailText !== undefined
+          ? `Speak now · ${connectingDetailText}`
+          : 'Speak now — connecting WebRTC';
       dom.captionsBox.classList.add('hidden');
       dom.btnMute.classList.add('hidden');
       dom.btnTalk.className = 'btn btn-secondary btn-grow';
@@ -507,13 +519,17 @@ async function boot(): Promise<void> {
       setView('setup');
       return;
     }
-    if (session !== undefined) return;
+    if (session !== undefined || startingSession) return;
+    startingSession = true;
 
     showMainError(null);
     if (currentView !== 'main') setView('main');
 
     const opened = await ensureMicrophone();
-    if (opened === undefined) return;
+    if (opened === undefined) {
+      startingSession = false;
+      return;
+    }
 
     // Pause wake-word spotting immediately so Granola's own voice never triggers it.
     wakeBridge?.pauseStreaming();
@@ -521,10 +537,34 @@ async function boot(): Promise<void> {
     if (settings.soundEffects) playWakeChime();
 
     muted = false;
+    capturedPreConnectSpeech = false;
+    connectingDetailText = 'Minting ephemeral token';
     phase = 'connecting';
     renderCaptions([]);
     updateStageUi('Minting ephemeral token');
     addLog(`Starting duplex session (${trigger})…`);
+
+    // Start buffering speech immediately so the user can ask their question while
+    // token minting and WebRTC negotiation are still in flight.
+    startupBuffer?.dispose();
+    const buffer = await createStartupAudioBuffer(opened.stream, {
+      onSpeechDetected: () => {
+        capturedPreConnectSpeech = true;
+        addLog('Capturing speech while connecting…');
+        if (phase === 'connecting') {
+          updateStageUi();
+        }
+      },
+      onDrainStart: (info) => {
+        if (info.hadSpeech && info.bufferedMs > 0) {
+          addLog(`Sending ${(info.bufferedMs / 1000).toFixed(1)}s of buffered speech…`);
+        }
+      },
+      onDrained: () => {
+        addLog('Buffered speech sent; live audio direct.');
+      },
+    });
+    startupBuffer = buffer;
 
     const next: LiveSession = new LiveSession({
       createGrant: () => bridge.createLiveSession(),
@@ -538,6 +578,9 @@ async function boot(): Promise<void> {
         }),
       audioElement: dom.remoteAudio,
       callbacks: {
+        onConnected: () => {
+          startupBuffer?.startDrain();
+        },
         onState: (state, detail) => {
           if (state === 'connecting') {
             phase = 'connecting';
@@ -549,13 +592,30 @@ async function boot(): Promise<void> {
             liveTimer = window.setInterval(() => {
               if (phase === 'live') updateStageUi();
             }, 1000);
+            if (watchdog === undefined) {
+              watchdog = new IdleWatchdog({
+                timeoutMs: settings.idleTimeoutMs,
+                onSilence: () => {
+                  addLog(`Idle timeout (${Math.round(settings.idleTimeoutMs / 1000)}s silence). Closing to stop billing.`);
+                  void next.complete('silence');
+                },
+              });
+              watchdog.start();
+            } else {
+              watchdog.noteActivity();
+            }
             updateStageUi();
             addLog('Connected (WebRTC full-duplex live).');
           } else if (state === 'closed' || state === 'idle') {
             stopLiveTimer();
             watchdog?.stop();
             watchdog = undefined;
+            startupBuffer?.dispose();
+            startupBuffer = undefined;
+            capturedPreConnectSpeech = false;
+            connectingDetailText = undefined;
             session = undefined;
+            startingSession = false;
             muted = false;
             if (settings.soundEffects) playCloseChime();
 
@@ -577,18 +637,10 @@ async function boot(): Promise<void> {
     });
 
     session = next;
-
-    watchdog = new IdleWatchdog({
-      timeoutMs: settings.idleTimeoutMs,
-      onSilence: () => {
-        addLog(`Idle timeout (${Math.round(settings.idleTimeoutMs / 1000)}s silence). Closing to stop billing.`);
-        void next.complete('silence');
-      },
-    });
-    watchdog.start();
+    startingSession = false;
 
     try {
-      await next.start(opened.stream);
+      await next.start(buffer.stream);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       showMainError(message);
@@ -605,6 +657,9 @@ async function boot(): Promise<void> {
   function toggleMute(): void {
     if (session === undefined || phase !== 'live') return;
     muted = session.setMuted(!muted);
+    if (muted) {
+      startupBuffer?.clear();
+    }
     if (settings.soundEffects) playTickChime(muted);
     updateStageUi();
     addLog(muted ? 'Microphone muted.' : 'Microphone unmuted.');
@@ -899,6 +954,7 @@ async function boot(): Promise<void> {
   window.addEventListener('beforeunload', () => {
     unsubscribeMicLevel?.();
     wakeBridge?.dispose();
+    startupBuffer?.dispose();
     void session?.complete('user_request');
     mic?.stop();
   });
@@ -916,6 +972,12 @@ async function boot(): Promise<void> {
     } else if (previewMode === 'settings') {
       setView('settings');
       updateStatusPill();
+    } else if (previewMode === 'connecting') {
+      phase = 'connecting';
+      capturedPreConnectSpeech = true;
+      setView('main');
+      renderVisualizer(0.62, 'connecting', false);
+      updateStageUi('Connecting WebRTC');
     } else if (previewMode === 'live') {
       phase = 'live';
       liveStartedAt = Date.now() - 23_000;
