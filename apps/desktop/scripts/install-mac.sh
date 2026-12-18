@@ -15,6 +15,16 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
+if command -v pnpm >/dev/null 2>&1; then
+  PNPM=(pnpm)
+elif command -v corepack >/dev/null 2>&1; then
+  export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+  PNPM=(corepack pnpm)
+else
+  echo "Neither pnpm nor corepack was found in PATH. Install Node.js (>=20.11) or pnpm first." >&2
+  exit 1
+fi
+
 BUILD_DMG=false
 for arg in "$@"; do
   if [[ "$arg" == "--dmg" ]]; then
@@ -29,23 +39,17 @@ REPO_ROOT="$(cd "${DESKTOP_DIR}/../.." && pwd)"
 cd "${REPO_ROOT}"
 
 echo "==> Installing workspace dependencies..."
-pnpm install
+"${PNPM[@]}" install
 
 echo "==> Building @granola/shared..."
-pnpm --filter @granola/shared build
-
-echo "==> Downloading offline 'Hey Granola' wake-word model (~5.5 MB)..."
-pnpm --filter @granola/desktop download-models
-
-echo "==> Building @granola/desktop..."
-pnpm --filter @granola/desktop build
+"${PNPM[@]}" --filter @granola/shared build
 
 if [[ "${BUILD_DMG}" == "true" ]]; then
   echo "==> Packaging macOS .app, .dmg, and .zip..."
-  pnpm --filter @granola/desktop exec electron-builder --config electron-builder.yml --mac dmg zip
+  "${PNPM[@]}" --filter @granola/desktop dist:mac
 else
   echo "==> Packaging macOS Granola.app..."
-  pnpm --filter @granola/desktop exec electron-builder --config electron-builder.yml --mac dir
+  "${PNPM[@]}" --filter @granola/desktop dist:mac:dir
 fi
 
 ARCH="$(uname -m)"

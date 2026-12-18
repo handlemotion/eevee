@@ -6,18 +6,20 @@
   "description": "Granola desktop client: macOS menu-bar companion, offline Hey Granola wake word, and Gemini Live Duplex WebRTC voice.",
   "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && pnpm build:renderer",
+    "build": "tsc -p tsconfig.json && npm run build:renderer",
     "build:renderer": "esbuild src/renderer/main.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/bundle.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && cp src/renderer/index.html dist/renderer/index.html && cp src/renderer/styles.css dist/renderer/styles.css",
     "download-models": "node scripts/download-kws-model.mjs",
     "generate-icons": "node scripts/generate-icons.mjs",
-    "dev": "pnpm build && electron .",
+    "dev": "npm run build && electron .",
     "start": "electron .",
-    "dist:mac": "pnpm download-models && pnpm build && electron-builder --config electron-builder.yml --mac dmg zip",
-    "dist:mac:dir": "pnpm download-models && pnpm build && electron-builder --config electron-builder.yml --mac dir",
-    "preview": "pnpm build:renderer && node scripts/preview-server.mjs",
+    "stage:pack": "node scripts/stage-package.mjs",
+    "dist:mac": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --mac dmg zip",
+    "dist:mac:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --mac dir",
+    "dist:linux:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --linux dir",
+    "preview": "npm run build:renderer && node scripts/preview-server.mjs",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "clean": "rm -rf dist release"
+    "clean": "rm -rf dist release .pack-stage"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
