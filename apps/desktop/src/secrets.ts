@@ -1,0 +1,219 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { DesktopConfig } from './config.js';
+
+export type LiveModelId = 'gemini-live-duplex-1' | 'gemini-live-1';
+export type ThinkingLevel = 'low' | 'medium' | 'high';
+
+export const AVAILABLE_VOICES = [
+  'Fola',
+  'Aoede',
+  'Charon',
+  'Fenrir',
+  'Kore',
+  'Puck',
+] as const;
+
+export const DEFAULT_SYSTEM_INSTRUCTION =
+  'You are Granola, a warm, sharp, concise personal voice assistant living in the user\'s macOS menu bar. ' +
+  'When a conversation starts, greet the user very briefly (for example "Hey, what\'s up?" or "Listening.") so they know you are live. ' +
+  'Keep replies crisp, natural, and conversational — short spoken turns, no markdown or bullet lists read aloud. ' +
+  'Use Google Search when asked about current facts, weather, news, or places.';
+
+export interface UserSettings {
+  model: LiveModelId;
+  voice: string;
+  thinkingLevel: ThinkingLevel;
+  wakeWordEnabled: boolean;
+  wakePhrase: string;
+  wakeSensitivity: number;
+  idleTimeoutMs: number;
+  soundEffects: boolean;
+  openAtLogin: boolean;
+  systemInstruction: string;
+  backendUrl: string;
+}
+
+export interface ApiKeyStatus {
+  configured: boolean;
+  maskedKey: string | null;
+  source: 'keychain' | 'env' | 'local-file' | 'none';
+  keychainAvailable: boolean;
+}
+
+export interface SecretCipher {
+  isEncryptionAvailable(): boolean;
+  encryptString(plainText: string): Buffer;
+  decryptString(encrypted: Buffer): string;
+}
+
+interface StoredSecretEnvelope {
+  version: 1;
+  mode: 'safeStorage' | 'plain';
+  payload: string;
+}
+
+export function maskApiKey(key: string): string {
+  const trimmed = key.trim();
+  if (trimmed.length <= 8) return '••••••••';
+  return `${trimmed.slice(0, 4)}••••••${trimmed.slice(-4)}`;
+}
+
+export function defaultUserSettings(config: DesktopConfig): UserSettings {
+  return {
+    model: 'gemini-live-duplex-1',
+    voice: 'Fola',
+    thinkingLevel: config.thinkingLevel,
+    wakeWordEnabled: true,
+    wakePhrase: 'Hey Granola',
+    wakeSensitivity: 0.55,
+    idleTimeoutMs: config.idleTimeoutMs,
+    soundEffects: true,
+    openAtLogin: false,
+    systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
+    backendUrl: config.backendUrl,
+  };
+}
+
+/**
+ * Main-process-only store for the user's Gemini API key (encrypted via
+ * Electron `safeStorage`, backed by macOS Keychain) and user preferences.
+ *
+ * The raw API key is never sent over IPC to the renderer process.
+ */
+export class DesktopStore {
+  private readonly secretsPath: string;
+  private readonly settingsPath: string;
+  private cachedSettings: UserSettings;
+
+  constructor(
+    private readonly options: {
+      userDataDir: string;
+      cipher: SecretCipher;
+      defaults: DesktopConfig;
+      env?: NodeJS.ProcessEnv;
+    },
+  ) {
+    mkdirSync(options.userDataDir, { recursive: true });
+    this.secretsPath = join(options.userDataDir, 'secrets.enc.json');
+    this.settingsPath = join(options.userDataDir, 'settings.json');
+    this.cachedSettings = this.loadSettings();
+  }
+
+  private get env(): NodeJS.ProcessEnv {
+    return this.options.env ?? process.env;
+  }
+
+  getSettings(): UserSettings {
+    return { ...this.cachedSettings };
+  }
+
+  updateSettings(patch: Partial<UserSettings>): UserSettings {
+    const next: UserSettings = {
+      ...this.cachedSettings,
+      ...patch,
+    };
+    if (next.model !== 'gemini-live-duplex-1' && next.model !== 'gemini-live-1') {
+      next.model = 'gemini-live-duplex-1';
+    }
+    if (next.thinkingLevel !== 'low' && next.thinkingLevel !== 'medium' && next.thinkingLevel !== 'high') {
+      next.thinkingLevel = 'medium';
+    }
+    next.wakeSensitivity = Math.max(0.1, Math.min(0.9, Number(next.wakeSensitivity) || 0.55));
+    next.idleTimeoutMs = Math.max(10_000, Math.min(120_000, Number(next.idleTimeoutMs) || 25_000));
+    next.wakePhrase = next.wakePhrase.trim() || 'Hey Granola';
+    next.voice = next.voice.trim() || 'Fola';
+    next.systemInstruction = next.systemInstruction.trim() || DEFAULT_SYSTEM_INSTRUCTION;
+
+    this.cachedSettings = next;
+    writeFileSync(this.settingsPath, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    return { ...next };
+  }
+
+  private loadSettings(): UserSettings {
+    const defaults = defaultUserSettings(this.options.defaults);
+    if (!existsSync(this.settingsPath)) return defaults;
+    try {
+      const parsed = JSON.parse(readFileSync(this.settingsPath, 'utf8')) as Partial<UserSettings>;
+      return {
+        ...defaults,
+        ...parsed,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  /**
+   * Resolves the active Gemini API key: stored Keychain secret first, then
+   * `GEMINI_API_KEY` from the process environment.
+   */
+  getApiKey(): { key: string | undefined; source: ApiKeyStatus['source'] } {
+    if (existsSync(this.secretsPath)) {
+      try {
+        const envelope = JSON.parse(readFileSync(this.secretsPath, 'utf8')) as StoredSecretEnvelope;
+        const buf = Buffer.from(envelope.payload, 'base64');
+        if (envelope.mode === 'safeStorage') {
+          if (this.options.cipher.isEncryptionAvailable()) {
+            const decrypted = this.options.cipher.decryptString(buf).trim();
+            if (decrypted !== '') return { key: decrypted, source: 'keychain' };
+          }
+        } else {
+          const decoded = buf.toString('utf8').trim();
+          if (decoded !== '') return { key: decoded, source: 'local-file' };
+        }
+      } catch {
+        // Corrupt or undecryptable file: fall through to env / none.
+      }
+    }
+
+    const envKey = this.env.GEMINI_API_KEY?.trim();
+    if (envKey !== undefined && envKey !== '') {
+      return { key: envKey, source: 'env' };
+    }
+    return { key: undefined, source: 'none' };
+  }
+
+  getApiKeyStatus(): ApiKeyStatus {
+    const { key, source } = this.getApiKey();
+    return {
+      configured: key !== undefined,
+      maskedKey: key !== undefined ? maskApiKey(key) : null,
+      source,
+      keychainAvailable: this.options.cipher.isEncryptionAvailable(),
+    };
+  }
+
+  saveApiKey(rawKey: string): ApiKeyStatus {
+    const trimmed = rawKey.trim();
+    if (trimmed === '') {
+      throw new Error('API key cannot be empty.');
+    }
+    const useSafeStorage = this.options.cipher.isEncryptionAvailable();
+    const payload = useSafeStorage
+      ? this.options.cipher.encryptString(trimmed).toString('base64')
+      : Buffer.from(trimmed, 'utf8').toString('base64');
+
+    const envelope: StoredSecretEnvelope = {
+      version: 1,
+      mode: useSafeStorage ? 'safeStorage' : 'plain',
+      payload,
+    };
+
+    writeFileSync(this.secretsPath, `${JSON.stringify(envelope, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    try {
+      chmodSync(this.secretsPath, 0o600);
+    } catch {
+      // Best-effort on non-POSIX filesystems.
+    }
+    return this.getApiKeyStatus();
+  }
+
+  clearApiKey(): ApiKeyStatus {
+    rmSync(this.secretsPath, { force: true });
+    return this.getApiKeyStatus();
+  }
+}

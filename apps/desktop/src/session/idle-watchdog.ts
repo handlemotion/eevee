@@ -18,7 +18,7 @@ export class IdleWatchdog {
   private readonly threshold: number;
 
   constructor(private readonly options: IdleWatchdogOptions) {
-    this.threshold = options.silenceThreshold ?? 0.02;
+    this.threshold = options.silenceThreshold ?? 0.025;
   }
 
   start(): void {
@@ -37,6 +37,11 @@ export class IdleWatchdog {
     if (level > this.threshold) this.lastSoundAt = Date.now();
   }
 
+  /** Call when the assistant speaks or emits transcript/status activity. */
+  noteActivity(): void {
+    this.lastSoundAt = Date.now();
+  }
+
   stop(): void {
     if (this.timer !== undefined) {
       window.clearInterval(this.timer);
@@ -46,5 +51,9 @@ export class IdleWatchdog {
 
   get idleMs(): number {
     return Date.now() - this.lastSoundAt;
+  }
+
+  get remainingMs(): number {
+    return Math.max(0, this.options.timeoutMs - this.idleMs);
   }
 }

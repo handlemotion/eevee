@@ -1,10 +1,54 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ConfirmationRequest } from '@granola/shared';
-import type { GranolaBridge } from './bridge.js';
+import type { GranolaBridge, WakeWordEngineState } from './bridge.js';
 
 const bridge: GranolaBridge = {
-  config: () => ipcRenderer.invoke('granola:config'),
+  bootstrap: () => ipcRenderer.invoke('granola:bootstrap'),
+  saveApiKey: (apiKey, options) => ipcRenderer.invoke('granola:save-api-key', { apiKey, verify: options?.verify ?? true }),
+  clearApiKey: () => ipcRenderer.invoke('granola:clear-api-key'),
+  updateSettings: (patch) => ipcRenderer.invoke('granola:update-settings', patch),
+  createLiveSession: () => ipcRenderer.invoke('granola:create-live-session'),
+  revokeLiveToken: (interactionId, authToken) =>
+    ipcRenderer.invoke('granola:revoke-live-token', { interactionId, authToken }),
+  callBackendTool: (input) => ipcRenderer.invoke('granola:call-backend-tool', input),
+  sendWakeAudio: (samples) => {
+    // Copy exact byte view to send cleanly over structured clone IPC.
+    const view = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    ipcRenderer.send('granola:wake-audio', view);
+  },
+  setWakePaused: (paused) => ipcRenderer.send('granola:wake-paused', paused),
+  ensureWakeModel: () => ipcRenderer.invoke('granola:ensure-wake-model'),
+  triggerTestWake: () => ipcRenderer.send('granola:test-wake'),
   reportState: (state) => ipcRenderer.send('granola:state', state),
+  openExternal: (url) => ipcRenderer.invoke('granola:open-external', url),
+  readClipboardText: () => ipcRenderer.invoke('granola:read-clipboard'),
+  hideWindow: () => ipcRenderer.send('granola:hide-window'),
+  quit: () => ipcRenderer.send('granola:quit'),
+  onWakeDetected: (handler) => {
+    const listener = (_event: unknown, keyword: string) => handler(keyword);
+    ipcRenderer.on('granola:wake-detected', listener);
+    return () => ipcRenderer.removeListener('granola:wake-detected', listener);
+  },
+  onWakeStatus: (handler) => {
+    const listener = (_event: unknown, status: WakeWordEngineState) => handler(status);
+    ipcRenderer.on('granola:wake-status', listener);
+    return () => ipcRenderer.removeListener('granola:wake-status', listener);
+  },
+  onToggleTalk: (handler) => {
+    const listener = () => handler();
+    ipcRenderer.on('granola:toggle-talk', listener);
+    return () => ipcRenderer.removeListener('granola:toggle-talk', listener);
+  },
+  onToggleMute: (handler) => {
+    const listener = () => handler();
+    ipcRenderer.on('granola:toggle-mute', listener);
+    return () => ipcRenderer.removeListener('granola:toggle-mute', listener);
+  },
+  onOpenSettings: (handler) => {
+    const listener = () => handler();
+    ipcRenderer.on('granola:open-settings', listener);
+    return () => ipcRenderer.removeListener('granola:open-settings', listener);
+  },
   onConfirmation: (handler) => {
     const listener = (_event: unknown, request: ConfirmationRequest) => handler(request);
     ipcRenderer.on('granola:confirmation', listener);

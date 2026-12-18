@@ -1,0 +1,57 @@
+appId: com.handlemotion.granola
+productName: Granola
+copyright: Copyright © 2026 Granola Contributors
+
+directories:
+  output: release
+
+files:
+  - dist/**/*
+  - package.json
+  - "!dist/**/*.map"
+
+# Native ONNX Runtime binaries for sherpa-onnx-node must be unpacked from asar
+# so dlopen can load .node and .dylib files on macOS.
+asar: true
+asarUnpack:
+  - "**/node_modules/sherpa-onnx-*/**"
+  - "**/*.node"
+  - "**/*.dylib"
+
+extraResources:
+  - from: assets/tray
+    to: tray
+  - from: assets/models/kws
+    to: models/kws
+    filter:
+      - "*.onnx"
+      - "tokens.txt"
+      - "bpe.model"
+      - "granola_keywords.txt"
+
+mac:
+  category: public.app-category.productivity
+  icon: assets/icon.png
+  target:
+    - dmg
+    - zip
+  # Unsigned / ad-hoc local build for v1; set CSC_LINK or identity for notarized releases.
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  extendInfo:
+    LSUIElement: true
+    NSMicrophoneUsageDescription: "Granola listens locally for 'Hey Granola' and streams your voice to Gemini Live Duplex when active."
+
+dmg:
+  title: Granola
+  window:
+    width: 520
+    height: 360
+  contents:
+    - x: 140
+      y: 170
+    - x: 380
+      y: 170
+      type: link
+      path: /Applications

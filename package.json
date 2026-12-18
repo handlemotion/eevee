@@ -16,6 +16,8 @@
     "typecheck": "pnpm --filter @granola/shared run build && pnpm -r run typecheck",
     "dev:backend": "pnpm --filter @granola/backend dev",
     "dev:desktop": "pnpm --filter @granola/desktop dev",
+    "dist:mac": "pnpm --filter @granola/shared build && pnpm --filter @granola/desktop dist:mac",
+    "install:mac": "bash apps/desktop/scripts/install-mac.sh",
     "clean": "pnpm -r clean",
     "test": "pnpm --filter @granola/shared run build && pnpm -r --if-present run test"
   },

@@ -1,5 +1,7 @@
 /**
- * Microphone capture with echo cancellation.
+ * Microphone capture with WebRTC Acoustic Echo Cancellation (AEC), live RMS
+ * level metering, and a 16 kHz mono PCM tap for the local "Hey Granola"
+ * keyword spotter.
  *
  * Echo cancellation matters for two reasons: the assistant's own voice must
  * not loop back into the mic, and speaker output must not trigger a false
@@ -19,9 +21,76 @@ export const DEFAULT_MIC_OPTIONS: MicOptions = {
 
 export interface MicStream {
   stream: MediaStream;
-  /** RMS level between 0 and 1, sampled at ~10 Hz. */
+  /** RMS level between 0 and 1, sampled at ~15 Hz. */
   onLevel(handler: (level: number) => void): () => void;
+  /**
+   * Streams 16 kHz mono Float32 PCM chunks (~80 ms / 1280 samples) for local
+   * wake-word spotting. Automatically tears down the capture graph when all
+   * subscribers unsubscribe.
+   */
+  onPcm16k(handler: (samples: Float32Array) => void): () => void;
   stop(): void;
+}
+
+const TARGET_SAMPLE_RATE = 16_000;
+const PCM_FRAME_SAMPLES = 1280; // 80 ms at 16 kHz
+
+const WORKLET_SOURCE = `
+class Pcm16kResamplerProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const opts = options.processorOptions || {};
+    this.targetRate = opts.targetRate || 16000;
+    this.frameSize = opts.frameSize || 1280;
+    this.ratio = sampleRate / this.targetRate;
+    this.srcOffset = 0;
+    this.out = new Float32Array(this.frameSize);
+    this.outPos = 0;
+  }
+
+  process(inputs) {
+    const input = inputs[0];
+    if (!input || !input[0]) return true;
+    const channel = input[0];
+    const len = channel.length;
+
+    while (this.srcOffset < len) {
+      const idx = Math.floor(this.srcOffset);
+      const frac = this.srcOffset - idx;
+      const s0 = channel[idx];
+      const s1 = idx + 1 < len ? channel[idx + 1] : s0;
+      this.out[this.outPos++] = s0 + (s1 - s0) * frac;
+      this.srcOffset += this.ratio;
+
+      if (this.outPos >= this.frameSize) {
+        const copy = new Float32Array(this.out);
+        this.port.postMessage(copy, [copy.buffer]);
+        this.outPos = 0;
+      }
+    }
+    this.srcOffset -= len;
+    return true;
+  }
+}
+registerProcessor('granola-pcm16k-resampler', Pcm16kResamplerProcessor);
+`;
+
+export function downsampleTo16k(input: Float32Array, inputSampleRate: number): Float32Array {
+  if (inputSampleRate === TARGET_SAMPLE_RATE) {
+    return new Float32Array(input);
+  }
+  const ratio = inputSampleRate / TARGET_SAMPLE_RATE;
+  const outputLength = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outputLength);
+  for (let i = 0; i < outputLength; i++) {
+    const srcIndex = i * ratio;
+    const idx = Math.floor(srcIndex);
+    const frac = srcIndex - idx;
+    const s0 = input[idx] ?? 0;
+    const s1 = input[idx + 1] ?? s0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
 }
 
 export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS): Promise<MicStream> {
@@ -42,35 +111,124 @@ export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS):
   source.connect(analyser);
 
   const buffer = new Float32Array(analyser.fftSize);
-  const handlers = new Set<(level: number) => void>();
-  let timer: number | undefined;
+  const levelHandlers = new Set<(level: number) => void>();
+  let levelTimer: number | undefined;
+
+  const pcmHandlers = new Set<(samples: Float32Array) => void>();
+  let pcmCleanup: (() => void) | undefined;
+  let pcmStarting = false;
+
+  const emitPcm = (samples: Float32Array): void => {
+    for (const handler of pcmHandlers) {
+      handler(samples);
+    }
+  };
+
+  const startPcmPipeline = async (): Promise<void> => {
+    if (pcmCleanup !== undefined || pcmStarting || pcmHandlers.size === 0) return;
+    pcmStarting = true;
+    try {
+      if (context.state === 'suspended') {
+        await context.resume();
+      }
+      if (context.audioWorklet !== undefined) {
+        const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
+        const url = URL.createObjectURL(blob);
+        try {
+          await context.audioWorklet.addModule(url);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+
+        if (pcmHandlers.size === 0) return;
+
+        const worklet = new AudioWorkletNode(context, 'granola-pcm16k-resampler', {
+          processorOptions: { targetRate: TARGET_SAMPLE_RATE, frameSize: PCM_FRAME_SAMPLES },
+        });
+        const silentSink = context.createGain();
+        silentSink.gain.value = 0;
+
+        worklet.port.onmessage = (event: MessageEvent<Float32Array>) => {
+          if (event.data instanceof Float32Array) {
+            emitPcm(event.data);
+          }
+        };
+
+        source.connect(worklet);
+        worklet.connect(silentSink);
+        silentSink.connect(context.destination);
+
+        pcmCleanup = () => {
+          worklet.port.onmessage = null;
+          worklet.disconnect();
+          silentSink.disconnect();
+        };
+      } else {
+        // Fallback for environments without AudioWorklet.
+        const processor = context.createScriptProcessor(4096, 1, 1);
+        const silentSink = context.createGain();
+        silentSink.gain.value = 0;
+        processor.onaudioprocess = (event: AudioProcessingEvent) => {
+          const mono = event.inputBuffer.getChannelData(0);
+          emitPcm(downsampleTo16k(mono, context.sampleRate));
+        };
+        source.connect(processor);
+        processor.connect(silentSink);
+        silentSink.connect(context.destination);
+        pcmCleanup = () => {
+          processor.onaudioprocess = null;
+          processor.disconnect();
+          silentSink.disconnect();
+        };
+      }
+    } finally {
+      pcmStarting = false;
+    }
+  };
+
+  const stopPcmPipeline = (): void => {
+    pcmCleanup?.();
+    pcmCleanup = undefined;
+  };
 
   const tick = (): void => {
     analyser.getFloatTimeDomainData(buffer);
     let sum = 0;
     for (const sample of buffer) sum += sample * sample;
-    const level = Math.min(1, Math.sqrt(sum / buffer.length) * 4);
-    for (const handler of handlers) handler(level);
+    const level = Math.min(1, Math.sqrt(sum / buffer.length) * 4.5);
+    for (const handler of levelHandlers) handler(level);
   };
 
   return {
     stream,
     onLevel(handler) {
-      handlers.add(handler);
-      if (timer === undefined) {
-        timer = window.setInterval(tick, 100);
+      levelHandlers.add(handler);
+      if (levelTimer === undefined) {
+        levelTimer = window.setInterval(tick, 66);
       }
       return () => {
-        handlers.delete(handler);
-        if (handlers.size === 0 && timer !== undefined) {
-          window.clearInterval(timer);
-          timer = undefined;
+        levelHandlers.delete(handler);
+        if (levelHandlers.size === 0 && levelTimer !== undefined) {
+          window.clearInterval(levelTimer);
+          levelTimer = undefined;
+        }
+      };
+    },
+    onPcm16k(handler) {
+      pcmHandlers.add(handler);
+      void startPcmPipeline();
+      return () => {
+        pcmHandlers.delete(handler);
+        if (pcmHandlers.size === 0) {
+          stopPcmPipeline();
         }
       };
     },
     stop() {
-      if (timer !== undefined) window.clearInterval(timer);
-      handlers.clear();
+      if (levelTimer !== undefined) window.clearInterval(levelTimer);
+      levelHandlers.clear();
+      pcmHandlers.clear();
+      stopPcmPipeline();
       for (const track of stream.getTracks()) track.stop();
       void context.close();
     },

@@ -251,18 +251,34 @@ A minimal sign-in page ships at `/signin` so the flow can be walked today. Repla
 
 ## 3. Quickstart
 
+### macOS menu-bar app (v1, standalone local duplex voice)
+
+No cloud deploy or separate backend server is required to talk with Granola on macOS. The desktop app bundles the offline `"Hey Granola"` wake-word engine (`sherpa-onnx` GigaSpeech 3.3M int8, ~5.5 MB), stores your Gemini API key in **macOS Keychain** (`safeStorage`), mints interaction-scoped ephemeral tokens in the Electron main process, and streams full-duplex WebRTC audio directly to `gemini-live-duplex-1`.
+
+```bash
+# Build, bundle offline "Hey Granola" model, ad-hoc sign, install to /Applications, and launch in menu bar:
+pnpm install:mac
+
+# Or build distributable .dmg and .zip installers into apps/desktop/release/:
+pnpm dist:mac
+```
+
+On first launch, click the Granola icon in your menu bar, paste your Gemini API key (verified and encrypted in macOS Keychain), grant Microphone access when prompted, and say **"Hey Granola"** (or press `⌘⇧G`).
+
+### Workspace commands
+
 ```bash
 pnpm install
-cp .env.example .env      # then fill in what you have
+cp .env.example .env      # optional: for local sidecar backend / tools
 
 pnpm typecheck            # every package
 pnpm build
-pnpm test                 # 90 tests: auth and the device flow, FTS5 memory, token shape, both gates, task providers
+pnpm test                 # backend, edge, and desktop unit tests
 
-pnpm dev:backend          # http://127.0.0.1:8787, GET /health
+pnpm dev:backend          # optional: http://127.0.0.1:8787, GET /health
 # Node 22 needs --experimental-sqlite for the built-in SQLite driver:
 # pnpm --filter @granola/backend dev:sqlite
-pnpm dev:desktop          # Electron tray app
+pnpm dev:desktop          # Electron menu-bar app in dev mode
 ```
 
 The backend starts with no credentials at all. `GET /health` reports which capabilities are wired:

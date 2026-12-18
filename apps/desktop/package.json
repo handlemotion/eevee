@@ -3,23 +3,33 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Granola desktop client: system tray, local wake word, and the full-duplex voice session.",
+  "description": "Granola desktop client: macOS menu-bar companion, offline Hey Granola wake word, and Gemini Live Duplex WebRTC voice.",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json && pnpm build:renderer",
-    "build:renderer": "esbuild src/renderer/main.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/bundle.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && cp src/renderer/index.html dist/renderer/index.html",
+    "build:renderer": "esbuild src/renderer/main.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/bundle.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && cp src/renderer/index.html dist/renderer/index.html && cp src/renderer/styles.css dist/renderer/styles.css",
+    "download-models": "node scripts/download-kws-model.mjs",
+    "generate-icons": "node scripts/generate-icons.mjs",
     "dev": "pnpm build && electron .",
     "start": "electron .",
+    "dist:mac": "pnpm download-models && pnpm build && electron-builder --config electron-builder.yml --mac dmg zip",
+    "dist:mac:dir": "pnpm download-models && pnpm build && electron-builder --config electron-builder.yml --mac dir",
+    "preview": "pnpm build:renderer && node scripts/preview-server.mjs",
+    "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist release"
   },
   "dependencies": {
-    "@granola/shared": "workspace:*"
+    "@google/genai": "^3.12.0",
+    "@granola/shared": "workspace:*",
+    "sherpa-onnx-node": "^2.0.4"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
     "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
     "esbuild": "^0.24.0",
+    "tsx": "^4.19.1",
     "typescript": "^5.6.3"
   }
 }

@@ -2,20 +2,324 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' blob:; worker-src 'self' blob:; media-src 'self' blob:; connect-src 'self' https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com http://127.0.0.1:* http://localhost:*;"
+    />
     <title>Granola</title>
-    <style>
-      :root { color-scheme: light dark; }
-      body { font: 13px/1.5 ui-sans-serif, system-ui, sans-serif; margin: 0; padding: 16px; }
-      h1 { font-size: 15px; margin: 0 0 4px; }
-      #state { opacity: 0.7; margin-bottom: 12px; }
-      #log div { font-family: ui-monospace, monospace; font-size: 11px; padding: 2px 0; border-bottom: 1px solid rgba(127,127,127,0.15); }
-    </style>
+    <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <h1>Granola</h1>
-    <div id="state">Starting</div>
-    <div id="log"></div>
+    <div id="app" class="app" data-view="loading">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <rect x="2.2" y="5.8" width="2" height="4.4" rx="1" fill="currentColor" />
+              <rect x="5.4" y="2.8" width="2" height="10.4" rx="1" fill="currentColor" />
+              <rect x="8.6" y="4.2" width="2" height="7.6" rx="1" fill="currentColor" />
+              <rect x="11.8" y="6.2" width="2" height="3.6" rx="1" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="brand-name">Granola</span>
+        </div>
+
+        <div class="topbar-right">
+          <span id="status-pill" class="pill pill-neutral">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span id="status-pill-text">Starting</span>
+          </span>
+          <button
+            id="btn-settings"
+            class="icon-btn"
+            type="button"
+            title="Settings"
+            aria-label="Open settings"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+          <button
+            id="btn-back"
+            class="utility-pill hidden"
+            type="button"
+          >
+            Done
+          </button>
+        </div>
+      </header>
+
+      <!-- SETUP VIEW (First launch / no API key) -->
+      <main id="view-setup" class="view hidden">
+        <div class="card setup-card">
+          <div class="setup-header">
+            <h1 class="card-title">Connect your Gemini key</h1>
+            <p class="card-desc">
+              Granola connects directly from your Mac to Gemini Live Duplex over WebRTC.
+              Say <strong>“Hey Granola”</strong> anytime to talk hands-free.
+            </p>
+          </div>
+
+          <div class="keychain-note">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+            <span id="setup-keychain-label">Encrypted in macOS Keychain · Never sent to third-party servers</span>
+          </div>
+
+          <form id="setup-form" class="key-form" novalidate>
+            <label class="field-label" for="setup-api-key">Gemini API Key</label>
+            <div class="input-row">
+              <input
+                id="setup-api-key"
+                class="field-input mono"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="AIzaSy…"
+              />
+              <button id="btn-setup-paste" class="field-action" type="button" title="Paste from clipboard">
+                Paste
+              </button>
+              <button id="btn-setup-reveal" class="field-action" type="button" title="Show or hide key">
+                Show
+              </button>
+            </div>
+            <div id="setup-error" class="field-error hidden" role="alert"></div>
+
+            <button id="btn-setup-save" class="btn btn-primary btn-full" type="submit">
+              Save &amp; Verify Key
+            </button>
+          </form>
+
+          <div class="setup-links">
+            <button id="btn-open-aistudio" class="link-btn" type="button">
+              Get an API key in Google AI Studio ↗
+            </button>
+          </div>
+        </div>
+
+        <div class="card compact-card">
+          <div class="row-between">
+            <div>
+              <div class="row-title">Offline “Hey Granola” engine</div>
+              <div id="setup-wake-meta" class="row-meta">Preparing local model…</div>
+            </div>
+            <span id="setup-wake-badge" class="pill pill-neutral">Loading</span>
+          </div>
+        </div>
+      </main>
+
+      <!-- MAIN VOICE COMPANION VIEW -->
+      <main id="view-main" class="view hidden">
+        <section class="card stage-card" id="stage-card" data-phase="listening">
+          <div class="visualizer-wrap" aria-hidden="true">
+            <div class="visualizer" id="visualizer">
+              <span class="vbar"></span>
+              <span class="vbar"></span>
+              <span class="vbar"></span>
+              <span class="vbar"></span>
+              <span class="vbar"></span>
+              <span class="vbar"></span>
+              <span class="vbar"></span>
+            </div>
+          </div>
+
+          <div class="stage-copy">
+            <h1 id="stage-title" class="stage-title">Say “Hey Granola”</h1>
+            <p id="stage-subtitle" class="stage-subtitle">Local wake word active · ⌘⇧G to talk</p>
+          </div>
+
+          <!-- Rolling captions (shown while in live conversation) -->
+          <div id="captions-box" class="captions-box hidden" aria-live="polite">
+            <div id="captions-list" class="captions-list"></div>
+          </div>
+
+          <!-- Error banner (shown when mic denied or session fails) -->
+          <div id="main-error" class="inline-error hidden" role="alert"></div>
+
+          <!-- Primary controls -->
+          <div class="stage-actions">
+            <button id="btn-mute" class="btn btn-secondary hidden" type="button">
+              Mute
+            </button>
+            <button id="btn-talk" class="btn btn-primary btn-grow" type="button">
+              Start talking
+            </button>
+          </div>
+        </section>
+
+        <!-- Wake word control card -->
+        <section class="card compact-card">
+          <div class="row-between">
+            <div class="row-text">
+              <div class="row-title">
+                “<span id="wake-phrase-label">Hey Granola</span>” wake word
+              </div>
+              <div id="wake-status-text" class="row-meta">Offline · Ready</div>
+            </div>
+            <div class="row-controls">
+              <button id="btn-download-wake" class="utility-pill hidden" type="button">
+                Download
+              </button>
+              <label class="switch" aria-label="Toggle wake word listening">
+                <input id="toggle-wake" type="checkbox" checked />
+                <span class="switch-track"><span class="switch-knob"></span></span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Compact session info + collapsible activity -->
+        <section class="card compact-card">
+          <button id="btn-toggle-activity" class="accordion-trigger" type="button" aria-expanded="false">
+            <span class="row-title">Activity</span>
+            <span class="accordion-right">
+              <span id="model-meta" class="row-meta mono">duplex-1 · Fola</span>
+              <svg class="chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </span>
+          </button>
+          <div id="activity-drawer" class="activity-drawer hidden">
+            <div id="log" class="log-list"></div>
+          </div>
+        </section>
+      </main>
+
+      <!-- SETTINGS VIEW -->
+      <main id="view-settings" class="view hidden">
+        <div class="settings-scroll">
+          <!-- API Key Card -->
+          <section class="card settings-card">
+            <div class="settings-card-header">
+              <span class="settings-title">Gemini API Key</span>
+              <span id="settings-key-source" class="pill pill-green">Keychain</span>
+            </div>
+
+            <div id="settings-key-summary" class="row-between">
+              <span id="settings-key-masked" class="mono key-masked">AIza••••••0000</span>
+              <div class="row-controls">
+                <button id="btn-change-key" class="utility-pill" type="button">Change</button>
+                <button id="btn-clear-key" class="utility-pill utility-danger" type="button">Remove</button>
+              </div>
+            </div>
+
+            <form id="settings-key-form" class="key-form hidden" novalidate>
+              <div class="input-row">
+                <input
+                  id="settings-api-key"
+                  class="field-input mono"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="AIzaSy…"
+                />
+                <button id="btn-settings-paste" class="field-action" type="button">Paste</button>
+              </div>
+              <div id="settings-key-error" class="field-error hidden" role="alert"></div>
+              <div class="form-actions">
+                <button id="btn-cancel-key" class="btn btn-secondary btn-compact" type="button">Cancel</button>
+                <button id="btn-save-key" class="btn btn-primary btn-compact" type="submit">Save &amp; Verify</button>
+              </div>
+            </form>
+          </section>
+
+          <!-- Voice & Model Card -->
+          <section class="card settings-card">
+            <div class="settings-card-header">
+              <span class="settings-title">Voice &amp; Model</span>
+            </div>
+
+            <div class="setting-row">
+              <label class="setting-label" for="select-model">Model</label>
+              <select id="select-model" class="field-select">
+                <option value="gemini-live-duplex-1">Gemini Live Duplex 1</option>
+                <option value="gemini-live-1">Gemini Live 1 (Turn-based)</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <label class="setting-label" for="select-voice">Voice</label>
+              <select id="select-voice" class="field-select">
+                <option value="Fola">Fola (Default)</option>
+                <option value="Aoede">Aoede</option>
+                <option value="Charon">Charon</option>
+                <option value="Fenrir">Fenrir</option>
+                <option value="Kore">Kore</option>
+                <option value="Puck">Puck</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <span class="setting-label">Thinking</span>
+              <div class="segmented" id="seg-thinking" role="radiogroup" aria-label="Thinking depth">
+                <button type="button" class="seg-btn" data-value="low">Low</button>
+                <button type="button" class="seg-btn" data-value="medium">Medium</button>
+                <button type="button" class="seg-btn" data-value="high">High</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Wake Word & Session Card -->
+          <section class="card settings-card">
+            <div class="settings-card-header">
+              <span class="settings-title">Wake Word &amp; Session</span>
+              <button id="btn-test-wake" class="utility-pill" type="button">Test wake</button>
+            </div>
+
+            <div class="setting-row">
+              <span class="setting-label">Sensitivity</span>
+              <div class="segmented" id="seg-sensitivity" role="radiogroup" aria-label="Wake word sensitivity">
+                <button type="button" class="seg-btn" data-value="0.35">Strict</button>
+                <button type="button" class="seg-btn" data-value="0.55">Balanced</button>
+                <button type="button" class="seg-btn" data-value="0.75">Sensitive</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <label class="setting-label" for="select-idle">Silence timeout</label>
+              <select id="select-idle" class="field-select">
+                <option value="15000">15 seconds</option>
+                <option value="25000">25 seconds</option>
+                <option value="45000">45 seconds</option>
+                <option value="60000">60 seconds</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <span class="setting-label">Wake &amp; end chimes</span>
+              <label class="switch">
+                <input id="toggle-chimes" type="checkbox" checked />
+                <span class="switch-track"><span class="switch-knob"></span></span>
+              </label>
+            </div>
+
+            <div class="setting-row" id="row-login-item">
+              <span class="setting-label">Launch at login</span>
+              <label class="switch">
+                <input id="toggle-login" type="checkbox" />
+                <span class="switch-track"><span class="switch-knob"></span></span>
+              </label>
+            </div>
+          </section>
+
+          <div class="settings-footer">
+            <span class="row-meta">Granola v0.1 · Shortcut <span id="settings-shortcut" class="mono">⌘⇧G</span></span>
+            <button id="btn-quit" class="link-btn link-danger" type="button">Quit Granola</button>
+          </div>
+        </div>
+      </main>
+
+      <!-- Hidden remote audio sink for WebRTC duplex voice output -->
+      <audio id="remote-audio" autoplay playsinline></audio>
+    </div>
+
     <script src="./bundle.js"></script>
   </body>
 </html>

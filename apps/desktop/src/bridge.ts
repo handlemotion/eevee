@@ -1,24 +1,68 @@
 import type { ConfirmationRequest } from '@granola/shared';
+import type { LiveInteractionGrant } from './live/interactions.js';
+import type { ApiKeyStatus, UserSettings } from './secrets.js';
+
+export type WakeWordEngineState =
+  | { status: 'loading'; detail?: string }
+  | { status: 'downloading'; percent: number | null; detail?: string }
+  | { status: 'ready'; phrase: string }
+  | { status: 'paused'; phrase: string }
+  | { status: 'unavailable'; detail: string };
+
+export interface DesktopBootstrap {
+  settings: UserSettings;
+  apiKey: ApiKeyStatus;
+  wakeWord: WakeWordEngineState;
+  platform: string;
+  shortcutLabel: string;
+}
+
+export interface SaveApiKeyResult {
+  ok: boolean;
+  status: ApiKeyStatus;
+  error?: string;
+}
+
+export interface RendererStateReport {
+  phase: 'setup' | 'idle' | 'listening' | 'connecting' | 'live' | 'error';
+  muted?: boolean;
+  detail?: string;
+}
 
 /** What the preload script exposes to the renderer as `window.granola`. */
 export interface GranolaBridge {
-  config(): Promise<{
-    backendUrl: string;
-    wakeModelPath: string;
-    wakeThreshold: number;
-    idleTimeoutMs: number;
-    thinkingLevel: 'low' | 'medium' | 'high';
-  }>;
-  reportState(state: {
-    phase: 'idle' | 'listening' | 'live' | 'error';
-    detail?: string;
-  }): void;
+  bootstrap(): Promise<DesktopBootstrap>;
+  saveApiKey(apiKey: string, options?: { verify?: boolean }): Promise<SaveApiKeyResult>;
+  clearApiKey(): Promise<ApiKeyStatus>;
+  updateSettings(patch: Partial<UserSettings>): Promise<UserSettings>;
+  createLiveSession(): Promise<LiveInteractionGrant>;
+  revokeLiveToken(interactionId: string, authToken: string): Promise<void>;
+  callBackendTool(input: {
+    callId: string;
+    name: string;
+    arguments: Record<string, unknown>;
+    sessionId: string;
+  }): Promise<{ isError?: boolean; result: unknown }>;
+  sendWakeAudio(samples: Float32Array): void;
+  setWakePaused(paused: boolean): void;
+  ensureWakeModel(): Promise<WakeWordEngineState>;
+  triggerTestWake(): void;
+  reportState(state: RendererStateReport): void;
+  openExternal(url: string): Promise<void>;
+  readClipboardText(): Promise<string>;
+  hideWindow(): void;
+  quit(): void;
+  onWakeDetected(handler: (keyword: string) => void): () => void;
+  onWakeStatus(handler: (status: WakeWordEngineState) => void): () => void;
+  onToggleTalk(handler: () => void): () => void;
+  onToggleMute(handler: () => void): () => void;
+  onOpenSettings(handler: () => void): () => void;
   onConfirmation(handler: (request: ConfirmationRequest) => void): () => void;
   decide(confirmationId: string, decision: 'approved' | 'denied'): Promise<{ executed: boolean }>;
 }
 
 declare global {
   interface Window {
-    granola: GranolaBridge;
+    granola?: GranolaBridge;
   }
 }
