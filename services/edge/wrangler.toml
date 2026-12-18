@@ -1,0 +1,58 @@
+# Granola edge worker.
+#
+# The Worker owns the cloud side: ephemeral token minting, memory, and the
+# confirmation gate. It never touches media. The desktop client opens WebRTC
+# to Google directly, so audio and video never pass through Cloudflare.
+#
+# Secrets are set with `wrangler secret put GEMINI_API_KEY` and
+# `wrangler secret put BETTER_AUTH_SECRET`, never in this file.
+
+name = "granola-edge"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+workers_dev = true
+
+[vars]
+GRANOLA_LIVE_MODEL = "gemini-live-duplex-1"
+GRANOLA_TOKEN_TTL_SECONDS = "300"
+GRANOLA_SESSION_IDLE_TIMEOUT_SECONDS = "60"
+GRANOLA_EMBEDDING_DIMENSIONS = "768"
+GRANOLA_CONFIRMATION_TTL_SECONDS = "120"
+# Set this to the desktop client origin in production.
+GRANOLA_ALLOWED_ORIGIN = "http://127.0.0.1:5173"
+# The Worker's public URL, which Better Auth uses for cookies and links.
+BETTER_AUTH_URL = "http://localhost:8787"
+
+# Migrations, in order: memory rows, auth tables, FTS5 index.
+#   wrangler d1 migrations apply granola-memory
+
+[[d1_databases]]
+binding = "DB"
+database_name = "granola-memory"
+# Replace with the id from `wrangler d1 create granola-memory`.
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# Task lifecycle is queue-driven, the way dorks drives RUNTIME_JOBS. One job per
+# batch, so a sandbox is created, run and stopped for exactly one task.
+#   wrangler queues create granola-task-jobs
+[[queues.producers]]
+binding = "TASK_JOBS"
+queue = "granola-task-jobs"
+
+[[queues.consumers]]
+queue = "granola-task-jobs"
+max_batch_size = 1
+max_batch_timeout = 5
+max_retries = 3
+dead_letter_queue = "granola-task-jobs-dlq"
+
+[[durable_objects.bindings]]
+name = "CONFIRMATIONS"
+class_name = "ConfirmationStoreObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ConfirmationStoreObject"]

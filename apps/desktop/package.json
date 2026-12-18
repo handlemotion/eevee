@@ -1,0 +1,25 @@
+{
+  "name": "@granola/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Granola desktop client: system tray, local wake word, and the full-duplex voice session.",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && pnpm build:renderer",
+    "build:renderer": "esbuild src/renderer/main.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/bundle.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && cp src/renderer/index.html dist/renderer/index.html",
+    "dev": "pnpm build && electron .",
+    "start": "electron .",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@granola/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "electron": "^33.2.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.3"
+  }
+}

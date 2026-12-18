@@ -1,0 +1,26 @@
+{
+  "name": "granola",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source personal voice assistant: open-mic full-duplex voice front end with an async orchestration backend.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/handlemotion/granola.git"
+  },
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm --filter @granola/shared run build && pnpm -r run typecheck",
+    "dev:backend": "pnpm --filter @granola/backend dev",
+    "dev:desktop": "pnpm --filter @granola/desktop dev",
+    "clean": "pnpm -r clean",
+    "test": "pnpm --filter @granola/shared run build && pnpm -r --if-present run test"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  },
+  "packageManager": "pnpm@12.29.0"
+}

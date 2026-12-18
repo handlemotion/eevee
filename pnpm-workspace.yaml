@@ -1,0 +1,10 @@
+packages:
+  - "apps/*"
+  - "services/*"
+  - "packages/*"
+
+# Build scripts are opt-in. Electron and esbuild need theirs to fetch their
+# native binaries on install.
+allowBuilds:
+  electron: true
+  esbuild: true

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'" />
+    <title>Granola</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 13px/1.5 ui-sans-serif, system-ui, sans-serif; margin: 0; padding: 16px; }
+      h1 { font-size: 15px; margin: 0 0 4px; }
+      #state { opacity: 0.7; margin-bottom: 12px; }
+      #log div { font-family: ui-monospace, monospace; font-size: 11px; padding: 2px 0; border-bottom: 1px solid rgba(127,127,127,0.15); }
+    </style>
+  </head>
+  <body>
+    <h1>Granola</h1>
+    <div id="state">Starting</div>
+    <div id="log"></div>
+    <script src="./bundle.js"></script>
+  </body>
+</html>
