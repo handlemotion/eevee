@@ -8,3 +8,7 @@ packages:
 allowBuilds:
   electron: true
   esbuild: true
+  protobufjs: false
+
+minimumReleaseAgeExclude:
+  - "@google/genai@3.12.0"
