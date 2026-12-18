@@ -6,6 +6,7 @@ node_modules/
 dist/
 out/
 release/
+.pack-stage/
 *.tsbuildinfo
 
 # secrets and local config

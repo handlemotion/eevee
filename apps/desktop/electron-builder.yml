@@ -3,20 +3,26 @@ productName: Granola
 copyright: Copyright © 2026 Granola Contributors
 
 directories:
+  app: .pack-stage
   output: release
 
+# sherpa-onnx-node ships prebuilt N-API binaries; skip node-gyp rebuild.
+npmRebuild: false
+nodeGypRebuild: false
+
 files:
-  - dist/**/*
-  - package.json
-  - "!dist/**/*.map"
+  - "dist/**/*"
+  - "node_modules/**/*"
+  - "package.json"
 
 # Native ONNX Runtime binaries for sherpa-onnx-node must be unpacked from asar
-# so dlopen can load .node and .dylib files on macOS.
+# so dlopen can load .node, .dylib, and .so files on macOS and Linux.
 asar: true
 asarUnpack:
-  - "**/node_modules/sherpa-onnx-*/**"
+  - "node_modules/sherpa-onnx-*/**"
   - "**/*.node"
   - "**/*.dylib"
+  - "**/*.so"
 
 extraResources:
   - from: assets/tray
@@ -42,6 +48,11 @@ mac:
   extendInfo:
     LSUIElement: true
     NSMicrophoneUsageDescription: "Granola listens locally for 'Hey Granola' and streams your voice to Gemini Live Duplex when active."
+
+linux:
+  target:
+    - dir
+  icon: assets/icon.png
 
 dmg:
   title: Granola
