@@ -43,8 +43,8 @@ const desktopConfig = loadDesktopConfig();
 
 const SETTINGS_WIDTH = 392;
 const SETTINGS_HEIGHT = 560;
-const ORB_SIZE = 180;
-const ORB_BOTTOM_MARGIN = 14;
+const ORB_SIZE = 116;
+const ORB_BOTTOM_MARGIN = 22;
 const GLOBAL_SHORTCUT = 'CommandOrControl+Shift+G';
 const SHORTCUT_LABEL = process.platform === 'darwin' ? '⌘⇧G' : 'Ctrl+Shift+G';
 
