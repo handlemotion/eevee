@@ -1,0 +1,38 @@
+export interface SendEmailBinding {
+  send(message: {
+    from: string | { email: string; name?: string };
+    to: string | string[];
+    subject: string;
+    text?: string;
+    html?: string;
+    replyTo?: string | { email: string; name?: string };
+  }): Promise<void>;
+}
+
+export interface Env {
+  DB: D1Database;
+  EMAIL?: SendEmailBinding;
+  TASKS: DurableObjectNamespace;
+  CONFIRMATIONS: DurableObjectNamespace;
+  BETTER_AUTH_SECRET?: string;
+  BETTER_AUTH_URL?: string;
+  SECRETS_KEK?: string;
+  GEMINI_API_KEY?: string;
+  BOAT_OAUTH_CLIENT_ID?: string;
+  BOAT_OAUTH_CLIENT_SECRET?: string;
+  BOAT_OAUTH_URL?: string;
+  EMAIL_FROM?: string;
+  ALLOWED_ORIGIN?: string;
+  LIVE_MODEL?: string;
+  TOKEN_TTL_SECONDS?: string;
+  SESSION_IDLE_TIMEOUT_SECONDS?: string;
+  EMBEDDING_DIMENSIONS?: string;
+  CONFIRMATION_TTL_SECONDS?: string;
+  DEV?: string;
+}
+
+export function intVar(value: string | undefined, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}

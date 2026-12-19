@@ -1,4 +1,6 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +29,7 @@ import type {
 import { loadDesktopConfig } from './config.js';
 import {
   DEFAULT_LIVE_TOOLS,
+  buildEffectiveSystemInstruction,
   createLiveInteraction,
   revokeInteractionToken,
   validateGeminiApiKey,
@@ -157,7 +160,7 @@ async function checkBackendHealthStatus(urlOverride?: string): Promise<BackendHe
       ? urlOverride.trim()
       : store.getSettings().backendUrl;
   try {
-    const probe = new BackendClient(targetUrl);
+    const probe = new BackendClient(targetUrl, () => store.getCloudSession()?.token);
     const result = await probe.health();
     return { reachable: true, url: targetUrl, model: result.model };
   } catch (error) {
@@ -239,7 +242,7 @@ function applySettingsPatch(patch: Partial<UserSettings>): UserSettings {
   const updated = store.updateSettings(patch);
 
   if (updated.backendUrl !== previous.backendUrl) {
-    backend = new BackendClient(updated.backendUrl);
+    backend = new BackendClient(updated.backendUrl, () => store.getCloudSession()?.token);
   }
 
   if ((process.platform === 'darwin' || process.platform === 'win32') && updated.openAtLogin !== previous.openAtLogin) {
@@ -514,13 +517,95 @@ function registerIpcHandlers(): void {
         return { ok: false, status: store.getApiKeyStatus(), error: check.error ?? 'Could not verify API key.' };
       }
     }
+    // Store in cloud when signed in so the key lives in Cloudflare D1 (encrypted), not macOS Keychain.
+    if (store.getCloudSession() !== undefined) {
+      await backend.saveCloudSecret('GEMINI_API_KEY', rawKey);
+      const status = store.getApiKeyStatus();
+      sendToRenderer('granola:api-key-changed', status);
+      nativeSettings?.pushSnapshot();
+      return { ok: true, status };
+    }
     const status = store.saveApiKey(rawKey);
     sendToRenderer('granola:api-key-changed', status);
     nativeSettings?.pushSnapshot();
     return { ok: true, status };
   });
 
+  ipcMain.handle('granola:sign-in-cloud', async () => {
+    const verifier = randomBytes(32).toString('base64url');
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const state = randomBytes(16).toString('base64url');
+    const baseUrl = store.getSettings().backendUrl.replace(/\/+$/, '');
+
+    return new Promise<{ ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }>((resolve) => {
+      const server = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+          if (url.pathname !== '/callback') {
+            res.writeHead(404);
+            res.end('Not found');
+            return;
+          }
+          const code = url.searchParams.get('code') ?? '';
+          const gotState = url.searchParams.get('state') ?? '';
+          if (!code || gotState !== state) {
+            res.writeHead(400, { 'content-type': 'text/html' });
+            res.end('<h3>Sign-in failed</h3><p>Invalid state or missing code.</p>');
+            server.close();
+            resolve({ ok: false, status: store.getApiKeyStatus(), error: 'Invalid sign-in callback.' });
+            return;
+          }
+          const exchanged = await backend.exchangeDesktopCode(code, verifier);
+          const status = store.saveCloudSession({
+            token: exchanged.token,
+            email: exchanged.user.email,
+            name: exchanged.user.name,
+          });
+          sendToRenderer('granola:api-key-changed', status);
+          nativeSettings?.pushSnapshot();
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<h3>Signed in to Granola</h3><p>You can close this tab and return to the app.</p>');
+          server.close();
+          resolve({ ok: true, status });
+        } catch (error) {
+          res.writeHead(500, { 'content-type': 'text/html' });
+          res.end('<h3>Sign-in error</h3>');
+          server.close();
+          resolve({
+            ok: false,
+            status: store.getApiKeyStatus(),
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
+
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        const redirectUri = `http://127.0.0.1:${port}/callback`;
+        const startUrl = new URL(`${baseUrl}/v1/auth/desktop/start`);
+        startUrl.searchParams.set('redirect_uri', redirectUri);
+        startUrl.searchParams.set('state', state);
+        startUrl.searchParams.set('code_challenge', challenge);
+        void shell.openExternal(startUrl.toString());
+      });
+
+      setTimeout(() => {
+        server.close();
+        resolve({ ok: false, status: store.getApiKeyStatus(), error: 'Cloud sign-in timed out.' });
+      }, 5 * 60_000).unref();
+    });
+  });
+
+  ipcMain.handle('granola:sign-out-cloud', () => {
+    const status = store.clearCloudSession();
+    sendToRenderer('granola:api-key-changed', status);
+    nativeSettings?.pushSnapshot();
+    return status;
+  });
+
   ipcMain.handle('granola:clear-api-key', () => {
+    store.clearCloudSession();
     const status = store.clearApiKey();
     sendToRenderer('granola:api-key-changed', status);
     nativeSettings?.pushSnapshot();
@@ -530,14 +615,31 @@ function registerIpcHandlers(): void {
   ipcMain.handle('granola:update-settings', (_event, patch: Partial<UserSettings>) => applySettingsPatch(patch));
 
   ipcMain.handle('granola:create-live-session', async () => {
-    const { key } = store.getApiKey();
-    if (key === undefined) {
-      throw new Error('Add your Gemini API key in Granola Settings before starting a conversation.');
-    }
     const settings = store.getSettings();
     const memoryContext = await fetchOptionalMemoryContext();
     const mcpToolset = mcpManager.getGeminiFunctionTools();
     const tools = [...DEFAULT_LIVE_TOOLS, ...mcpToolset.declarations];
+
+    // Primary path: mint the ephemeral voice grant from the cloud server so no Gemini API key is needed locally.
+    if (store.getCloudSession() !== undefined) {
+      return backend.createLiveInteraction({
+        model: settings.model,
+        voice: settings.voice,
+        thinkingLevel: settings.thinkingLevel,
+        systemInstruction: buildEffectiveSystemInstruction(
+          settings.systemInstruction,
+          tools,
+          mcpToolset.contextHint,
+        ),
+        tools,
+        ...(memoryContext !== undefined ? { memoryContext } : {}),
+      });
+    }
+
+    const { key } = store.getApiKey();
+    if (key === undefined) {
+      throw new Error('Sign in to Granola Cloud (or add a Gemini API key in Settings) before starting a conversation.');
+    }
 
     return createLiveInteraction({
       apiKey: key,
@@ -552,6 +654,10 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('granola:revoke-live-token', async (_event, payload: { interactionId: string; authToken: string }) => {
+    if (store.getCloudSession() !== undefined) {
+      await backend.revokeLiveToken(payload.interactionId, payload.authToken);
+      return;
+    }
     const { key } = store.getApiKey();
     if (key === undefined) return;
     await revokeInteractionToken(key, payload.interactionId, payload.authToken);
@@ -745,7 +851,7 @@ if (!gotSingleInstanceLock) {
       defaults: desktopConfig,
     });
 
-    backend = new BackendClient(store.getSettings().backendUrl);
+    backend = new BackendClient(store.getSettings().backendUrl, () => store.getCloudSession()?.token);
 
     mcpManager = new McpManager({
       userDataDir: app.getPath('userData'),

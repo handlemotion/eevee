@@ -7,6 +7,8 @@ dist/
 out/
 release/
 .pack-stage/
+.cloudflare/
+.cf/
 *.tsbuildinfo
 apps/desktop/native/GranolaSettings/.build/
 apps/desktop/assets/native/

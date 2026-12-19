@@ -39,8 +39,14 @@ export interface UserSettings {
 export interface ApiKeyStatus {
   configured: boolean;
   maskedKey: string | null;
-  source: 'keychain' | 'env' | 'local-file' | 'none';
+  source: 'cloud' | 'keychain' | 'env' | 'local-file' | 'none';
   keychainAvailable: boolean;
+}
+
+export interface CloudSession {
+  token: string;
+  email: string;
+  name: string;
 }
 
 export interface SecretCipher {
@@ -85,6 +91,7 @@ export function defaultUserSettings(config: DesktopConfig): UserSettings {
  */
 export class DesktopStore {
   private readonly secretsPath: string;
+  private readonly cloudSessionPath: string;
   private readonly settingsPath: string;
   private cachedSettings: UserSettings;
 
@@ -98,6 +105,7 @@ export class DesktopStore {
   ) {
     mkdirSync(options.userDataDir, { recursive: true });
     this.secretsPath = join(options.userDataDir, 'secrets.enc.json');
+    this.cloudSessionPath = join(options.userDataDir, 'cloud-session.enc.json');
     this.settingsPath = join(options.userDataDir, 'settings.json');
     this.cachedSettings = this.loadSettings();
   }
@@ -176,7 +184,67 @@ export class DesktopStore {
     return { key: undefined, source: 'none' };
   }
 
+  getCloudSession(): CloudSession | undefined {
+    if (!existsSync(this.cloudSessionPath)) return undefined;
+    try {
+      const envelope = JSON.parse(readFileSync(this.cloudSessionPath, 'utf8')) as StoredSecretEnvelope;
+      const buf = Buffer.from(envelope.payload, 'base64');
+      const raw =
+        envelope.mode === 'safeStorage' && this.options.cipher.isEncryptionAvailable()
+          ? this.options.cipher.decryptString(buf)
+          : buf.toString('utf8');
+      const parsed = JSON.parse(raw) as Partial<CloudSession>;
+      if (typeof parsed.token === 'string' && parsed.token.trim() !== '') {
+        return {
+          token: parsed.token.trim(),
+          email: typeof parsed.email === 'string' ? parsed.email : '',
+          name: typeof parsed.name === 'string' ? parsed.name : '',
+        };
+      }
+    } catch {
+      // Corrupt or unreadable session file.
+    }
+    return undefined;
+  }
+
+  saveCloudSession(session: CloudSession): ApiKeyStatus {
+    const raw = JSON.stringify(session);
+    const useSafeStorage = this.options.cipher.isEncryptionAvailable();
+    const payload = useSafeStorage
+      ? this.options.cipher.encryptString(raw).toString('base64')
+      : Buffer.from(raw, 'utf8').toString('base64');
+    const envelope: StoredSecretEnvelope = {
+      version: 1,
+      mode: useSafeStorage ? 'safeStorage' : 'plain',
+      payload,
+    };
+    writeFileSync(this.cloudSessionPath, `${JSON.stringify(envelope, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    try {
+      chmodSync(this.cloudSessionPath, 0o600);
+    } catch {
+      // best effort
+    }
+    return this.getApiKeyStatus();
+  }
+
+  clearCloudSession(): ApiKeyStatus {
+    rmSync(this.cloudSessionPath, { force: true });
+    return this.getApiKeyStatus();
+  }
+
   getApiKeyStatus(): ApiKeyStatus {
+    const cloud = this.getCloudSession();
+    if (cloud !== undefined) {
+      return {
+        configured: true,
+        maskedKey: cloud.email !== '' ? `Cloud · ${cloud.email}` : 'Cloud session',
+        source: 'cloud',
+        keychainAvailable: this.options.cipher.isEncryptionAvailable(),
+      };
+    }
     const { key, source } = this.getApiKey();
     return {
       configured: key !== undefined,

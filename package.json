@@ -6,7 +6,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/handlemotion/granola.git"
+    "url": "git+https://github.com/handlemotion/eevee.git"
   },
   "engines": {
     "node": ">=20.11"

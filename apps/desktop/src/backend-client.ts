@@ -5,18 +5,27 @@
 // then POST /v1/auth/desktop/exchange. Keep it in the OS keychain, not a file.
 
 import type { ConfirmationRequest, DeferredToolResult, EphemeralTokenResponse, ToolResult } from '@granola/shared';
+import type { LiveInteractionGrant, LiveInteractionTool } from './live/interactions.js';
 
 /**
- * Thin HTTP client for the backend. Main-process only: it holds the session
- * id and never a long-lived credential.
+ * Thin HTTP client for the Granola cloud server. Main-process only: sends the
+ * user's Better Auth bearer token; long-lived API keys live in the cloud.
  */
 export class BackendClient {
-  constructor(private readonly baseUrl: string) {}
+  constructor(
+    private readonly baseUrl: string,
+    private readonly getBearerToken?: () => string | undefined,
+  ) {}
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
+    const token = this.getBearerToken?.();
+    const response = await fetch(`${this.baseUrl.replace(/\/+$/, '')}${path}`, {
       ...init,
-      headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers ?? {}),
+      },
     });
     const text = await response.text();
     const body: unknown = text.trim() === '' ? {} : JSON.parse(text);
@@ -36,6 +45,45 @@ export class BackendClient {
 
   mintToken(): Promise<EphemeralTokenResponse> {
     return this.request('/v1/live/token', { method: 'POST', body: '{}' });
+  }
+
+  createLiveInteraction(input: {
+    model: string;
+    voice: string;
+    language?: string;
+    thinkingLevel: string;
+    systemInstruction: string;
+    memoryContext?: string;
+    tools?: LiveInteractionTool[];
+  }): Promise<LiveInteractionGrant> {
+    return this.request('/v1/live/interactions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  revokeLiveToken(interactionId: string, authToken: string): Promise<{ ok: boolean }> {
+    return this.request(`/v1/live/interactions/${encodeURIComponent(interactionId)}/revoke`, {
+      method: 'POST',
+      body: JSON.stringify({ authToken }),
+    });
+  }
+
+  exchangeDesktopCode(
+    code: string,
+    codeVerifier: string,
+  ): Promise<{ token: string; expiresAt: string; user: { id: string; email: string; name: string } }> {
+    return this.request('/v1/auth/desktop/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ code, codeVerifier }),
+    });
+  }
+
+  saveCloudSecret(name: string, value: string): Promise<{ ok: boolean; name: string }> {
+    return this.request('/v1/secrets', {
+      method: 'PUT',
+      body: JSON.stringify({ name, value }),
+    });
   }
 
   registerSession(seedQuery: string): Promise<{ sessionId: string; context: string }> {
