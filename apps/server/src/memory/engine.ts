@@ -14,7 +14,7 @@ import {
 } from './types.js';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-const DEFAULT_CONSOLIDATION_MODEL = 'gemini-2.5-flash';
+const DEFAULT_CONSOLIDATION_MODEL = 'gemini-helium';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ITEM_TEXT_CHARS = 320;
@@ -699,6 +699,7 @@ export class MemoryEngine {
             temperature: 0.2,
             maxOutputTokens: 900,
             responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: 'low' },
           },
         }),
       },
