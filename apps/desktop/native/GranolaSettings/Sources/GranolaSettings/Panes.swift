@@ -52,8 +52,8 @@ struct GeneralPane: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
+            .padding(.top, 16)
+            .padding(.bottom, 16)
 
             SettingsCard {
                 Button {
