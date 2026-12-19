@@ -73,8 +73,29 @@ pkill -x Granola 2>/dev/null || true
 rm -rf /Applications/Granola.app
 ditto "${APP_SRC}" /Applications/Granola.app
 
-echo "==> Ad-hoc signing /Applications/Granola.app..."
-codesign --force --deep --sign - /Applications/Granola.app 2>/dev/null || true
+SIGN_IDENTITY="${GRANOLA_SIGN_IDENTITY:-}"
+if [[ -z "${SIGN_IDENTITY}" ]]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1 || true)"
+fi
+if [[ -z "${SIGN_IDENTITY}" ]]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -n 1 || true)"
+fi
+if [[ -z "${SIGN_IDENTITY}" ]]; then
+  SIGN_IDENTITY="-"
+fi
+
+if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+  echo "==> Ad-hoc signing /Applications/Granola.app (no codesigning identity found; macOS may re-prompt for Keychain/Microphone on updates)..."
+else
+  echo "==> Signing /Applications/Granola.app with stable identity: ${SIGN_IDENTITY}..."
+fi
+# Sign nested native helper binary first, then deep-sign the app bundle.
+if [[ -f "/Applications/Granola.app/Contents/Resources/native/GranolaSettings" ]]; then
+  codesign --force --sign "${SIGN_IDENTITY}" "/Applications/Granola.app/Contents/Resources/native/GranolaSettings"
+fi
+codesign --force --deep --sign "${SIGN_IDENTITY}" /Applications/Granola.app
 xattr -dr com.apple.quarantine /Applications/Granola.app 2>/dev/null || true
 
 echo "==> Launching Granola in your menu bar..."

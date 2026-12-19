@@ -6,8 +6,9 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     case general
     case voice
     case wakeWord
-    case connections
     case privacy
+    case connections
+    case developers
 
     var id: String { rawValue }
 
@@ -16,38 +17,85 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
         case .general: "General"
         case .voice: "Models & Voice"
         case .wakeWord: "Wake Word"
+        case .privacy: "Privacy"
         case .connections: "Connections"
-        case .privacy: "Privacy & Permissions"
+        case .developers: "Developers"
         }
     }
 
     var systemImage: String {
         switch self {
         case .general: "gearshape.fill"
-        case .voice: "waveform"
+        case .voice: "cube.fill"
         case .wakeWord: "ear.and.waveform"
-        case .connections: "puzzlepiece.extension.fill"
         case .privacy: "hand.raised.fill"
+        case .connections: "puzzlepiece.extension.fill"
+        case .developers: "terminal.fill"
         }
     }
 
     var badgeGradient: [Color] {
         switch self {
-        case .general: [Color(white: 0.56), Color(white: 0.40)]
-        case .voice: [Color(red: 0.62, green: 0.38, blue: 0.96), Color(red: 0.46, green: 0.24, blue: 0.84)]
-        case .wakeWord: [Color(red: 1.0, green: 0.62, blue: 0.16), Color(red: 0.94, green: 0.45, blue: 0.08)]
-        case .connections: [Color(red: 0.20, green: 0.64, blue: 0.98), Color(red: 0.08, green: 0.46, blue: 0.90)]
-        case .privacy: [Color(red: 0.16, green: 0.55, blue: 0.98), Color(red: 0.06, green: 0.38, blue: 0.86)]
+        case .general: [Color(white: 0.60), Color(white: 0.42)]
+        case .voice: [Color(red: 0.64, green: 0.38, blue: 0.98), Color(red: 0.48, green: 0.24, blue: 0.88)]
+        case .wakeWord: [Color(red: 1.0, green: 0.64, blue: 0.16), Color(red: 0.95, green: 0.46, blue: 0.08)]
+        case .privacy: [Color(red: 0.18, green: 0.58, blue: 0.99), Color(red: 0.06, green: 0.40, blue: 0.90)]
+        case .connections: [Color(red: 0.22, green: 0.80, blue: 0.38), Color(red: 0.12, green: 0.66, blue: 0.28)]
+        case .developers: [Color(white: 0.34), Color(white: 0.20)]
         }
     }
 
     var searchKeywords: String {
         switch self {
-        case .general: "general api key gemini account launch login shortcut about quit"
+        case .general: "general api key gemini account launch login shortcut theme appearance accent about quit"
         case .voice: "models voice duplex fola aoede charon fenrir kore puck thinking chimes audio"
         case .wakeWord: "wake word hey granola sensitivity silence timeout test offline"
-        case .connections: "connections mcp servers email calendar tools http local stdio sidecar backend"
         case .privacy: "privacy permissions microphone keychain security encryption"
+        case .connections: "connections mcp servers email calendar tools http local stdio"
+        case .developers: "developers sidecar backend url health debug"
+        }
+    }
+}
+
+enum AppAppearanceMode: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+}
+
+enum AccentPreset: String, CaseIterable, Identifiable {
+    case emerald
+    case white
+    case coral
+    case orange
+    case amber
+    case blue
+    case purple
+    case pink
+
+    var id: String { rawValue }
+
+    var label: String { rawValue.capitalized }
+
+    var color: Color {
+        switch self {
+        case .emerald: Color(red: 0.12, green: 0.78, blue: 0.48)
+        case .white: Color.white
+        case .coral: Color(red: 0.96, green: 0.31, blue: 0.38)
+        case .orange: Color(red: 0.98, green: 0.51, blue: 0.12)
+        case .amber: Color(red: 0.98, green: 0.69, blue: 0.14)
+        case .blue: Color(red: 0.18, green: 0.52, blue: 0.98)
+        case .purple: Color(red: 0.54, green: 0.38, blue: 0.96)
+        case .pink: Color(red: 0.92, green: 0.28, blue: 0.72)
         }
     }
 }
@@ -249,6 +297,22 @@ final class SettingsModel {
     var activeToolCount: Int = 0
 
     var isPreviewMode: Bool = false
+    var appearanceMode: AppAppearanceMode = AppAppearanceMode(
+        rawValue: UserDefaults.standard.string(forKey: "granola.appearance") ?? "dark"
+    ) ?? .dark {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: "granola.appearance")
+            applyAppearance()
+        }
+    }
+    var accentPreset: AccentPreset = AccentPreset(
+        rawValue: UserDefaults.standard.string(forKey: "granola.accent") ?? "emerald"
+    ) ?? .emerald {
+        didSet {
+            UserDefaults.standard.set(accentPreset.rawValue, forKey: "granola.accent")
+        }
+    }
+    var isShowingAboutSheet: Bool = false
     private let bridge: StdioBridge?
 
     init(bridge: StdioBridge?, previewMode: Bool) {
@@ -256,6 +320,17 @@ final class SettingsModel {
         self.isPreviewMode = previewMode
         if previewMode {
             loadPreviewData()
+        }
+    }
+
+    func applyAppearance() {
+        switch appearanceMode {
+        case .system:
+            NSApp.appearance = nil
+        case .light:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
         }
     }
 
