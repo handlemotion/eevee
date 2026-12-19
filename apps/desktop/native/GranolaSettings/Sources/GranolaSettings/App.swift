@@ -92,37 +92,33 @@ struct SettingsRootView: View {
                         .frame(height: Self.titlebarHeight)
 
                     // Rounded Search capsule aligned edge-for-edge with sidebar rows below.
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 13, weight: .regular))
                             .foregroundStyle(.secondary)
                         TextField("Search", text: $model.searchText)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 13))
+                            .font(.system(size: 13.5, weight: .regular))
                         if !model.searchText.isEmpty {
                             Button {
                                 model.searchText = ""
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(.tertiary)
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 9)
-                    .frame(height: 30)
+                    .padding(.horizontal, 10)
+                    .frame(height: SettingsMetrics.controlHeight)
                     .background(
                         Color(nsColor: NSColor(name: nil) { appearance in
                             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                                 ? NSColor.black.withAlphaComponent(0.32)
                                 : NSColor.black.withAlphaComponent(0.06)
                         }),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(SettingsPalette.cardBorder, lineWidth: 0.75)
+                        in: RoundedRectangle(cornerRadius: SettingsMetrics.controlCornerRadius, style: .continuous)
                     )
                     .padding(.horizontal, 8)
                     .padding(.bottom, 10)
@@ -141,9 +137,9 @@ struct SettingsRootView: View {
 
                             if !agentPanes.isEmpty {
                                 Text("Agent")
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .font(.system(size: 12, weight: .regular))
                                     .foregroundStyle(.secondary.opacity(0.85))
-                                    .padding(.horizontal, 5)
+                                    .padding(.horizontal, 6)
                                     .padding(.top, 14)
                                     .padding(.bottom, 4)
 
@@ -262,7 +258,7 @@ private struct MainPanelHeader: View {
             WindowDragRegion()
 
             Text(model.selectedPane.title)
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .allowsHitTesting(false)
@@ -271,50 +267,76 @@ private struct MainPanelHeader: View {
     }
 }
 
+private struct SidebarRowButtonStyle: ButtonStyle {
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        SidebarRowButtonBody(configuration: configuration, isSelected: isSelected)
+    }
+}
+
+private struct SidebarRowButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let isSelected: Bool
+    @State private var isHovering = false
+
+    private var fillColor: Color {
+        if isSelected {
+            return SettingsPalette.sidebarSelection
+        }
+        if configuration.isPressed {
+            return SettingsPalette.rowPressedFill
+        }
+        if isHovering {
+            return SettingsPalette.rowHoverFill
+        }
+        return .clear
+    }
+
+    var body: some View {
+        configuration.label
+            .padding(.horizontal, 7)
+            .frame(height: SettingsMetrics.controlHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: SettingsMetrics.controlCornerRadius, style: .continuous)
+                    .fill(fillColor)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.controlCornerRadius, style: .continuous))
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.14), value: isHovering)
+            .onHover { isHovering = $0 }
+    }
+}
+
 private struct SidebarButtonRow: View {
     let pane: SettingsPane
     let isSelected: Bool
     let badgeCount: Int
     let action: () -> Void
-    @State private var isHovering = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 7) {
                 SettingsIconBadge(systemImage: pane.systemImage, colors: pane.badgeGradient, size: 20)
                 Text(pane.title)
-                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                    .font(.system(size: 13.5, weight: .regular))
                     .foregroundStyle(.primary.opacity(isSelected ? 1.0 : 0.88))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 4)
                 if badgeCount > 0 {
                     Text("\(badgeCount)")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .regular))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .frame(minWidth: 18)
                         .background(.quaternary.opacity(0.7), in: Capsule())
                 }
             }
-            .padding(.horizontal, 5)
-            .frame(height: 30)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? SettingsPalette.sidebarSelection
-                            : isHovering
-                                ? SettingsPalette.floatingHoverFill
-                                : .clear
-                    )
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .buttonStyle(SidebarRowButtonStyle(isSelected: isSelected))
     }
 }
 
@@ -325,18 +347,14 @@ private struct AboutSheet: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            SettingsIconBadge(
-                systemImage: "waveform",
-                colors: [Color(red: 0.25, green: 0.56, blue: 0.98), Color(red: 0.50, green: 0.30, blue: 0.92)],
-                size: 54
-            )
+            GranolaOrbView(size: 64)
             Text("Granola")
-                .font(.title2.weight(.semibold))
+                .font(.system(size: 20, weight: .regular))
             Text("Version \(version) · Shortcut \(shortcut)")
-                .font(.callout)
+                .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(.secondary)
             Text("Open-source full-duplex Gemini Live voice assistant for your macOS menu bar, with offline wake word and MCP tool connections.")
-                .font(.callout)
+                .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)

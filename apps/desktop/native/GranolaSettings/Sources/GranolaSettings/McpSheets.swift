@@ -10,48 +10,54 @@ struct ApiKeySheet: View {
                 SettingsIconBadge(
                     systemImage: "key.fill",
                     colors: [Color(red: 0.20, green: 0.64, blue: 0.98), Color(red: 0.08, green: 0.44, blue: 0.90)],
-                    size: 30
+                    size: 32
                 )
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Gemini API Key")
-                        .font(.headline)
+                        .font(.system(size: 15, weight: .regular))
                     Text("Stored encrypted in macOS Keychain. Never shared with third-party servers.")
-                        .font(.caption)
+                        .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(.secondary)
                 }
             }
 
-            SecureField("AIzaSy…", text: $rawKey)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
+            SettingsSecureField(placeholder: "AIzaSy…", text: $rawKey, monospaced: true)
 
             if let error = model.apiKeyError {
                 Text(error)
-                    .font(.caption)
+                    .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(.red)
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 if let url = URL(string: "https://aistudio.google.com/apikey") {
                     Link("Get a key in Google AI Studio ↗", destination: url)
-                        .font(.caption)
+                        .font(.system(size: 12, weight: .regular))
                 }
                 Spacer()
+                if model.apiKeyConfigured {
+                    NativeActionButton(title: "Remove", destructive: true) {
+                        model.clearApiKey()
+                        model.isShowingApiKeySheet = false
+                    }
+                }
                 Button("Cancel") {
                     model.apiKeyError = nil
                     model.isShowingApiKeySheet = false
                 }
+                .buttonStyle(SettingsButtonStyle())
                 .keyboardShortcut(.cancelAction)
 
-                Button(model.isSavingApiKey ? "Verifying…" : "Save & Verify") {
+                Button(model.isSavingApiKey ? "Verifying…" : "Save") {
                     model.saveApiKey(rawKey)
                 }
+                .buttonStyle(SettingsButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.isSavingApiKey || rawKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
-        .frame(width: 430)
+        .frame(width: 460)
     }
 }
 
@@ -133,7 +139,7 @@ struct McpServerEditorSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(target.existing == nil ? "Add MCP Server" : "Edit \(target.existing!.config.name)")
-                    .font(.headline)
+                    .font(.system(size: 15, weight: .regular))
                 Spacer()
                 Picker("Transport", selection: Binding(
                     get: { isRemote ? "http" : "stdio" },
@@ -149,8 +155,9 @@ struct McpServerEditorSheet: View {
                     Text("Local (stdio)").tag("stdio")
                 }
                 .pickerStyle(.segmented)
+                .controlSize(.large)
                 .labelsHidden()
-                .frame(width: 190)
+                .frame(width: 200)
             }
 
             Form {
@@ -158,7 +165,7 @@ struct McpServerEditorSheet: View {
 
                 if isRemote {
                     TextField("Server URL", text: $url, prompt: Text("https://mcp.example.com/mcp"))
-                        .font(.system(.body, design: .monospaced))
+                        .font(.system(size: 13, weight: .regular, design: .monospaced))
 
                     Picker("Authentication", selection: $authMode) {
                         Text("Auto (OAuth)").tag("auto")
@@ -169,7 +176,7 @@ struct McpServerEditorSheet: View {
 
                     if authMode == "token" {
                         TextField("Auth header", text: $authHeaderName, prompt: Text("Authorization (optional)"))
-                            .font(.system(.body, design: .monospaced))
+                            .font(.system(size: 13, weight: .regular, design: .monospaced))
                         SecureField(
                             "Secret token",
                             text: $authToken,
@@ -179,34 +186,34 @@ struct McpServerEditorSheet: View {
                                     : "Bearer token or API key"
                             )
                         )
-                        .font(.system(.body, design: .monospaced))
+                        .font(.system(size: 13, weight: .regular, design: .monospaced))
                     } else if authMode == "auto" || authMode == "oauth" {
                         Text("Granola auto-discovers OAuth (and SSE fallback) and opens your browser to sign in. Tokens stay encrypted in Keychain.")
-                            .font(.caption)
+                            .font(.system(size: 12, weight: .regular))
                             .foregroundStyle(.secondary)
 
                         DisclosureGroup("Advanced OAuth (optional)", isExpanded: $showAdvancedOAuth) {
                             TextField("Client ID", text: $oauthClientId, prompt: Text("Optional pre-registered ID"))
-                                .font(.system(.body, design: .monospaced))
+                                .font(.system(size: 13, weight: .regular, design: .monospaced))
                             SecureField("Client secret", text: $oauthClientSecret, prompt: Text("Optional — leave blank to keep"))
-                                .font(.system(.body, design: .monospaced))
+                                .font(.system(size: 13, weight: .regular, design: .monospaced))
                             TextField("Scopes", text: $oauthScopes, prompt: Text("Space-separated override"))
-                                .font(.system(.body, design: .monospaced))
+                                .font(.system(size: 13, weight: .regular, design: .monospaced))
                             TextField("Callback port", text: $oauthCallbackPortText, prompt: Text("Automatic"))
-                                .font(.system(.body, design: .monospaced))
+                                .font(.system(size: 13, weight: .regular, design: .monospaced))
                         }
-                        .font(.caption)
+                        .font(.system(size: 12, weight: .regular))
                     }
                 } else {
                     TextField("Command", text: $command, prompt: Text("npx"))
-                        .font(.system(.body, design: .monospaced))
+                        .font(.system(size: 13, weight: .regular, design: .monospaced))
                     TextField("Arguments", text: $argsText, prompt: Text("-y your-email-mcp-server"))
-                        .font(.system(.body, design: .monospaced))
+                        .font(.system(size: 13, weight: .regular, design: .monospaced))
                     TextField("Working directory", text: $cwd, prompt: Text("/Users/you/email-client (optional)"))
-                        .font(.system(.body, design: .monospaced))
+                        .font(.system(size: 13, weight: .regular, design: .monospaced))
                     LabeledContent("Env vars (Keychain)") {
                         TextEditor(text: $envText)
-                            .font(.system(.caption, design: .monospaced))
+                            .font(.system(size: 12, weight: .regular, design: .monospaced))
                             .frame(height: 54)
                             .overlay {
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -221,16 +228,17 @@ struct McpServerEditorSheet: View {
 
             if let error = model.mcpEditorError {
                 Text(error)
-                    .font(.caption)
+                    .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(.red)
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
                 Button("Cancel") {
                     model.mcpEditorError = nil
                     model.mcpEditorTarget = nil
                 }
+                .buttonStyle(SettingsButtonStyle())
                 .keyboardShortcut(.cancelAction)
 
                 Button(model.isSavingMcp ? "Connecting…" : "Save & Connect") {
@@ -268,6 +276,7 @@ struct McpServerEditorSheet: View {
                     )
                     model.saveMcpServer(payload)
                 }
+                .buttonStyle(SettingsButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.isSavingMcp || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
