@@ -1,3 +1,4 @@
+import { IconBrain1 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconBrain1';
 import { IconCreditCard1 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCreditCard1';
 import { IconKey2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconKey2';
 import { IconLock } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconLock';
@@ -207,6 +208,10 @@ export function TrashIcon({ className }: { className?: string }) {
 
 export function SlidersIcon({ className }: { className?: string }) {
   return <IconSettingsSliderHor size={14} aria-hidden="true" className={className} />;
+}
+
+export function BrainIcon({ className }: { className?: string }) {
+  return <IconBrain1 size={14} aria-hidden="true" className={className} />;
 }
 
 export function VaultIcon({ className }: { className?: string }) {

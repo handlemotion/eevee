@@ -33,6 +33,7 @@ import {
 import {
   AppleIcon,
   BoatAppIcon,
+  BrainIcon,
   CheckIcon,
   CopyIcon,
   EllipsisIcon,
@@ -49,12 +50,17 @@ import {
   WindowsIcon,
 } from '../icons.js';
 
-type SettingsTab = 'general' | 'connections' | 'vault';
+type SettingsTab = 'general' | 'connections' | 'memory' | 'vault';
 
 function getInitialTab(): SettingsTab {
   const params = new URLSearchParams(window.location.search);
   const explicit = params.get('tab');
-  if (explicit === 'general' || explicit === 'connections' || explicit === 'vault') {
+  if (
+    explicit === 'general' ||
+    explicit === 'connections' ||
+    explicit === 'memory' ||
+    explicit === 'vault'
+  ) {
     return explicit;
   }
   if (
@@ -71,6 +77,7 @@ function getInitialTab(): SettingsTab {
 const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: 'General', icon: <SlidersIcon /> },
   { id: 'connections', label: 'Connections', icon: <PlugIcon /> },
+  { id: 'memory', label: 'Memory', icon: <BrainIcon /> },
   { id: 'vault', label: 'Vault', icon: <VaultIcon /> },
 ];
 
@@ -693,68 +700,44 @@ export function SettingsPage({
     : '';
 
   return (
-    <div className="min-h-dvh px-4 pt-6 md:pt-12 pb-[72px] flex flex-col items-center">
-      {/* Floating pill tabs: vertically centered left rail on desktop, centered pills on mobile */}
-      <nav
-        aria-label="Settings sections"
-        className="flex items-center justify-center gap-1 mb-6 md:mb-0 md:fixed md:left-6 md:top-1/2 md:-translate-y-1/2 md:flex-col md:items-start md:gap-1 z-20"
-      >
-        {SETTINGS_TABS.map((tab) => {
-          const selected = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              aria-current={selected ? 'page' : undefined}
-              onClick={() => handleTabChange(tab.id)}
-              className={`inline-flex items-center gap-2 h-[32px] px-3 rounded-full border-0 text-[13px] font-normal leading-none cursor-pointer select-none transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.98] ${
-                selected
-                  ? 'bg-[var(--btn-bg)] text-[var(--text)]'
-                  : 'bg-transparent text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]'
-              }`}
-            >
-              <span className="inline-flex items-center justify-center shrink-0">{tab.icon}</span>
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </nav>
-
+    <div className="min-h-dvh px-4 pt-12 pb-[72px] flex justify-center">
       <main className="w-full max-w-[450px] flex flex-col gap-5">
-        {activeTab === 'general' ? (
-          <>
-            {/* Hero */}
-            <header className="flex flex-col items-center gap-4 pt-3 pb-4 text-center">
-              <EeveeOrb />
-              <div className="flex flex-col items-center gap-1">
-                <h1 className="m-0 text-[17px] font-normal leading-[1.2] text-[var(--text)] text-balance">
-                  {displayName}
-                </h1>
-                <p className="m-0 text-[12.5px] font-normal leading-[1.25] text-[var(--muted)]">
-                  {user.email}
-                </p>
-              </div>
-            </header>
-          </>
-        ) : activeTab === 'connections' ? (
-          <header className="flex flex-col gap-1 px-1 pt-1">
-            <h1 className="m-0 text-[17px] font-normal leading-[1.25] text-[var(--text)]">
-              Connections
+        {/* Hero + Pill Tabs */}
+        <header className="flex flex-col items-center gap-4 pt-3 pb-2 text-center">
+          <EeveeOrb />
+          <div className="flex flex-col items-center gap-1">
+            <h1 className="m-0 text-[17px] font-normal leading-[1.2] text-[var(--text)] text-balance">
+              {displayName}
             </h1>
-            <p className="m-0 text-[12.5px] font-normal leading-[1.35] text-[var(--muted)]">
-              Accounts, sandboxes, and remote MCP tools for tasks.
+            <p className="m-0 text-[12.5px] font-normal leading-[1.25] text-[var(--muted)]">
+              {user.email}
             </p>
-          </header>
-        ) : (
-          <header className="flex flex-col gap-1 px-1 pt-1">
-            <h1 className="m-0 text-[17px] font-normal leading-[1.25] text-[var(--text)]">
-              Vault
-            </h1>
-            <p className="m-0 text-[12.5px] font-normal leading-[1.35] text-[var(--muted)]">
-              Encrypted logins, cards, secrets, and notes available to tasks.
-            </p>
-          </header>
-        )}
+          </div>
+          <nav
+            aria-label="Settings sections"
+            className="flex flex-wrap items-center justify-center gap-1 pt-1"
+          >
+            {SETTINGS_TABS.map((tab) => {
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-current={selected ? 'page' : undefined}
+                  onClick={() => handleTabChange(tab.id)}
+                  className={`inline-flex items-center gap-1.5 h-[30px] px-3 rounded-full border-0 text-[13px] font-normal leading-none cursor-pointer select-none transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.98] ${
+                    selected
+                      ? 'bg-[var(--btn-bg)] text-[var(--text)]'
+                      : 'bg-transparent text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center justify-center shrink-0">{tab.icon}</span>
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </header>
 
         {activeTab === 'connections' ? (
           <>
@@ -1105,9 +1088,6 @@ export function SettingsPage({
           </SettingsCard>
         </SettingsSection>
 
-        {/* Cross-device Memory */}
-        <MemorySection />
-
         {/* General */}
         <SettingsSection title="General">
           <SettingsCard>
@@ -1126,6 +1106,8 @@ export function SettingsPage({
         </SettingsSection>
           </>
         ) : null}
+
+        {activeTab === 'memory' ? <MemorySection /> : null}
 
         {activeTab === 'vault' ? <VaultSection showTitle={false} /> : null}
       </main>

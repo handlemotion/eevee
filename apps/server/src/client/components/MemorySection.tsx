@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type MemoryItem, type MemoryItemKind, type MemoryProfile } from '../api.js';
-import { PencilIcon, PlusIcon, TrashIcon } from '../icons.js';
+import { PlusIcon, TrashIcon } from '../icons.js';
 import { notify } from './Toast.js';
 import {
   Button,
@@ -150,35 +150,13 @@ export function MemorySection() {
   };
 
   const visibleItems = showAll ? items : items.slice(0, 6);
-  const summaryPreview = profile?.summary.trim()
-    ? profile.summary.trim().split('\n')[0]?.slice(0, 90)
-    : 'Builds lightly as you talk across devices';
 
   return (
     <>
-      <SettingsSection
-        title="Memory"
-        action={
-          <Button
-            onClick={() => {
-              setNewText('');
-              setNewKind('preference');
-              setAddDialogOpen(true);
-            }}
-          >
-            <PlusIcon />
-            <span>Add</span>
-          </Button>
-        }
-      >
+      <SettingsSection title="Preferences">
         <SettingsCard>
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-medium text-[var(--text)]">Cross-device memory</div>
-              <div className="text-[12.5px] text-[var(--muted)]">
-                Lightly remembers context, habits, and recent threads across your devices
-              </div>
-            </div>
+          <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+            <span className="text-[13.5px] font-normal text-[var(--text)]">Cross-device memory</span>
             <ToggleSwitch
               checked={profile?.enabled ?? true}
               disabled={loading}
@@ -189,11 +167,8 @@ export function MemorySection() {
 
           <RowDivider />
 
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-medium text-[var(--text)]">Background awareness</div>
-              <div className="text-[12.5px] text-[var(--muted)] truncate">{summaryPreview}</div>
-            </div>
+          <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+            <span className="text-[13.5px] font-normal text-[var(--text)]">Background awareness</span>
             <Button
               disabled={loading}
               onClick={() => {
@@ -201,64 +176,80 @@ export function MemorySection() {
                 setProfileDialogOpen(true);
               }}
             >
-              <PencilIcon />
-              <span>Edit</span>
+              Edit
             </Button>
           </div>
+        </SettingsCard>
+      </SettingsSection>
 
-          {items.length > 0 ? (
+      <SettingsSection title="Notes">
+        <SettingsCard>
+          {visibleItems.map((item, idx) => (
+            <div key={item.id}>
+              {idx > 0 ? <RowDivider /> : null}
+              <div className="flex items-center justify-between gap-3 min-h-[56px] px-3 py-2.5">
+                <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                  <span className="text-[13.5px] font-normal text-[var(--text)] leading-snug break-words">
+                    {item.text}
+                  </span>
+                  <span className="text-[12px] text-[var(--muted)] truncate">
+                    {[KIND_LABELS[item.kind] ?? item.kind, formatRelative(item.lastReinforcedAt)]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={busyId === item.id}
+                  onClick={() => void handleDeleteItem(item.id)}
+                  title="Forget this memory"
+                  aria-label="Forget this memory"
+                  className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-[7px] bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--err)] disabled:opacity-40"
+                >
+                  <TrashIcon />
+                </button>
+              </div>
+            </div>
+          ))}
+
+          {items.length > 6 ? (
             <>
               <RowDivider />
-              <div className="px-4 py-2.5 flex flex-col gap-2">
-                <div className="flex items-center justify-between text-[11.5px] text-[var(--muted)]">
-                  <span>
-                    {items.length} active note{items.length === 1 ? '' : 's'}
-                  </span>
-                  {profile?.lastConsolidatedAt ? (
-                    <span>Updated {formatRelative(profile.lastConsolidatedAt)}</span>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-col divide-y divide-[var(--row-divider)]">
-                  {visibleItems.map((item) => (
-                    <div key={item.id} className="flex items-start justify-between gap-3 py-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 mb-0.5">
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-[5px] text-[10.5px] font-medium bg-[var(--btn-bg)] text-[var(--muted)]">
-                            {KIND_LABELS[item.kind] ?? item.kind}
-                          </span>
-                          <span className="text-[11px] text-[var(--muted)]">
-                            {formatRelative(item.lastReinforcedAt)}
-                          </span>
-                        </div>
-                        <div className="text-[13px] text-[var(--text)] leading-snug break-words">
-                          {item.text}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={busyId === item.id}
-                        onClick={() => void handleDeleteItem(item.id)}
-                        title="Forget this memory"
-                        aria-label="Forget this memory"
-                        className="shrink-0 p-1.5 rounded-[6px] text-[var(--muted)] hover:text-[var(--err)] hover:bg-[var(--btn-bg)] transition-colors cursor-pointer disabled:opacity-40"
-                      >
-                        <TrashIcon />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-
-                {items.length > 6 ? (
-                  <div className="pt-1">
-                    <Button onClick={() => setShowAll((v) => !v)}>
-                      {showAll ? 'Show less' : `Show all ${items.length}`}
-                    </Button>
-                  </div>
-                ) : null}
+              <div className="flex items-center justify-center h-[44px] px-3">
+                <Button onClick={() => setShowAll((v) => !v)}>
+                  {showAll ? 'Show less' : `Show all ${items.length}`}
+                </Button>
               </div>
             </>
           ) : null}
+
+          {visibleItems.length > 0 ? <RowDivider /> : null}
+          <button
+            type="button"
+            onClick={() => {
+              setNewText('');
+              setNewKind('preference');
+              setAddDialogOpen(true);
+            }}
+            className="w-full flex items-center gap-3 h-[52px] px-3 border-0 bg-transparent text-left cursor-pointer select-none transition-colors duration-150 ease-out hover:bg-[var(--row-hover)] active:bg-[var(--btn-bg)] group"
+          >
+            <span
+              aria-hidden="true"
+              className="w-[34px] h-[34px] rounded-[8px] border border-dashed border-[var(--card-border)] text-[var(--muted)] inline-flex items-center justify-center shrink-0 transition-colors duration-150 ease-out group-hover:text-[var(--text)]"
+            >
+              <PlusIcon />
+            </span>
+            <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+              <span className="text-[13.5px] font-normal text-[var(--muted)] transition-colors duration-150 ease-out group-hover:text-[var(--text)]">
+                Add memory
+              </span>
+              {visibleItems.length === 0 ? (
+                <span className="text-[12px] text-[var(--muted)] opacity-75 truncate">
+                  Preferences, facts, and habits across your devices
+                </span>
+              ) : null}
+            </div>
+          </button>
         </SettingsCard>
       </SettingsSection>
 
