@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/handlemotion/eevee/compare/desktop-v0.1.0...desktop-v0.2.0) (2026-12-19)
+
+
+### Features
+
+* **desktop:** rename app and releases to Eevee, add ball menu bar & Light/Dark icons, move settings to web ([68f2861](https://github.com/handlemotion/eevee/commit/68f286123b9e38c43821c57df17d501cc13e3520))
+* move desktop settings to web and remove native macOS settings app ([53443b8](https://github.com/handlemotion/eevee/commit/53443b860566f7645332c3767b047ee952640fb6))
+
 ## [0.1.0](https://github.com/handlemotion/eevee/compare/desktop-v0.0.1...desktop-v0.1.0) (2026-12-19)
 
 
