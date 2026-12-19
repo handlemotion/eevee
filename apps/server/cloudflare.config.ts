@@ -54,6 +54,8 @@ export default defineConfig({
       SESSION_IDLE_TIMEOUT_SECONDS: bindings.text('60'),
       EMBEDDING_DIMENSIONS: bindings.text('768'),
       CONFIRMATION_TTL_SECONDS: bindings.text('120'),
+      INKBOX_DEFAULT_IDENTITY_ID: bindings.text('ea417e54-5d91-4e0a-a6b0-ca54f74592d2'),
+      INKBOX_AGENT_HANDLE: bindings.text('eeveeai'),
       BETTER_AUTH_SECRET: bindings.secret(),
       SECRETS_KEK: bindings.secret(),
       BOAT_OAUTH_CLIENT_ID: bindings.secret(),

@@ -1191,28 +1191,26 @@ const handleInkboxWebhook = async (c: { req: { text: () => Promise<string>; head
   }
   const msg = parsed.message;
 
-  // Match the target user channel by identity_id first, then by exact E.164 allow-listed phone.
+  // Match the target user channel by exact E.164 phone first (supports shared @eeveeai handle),
+  // then fall back to identity_id for single-user dedicated identities.
   type ChannelLookup = {
     userId: string;
     identityId: string;
     allowedPhone: string;
     enabled: number;
   };
-  let channel: ChannelLookup | null = null;
-  if (msg.identityId) {
+  let channel: ChannelLookup | null =
+    (await c.env.DB.prepare(
+      'select user_id as userId, identity_id as identityId, allowed_phone as allowedPhone, enabled from imessage_channels where allowed_phone = ? and enabled = 1 limit 1',
+    )
+      .bind(msg.senderNumber)
+      .first<ChannelLookup>()) ?? null;
+  if (!channel && msg.identityId) {
     channel =
       (await c.env.DB.prepare(
-        'select user_id as userId, identity_id as identityId, allowed_phone as allowedPhone, enabled from imessage_channels where identity_id = ?',
+        'select user_id as userId, identity_id as identityId, allowed_phone as allowedPhone, enabled from imessage_channels where identity_id = ? and enabled = 1 limit 1',
       )
         .bind(msg.identityId)
-        .first<ChannelLookup>()) ?? null;
-  }
-  if (!channel) {
-    channel =
-      (await c.env.DB.prepare(
-        'select user_id as userId, identity_id as identityId, allowed_phone as allowedPhone, enabled from imessage_channels where allowed_phone = ? and enabled = 1 limit 1',
-      )
-        .bind(msg.senderNumber)
         .first<ChannelLookup>()) ?? null;
   }
 
@@ -1307,7 +1305,8 @@ app.get('/v1/imessage/status', async (c) => {
   return c.json({
     configured: Boolean(row),
     enabled: row?.enabled === 1,
-    identityId: row?.identityId ?? null,
+    identityId: row?.identityId ?? c.env.INKBOX_DEFAULT_IDENTITY_ID?.trim() ?? null,
+    agentHandle: c.env.INKBOX_AGENT_HANDLE?.trim() || 'eeveeai',
     allowedPhone: row?.allowedPhone ?? null,
     conversationId: row?.conversationId ?? null,
     sandboxId: row?.sandboxId ?? null,
@@ -1330,11 +1329,14 @@ app.put('/v1/imessage/config', async (c) => {
     webhookSecret?: string;
   }>(c);
 
-  const identityId = typeof body.identityId === 'string' ? body.identityId.trim() : '';
+  const identityId =
+    (typeof body.identityId === 'string' && body.identityId.trim()) ||
+    c.env.INKBOX_DEFAULT_IDENTITY_ID?.trim() ||
+    '';
   const allowedPhone = normalizeE164(body.allowedPhone);
   if (!identityId || !allowedPhone) {
     return c.json(
-      { error: 'invalid_request', message: 'identityId and valid E.164 allowedPhone (e.g. +15551234567) are required.' },
+      { error: 'invalid_request', message: 'Enter a valid E.164 phone number (e.g. +52 5567067414).' },
       400,
     );
   }

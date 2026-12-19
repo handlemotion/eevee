@@ -30,6 +30,8 @@ export interface Env {
   INKBOX_API_KEY?: string;
   INKBOX_WEBHOOK_SECRET?: string;
   INKBOX_API_URL?: string;
+  INKBOX_DEFAULT_IDENTITY_ID?: string;
+  INKBOX_AGENT_HANDLE?: string;
   EMAIL_FROM?: string;
   ALLOWED_ORIGIN?: string;
   LIVE_MODEL?: string;

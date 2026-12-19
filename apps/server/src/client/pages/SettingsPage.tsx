@@ -11,6 +11,7 @@ import {
   type SessionUser,
 } from '../api.js';
 import { ConnectionsSection } from '../components/ConnectionsSection.js';
+import { IMessageSection } from '../components/IMessageSection.js';
 import { MemorySection } from '../components/MemorySection.js';
 import { VaultSection } from '../components/VaultSection.js';
 import { DormantOrb, EeveeOrb } from '../components/Orb.js';
@@ -943,6 +944,7 @@ export function SettingsPage({
         </SettingsSection>
 
         {/* Remote MCP Connections */}
+        <IMessageSection />
         <ConnectionsSection />
         </div>
 

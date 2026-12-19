@@ -305,7 +305,8 @@ export class InkboxClient {
   async sendMessage(conversationId: string, text: string): Promise<{ messageId?: string }> {
     const clean = formatPlainTextReply(text);
     if (!clean) return {};
-    const res = await this.post(`/v1/identities/${encodeURIComponent(this.identityId)}/imessage/messages`, {
+    const qs = this.identityId ? `?agent_identity_id=${encodeURIComponent(this.identityId)}` : '';
+    const res = await this.post(`/api/v1/imessage/messages${qs}`, {
       conversation_id: conversationId,
       text: clean,
     });
@@ -317,9 +318,9 @@ export class InkboxClient {
   /** Triggers an iMessage typing indicator (best-effort; never throws on transient errors). */
   async sendTyping(conversationId: string): Promise<void> {
     try {
-      await this.post(`/v1/identities/${encodeURIComponent(this.identityId)}/imessage/typing`, {
+      const qs = this.identityId ? `?agent_identity_id=${encodeURIComponent(this.identityId)}` : '';
+      await this.post(`/api/v1/imessage/typing${qs}`, {
         conversation_id: conversationId,
-        typing: true,
       });
     } catch {
       // Typing indicators are best-effort; never fail a message turn over one.
