@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ConfirmationRequest } from '@granola/shared';
-import type { GranolaBridge, WakeWordEngineState } from './bridge.js';
+import type { GranolaBridge, OrbUpdatePayload, WakeWordEngineState } from './bridge.js';
+import type { UserSettings } from './secrets.js';
 
 const bridge: GranolaBridge = {
   bootstrap: () => ipcRenderer.invoke('granola:bootstrap'),
@@ -20,6 +21,7 @@ const bridge: GranolaBridge = {
   ensureWakeModel: () => ipcRenderer.invoke('granola:ensure-wake-model'),
   triggerTestWake: () => ipcRenderer.send('granola:test-wake'),
   reportState: (state) => ipcRenderer.send('granola:state', state),
+  reportAudioLevel: (level) => ipcRenderer.send('granola:audio-level', level),
   openExternal: (url) => ipcRenderer.invoke('granola:open-external', url),
   readClipboardText: () => ipcRenderer.invoke('granola:read-clipboard'),
   hideWindow: () => ipcRenderer.send('granola:hide-window'),
@@ -48,6 +50,16 @@ const bridge: GranolaBridge = {
     const listener = () => handler();
     ipcRenderer.on('granola:open-settings', listener);
     return () => ipcRenderer.removeListener('granola:open-settings', listener);
+  },
+  onSettingsChanged: (handler) => {
+    const listener = (_event: unknown, settings: UserSettings) => handler(settings);
+    ipcRenderer.on('granola:settings-changed', listener);
+    return () => ipcRenderer.removeListener('granola:settings-changed', listener);
+  },
+  onOrbUpdate: (handler) => {
+    const listener = (_event: unknown, payload: OrbUpdatePayload) => handler(payload);
+    ipcRenderer.on('granola:orb-update', listener);
+    return () => ipcRenderer.removeListener('granola:orb-update', listener);
   },
   onConfirmation: (handler) => {
     const listener = (_event: unknown, request: ConfirmationRequest) => handler(request);

@@ -15,7 +15,7 @@ import {
   systemPreferences,
 } from 'electron';
 import { BackendClient } from './backend-client.js';
-import type { DesktopBootstrap, RendererStateReport, WakeWordEngineState } from './bridge.js';
+import type { DesktopBootstrap, OrbUpdatePayload, RendererStateReport, WakeWordEngineState } from './bridge.js';
 import { loadDesktopConfig } from './config.js';
 import { createLiveInteraction, revokeInteractionToken, validateGeminiApiKey } from './live/interactions.js';
 import { DesktopStore, type UserSettings } from './secrets.js';
@@ -24,31 +24,38 @@ import { HeyGranolaWakeWordEngine } from './wakeword/kws-engine.js';
 import { downloadKwsModel, findExistingKwsModel } from './wakeword/model-manager.js';
 
 /**
- * Electron main process for Granola v1 (macOS menu-bar duplex voice app).
+ * Electron main process for Granola (macOS native menu-bar duplex voice app).
  *
  * Responsibilities:
- * - Owns the macOS menu-bar tray icon & frameless popover window (no Dock icon).
+ * - Owns the Apple-native macOS menu-bar waveform icon & native NSMenu (no Dock icon).
+ * - Runs a hidden background renderer window for microphone capture, offline
+ *   "Hey Granola" wake-word streaming, and WebRTC duplex voice — also shown as
+ *   a centered Settings / API Key window when requested or on first run.
+ * - Shows a frameless, transparent, click-through shader speech orb centered at
+ *   the bottom of the active display whenever Granola is listening (`connecting`
+ *   or `live`).
  * - Stores the Gemini API key encrypted via macOS Keychain (`safeStorage`); the
  *   renderer never sees the long-lived key.
- * - Mints short-lived interaction-scoped `auth_tokens/...` via Google's Live
- *   Interactions API (`gemini-live-duplex-1`).
- * - Runs the local offline "Hey Granola" wake-word engine (`sherpa-onnx-node`)
- *   against 16 kHz PCM frames streamed from the renderer.
- * - Registers the global push-to-talk shortcut (`⌘⇧G` / `Ctrl+Shift+G`).
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktopConfig = loadDesktopConfig();
 
-const POPOVER_WIDTH = 368;
-const POPOVER_HEIGHT = 540;
+const SETTINGS_WIDTH = 392;
+const SETTINGS_HEIGHT = 560;
+const ORB_SIZE = 180;
+const ORB_BOTTOM_MARGIN = 14;
 const GLOBAL_SHORTCUT = 'CommandOrControl+Shift+G';
 const SHORTCUT_LABEL = process.platform === 'darwin' ? '⌘⇧G' : 'Ctrl+Shift+G';
 
 let store: DesktopStore;
 let backend: BackendClient;
 let tray: TrayController;
-let popover: BrowserWindow | undefined;
+let settingsWindow: BrowserWindow | undefined;
+let orbWindow: BrowserWindow | undefined;
+let orbVisible = false;
+let orbPhase: OrbUpdatePayload['phase'] = 'hidden';
+let orbHideTimer: NodeJS.Timeout | undefined;
 let wakeEngine: HeyGranolaWakeWordEngine | undefined;
 let wakeStatus: WakeWordEngineState = { status: 'loading', detail: 'Initializing wake word…' };
 let wakeDownloadInFlight: Promise<WakeWordEngineState> | undefined;
@@ -63,8 +70,14 @@ function resolveTrayAssetsDir(): string {
 }
 
 function sendToRenderer(channel: string, ...args: unknown[]): void {
-  if (popover !== undefined && !popover.isDestroyed()) {
-    popover.webContents.send(channel, ...args);
+  if (settingsWindow !== undefined && !settingsWindow.isDestroyed()) {
+    settingsWindow.webContents.send(channel, ...args);
+  }
+}
+
+function sendToOrb(payload: OrbUpdatePayload): void {
+  if (orbWindow !== undefined && !orbWindow.isDestroyed()) {
+    orbWindow.webContents.send('granola:orb-update', payload);
   }
 }
 
@@ -73,50 +86,114 @@ function setWakeStatus(next: WakeWordEngineState): void {
   sendToRenderer('granola:wake-status', next);
 }
 
-function positionPopover(win: BrowserWindow): void {
-  const trayBounds = tray.getBounds();
-  const display =
-    trayBounds !== undefined && trayBounds.width > 0
-      ? screen.getDisplayMatching(trayBounds)
-      : screen.getPrimaryDisplay();
+function positionSettingsWindow(win: BrowserWindow): void {
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
   const workArea = display.workArea;
-
-  let x: number;
-  let y: number;
-
-  if (trayBounds !== undefined && trayBounds.width > 0) {
-    x = Math.round(trayBounds.x + trayBounds.width / 2 - POPOVER_WIDTH / 2);
-    // Anchor directly beneath the macOS menu bar, or above taskbar on bottom docks.
-    const isTopBar = trayBounds.y < workArea.y + workArea.height / 2;
-    y = isTopBar ? Math.round(trayBounds.y + trayBounds.height + 6) : Math.round(trayBounds.y - POPOVER_HEIGHT - 6);
-  } else {
-    x = Math.round(workArea.x + workArea.width - POPOVER_WIDTH - 16);
-    y = Math.round(workArea.y + 12);
-  }
-
-  x = Math.max(workArea.x + 8, Math.min(x, workArea.x + workArea.width - POPOVER_WIDTH - 8));
-  y = Math.max(workArea.y + 8, Math.min(y, workArea.y + workArea.height - POPOVER_HEIGHT - 8));
+  const x = Math.round(workArea.x + (workArea.width - SETTINGS_WIDTH) / 2);
+  const y = Math.round(workArea.y + Math.max(40, (workArea.height - SETTINGS_HEIGHT) / 3));
   win.setPosition(x, y, false);
 }
 
-function showPopover(focus = true): void {
-  if (popover === undefined || popover.isDestroyed()) return;
-  positionPopover(popover);
-  if (focus) {
-    popover.show();
-    popover.focus();
-  } else {
-    popover.showInactive();
+function showSettingsWindow(openSettingsView = true): void {
+  if (settingsWindow === undefined || settingsWindow.isDestroyed()) return;
+  if (openSettingsView) {
+    sendToRenderer('granola:open-settings');
+  }
+  if (!settingsWindow.isVisible()) {
+    positionSettingsWindow(settingsWindow);
+  }
+  settingsWindow.show();
+  settingsWindow.focus();
+}
+
+function positionOrbWindow(win: BrowserWindow): void {
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
+  const workArea = display.workArea;
+  const x = Math.round(workArea.x + (workArea.width - ORB_SIZE) / 2);
+  const y = Math.round(workArea.y + workArea.height - ORB_SIZE - ORB_BOTTOM_MARGIN);
+  win.setPosition(x, y, false);
+}
+
+function syncOrbForState(state: RendererStateReport): void {
+  if (orbWindow === undefined || orbWindow.isDestroyed()) return;
+
+  const shouldShow = state.phase === 'connecting' || state.phase === 'live';
+
+  if (shouldShow) {
+    if (orbHideTimer !== undefined) {
+      clearTimeout(orbHideTimer);
+      orbHideTimer = undefined;
+    }
+
+    const nextPhase: OrbUpdatePayload['phase'] =
+      state.phase === 'live' ? (state.muted === true ? 'muted' : 'live') : 'connecting';
+    orbPhase = nextPhase;
+
+    if (!orbVisible) {
+      positionOrbWindow(orbWindow);
+      orbWindow.showInactive();
+      orbVisible = true;
+    }
+    sendToOrb({ visible: true, phase: nextPhase });
+  } else if (orbVisible) {
+    orbVisible = false;
+    orbPhase = 'hidden';
+    sendToOrb({ visible: false, phase: 'hidden', level: 0 });
+    if (orbHideTimer !== undefined) {
+      clearTimeout(orbHideTimer);
+    }
+    orbHideTimer = setTimeout(() => {
+      orbHideTimer = undefined;
+      if (!orbVisible && orbWindow !== undefined && !orbWindow.isDestroyed()) {
+        orbWindow.hide();
+      }
+    }, 280);
+    orbHideTimer.unref();
   }
 }
 
-function togglePopover(): void {
-  if (popover === undefined || popover.isDestroyed()) return;
-  if (popover.isVisible()) {
-    popover.hide();
-  } else {
-    showPopover(true);
+function applySettingsPatch(patch: Partial<UserSettings>): UserSettings {
+  const previous = store.getSettings();
+  const updated = store.updateSettings(patch);
+
+  if (updated.backendUrl !== previous.backendUrl) {
+    backend = new BackendClient(updated.backendUrl);
   }
+
+  if (process.platform === 'darwin' && updated.openAtLogin !== previous.openAtLogin) {
+    try {
+      app.setLoginItemSettings({ openAtLogin: updated.openAtLogin });
+    } catch {
+      // Ignore in unsigned dev builds where login item API may refuse.
+    }
+  }
+
+  if (wakeEngine !== undefined) {
+    if (updated.wakePhrase !== previous.wakePhrase || updated.wakeSensitivity !== previous.wakeSensitivity) {
+      try {
+        wakeEngine.reconfigure({ phrase: updated.wakePhrase, sensitivity: updated.wakeSensitivity });
+      } catch (error) {
+        setWakeStatus({
+          status: 'unavailable',
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    wakeEngine.setPaused(!updated.wakeWordEnabled);
+    if (wakeEngine.isReady) {
+      setWakeStatus(
+        updated.wakeWordEnabled
+          ? { status: 'ready', phrase: wakeEngine.activePhrase }
+          : { status: 'paused', phrase: wakeEngine.activePhrase },
+      );
+    }
+  }
+
+  tray.setSettings(updated);
+  sendToRenderer('granola:settings-changed', updated);
+  return updated;
 }
 
 async function initWakeWordEngine(allowDownload: boolean): Promise<WakeWordEngineState> {
@@ -203,38 +280,29 @@ async function initWakeWordEngine(allowDownload: boolean): Promise<WakeWordEngin
   }
 }
 
-async function createPopoverWindow(): Promise<BrowserWindow> {
+async function createSettingsWindow(): Promise<BrowserWindow> {
   const win = new BrowserWindow({
-    width: POPOVER_WIDTH,
-    height: POPOVER_HEIGHT,
+    width: SETTINGS_WIDTH,
+    height: SETTINGS_HEIGHT,
     show: false,
-    frame: false,
+    title: 'Granola Settings',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     resizable: false,
     fullscreenable: false,
     maximizable: false,
     minimizable: false,
     skipTaskbar: true,
-    alwaysOnTop: true,
-    transparent: false,
     hasShadow: true,
-    backgroundColor: '#f7f6f3',
-    vibrancy: process.platform === 'darwin' ? 'popover' : undefined,
+    backgroundColor: '#f6f5f2',
+    vibrancy: process.platform === 'darwin' ? 'sidebar' : undefined,
     visualEffectState: process.platform === 'darwin' ? 'active' : undefined,
     webPreferences: {
       preload: join(here, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      backgroundThrottling: false, // Keep wake-word AudioWorklet running while popover is hidden!
+      backgroundThrottling: false, // Keep wake-word AudioWorklet running while hidden!
     },
-  });
-
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-
-  win.on('blur', () => {
-    if (!win.webContents.isDevToolsOpened()) {
-      win.hide();
-    }
   });
 
   win.on('close', (event) => {
@@ -245,6 +313,46 @@ async function createPopoverWindow(): Promise<BrowserWindow> {
   });
 
   await win.loadFile(join(here, 'renderer', 'index.html'));
+  return win;
+}
+
+async function createOrbWindow(): Promise<BrowserWindow> {
+  const win = new BrowserWindow({
+    width: ORB_SIZE,
+    height: ORB_SIZE,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    fullscreenable: false,
+    maximizable: false,
+    minimizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: join(here, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.setAlwaysOnTop(true, 'floating');
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+  win.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+
+  await win.loadFile(join(here, 'renderer', 'orb.html'));
   return win;
 }
 
@@ -310,45 +418,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('granola:clear-api-key', () => store.clearApiKey());
 
-  ipcMain.handle('granola:update-settings', (_event, patch: Partial<UserSettings>) => {
-    const previous = store.getSettings();
-    const updated = store.updateSettings(patch);
-
-    if (updated.backendUrl !== previous.backendUrl) {
-      backend = new BackendClient(updated.backendUrl);
-    }
-
-    if (process.platform === 'darwin' && updated.openAtLogin !== previous.openAtLogin) {
-      try {
-        app.setLoginItemSettings({ openAtLogin: updated.openAtLogin });
-      } catch {
-        // Ignore in unsigned dev builds where login item API may refuse.
-      }
-    }
-
-    if (wakeEngine !== undefined) {
-      if (updated.wakePhrase !== previous.wakePhrase || updated.wakeSensitivity !== previous.wakeSensitivity) {
-        try {
-          wakeEngine.reconfigure({ phrase: updated.wakePhrase, sensitivity: updated.wakeSensitivity });
-        } catch (error) {
-          setWakeStatus({
-            status: 'unavailable',
-            detail: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-      wakeEngine.setPaused(!updated.wakeWordEnabled);
-      if (wakeEngine.isReady) {
-        setWakeStatus(
-          updated.wakeWordEnabled
-            ? { status: 'ready', phrase: wakeEngine.activePhrase }
-            : { status: 'paused', phrase: wakeEngine.activePhrase },
-        );
-      }
-    }
-
-    return updated;
-  });
+  ipcMain.handle('granola:update-settings', (_event, patch: Partial<UserSettings>) => applySettingsPatch(patch));
 
   ipcMain.handle('granola:create-live-session', async () => {
     const { key } = store.getApiKey();
@@ -404,9 +474,10 @@ function registerIpcHandlers(): void {
     if (wakeEngine === undefined || !wakeEngine.isReady || wakeEngine.isPaused) return;
     if (!(rawBytes instanceof Uint8Array) || rawBytes.byteLength < 4) return;
     // Align buffer copy before viewing as Float32Array.
-    const aligned = rawBytes.byteOffset % 4 === 0
-      ? new Float32Array(rawBytes.buffer, rawBytes.byteOffset, Math.floor(rawBytes.byteLength / 4))
-      : new Float32Array(rawBytes.slice().buffer);
+    const aligned =
+      rawBytes.byteOffset % 4 === 0
+        ? new Float32Array(rawBytes.buffer, rawBytes.byteOffset, Math.floor(rawBytes.byteLength / 4))
+        : new Float32Array(rawBytes.slice().buffer);
     wakeEngine.processFrame(aligned, 16_000);
   });
 
@@ -424,6 +495,13 @@ function registerIpcHandlers(): void {
 
   ipcMain.on('granola:state', (_event, state: RendererStateReport) => {
     tray.setStatus(state.phase, state.detail ?? '', state.muted === true);
+    syncOrbForState(state);
+  });
+
+  ipcMain.on('granola:audio-level', (_event, level: number) => {
+    if (!orbVisible) return;
+    if (typeof level !== 'number' || !Number.isFinite(level)) return;
+    sendToOrb({ visible: true, phase: orbPhase, level: Math.max(0, Math.min(1, level)) });
   });
 
   ipcMain.handle('granola:open-external', async (_event, url: string) => {
@@ -435,7 +513,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('granola:read-clipboard', () => clipboard.readText());
 
   ipcMain.on('granola:hide-window', () => {
-    popover?.hide();
+    settingsWindow?.hide();
   });
 
   ipcMain.on('granola:quit', () => {
@@ -458,7 +536,7 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    showPopover(true);
+    showSettingsWindow(true);
   });
 
   app.whenReady().then(async () => {
@@ -489,15 +567,19 @@ if (!gotSingleInstanceLock) {
     backend = new BackendClient(store.getSettings().backendUrl);
 
     tray = new TrayController(resolveTrayAssetsDir(), {
-      onTogglePopover: () => togglePopover(),
       onToggleTalk: () => {
-        showPopover(false);
+        if (!store.getApiKeyStatus().configured) {
+          showSettingsWindow(false);
+          return;
+        }
         sendToRenderer('granola:toggle-talk');
       },
       onToggleMute: () => sendToRenderer('granola:toggle-mute'),
       onOpenSettings: () => {
-        showPopover(true);
-        sendToRenderer('granola:open-settings');
+        showSettingsWindow(store.getApiKeyStatus().configured);
+      },
+      onUpdateSettings: (patch) => {
+        applySettingsPatch(patch);
       },
       onQuit: () => {
         isQuitting = true;
@@ -524,24 +606,29 @@ if (!gotSingleInstanceLock) {
 
     registerIpcHandlers();
 
-    tray.init();
+    tray.init(store.getSettings());
     tray.setStatus(store.getApiKeyStatus().configured ? 'listening' : 'setup');
 
-    popover = await createPopoverWindow();
+    settingsWindow = await createSettingsWindow();
+    orbWindow = await createOrbWindow();
     startConfirmationPolling();
 
     // Global shortcut for instant hands-free trigger or stop.
     globalShortcut.register(GLOBAL_SHORTCUT, () => {
+      if (!store.getApiKeyStatus().configured) {
+        showSettingsWindow(false);
+        return;
+      }
       sendToRenderer('granola:toggle-talk');
     });
 
     // Boot offline wake-word engine in the background (downloads once if missing).
     void initWakeWordEngine(true);
 
-    // Show the popover immediately on first launch when API key setup is needed
+    // Show the Setup window immediately on first launch when API key setup is needed
     // so the user can paste their Gemini API key right away.
     if (!store.getApiKeyStatus().configured) {
-      showPopover(true);
+      showSettingsWindow(false);
     }
   });
 
@@ -553,7 +640,8 @@ if (!gotSingleInstanceLock) {
     isQuitting = true;
     globalShortcut.unregisterAll();
     if (confirmationPoll !== undefined) clearInterval(confirmationPoll);
+    if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
     wakeEngine?.dispose();
-    tray?.setStatus('idle');
+    tray?.dispose();
   });
 }

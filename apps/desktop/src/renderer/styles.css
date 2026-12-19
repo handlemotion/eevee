@@ -194,6 +194,15 @@ body.preview-mode .app {
   padding: 0 2px;
 }
 
+body.platform-darwin .topbar {
+  padding-top: 22px;
+  -webkit-app-region: drag;
+}
+
+body.platform-darwin .topbar button {
+  -webkit-app-region: no-drag;
+}
+
 .brand {
   display: inline-flex;
   align-items: center;
