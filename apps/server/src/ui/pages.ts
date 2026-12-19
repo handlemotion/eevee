@@ -322,6 +322,9 @@ const BASE_CSS = `
 
 const ORB_HTML = `<div class="orb" aria-hidden="true"><div class="orb-orange"></div><div class="orb-cyan"></div><div class="orb-rim-inner"></div><div class="orb-rim-outer"></div></div>`;
 
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><clipPath id="c"><circle cx="32" cy="32" r="31"/></clipPath><linearGradient id="o" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ff4708"/><stop offset="100%" stop-color="#ffad1a"/></linearGradient><linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38c2fa"/><stop offset="100%" stop-color="#c2f7ff"/></linearGradient><linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="45%" stop-color="#000" stop-opacity="0"/><stop offset="80%" stop-color="#ff730f" stop-opacity=".75"/><stop offset="100%" stop-color="#8febff" stop-opacity=".95"/></linearGradient><filter id="f1" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="5.5"/></filter><filter id="f2" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="4.5"/></filter></defs><g clip-path="url(#c)"><circle cx="32" cy="32" r="32" fill="#000"/><ellipse cx="32" cy="40" rx="24" ry="12" fill="url(#o)" filter="url(#f1)"/><ellipse cx="32" cy="48" rx="18" ry="8.5" fill="url(#b)" filter="url(#f2)"/></g><circle cx="32" cy="32" r="30.5" fill="none" stroke="url(#r)" stroke-width="2"/></svg>`;
+const FAVICON_LINK = `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(FAVICON_SVG)}">`;
+
 const CHEVRONS_UP_DOWN_SVG = `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15l5 5 5-5M7 9l5-5 5 5"/></svg>`;
 
 export function loginPage(next: string): string {
@@ -331,6 +334,7 @@ export function loginPage(next: string): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${FAVICON_LINK}
 <title>Sign in — Eevee</title>
 <style>
 ${BASE_CSS}
@@ -340,32 +344,47 @@ ${BASE_CSS}
   }
   :root[data-theme="light"] { --ink: #000000; }
 
+  html, body { height: 100%; }
   body {
-    display: grid;
-    place-items: center;
-    min-height: 100dvh;
-    padding: 24px 20px 10vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 0 20px;
   }
   main {
+    position: relative;
     width: min(380px, 100%);
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 24px;
+    gap: 22px;
     text-align: center;
+    transform: translateY(-64px);
   }
   .stage {
+    position: relative;
     width: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
   }
+  .email-slot {
+    position: absolute;
+    bottom: calc(100% + 2px);
+    left: 0;
+    right: 0;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
   form {
+    position: relative;
     width: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
   }
 
   /* Frameless raw text input — no border, no fill, 17px, grey placeholder, pure black/white typed text */
@@ -426,6 +445,11 @@ ${BASE_CSS}
 
   /* Whisper-quiet submit / resend affordance */
   .hint-btn {
+    position: absolute;
+    top: calc(100% + 10px);
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
     background: none;
     border: 0;
     padding: 4px 8px;
@@ -451,6 +475,10 @@ ${BASE_CSS}
   }
 
   .status-line {
+    position: absolute;
+    top: calc(100% + 40px);
+    left: 0;
+    right: 0;
     min-height: 18px;
     font-size: 12.5px;
     color: var(--err);
@@ -475,6 +503,10 @@ ${BASE_CSS}
   ${ORB_HTML}
 
   <div class="stage">
+    <div class="email-slot">
+      <button type="button" class="email-chip" id="back-btn" title="Change email" hidden></button>
+    </div>
+
     <form id="email-form" novalidate>
       <input
         id="email"
@@ -491,7 +523,6 @@ ${BASE_CSS}
     </form>
 
     <form id="otp-form" hidden novalidate>
-      <button type="button" class="email-chip" id="back-btn" title="Change email"></button>
       <input
         id="otp"
         class="raw-input otp otp-enter"
@@ -620,6 +651,7 @@ ${BASE_CSS}
       await sendOtp(email);
       currentEmail = email;
       backBtn.textContent = currentEmail;
+      backBtn.hidden = false;
       emailForm.hidden = true;
       otpForm.hidden = false;
       otpInput.value = '';
@@ -649,6 +681,7 @@ ${BASE_CSS}
 
   function returnToEmail() {
     clearInterval(timer);
+    backBtn.hidden = true;
     otpForm.hidden = true;
     emailForm.hidden = false;
     setStatus('');
@@ -693,6 +726,7 @@ export function dashboardPage(user: { email: string; name: string }): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${FAVICON_LINK}
 <title>Eevee</title>
 <style>
 ${BASE_CSS}
@@ -723,18 +757,20 @@ ${BASE_CSS}
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
+    gap: 1px;
   }
   .hero-title {
     margin: 0;
     font-size: 17px;
     font-weight: 400;
+    line-height: 1.2;
     color: var(--text);
   }
   .hero-sub {
     margin: 0;
     font-size: 12.5px;
     font-weight: 400;
+    line-height: 1.25;
     color: var(--muted);
   }
 
