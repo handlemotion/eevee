@@ -82,6 +82,7 @@ function createTestEnv(): Env {
     DB: createMemoryD1(),
     TASKS: {} as DurableObjectNamespace,
     CONFIRMATIONS: {} as DurableObjectNamespace,
+    TEXT_SESSIONS: {} as DurableObjectNamespace,
     BETTER_AUTH_URL: 'https://eevee.work',
     SECRETS_KEK: kek,
   };

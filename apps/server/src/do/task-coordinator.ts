@@ -246,7 +246,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       const sb = await boat.createSandbox({
         ...(snapshot ? { snapshot } : {}),
         ttlSeconds: timeoutSeconds + 180,
-        labels: { app: 'eevee', taskId },
+        labels: { app: 'eevee', role: 'task', taskId },
         env: sandboxEnv,
         idempotencyKey: `eevee-task-${taskId}`,
       });
@@ -394,6 +394,37 @@ export class TaskCoordinator extends DurableObject<Env> {
     return { status: 200, body: { taskId, status: 'cancelled' } };
   }
 
+  private async notifyTextSessionIfNeeded(
+    userId: string,
+    taskId: string,
+    status: 'completed' | 'failed',
+    error: string | null,
+  ): Promise<void> {
+    if (!this.env.TEXT_SESSIONS) return;
+    const row = await this.env.DB.prepare(
+      'select session_id as sessionId, description, stdout from tasks where id = ? and user_id = ?',
+    )
+      .bind(taskId, userId)
+      .first<{ sessionId: string; description: string; stdout: string }>()
+      .catch(() => null);
+    if (!row || !row.sessionId.startsWith('imessage:')) return;
+    const stub = this.env.TEXT_SESSIONS.get(this.env.TEXT_SESSIONS.idFromName(`user:${userId}`));
+    await stub
+      .fetch('https://text-session/task-completed', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          userId,
+          taskId,
+          description: row.description,
+          status,
+          stdout: row.stdout,
+          error,
+        }),
+      })
+      .catch(() => {});
+  }
+
   private async failTask(taskId: string, message: string): Promise<void> {
     const now = Date.now();
     await this.env.DB.prepare(
@@ -448,10 +479,12 @@ export class TaskCoordinator extends DurableObject<Env> {
             .bind(status, poll.exitCode, error, now, now, active.taskId)
             .run();
           await boat.stopSandbox(active.sandboxId);
+          await this.notifyTextSessionIfNeeded(active.userId, active.taskId, status, error);
         } else if (now > active.deadlineMs) {
           this.ctx.storage.sql.exec('delete from active_boat_tasks where task_id = ?', active.taskId);
           await this.failTask(active.taskId, 'Task timed out.');
           await boat.stopSandbox(active.sandboxId);
+          await this.notifyTextSessionIfNeeded(active.userId, active.taskId, 'failed', 'Task timed out.');
         } else {
           this.ctx.storage.sql.exec(
             'update active_boat_tasks set stdout_offset = ?, stderr_offset = ? where task_id = ?',

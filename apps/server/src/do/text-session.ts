@@ -1,0 +1,763 @@
+/**
+ * Persistent per-user TextSession Durable Object (SQLite-backed).
+ *
+ * Owns Eevee's 1-on-1 iMessage text identity (separate from TaskCoordinator):
+ * - 2s inbound burst coalescing so rapid texts fold into one turn.
+ * - Immediate Inkbox typing indicator + 4.5s heartbeat refresh while thinking.
+ * - 1 persistent Boat.dev chat sandbox per user (sleep/wake lifecycle):
+ *     - 10-minute idle auto-stop with graceful bridge drain (no orphan `agy` processes).
+ *     - 15-minute Boat safety TTL ceiling above the 10-minute idle timer.
+ *     - 10-day stopped-disk retention touch so Boat's 14-day cleanup never evicts the disk.
+ * - Shared MemoryEngine seeding on cold wake + async reflection ingest after turns.
+ * - Direct task-completion notification delivery from TaskCoordinator without waking chat.
+ */
+
+import { DurableObject } from 'cloudflare:workers';
+import { ANTIGRAVITY_TOKEN } from '../antigravity/sign-in.js';
+import { userBoatKey } from '../boat/auth.js';
+import { BoatClient } from '../boat/client.js';
+import type { Env } from '../env.js';
+import { mintBridgeToken } from '../imessage/bridge-auth.js';
+import { buildChatBridgeLaunchScript, EEVEE_BRIDGE_DRAIN_SCRIPT } from '../imessage/bridge-script.js';
+import { InkboxClient } from '../imessage/inkbox.js';
+import { buildChatTurnPrompt, formatTaskCompletionText } from '../imessage/persona.js';
+import { resolveVoiceKey } from '../live/interactions.js';
+import { buildTaskMcpConfig } from '../mcp/store.js';
+import { MemoryEngine } from '../memory/engine.js';
+import { getSecret } from '../secrets.js';
+
+export const IDLE_STOP_MS = 10 * 60_000; // 10 minutes
+export const COALESCE_MS = 2_000; // 2 seconds inbound burst coalescing
+export const TYPING_HEARTBEAT_MS = 4_500; // 4.5 seconds typing indicator refresh
+export const TURN_TIMEOUT_MS = 150_000; // 2.5 min DO safety ceiling above bridge's 120s timeout
+export const RETENTION_REFRESH_MS = 10 * 86_400_000; // 10 days (inside Boat's 14-day stopped-disk window)
+export const SANDBOX_SAFETY_TTL_SECONDS = 15 * 60; // 15 min hard Boat auto-stop safety net
+
+type BoxState = 'sleeping' | 'waking' | 'warm' | 'draining';
+
+type SessionRow = {
+  [key: string]: SqlStorageValue;
+  userId: string;
+  sandboxId: string | null;
+  conversationId: string | null;
+  state: BoxState;
+  lastActivityAt: number;
+  coalesceAt: number | null;
+  idleDeadlineAt: number | null;
+  retentionRefreshAt: number | null;
+  lastTypingAt: number | null;
+  activeTurnId: string | null;
+  turnDeadlineAt: number | null;
+};
+
+interface SessionStatePatch {
+  sandboxId?: string | null;
+  conversationId?: string | null;
+  state?: BoxState;
+  lastActivityAt?: number;
+  coalesceAt?: number | null;
+  idleDeadlineAt?: number | null;
+  retentionRefreshAt?: number | null;
+  lastTypingAt?: number | null;
+  activeTurnId?: string | null;
+  turnDeadlineAt?: number | null;
+}
+
+type BufferedMsg = {
+  [key: string]: SqlStorageValue;
+  id: string;
+  text: string;
+  mediaUrls: string;
+  receivedAt: number;
+};
+
+type PendingTurn = {
+  [key: string]: SqlStorageValue;
+  turnId: string;
+  prompt: string;
+  userText: string;
+  model: string | null;
+  status: 'queued' | 'claimed' | 'done' | 'failed';
+  createdAt: number;
+  claimedAt: number | null;
+};
+
+interface ChannelRow {
+  userId: string;
+  identityId: string;
+  allowedPhone: string;
+  conversationId: string | null;
+  sandboxId: string | null;
+  model: string | null;
+  enabled: number;
+  bridgeEpoch: number;
+}
+
+export class TextSession extends DurableObject<Env> {
+  private initialized = false;
+
+  private ensureSchema(): void {
+    if (this.initialized) return;
+    this.ctx.storage.sql.exec(`
+      create table if not exists session_state (
+        id integer primary key check (id = 1),
+        user_id text not null,
+        sandbox_id text,
+        conversation_id text,
+        state text not null default 'sleeping',
+        last_activity_at integer not null default 0,
+        coalesce_at integer,
+        idle_deadline_at integer,
+        retention_refresh_at integer,
+        last_typing_at integer,
+        active_turn_id text,
+        turn_deadline_at integer
+      );
+      create table if not exists inbound_buffer (
+        id text primary key,
+        text text not null,
+        media_urls text not null default '[]',
+        received_at integer not null
+      );
+      create table if not exists pending_turns (
+        turn_id text primary key,
+        prompt text not null,
+        user_text text not null,
+        model text,
+        status text not null default 'queued',
+        created_at integer not null,
+        claimed_at integer
+      );
+    `);
+    this.initialized = true;
+  }
+
+  private getState(): SessionRow | null {
+    return (
+      this.ctx.storage.sql
+        .exec<SessionRow>(
+          `select user_id as userId, sandbox_id as sandboxId, conversation_id as conversationId,
+                  state, last_activity_at as lastActivityAt, coalesce_at as coalesceAt,
+                  idle_deadline_at as idleDeadlineAt, retention_refresh_at as retentionRefreshAt,
+                  last_typing_at as lastTypingAt, active_turn_id as activeTurnId,
+                  turn_deadline_at as turnDeadlineAt
+           from session_state where id = 1`,
+        )
+        .toArray()[0] ?? null
+    );
+  }
+
+  private upsertState(userId: string, patch: SessionStatePatch): SessionRow {
+    const existing = this.getState();
+    const next: SessionRow = {
+      userId,
+      sandboxId: patch.sandboxId !== undefined ? patch.sandboxId : (existing?.sandboxId ?? null),
+      conversationId: patch.conversationId !== undefined ? patch.conversationId : (existing?.conversationId ?? null),
+      state: patch.state ?? existing?.state ?? 'sleeping',
+      lastActivityAt: patch.lastActivityAt ?? existing?.lastActivityAt ?? Date.now(),
+      coalesceAt: patch.coalesceAt !== undefined ? patch.coalesceAt : (existing?.coalesceAt ?? null),
+      idleDeadlineAt: patch.idleDeadlineAt !== undefined ? patch.idleDeadlineAt : (existing?.idleDeadlineAt ?? null),
+      retentionRefreshAt:
+        patch.retentionRefreshAt !== undefined ? patch.retentionRefreshAt : (existing?.retentionRefreshAt ?? null),
+      lastTypingAt: patch.lastTypingAt !== undefined ? patch.lastTypingAt : (existing?.lastTypingAt ?? null),
+      activeTurnId: patch.activeTurnId !== undefined ? patch.activeTurnId : (existing?.activeTurnId ?? null),
+      turnDeadlineAt: patch.turnDeadlineAt !== undefined ? patch.turnDeadlineAt : (existing?.turnDeadlineAt ?? null),
+    };
+    this.ctx.storage.sql.exec(
+      `insert into session_state
+        (id, user_id, sandbox_id, conversation_id, state, last_activity_at, coalesce_at, idle_deadline_at, retention_refresh_at, last_typing_at, active_turn_id, turn_deadline_at)
+       values (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       on conflict(id) do update set
+         user_id = excluded.user_id,
+         sandbox_id = excluded.sandbox_id,
+         conversation_id = excluded.conversation_id,
+         state = excluded.state,
+         last_activity_at = excluded.last_activity_at,
+         coalesce_at = excluded.coalesce_at,
+         idle_deadline_at = excluded.idle_deadline_at,
+         retention_refresh_at = excluded.retention_refresh_at,
+         last_typing_at = excluded.last_typing_at,
+         active_turn_id = excluded.active_turn_id,
+         turn_deadline_at = excluded.turn_deadline_at`,
+      next.userId,
+      next.sandboxId,
+      next.conversationId,
+      next.state,
+      next.lastActivityAt,
+      next.coalesceAt,
+      next.idleDeadlineAt,
+      next.retentionRefreshAt,
+      next.lastTypingAt,
+      next.activeTurnId,
+      next.turnDeadlineAt,
+    );
+    return next;
+  }
+
+  private async loadChannel(userId: string): Promise<ChannelRow | null> {
+    return (
+      (await this.env.DB.prepare(
+        `select user_id as userId, identity_id as identityId, allowed_phone as allowedPhone,
+                conversation_id as conversationId, sandbox_id as sandboxId, model, enabled,
+                bridge_epoch as bridgeEpoch
+         from imessage_channels where user_id = ?`,
+      )
+        .bind(userId)
+        .first<ChannelRow>()) ?? null
+    );
+  }
+
+  private async makeInkboxClient(userId: string, identityId: string): Promise<InkboxClient | null> {
+    const apiKey = (await getSecret(this.env, userId, 'INKBOX_API_KEY').catch(() => undefined)) ?? this.env.INKBOX_API_KEY?.trim();
+    if (!apiKey) return null;
+    return new InkboxClient(apiKey, identityId, this.env.INKBOX_API_URL?.trim() || undefined);
+  }
+
+  private async scheduleNextAlarm(st: SessionRow | null): Promise<void> {
+    if (!st) return;
+    const candidates: number[] = [];
+    const now = Date.now();
+    if (st.coalesceAt !== null) candidates.push(st.coalesceAt);
+    if (st.activeTurnId !== null) {
+      candidates.push(Math.max(now + 1_000, (st.lastTypingAt ?? now) + TYPING_HEARTBEAT_MS));
+      if (st.turnDeadlineAt !== null) candidates.push(st.turnDeadlineAt);
+    }
+    if (st.state === 'warm' || st.state === 'waking') {
+      if (st.idleDeadlineAt !== null) candidates.push(st.idleDeadlineAt);
+    }
+    if (st.state === 'sleeping' && st.sandboxId && st.retentionRefreshAt !== null) {
+      candidates.push(st.retentionRefreshAt);
+    }
+    if (candidates.length === 0) return;
+    const earliest = Math.max(now + 250, Math.min(...candidates));
+    await this.ctx.storage.setAlarm(earliest);
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    this.ensureSchema();
+    const url = new URL(request.url);
+    try {
+      if (request.method === 'POST' && url.pathname === '/inbound') {
+        const body = (await request.json()) as {
+          userId: string;
+          conversationId: string;
+          messageId: string;
+          text: string;
+          mediaUrls?: string[];
+        };
+        return Response.json(await this.handleInbound(body));
+      }
+      if (request.method === 'GET' && url.pathname === '/bridge/poll') {
+        const userId = url.searchParams.get('userId') ?? '';
+        return Response.json(await this.handleBridgePoll(userId));
+      }
+      if (request.method === 'POST' && url.pathname === '/bridge/reply') {
+        const body = (await request.json()) as {
+          userId: string;
+          turnId: string;
+          ok: boolean;
+          reply?: string;
+          error?: string | null;
+        };
+        return Response.json(await this.handleBridgeReply(body));
+      }
+      if (request.method === 'POST' && url.pathname === '/task-completed') {
+        const body = (await request.json()) as {
+          userId: string;
+          taskId: string;
+          description: string;
+          status: 'completed' | 'failed';
+          stdout?: string;
+          error?: string | null;
+        };
+        return Response.json(await this.handleTaskCompleted(body));
+      }
+      if (request.method === 'GET' && url.pathname === '/status') {
+        const st = this.getState();
+        const queued =
+          this.ctx.storage.sql
+            .exec<{ c: number }>("select count(*) as c from pending_turns where status in ('queued', 'claimed')")
+            .one().c ?? 0;
+        return Response.json({
+          state: st?.state ?? 'sleeping',
+          sandboxId: st?.sandboxId ?? null,
+          conversationId: st?.conversationId ?? null,
+          lastActivityAt: st?.lastActivityAt ?? null,
+          idleDeadlineAt: st?.idleDeadlineAt ?? null,
+          activeTurnId: st?.activeTurnId ?? null,
+          queuedTurns: queued,
+        });
+      }
+      if (request.method === 'POST' && url.pathname === '/stop') {
+        const body = (await request.json()) as { userId: string; deleteSandbox?: boolean };
+        await this.drainAndStop(body.userId, Boolean(body.deleteSandbox));
+        return Response.json({ ok: true, state: 'sleeping' });
+      }
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    } catch (err) {
+      return Response.json(
+        { error: 'text_session_error', message: err instanceof Error ? err.message : String(err) },
+        { status: 500 },
+      );
+    }
+  }
+
+  private async handleInbound(input: {
+    userId: string;
+    conversationId: string;
+    messageId: string;
+    text: string;
+    mediaUrls?: string[];
+  }): Promise<{ ok: true; buffered: true }> {
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      'insert or ignore into inbound_buffer (id, text, media_urls, received_at) values (?, ?, ?, ?)',
+      input.messageId,
+      input.text,
+      JSON.stringify(input.mediaUrls ?? []),
+      now,
+    );
+
+    const channel = await this.loadChannel(input.userId);
+    if (channel && channel.conversationId !== input.conversationId) {
+      await this.env.DB.prepare('update imessage_channels set conversation_id = ?, updated_at = ? where user_id = ?')
+        .bind(input.conversationId, now, input.userId)
+        .run();
+    }
+
+    // Fire immediate typing indicator so the user sees "..." right away.
+    if (channel) {
+      const inkbox = await this.makeInkboxClient(input.userId, channel.identityId);
+      if (inkbox) {
+        this.ctx.waitUntil(inkbox.sendTyping(input.conversationId));
+      }
+    }
+
+    const existing = this.getState();
+    const st = this.upsertState(input.userId, {
+      conversationId: input.conversationId,
+      sandboxId: existing?.sandboxId ?? channel?.sandboxId ?? null,
+      lastActivityAt: now,
+      coalesceAt: now + COALESCE_MS,
+      idleDeadlineAt: now + IDLE_STOP_MS,
+      lastTypingAt: now,
+    });
+    await this.scheduleNextAlarm(st);
+    return { ok: true, buffered: true };
+  }
+
+  private async flushInboundBuffer(st: SessionRow): Promise<SessionRow> {
+    const rows = this.ctx.storage.sql
+      .exec<BufferedMsg>('select id, text, media_urls as mediaUrls, received_at as receivedAt from inbound_buffer order by received_at asc')
+      .toArray();
+    if (rows.length === 0) {
+      return this.upsertState(st.userId, { coalesceAt: null });
+    }
+
+    const userText = rows
+      .map((r) => r.text.trim())
+      .filter(Boolean)
+      .join('\n');
+    const mediaUrls: string[] = [];
+    for (const r of rows) {
+      try {
+        const parsed = JSON.parse(r.mediaUrls) as string[];
+        for (const u of parsed) if (typeof u === 'string') mediaUrls.push(u);
+      } catch {}
+    }
+
+    this.ctx.storage.sql.exec('delete from inbound_buffer');
+
+    const channel = await this.loadChannel(st.userId);
+    const isColdWake = st.state === 'sleeping';
+
+    // Load shared MemoryEngine context + currently running background tasks.
+    const [memoryContext, runningTasks] = await Promise.all([
+      new MemoryEngine(this.env.DB, st.userId).buildSessionMemoryContext({ maxRecentItems: 10 }).catch(() => ''),
+      this.env.DB.prepare(
+        "select id, description, status from tasks where user_id = ? and status in ('queued', 'provisioning', 'running') order by created_at desc limit 5",
+      )
+        .bind(st.userId)
+        .all<{ id: string; description: string; status: string }>()
+        .then((r) => r.results)
+        .catch(() => []),
+    ]);
+
+    const activeTasksSummary = runningTasks.map((t) => `- [${t.status}] ${t.description} (${t.id})`).join('\n');
+    const prompt = buildChatTurnPrompt({
+      userText: userText || '(attachment)',
+      mediaUrls,
+      memoryContext,
+      activeTasksSummary,
+      isColdWake,
+    });
+
+    const turnId = crypto.randomUUID();
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      'insert into pending_turns (turn_id, prompt, user_text, model, status, created_at) values (?, ?, ?, ?, \'queued\', ?)',
+      turnId,
+      prompt,
+      userText,
+      channel?.model ?? null,
+      now,
+    );
+
+    const updated = this.upsertState(st.userId, {
+      coalesceAt: null,
+      lastActivityAt: now,
+      idleDeadlineAt: now + IDLE_STOP_MS,
+      activeTurnId: st.activeTurnId ?? turnId,
+      turnDeadlineAt: st.turnDeadlineAt ?? now + TURN_TIMEOUT_MS,
+    });
+
+    // Wake or ensure persistent chat Boat sandbox is running.
+    if (updated.state === 'sleeping') {
+      return await this.wakeChatSandbox(updated, channel);
+    }
+    return updated;
+  }
+
+  private async wakeChatSandbox(st: SessionRow, channel: ChannelRow | null): Promise<SessionRow> {
+    const now = Date.now();
+    if (!channel || channel.enabled !== 1) return st;
+
+    const [boatKey, snapshot, agyToken, taskMcp] = await Promise.all([
+      userBoatKey(this.env, st.userId).catch(() => undefined),
+      getSecret(this.env, st.userId, 'BOAT_SNAPSHOT').catch(() => undefined),
+      getSecret(this.env, st.userId, ANTIGRAVITY_TOKEN).catch(() => undefined),
+      buildTaskMcpConfig(this.env, st.userId).catch(() => ({ config: { mcpServers: {} }, serverNames: [] })),
+    ]);
+
+    const inkbox = await this.makeInkboxClient(st.userId, channel.identityId);
+    if (!boatKey) {
+      if (inkbox && st.conversationId) {
+        await inkbox.sendMessage(st.conversationId, 'boat.dev is not connected yet — connect Boat in eevee.work first.').catch(() => {});
+      }
+      this.ctx.storage.sql.exec("update pending_turns set status = 'failed' where status = 'queued'");
+      return this.upsertState(st.userId, { activeTurnId: null, turnDeadlineAt: null, state: 'sleeping' });
+    }
+
+    const secret = this.env.SECRETS_KEK?.trim() || this.env.BETTER_AUTH_SECRET?.trim() || '';
+    const serverUrl = (this.env.BETTER_AUTH_URL ?? 'https://eevee.work').replace(/\/+$/, '');
+    const bridgeToken = await mintBridgeToken(secret, st.userId, channel.bridgeEpoch);
+    const boat = new BoatClient(boatKey);
+
+    this.upsertState(st.userId, { state: 'waking', lastActivityAt: now, idleDeadlineAt: now + IDLE_STOP_MS });
+
+    let sandboxId = st.sandboxId ?? channel.sandboxId ?? null;
+    try {
+      if (sandboxId) {
+        try {
+          await boat.resumeSandbox(sandboxId);
+          await boat.waitReady(sandboxId, 90_000);
+        } catch {
+          // Stopped disk expired or sandbox deleted; recreate cleanly.
+          sandboxId = null;
+        }
+      }
+
+      if (!sandboxId) {
+        const sb = await boat.createSandbox({
+          ...(snapshot ? { snapshot } : {}),
+          ttlSeconds: SANDBOX_SAFETY_TTL_SECONDS,
+          labels: { app: 'eevee', role: 'chat', userId: st.userId },
+          idempotencyKey: `eevee-chat-${st.userId}-${Math.floor(now / 60_000)}`,
+        });
+        sandboxId = sb.id;
+        await boat.waitReady(sandboxId, 120_000);
+      }
+
+      await this.env.DB.prepare('update imessage_channels set sandbox_id = ?, updated_at = ? where user_id = ?')
+        .bind(sandboxId, Date.now(), st.userId)
+        .run();
+
+      const launchCmd = buildChatBridgeLaunchScript({
+        serverUrl,
+        bridgeToken,
+        model: channel.model,
+        agyToken: agyToken ?? null,
+        userMcpServers: taskMcp.config.mcpServers,
+      });
+      await boat.execDetached(sandboxId, launchCmd);
+
+      return this.upsertState(st.userId, {
+        sandboxId,
+        state: 'warm',
+        lastActivityAt: Date.now(),
+        idleDeadlineAt: Date.now() + IDLE_STOP_MS,
+        retentionRefreshAt: null,
+      });
+    } catch (err) {
+      if (inkbox && st.conversationId) {
+        const msg = err instanceof Error ? err.message.slice(0, 120) : 'wake failed';
+        await inkbox.sendMessage(st.conversationId, `couldn't wake my sandbox (${msg}) — try again in a sec.`).catch(() => {});
+      }
+      this.ctx.storage.sql.exec("update pending_turns set status = 'failed' where status = 'queued'");
+      return this.upsertState(st.userId, {
+        state: 'sleeping',
+        activeTurnId: null,
+        turnDeadlineAt: null,
+      });
+    }
+  }
+
+  private async handleBridgePoll(userId: string): Promise<Record<string, unknown>> {
+    const st = this.getState();
+    if (!st || st.userId !== userId) return { turn: null };
+    if (st.state === 'draining' || st.state === 'sleeping') {
+      return { action: 'drain', turn: null };
+    }
+
+    const next =
+      this.ctx.storage.sql
+        .exec<PendingTurn>(
+          "select turn_id as turnId, prompt, user_text as userText, model, status, created_at as createdAt, claimed_at as claimedAt from pending_turns where status = 'queued' order by created_at asc limit 1",
+        )
+        .toArray()[0] ?? null;
+
+    if (!next) {
+      return { turn: null };
+    }
+
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      "update pending_turns set status = 'claimed', claimed_at = ? where turn_id = ?",
+      now,
+      next.turnId,
+    );
+    const updated = this.upsertState(userId, {
+      state: 'warm',
+      activeTurnId: next.turnId,
+      turnDeadlineAt: now + TURN_TIMEOUT_MS,
+      lastActivityAt: now,
+      idleDeadlineAt: now + IDLE_STOP_MS,
+    });
+    await this.scheduleNextAlarm(updated);
+
+    return {
+      turn: {
+        turnId: next.turnId,
+        prompt: next.prompt,
+        model: next.model,
+      },
+    };
+  }
+
+  private async handleBridgeReply(input: {
+    userId: string;
+    turnId: string;
+    ok: boolean;
+    reply?: string;
+    error?: string | null;
+  }): Promise<{ ok: true }> {
+    const st = this.getState();
+    if (!st || st.userId !== input.userId) return { ok: true };
+
+    const turnRow =
+      this.ctx.storage.sql
+        .exec<{ userText: string }>('select user_text as userText from pending_turns where turn_id = ?', input.turnId)
+        .toArray()[0] ?? null;
+
+    this.ctx.storage.sql.exec(
+      'update pending_turns set status = ? where turn_id = ?',
+      input.ok ? 'done' : 'failed',
+      input.turnId,
+    );
+
+    const replyText =
+      (input.reply ?? '').trim() ||
+      (input.ok ? '' : `hit an error: ${(input.error ?? 'unknown error').slice(0, 140)}`);
+
+    const channel = await this.loadChannel(input.userId);
+    if (channel && st.conversationId && replyText) {
+      const inkbox = await this.makeInkboxClient(input.userId, channel.identityId);
+      if (inkbox) {
+        await inkbox.sendMessage(st.conversationId, replyText).catch(() => {});
+      }
+    }
+
+    // Feed the completed turn into Eevee's shared MemoryEngine asynchronously.
+    if (turnRow?.userText && replyText) {
+      const userId = input.userId;
+      const userText = turnRow.userText;
+      this.ctx.waitUntil(
+        (async () => {
+          try {
+            const apiKey = await resolveVoiceKey(this.env, userId).catch(() => undefined);
+            if (!apiKey) return;
+            await new MemoryEngine(this.env.DB, userId).ingestSession({
+              deviceId: 'imessage',
+              apiKey,
+              ...(this.env.MEMORY_MODEL?.trim() ? { model: this.env.MEMORY_MODEL.trim() } : {}),
+              turns: [
+                { source: 'user', text: userText },
+                { source: 'model', text: replyText },
+              ],
+            });
+          } catch {
+            // Memory reflection is best-effort.
+          }
+        })(),
+      );
+    }
+
+    // Prune completed turns older than 1 hour.
+    this.ctx.storage.sql.exec(
+      "delete from pending_turns where status in ('done', 'failed') and created_at < ?",
+      Date.now() - 3_600_000,
+    );
+
+    const nextQueued =
+      this.ctx.storage.sql
+        .exec<{ turnId: string }>("select turn_id as turnId from pending_turns where status = 'queued' order by created_at asc limit 1")
+        .toArray()[0] ?? null;
+
+    const now = Date.now();
+    const updated = this.upsertState(input.userId, {
+      activeTurnId: nextQueued?.turnId ?? null,
+      turnDeadlineAt: nextQueued ? now + TURN_TIMEOUT_MS : null,
+      lastActivityAt: now,
+      idleDeadlineAt: now + IDLE_STOP_MS,
+    });
+    await this.scheduleNextAlarm(updated);
+    return { ok: true };
+  }
+
+  private async handleTaskCompleted(input: {
+    userId: string;
+    taskId: string;
+    description: string;
+    status: 'completed' | 'failed';
+    stdout?: string;
+    error?: string | null;
+  }): Promise<{ ok: true; sent: boolean }> {
+    const channel = await this.loadChannel(input.userId);
+    const st = this.getState();
+    const conversationId = st?.conversationId ?? channel?.conversationId ?? null;
+    if (!channel || channel.enabled !== 1 || !conversationId) {
+      return { ok: true, sent: false };
+    }
+    const inkbox = await this.makeInkboxClient(input.userId, channel.identityId);
+    if (!inkbox) return { ok: true, sent: false };
+
+    const summary = formatTaskCompletionText({
+      description: input.description,
+      status: input.status,
+      stdout: input.stdout,
+      error: input.error,
+    });
+    await inkbox.sendMessage(conversationId, summary);
+    return { ok: true, sent: true };
+  }
+
+  private async drainAndStop(userId: string, deleteSandbox = false): Promise<void> {
+    const st = this.getState();
+    const sandboxId = st?.sandboxId ?? null;
+    this.upsertState(userId, {
+      state: 'draining',
+      activeTurnId: null,
+      turnDeadlineAt: null,
+      idleDeadlineAt: null,
+    });
+
+    if (sandboxId) {
+      const boatKey = await userBoatKey(this.env, userId).catch(() => undefined);
+      if (boatKey) {
+        const boat = new BoatClient(boatKey);
+        if (deleteSandbox) {
+          await boat.deleteSandbox(sandboxId);
+          await this.env.DB.prepare('update imessage_channels set sandbox_id = null, updated_at = ? where user_id = ?')
+            .bind(Date.now(), userId)
+            .run();
+        } else {
+          // Graceful drain: SIGTERM the bridge so `agy` flushes cleanly before Boat stops the VM.
+          await boat.execSync(sandboxId, EEVEE_BRIDGE_DRAIN_SCRIPT, 8).catch(() => {});
+          await boat.stopSandbox(sandboxId);
+        }
+      }
+    }
+
+    const updated = this.upsertState(userId, {
+      state: 'sleeping',
+      sandboxId: deleteSandbox ? null : sandboxId,
+      activeTurnId: null,
+      turnDeadlineAt: null,
+      idleDeadlineAt: null,
+      retentionRefreshAt: deleteSandbox || !sandboxId ? null : Date.now() + RETENTION_REFRESH_MS,
+    });
+    await this.scheduleNextAlarm(updated);
+  }
+
+  async alarm(): Promise<void> {
+    this.ensureSchema();
+    let st = this.getState();
+    if (!st) return;
+
+    const now = Date.now();
+
+    // 1. Flush 2s inbound burst buffer if due.
+    if (st.coalesceAt !== null && now >= st.coalesceAt) {
+      st = await this.flushInboundBuffer(st);
+    }
+
+    // 2. Typing indicator heartbeat + turn deadline check while a turn is active.
+    if (st.activeTurnId !== null) {
+      if (st.turnDeadlineAt !== null && now >= st.turnDeadlineAt) {
+        this.ctx.storage.sql.exec("update pending_turns set status = 'failed' where turn_id = ?", st.activeTurnId);
+        const channel = await this.loadChannel(st.userId);
+        if (channel && st.conversationId) {
+          const inkbox = await this.makeInkboxClient(st.userId, channel.identityId);
+          if (inkbox) {
+            await inkbox
+              .sendMessage(st.conversationId, 'timed out on that one — try again or ask me to run it as a background task.')
+              .catch(() => {});
+          }
+        }
+        st = this.upsertState(st.userId, { activeTurnId: null, turnDeadlineAt: null });
+      } else if ((st.lastTypingAt ?? 0) + TYPING_HEARTBEAT_MS <= now) {
+        const channel = await this.loadChannel(st.userId);
+        if (channel && st.conversationId) {
+          const inkbox = await this.makeInkboxClient(st.userId, channel.identityId);
+          if (inkbox) {
+            this.ctx.waitUntil(inkbox.sendTyping(st.conversationId));
+          }
+        }
+        st = this.upsertState(st.userId, { lastTypingAt: now });
+      }
+    }
+
+    // 3. 10-minute idle auto-stop with graceful bridge drain.
+    if (
+      (st.state === 'warm' || st.state === 'waking') &&
+      st.activeTurnId === null &&
+      st.coalesceAt === null &&
+      st.idleDeadlineAt !== null &&
+      now >= st.idleDeadlineAt
+    ) {
+      await this.drainAndStop(st.userId, false);
+      return;
+    }
+
+    // 4. 10-day stopped-disk retention touch so Boat's 14-day cleanup never evicts the disk.
+    if (st.state === 'sleeping' && st.sandboxId && st.retentionRefreshAt !== null && now >= st.retentionRefreshAt) {
+      const boatKey = await userBoatKey(this.env, st.userId).catch(() => undefined);
+      if (boatKey) {
+        const boat = new BoatClient(boatKey);
+        try {
+          await boat.resumeSandbox(st.sandboxId);
+          await boat.waitReady(st.sandboxId, 60_000);
+          await boat.stopSandbox(st.sandboxId);
+        } catch {
+          // If already expired, clear sandboxId so next text recreates cleanly.
+          st = this.upsertState(st.userId, { sandboxId: null, retentionRefreshAt: null });
+        }
+      }
+      st = this.upsertState(st.userId, {
+        retentionRefreshAt: st.sandboxId ? Date.now() + RETENTION_REFRESH_MS : null,
+      });
+    }
+
+    await this.scheduleNextAlarm(st);
+  }
+}

@@ -217,6 +217,15 @@ export class BoatClient {
     await this.request(`/sandboxes/${encodeURIComponent(sandboxId)}/stop`, { method: 'POST', body: {} }).catch(() => {});
   }
 
+  async resumeSandbox(sandboxId: string): Promise<BoatSandbox> {
+    const res = await this.request<{ sandbox?: BoatSandbox; id?: string; state?: string }>(
+      `/sandboxes/${encodeURIComponent(sandboxId)}/resume`,
+      { method: 'POST', body: {} },
+    );
+    const sandbox = res.sandbox ?? (res.id ? { id: res.id, state: res.state ?? 'starting' } : { id: sandboxId, state: 'starting' });
+    return sandbox;
+  }
+
   async deleteSandbox(sandboxId: string): Promise<void> {
     await this.request(`/sandboxes/${encodeURIComponent(sandboxId)}`, { method: 'DELETE' }).catch(() => {});
   }

@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mintBridgeToken, verifyBridgeTokenFormat } from '../src/imessage/bridge-auth.js';
+import {
+  buildChatBridgeLaunchScript,
+  EEVEE_BRIDGE_DRAIN_SCRIPT,
+  EEVEE_BRIDGE_JS,
+  EEVEE_MCP_JS,
+} from '../src/imessage/bridge-script.js';
+import {
+  formatPlainTextReply,
+  normalizeE164,
+  parseInkboxWebhook,
+  signInkboxPayload,
+  verifyInkboxSignature,
+} from '../src/imessage/inkbox.js';
+import { buildChatTurnPrompt, formatTaskCompletionText } from '../src/imessage/persona.js';
+
+test('normalizeE164 validates and normalizes E.164 phone numbers', () => {
+  assert.equal(normalizeE164('+1 (555) 123-4567'), '+15551234567');
+  assert.equal(normalizeE164(' +52 55 1234 5678 '), '+525512345678');
+  assert.equal(normalizeE164('5551234567'), null); // missing +
+  assert.equal(normalizeE164('+123'), null); // too short
+  assert.equal(normalizeE164(''), null);
+});
+
+test('verifyInkboxSignature accepts valid HMAC-SHA256 and rejects tampering or replay skew', async () => {
+  const secret = 'whsec_test_secret_123';
+  const requestId = 'req_abc123';
+  const nowMs = 1_760_000_000_000;
+  const timestamp = String(Math.floor(nowMs / 1000));
+  const rawBody = JSON.stringify({ id: 'evt_1', event_type: 'imessage.received' });
+
+  const signature = await signInkboxPayload(secret, requestId, timestamp, rawBody);
+  assert.match(signature, /^sha256=[0-9a-f]{64}$/);
+
+  const ok = await verifyInkboxSignature({ rawBody, requestId, timestamp, signature, secret, nowMs });
+  assert.deepEqual(ok, { ok: true });
+
+  const tampered = await verifyInkboxSignature({
+    rawBody: `${rawBody} `,
+    requestId,
+    timestamp,
+    signature,
+    secret,
+    nowMs,
+  });
+  assert.deepEqual(tampered, { ok: false, reason: 'invalid_signature' });
+
+  const wrongSecret = await verifyInkboxSignature({
+    rawBody,
+    requestId,
+    timestamp,
+    signature,
+    secret: 'wrong_secret',
+    nowMs,
+  });
+  assert.deepEqual(wrongSecret, { ok: false, reason: 'invalid_signature' });
+
+  const stale = await verifyInkboxSignature({
+    rawBody,
+    requestId,
+    timestamp: String(Math.floor(nowMs / 1000) - 600),
+    signature,
+    secret,
+    nowMs,
+  });
+  assert.deepEqual(stale, { ok: false, reason: 'timestamp_skew' });
+});
+
+test('parseInkboxWebhook parses 1:1 imessage.received and ignores groups, echoes, and other events', () => {
+  const valid = parseInkboxWebhook({
+    id: 'inbev_1',
+    event_type: 'imessage.received',
+    timestamp: '2026-12-19T16:30:00Z',
+    data: {
+      conversation_id: 'conv_123',
+      agent_identities: [{ id: 'id_eevee' }],
+      message: {
+        id: 'msg_1',
+        text: 'hey eevee check my deploy',
+        sender_number: '+1 555-000-1111',
+        remote_number: '+15550001111',
+        is_group: false,
+        media_urls: [],
+      },
+    },
+  });
+  assert.equal(valid.kind, 'message');
+  if (valid.kind === 'message') {
+    assert.equal(valid.message.eventId, 'inbev_1');
+    assert.equal(valid.message.identityId, 'id_eevee');
+    assert.equal(valid.message.conversationId, 'conv_123');
+    assert.equal(valid.message.senderNumber, '+15550001111');
+    assert.equal(valid.message.text, 'hey eevee check my deploy');
+  }
+
+  assert.deepEqual(
+    parseInkboxWebhook({
+      id: 'inbev_2',
+      event_type: 'imessage.received',
+      data: {
+        conversation_id: 'conv_group',
+        message: { id: 'm2', text: 'hi', sender_number: '+15550001111', is_group: true },
+      },
+    }),
+    { kind: 'ignored', reason: 'group_chat_ignored' },
+  );
+
+  assert.deepEqual(
+    parseInkboxWebhook({
+      id: 'inbev_3',
+      event_type: 'imessage.received',
+      data: {
+        conversation_id: 'conv_123',
+        message: { id: 'm3', text: 'echo', sender_number: '+15550001111', from_me: true },
+      },
+    }),
+    { kind: 'ignored', reason: 'outbound_echo' },
+  );
+
+  assert.deepEqual(
+    parseInkboxWebhook({ id: 'inbev_4', event_type: 'imessage.reaction', data: {} }),
+    { kind: 'ignored', reason: 'unsupported_event:imessage.reaction' },
+  );
+});
+
+test('formatPlainTextReply strips markdown clutter cleanly for iMessage', () => {
+  const input = '## Deploy status\n**All green** on [eevee.work](https://eevee.work).\n```sh\npnpm test\n```';
+  const out = formatPlainTextReply(input);
+  assert.equal(out, 'Deploy status\nAll green on eevee.work (https://eevee.work).\npnpm test');
+});
+
+test('bridge auth tokens mint, verify, and reject tampering or wrong secret', async () => {
+  const secret = 'test-kek-secret';
+  const token = await mintBridgeToken(secret, 'user_42', 3);
+  assert.deepEqual(await verifyBridgeTokenFormat(secret, token), { userId: 'user_42', epoch: 3 });
+  assert.equal(await verifyBridgeTokenFormat('other-secret', token), null);
+  assert.equal(await verifyBridgeTokenFormat(secret, `${token.slice(0, -1)}0`), null);
+  assert.equal(await verifyBridgeTokenFormat(secret, 'invalid.token'), null);
+});
+
+test('persona and task completion formatting preserve chat/task separation and conciseness', () => {
+  const prompt = buildChatTurnPrompt({
+    userText: 'check my deploy',
+    memoryContext: '[preference] prefers short replies',
+    activeTasksSummary: '- [running] build release (task_1)',
+  });
+  assert.match(prompt, /delegate_task/);
+  assert.match(prompt, /search_memory/);
+  assert.match(prompt, /prefers short replies/);
+  assert.match(prompt, /build release \(task_1\)/);
+
+  assert.equal(
+    formatTaskCompletionText({ description: 'check deploy', status: 'completed', stdout: 'deploy green on eevee.work' }),
+    'deploy green on eevee.work',
+  );
+  assert.equal(
+    formatTaskCompletionText({ description: 'check deploy', status: 'failed', error: 'timeout' }),
+    'task failed (check deploy): timeout',
+  );
+});
+
+test('in-box bridge script includes orphan-process hardening and MCP wiring', () => {
+  // Single-instance lockfile + /proc/<pid>/cmdline check
+  assert.match(EEVEE_BRIDGE_JS, /eevee-chat-bridge\.pid/);
+  assert.match(EEVEE_BRIDGE_JS, /\/proc\/' \+ pid \+ '\/cmdline/);
+  // Isolated process group kill + 12m idle self-exit watchdog + signal traps
+  assert.match(EEVEE_BRIDGE_JS, /detached: true/);
+  assert.match(EEVEE_BRIDGE_JS, /process\.kill\(-child\.pid, signal\)/);
+  assert.match(EEVEE_BRIDGE_JS, /SELF_EXIT_IDLE_MS = 12 \* 60_000/);
+  assert.match(EEVEE_BRIDGE_JS, /process\.on\('SIGTERM'/);
+  // MCP server exposes shared memory + task delegation tools
+  assert.match(EEVEE_MCP_JS, /search_memory/);
+  assert.match(EEVEE_MCP_JS, /save_memory/);
+  assert.match(EEVEE_MCP_JS, /delegate_task/);
+  assert.match(EEVEE_MCP_JS, /request_confirmation/);
+  // Launch & drain scripts
+  const launch = buildChatBridgeLaunchScript({
+    serverUrl: 'https://eevee.work',
+    bridgeToken: 'imsg_v1.u1.1.0000',
+    model: 'gemini-4-neon-medium',
+  });
+  assert.match(launch, /eevee-bridge\.mjs/);
+  assert.match(launch, /eevee-mcp\.mjs/);
+  assert.match(launch, /mcp_config\.json/);
+  assert.match(launch, /bridge-token/);
+  assert.match(EEVEE_BRIDGE_DRAIN_SCRIPT, /kill -TERM/);
+});

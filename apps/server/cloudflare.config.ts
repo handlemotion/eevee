@@ -12,7 +12,7 @@ export default defineConfig({
     compatibilityFlags: ['nodejs_compat'],
     assets: {
       notFoundHandling: 'single-page-application',
-      runWorkerFirst: ['/api/*', '/v1/*', '/health', '/token', '/signin'],
+      runWorkerFirst: ['/api/*', '/v1/*', '/webhooks/*', '/health', '/token', '/signin'],
     },
     domains: ['eevee.work'],
     workersDev: true,
@@ -25,6 +25,7 @@ export default defineConfig({
     exports: {
       TaskCoordinator: exports.durableObject({ storage: 'sqlite' }),
       ConfirmationStoreObject: exports.durableObject({ storage: 'sqlite' }),
+      TextSession: exports.durableObject({ storage: 'sqlite' }),
     },
     env: {
       DB: bindings.d1({
@@ -39,6 +40,10 @@ export default defineConfig({
       CONFIRMATIONS: bindings.durableObject({
         worker: WORKER_NAME,
         exportName: 'ConfirmationStoreObject',
+      }),
+      TEXT_SESSIONS: bindings.durableObject({
+        worker: WORKER_NAME,
+        exportName: 'TextSession',
       }),
       BETTER_AUTH_URL: bindings.text('https://eevee.work'),
       EMAIL_FROM: bindings.text('sign-in@eevee.work'),

@@ -14,6 +14,7 @@ export interface Env {
   EMAIL?: SendEmailBinding;
   TASKS: DurableObjectNamespace;
   CONFIRMATIONS: DurableObjectNamespace;
+  TEXT_SESSIONS: DurableObjectNamespace;
   BETTER_AUTH_SECRET?: string;
   BETTER_AUTH_URL?: string;
   SECRETS_KEK?: string;
@@ -26,6 +27,9 @@ export interface Env {
   ONEPASSWORD_WEB_ORIGIN?: string;
   ONEPASSWORD_API_ORIGIN?: string;
   ONEPASSWORD_EXTENSION_ID?: string;
+  INKBOX_API_KEY?: string;
+  INKBOX_WEBHOOK_SECRET?: string;
+  INKBOX_API_URL?: string;
   EMAIL_FROM?: string;
   ALLOWED_ORIGIN?: string;
   LIVE_MODEL?: string;
