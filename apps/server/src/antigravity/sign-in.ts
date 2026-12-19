@@ -7,6 +7,7 @@
 // Granola never handles Google's OAuth directly or calls Google with the token; only unmodified
 // `agy` reads it inside that user's own isolated task sandboxes.
 
+import { waitUntil } from 'cloudflare:workers';
 import { userBoatKey } from '../boat/auth.js';
 import { BoatClient, shellQuote } from '../boat/client.js';
 import type { Env } from '../env.js';
@@ -152,8 +153,9 @@ export async function startAntigravitySignIn(env: Env, userId: string): Promise<
 
     await boat.waitReady(sandboxId, 120_000);
 
-    // Ensure agy is installed (instant no-op if using a granola-base snapshot).
-    const startScript = [
+    // Start `agy acp --login` as a detached Boat command so Boat keeps the process
+    // alive while the user completes Google sign-in in their browser.
+    const detachedLoginScript = [
       'set -euo pipefail',
       'if ! command -v agy >/dev/null 2>&1; then',
       '  curl -fsSL https://antigravity.google/cli/install.sh | bash >/dev/null 2>&1',
@@ -170,11 +172,20 @@ export async function startAntigravitySignIn(env: Env, userId: string): Promise<
       'EOF',
       'chmod +x "$DIR/bin/open"',
       'cp "$DIR/bin/open" "$DIR/bin/xdg-open"',
-      // Keep stdin FIFO open in background so `agy acp --login` can wait for pasted code
-      '(sleep 960 > "$DIR/stdin.fifo") &',
-      'env -u DISPLAY -u WAYLAND_DISPLAY HOME="$DIR/home" PATH="$DIR/bin:$HOME/.local/bin:$PATH" BROWSER="$DIR/bin/open" GRANOLA_LINK_FILE="$DIR/link" DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/granola-no-keyring" agy acp --login < "$DIR/stdin.fifo" > "$DIR/stdout.log" 2> "$DIR/stderr.log" &',
-      'echo $! > "$DIR/pid"',
-      'for i in $(seq 1 90); do',
+      // Open FIFO read-write on FD 3 so it stays open without blocking until finishScript writes the code.
+      'exec 3<>"$DIR/stdin.fifo"',
+      'echo $$ > "$DIR/pid"',
+      'exec env -u DISPLAY -u WAYLAND_DISPLAY HOME="$DIR/home" PATH="$DIR/bin:$HOME/.local/bin:$PATH" BROWSER="$DIR/bin/open" GRANOLA_LINK_FILE="$DIR/link" DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/granola-no-keyring" agy acp --login <&3 > "$DIR/stdout.log" 2> "$DIR/stderr.log"',
+    ].join('\n');
+
+    const started = await boat.execDetached(sandboxId, detachedLoginScript);
+    await env.DB.prepare('update antigravity_sign_ins set command_id = ? where user_id = ? and attempt = ?')
+      .bind(started.commandId, userId, attempt)
+      .run();
+
+    const waitUrlScript = [
+      `DIR=${shellQuote(workDir)}`,
+      'for i in $(seq 1 120); do',
       '  if [ -s "$DIR/link" ]; then cat "$DIR/link"; exit 0; fi',
       `  URL=$(grep -oE 'https://accounts\\.google\\.com/[^[:space:]"<>]+' "$DIR/stdout.log" "$DIR/stderr.log" 2>/dev/null | head -n 1 || true)`,
       '  if [ -n "$URL" ]; then printf "%s" "$URL"; exit 0; fi',
@@ -185,7 +196,7 @@ export async function startAntigravitySignIn(env: Env, userId: string): Promise<
       'exit 1',
     ].join('\n');
 
-    const res = await boat.execSync(sandboxId, startScript, 90);
+    const res = await boat.execSync(sandboxId, waitUrlScript, 75);
     const url = res.stdout.trim();
     if (res.exitCode !== 0 || !url.startsWith('https://accounts.google.com/')) {
       throw new AntigravityError(
@@ -240,10 +251,18 @@ export async function finishAntigravitySignIn(env: Env, userId: string, pasted: 
       'set -euo pipefail',
       `DIR=${shellQuote(row.work_dir)}`,
       'TOKEN_FILE="$DIR/home/.gemini/antigravity-cli/antigravity-oauth-token"',
+      'if [ -f "$DIR/pid" ]; then',
+      '  PID=$(cat "$DIR/pid")',
+      '  if ! kill -0 "$PID" 2>/dev/null; then',
+      '    echo "Sign-in process exited before code was submitted." >&2',
+      '    cat "$DIR/stderr.log" "$DIR/stdout.log" >&2 || true',
+      '    exit 1',
+      '  fi',
+      'fi',
       deliver,
-      'for i in $(seq 1 60); do',
+      'for i in $(seq 1 100); do',
       '  if [ -s "$TOKEN_FILE" ]; then break; fi',
-      '  sleep 0.5',
+      '  sleep 0.2',
       'done',
       'if [ ! -s "$TOKEN_FILE" ]; then',
       '  cat "$DIR/stderr.log" "$DIR/stdout.log" >&2 || true',
@@ -258,7 +277,7 @@ export async function finishAntigravitySignIn(env: Env, userId: string, pasted: 
       'echo "===GRANOLA_MODELS_END==="',
     ].join('\n');
 
-    const res = await boat.execSync(row.sandbox_id, finishScript, 60);
+    const res = await boat.execSync(row.sandbox_id, finishScript, 45);
     const tokenMatch = /===GRANOLA_TOKEN_START===\s*([\s\S]*?)\s*===GRANOLA_TOKEN_END===/.exec(res.stdout);
     const token = tokenMatch?.[1]?.trim() ?? '';
     if (!token) {
@@ -292,7 +311,7 @@ export async function finishAntigravitySignIn(env: Env, userId: string, pasted: 
       .run();
     throw error instanceof AntigravityError ? error : new AntigravityError(502, 'failed', message);
   } finally {
-    await boat.deleteSandbox(row.sandbox_id);
+    waitUntil(boat.deleteSandbox(row.sandbox_id).catch(() => {}));
   }
 }
 
