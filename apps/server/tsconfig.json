@@ -1,7 +1,8 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2022"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
     "types": ["@cloudflare/workers-types", "node"],
     "noEmit": true,
     "declaration": false,
@@ -12,5 +13,5 @@
     "moduleResolution": "Bundler",
     "exactOptionalPropertyTypes": false
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "cloudflare.config.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "cloudflare.config.ts"]
 }

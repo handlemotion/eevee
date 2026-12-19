@@ -1,0 +1,137 @@
+import { ICON_BOAT_APP, ICON_GEMINI, ICON_GOOGLE } from '../ui/brand-icons.js';
+import { ICON_CHEVRON_GRABBER_VERTICAL } from '../ui/icons.js';
+import {
+  ICON_APPLE,
+  ICON_ELLIPSIS,
+  ICON_MACBOOK_FILLED,
+  ICON_MOON_FILLED,
+  ICON_SUN_FILLED,
+  ICON_WINDOWS,
+} from '../ui/provider-icons.js';
+
+// Extract the data URI from the existing embedded Boat.dev app icon so we render a
+// proper non-draggable React <img> element.
+const BOAT_IMG_SRC = ICON_BOAT_APP.match(/src="([^"]+)"/)?.[1] ?? '';
+
+function RawSvg({ html, className }: { html: string; className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex items-center justify-center pointer-events-none select-none ${className ?? ''}`}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+export function GoogleIcon() {
+  return <RawSvg html={ICON_GOOGLE} />;
+}
+
+export function GeminiIcon() {
+  return <RawSvg html={ICON_GEMINI} />;
+}
+
+export function BoatAppIcon() {
+  return (
+    <img
+      src={BOAT_IMG_SRC}
+      width={34}
+      height={34}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className="h-[34px] w-[34px] shrink-0 rounded-[8px] object-cover block select-none pointer-events-none"
+    />
+  );
+}
+
+export function AppleIcon() {
+  return <RawSvg html={ICON_APPLE} />;
+}
+
+export function WindowsIcon() {
+  return <RawSvg html={ICON_WINDOWS} />;
+}
+
+export function MacbookIcon() {
+  return <RawSvg html={ICON_MACBOOK_FILLED} />;
+}
+
+export function MoonIcon() {
+  return <RawSvg html={ICON_MOON_FILLED} />;
+}
+
+export function SunIcon() {
+  return <RawSvg html={ICON_SUN_FILLED} />;
+}
+
+export function EllipsisIcon() {
+  return <RawSvg html={ICON_ELLIPSIS} />;
+}
+
+export function ChevronGrabberVerticalIcon() {
+  return <RawSvg html={ICON_CHEVRON_GRABBER_VERTICAL} />;
+}
+
+export function CheckIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <path
+        d="M5 13L9.5 17.5L19 7"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function CopyIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" strokeWidth="2" />
+      <path
+        d="M6 15H5C3.89543 15 3 14.1046 3 13V5C3 3.89543 3.89543 3 5 3H13C14.1046 3 15 3.89543 15 5V6"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function ExternalLinkIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <path
+        d="M14 5H19V10M19 5L11 13M10 6H7C5.89543 6 5 6.89543 5 8V17C5 18.1046 5.89543 19 7 19H16C17.1046 19 18 18.1046 18 17V14"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}

@@ -1,0 +1,218 @@
+import { Dialog } from '@base-ui/react/dialog';
+import { Menu } from '@base-ui/react/menu';
+import { Select } from '@base-ui/react/select';
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import {
+  CheckIcon,
+  ChevronGrabberVerticalIcon,
+  MacbookIcon,
+  MoonIcon,
+  SunIcon,
+} from '../icons.js';
+
+export type ButtonVariant = 'default' | 'primary' | 'danger';
+
+export function Button({
+  variant = 'default',
+  className = '',
+  type = 'button',
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant }) {
+  const variantClass =
+    variant === 'primary'
+      ? 'bg-[var(--btn-prominent-bg)] text-[var(--text)] hover:enabled:bg-[var(--btn-prominent-hover)] active:enabled:bg-[var(--btn-pressed)]'
+      : variant === 'danger'
+        ? 'bg-[var(--danger-bg)] text-[var(--danger-fg)] hover:enabled:bg-[var(--danger-hover)] active:enabled:opacity-85'
+        : 'bg-[var(--btn-bg)] text-[var(--text)] hover:enabled:bg-[var(--btn-hover)] active:enabled:bg-[var(--btn-pressed)]';
+
+  return (
+    <button
+      type={type}
+      className={`inline-flex items-center justify-center gap-1.5 h-[28px] px-[8px] rounded-[7px] border-0 text-[13px] font-normal leading-none whitespace-nowrap cursor-pointer select-none transition-[background-color,transform,opacity] duration-150 ease-out active:enabled:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed ${variantClass} ${className}`}
+      {...props}
+    />
+  );
+}
+
+export function SettingsSection({
+  title,
+  children,
+}: {
+  title?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-2">
+      {title ? (
+        <div className="flex items-center justify-between gap-2 px-1">
+          <h2 className="m-0 text-[13px] font-normal text-[var(--muted)]">{title}</h2>
+        </div>
+      ) : null}
+      {children}
+    </section>
+  );
+}
+
+export function SettingsCard({ children }: { children: ReactNode }) {
+  return (
+    <div className="bg-[var(--card-bg)] border-[0.75px] border-[var(--card-border)] rounded-[12px] overflow-hidden">
+      {children}
+    </div>
+  );
+}
+
+export function RowDivider() {
+  return <div className="h-px w-full bg-[var(--row-divider)]" />;
+}
+
+export function IconBadge({ children }: { children: ReactNode }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="w-[34px] h-[34px] rounded-[8px] bg-[var(--icon-bg)] text-[var(--muted)] inline-flex items-center justify-center shrink-0 overflow-hidden select-none pointer-events-none [&_svg]:block [&_svg]:w-[16px] [&_svg]:h-[16px]"
+    >
+      {children}
+    </span>
+  );
+}
+
+export function StatusDot({
+  tone,
+  title,
+}: {
+  tone?: 'connected' | 'online' | 'signing_in' | 'error' | 'idle';
+  title?: string;
+}) {
+  const toneClass =
+    tone === 'connected' || tone === 'online'
+      ? 'bg-[var(--ok)] opacity-100'
+      : tone === 'signing_in'
+        ? 'bg-[var(--warn)] opacity-100'
+        : tone === 'error'
+          ? 'bg-[var(--err)] opacity-100'
+          : 'bg-[var(--muted)] opacity-45';
+
+  return (
+    <span
+      aria-hidden="true"
+      title={title}
+      className={`w-1.5 h-1.5 rounded-full shrink-0 ${toneClass}`}
+    />
+  );
+}
+
+export function TextInput({
+  className = '',
+  ...props
+}: React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <input
+      className={`w-full h-8 px-2.5 rounded-[7px] border border-transparent bg-[var(--input-bg)] text-[var(--text)] text-[13px] placeholder:text-[var(--muted)] outline-none transition-[border-color,background-color] duration-150 ease-out focus:border-[var(--accent-ring)] ${className}`}
+      {...props}
+    />
+  );
+}
+
+export function SettingsDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="ui-backdrop fixed inset-0 z-40" />
+        <Dialog.Popup className="ui-dialog fixed left-1/2 top-1/2 z-50 w-[min(380px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-[14px] p-4 outline-none">
+          <div className="flex flex-col gap-1">
+            <Dialog.Title className="m-0 text-[15px] font-medium leading-snug text-[var(--text)] text-balance">
+              {title}
+            </Dialog.Title>
+            {description ? (
+              <Dialog.Description className="m-0 text-[12.5px] leading-relaxed text-[var(--muted)] text-pretty">
+                {description}
+              </Dialog.Description>
+            ) : null}
+          </div>
+          <div className="mt-3.5">{children}</div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+export type ThemeMode = 'system' | 'dark' | 'light';
+
+const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; icon: ReactNode }> = [
+  { value: 'system', label: 'System', icon: <MacbookIcon /> },
+  { value: 'dark', label: 'Dark', icon: <MoonIcon /> },
+  { value: 'light', label: 'Light', icon: <SunIcon /> },
+];
+
+export function ThemeSelect({
+  value,
+  onChange,
+}: {
+  value: ThemeMode;
+  onChange: (next: ThemeMode) => void;
+}) {
+  const current = THEME_OPTIONS.find((opt) => opt.value === value) ?? THEME_OPTIONS[1];
+
+  return (
+    <Select.Root
+      value={value}
+      onValueChange={(next) => {
+        if (next === 'system' || next === 'dark' || next === 'light') {
+          onChange(next);
+        }
+      }}
+    >
+      <Select.Trigger
+        aria-label="Theme"
+        className="inline-flex items-center gap-[6px] h-[28px] pl-[10px] pr-[7px] rounded-[7px] border-0 bg-transparent text-[var(--text)] text-[13px] leading-none cursor-pointer select-none transition-colors duration-150 ease-out hover:bg-[var(--btn-bg)] data-[popup-open]:bg-[var(--btn-bg)]"
+      >
+        <span className="inline-flex items-center justify-center text-[var(--muted)] shrink-0">
+          {current.icon}
+        </span>
+        <span className="whitespace-nowrap">{current.label}</span>
+        <span className="inline-flex items-center justify-center text-[var(--muted)] shrink-0">
+          <ChevronGrabberVerticalIcon />
+        </span>
+      </Select.Trigger>
+      <Select.Portal>
+        <Select.Positioner alignItemWithTrigger={false} sideOffset={6} align="end" className="z-50">
+          <Select.Popup className="ui-popup min-w-[144px] rounded-[10px] p-1 outline-none">
+            <Select.List className="flex flex-col gap-0.5">
+              {THEME_OPTIONS.map((opt) => (
+                <Select.Item
+                  key={opt.value}
+                  value={opt.value}
+                  className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <span className="inline-flex items-center justify-center text-[var(--muted)] shrink-0">
+                      {opt.icon}
+                    </span>
+                    <Select.ItemText>{opt.label}</Select.ItemText>
+                  </span>
+                  <Select.ItemIndicator className="inline-flex items-center justify-center text-[var(--text)] shrink-0">
+                    <CheckIcon />
+                  </Select.ItemIndicator>
+                </Select.Item>
+              ))}
+            </Select.List>
+          </Select.Popup>
+        </Select.Positioner>
+      </Select.Portal>
+    </Select.Root>
+  );
+}
+
+export { Menu };

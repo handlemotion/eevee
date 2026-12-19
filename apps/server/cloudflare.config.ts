@@ -10,6 +10,10 @@ export default defineConfig({
     entrypoint,
     compatibilityDate: '2026-12-19',
     compatibilityFlags: ['nodejs_compat'],
+    assets: {
+      notFoundHandling: 'single-page-application',
+      runWorkerFirst: ['/api/*', '/v1/*', '/health', '/token', '/signin'],
+    },
     domains: ['eevee.work'],
     workersDev: true,
     observability: {

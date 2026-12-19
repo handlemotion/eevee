@@ -33,7 +33,6 @@ import {
 import { D1MemoryStore } from './memory/d1.js';
 import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, listSecretNames, setSecret } from './secrets.js';
 import { mintEphemeralToken, TokenNotConfiguredError } from './token.js';
-import { dashboardPage, loginPage } from './ui/pages.js';
 
 export { ConfirmationStoreObject } from './do/confirmation-object.js';
 export { TaskCoordinator } from './do/task-coordinator.js';
@@ -91,14 +90,7 @@ app.get('/health', (c) => {
   });
 });
 
-app.get('/login', (c) => c.html(loginPage(c.req.query('next') ?? '/')));
 app.get('/signin', (c) => c.redirect(`/login${c.req.query('next') ? `?next=${encodeURIComponent(c.req.query('next')!)}` : ''}`));
-
-app.get('/', async (c) => {
-  const session = await checkSession(c.req.raw, c.env);
-  if (!session.ok) return c.redirect('/login');
-  return c.html(dashboardPage(session.user));
-});
 
 // ---------------------------------------------------------------- Better Auth & Desktop Device Flow
 
