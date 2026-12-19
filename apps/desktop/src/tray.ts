@@ -9,7 +9,9 @@ import type { UpdateStatus } from './updater.js';
 export interface TrayHandlers {
   onToggleTalk: () => void;
   onToggleMute: () => void;
-  onOpenSettings: (tab?: SettingsTab) => void;
+  onOpenSettings: () => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onCheckForUpdates: () => void;
   onInstallOrOpenUpdate: () => void;
@@ -41,6 +43,8 @@ export class TrayController {
   private status: TrayStatus = 'idle';
   private muted = false;
   private detail = '';
+  private signedIn = false;
+  private accountEmail = '';
   private settings: UserSettings | undefined;
   private mcpSummary: TrayMcpSummary = { serverCount: 0, connectedCount: 0, enabledToolCount: 0 };
   private pending: ConfirmationRequest[] = [];
@@ -72,7 +76,7 @@ export class TrayController {
     this.icons = this.loadIconSet();
 
     this.tray = new Tray(this.icons.default);
-    this.tray.setToolTip('Granola');
+    this.tray.setToolTip('Eevee');
 
     if (process.platform === 'win32') {
       // Left-clicking the Windows system tray icon opens the Granola menu, matching macOS.
@@ -97,6 +101,12 @@ export class TrayController {
   setSettings(settings: UserSettings): void {
     this.settings = settings;
     this.renderMenu();
+  }
+
+  setAuthState(signedIn: boolean, email = ''): void {
+    this.signedIn = signedIn;
+    this.accountEmail = email;
+    this.render();
   }
 
   setMcpSummary(summary: TrayMcpSummary): void {
@@ -239,12 +249,12 @@ export class TrayController {
     }
 
     const baseTooltip = {
-      setup: 'Granola — Add Gemini API key to start',
-      idle: 'Granola — Ready',
-      listening: `Granola — Listening for "${this.settings?.wakePhrase ?? 'Hey Eevee'}"`,
-      connecting: 'Granola — Connecting…',
-      live: this.muted ? 'Granola — Live (Muted)' : 'Granola — Listening',
-      error: `Granola — ${this.detail || 'Error'}`,
+      setup: 'Eevee — Sign in to start',
+      idle: 'Eevee — Ready',
+      listening: `Eevee — Listening for "${this.settings?.wakePhrase ?? 'Hey Eevee'}"`,
+      connecting: 'Eevee — Connecting…',
+      live: this.muted ? 'Eevee — Live (Muted)' : 'Eevee — Listening',
+      error: `Eevee — ${this.detail || 'Error'}`,
     }[this.status];
 
     const updateSuffix =
@@ -317,8 +327,12 @@ export class TrayController {
     const isLive = this.status === 'live' || this.status === 'connecting';
 
     const items: Electron.MenuItemConstructorOptions[] = [
-      { label: `Granola${versionSuffix} · ${statusLabel}`, enabled: false },
+      { label: `Eevee${versionSuffix} · ${statusLabel}`, enabled: false },
     ];
+
+    if (this.accountEmail) {
+      items.push({ label: this.accountEmail, enabled: false });
+    }
 
     // Surface ready / available updates prominently at the top of the menu bar!
     const hasProminentUpdate =
@@ -330,26 +344,31 @@ export class TrayController {
       items.push(...this.buildUpdateMenuItems());
     }
 
-    items.push(
-      { type: 'separator' },
-      {
+    items.push({ type: 'separator' });
+
+    if (this.status === 'setup') {
+      items.push({
+        label: 'Sign in to Eevee…',
+        click: () => this.handlers.onSignIn(),
+      });
+    } else {
+      items.push({
         label: isLive ? 'End Conversation' : 'Start Listening',
         accelerator: 'CommandOrControl+Shift+G',
-        enabled: this.status !== 'setup',
         click: () => this.handlers.onToggleTalk(),
-      },
-    );
+      });
 
-    if (this.status === 'live') {
-      items.push({
-        label: this.muted ? 'Unmute Microphone' : 'Mute Microphone',
-        click: () => this.handlers.onToggleMute(),
-      });
-    } else if (this.settings !== undefined && this.status !== 'setup') {
-      items.push({
-        label: wakeEnabled ? 'Pause Wake Word' : 'Resume Wake Word',
-        click: () => this.handlers.onUpdateSettings({ wakeWordEnabled: !wakeEnabled }),
-      });
+      if (this.status === 'live') {
+        items.push({
+          label: this.muted ? 'Unmute Microphone' : 'Mute Microphone',
+          click: () => this.handlers.onToggleMute(),
+        });
+      } else if (this.settings !== undefined) {
+        items.push({
+          label: wakeEnabled ? 'Pause Wake Word' : 'Resume Wake Word',
+          click: () => this.handlers.onUpdateSettings({ wakeWordEnabled: !wakeEnabled }),
+        });
+      }
     }
 
     if (this.pending.length > 0) {
@@ -367,23 +386,38 @@ export class TrayController {
 
     items.push({ type: 'separator' });
 
+    if (this.settings !== undefined && (process.platform === 'darwin' || process.platform === 'win32')) {
+      const openAtLogin = this.settings.openAtLogin;
+      items.push({
+        label: 'Launch at Login',
+        type: 'checkbox',
+        checked: openAtLogin,
+        click: () => this.handlers.onUpdateSettings({ openAtLogin: !openAtLogin }),
+      });
+    }
+
     if (!hasProminentUpdate) {
       items.push(...this.buildUpdateMenuItems());
     }
 
-    items.push(
-      {
-        label: this.status === 'setup' ? 'Connect Gemini API Key…' : 'Settings…',
-        accelerator: 'CommandOrControl+,',
-        click: () =>
-          this.handlers.onOpenSettings(this.status === 'setup' ? 'connections' : 'general'),
-      },
-      {
-        label: 'Quit Granola',
-        accelerator: 'CommandOrControl+Q',
-        click: () => this.handlers.onQuit(),
-      },
-    );
+    items.push({
+      label: 'Settings…',
+      accelerator: 'CommandOrControl+,',
+      click: () => this.handlers.onOpenSettings(),
+    });
+
+    if (this.signedIn) {
+      items.push({
+        label: 'Sign Out',
+        click: () => this.handlers.onSignOut(),
+      });
+    }
+
+    items.push({
+      label: 'Quit Eevee',
+      accelerator: 'CommandOrControl+Q',
+      click: () => this.handlers.onQuit(),
+    });
 
     return Menu.buildFromTemplate(items);
   }

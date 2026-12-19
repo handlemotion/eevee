@@ -3,6 +3,13 @@ import test from 'node:test';
 import { checkCallback, parseAgyModels } from '../src/antigravity/agy.js';
 import { isAllowedRedirectUri } from '../src/auth/device.js';
 import { decrypt, encrypt, keyringFromKey } from '../src/crypto.js';
+import {
+  DEFAULT_ACCOUNT_SETTINGS,
+  DEFAULT_DEVICE_SETTINGS,
+  normalizeAccountSettings,
+  normalizeDeviceSettings,
+  parseSettingsJson,
+} from '../src/settings.js';
 
 test('AES-GCM envelope roundtrips and rejects wrong AAD', async () => {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
@@ -42,4 +49,66 @@ test('isAllowedRedirectUri only allows loopback and eevee://', () => {
   assert.equal(isAllowedRedirectUri('eevee://auth/callback'), true);
   assert.equal(isAllowedRedirectUri('http://127.0.0.1:43210/cb'), true);
   assert.equal(isAllowedRedirectUri('https://evil.example.com/cb'), false);
+});
+
+test('normalizeAccountSettings validates and clamps values', () => {
+  assert.deepEqual(normalizeAccountSettings(undefined), DEFAULT_ACCOUNT_SETTINGS);
+  assert.deepEqual(
+    normalizeAccountSettings({
+      model: 'gemini-live-1',
+      voice: 'Aoede',
+      thinkingLevel: 'high',
+      idleTimeoutMs: 45_000,
+    }),
+    {
+      model: 'gemini-live-1',
+      voice: 'Aoede',
+      thinkingLevel: 'high',
+      idleTimeoutMs: 45_000,
+    },
+  );
+  assert.deepEqual(
+    normalizeAccountSettings({
+      model: 'invalid-model',
+      voice: 'UnknownVoice',
+      thinkingLevel: 'extreme',
+      idleTimeoutMs: 500,
+    }),
+    {
+      model: 'gemini-live-duplex-1',
+      voice: 'Fola',
+      thinkingLevel: 'medium',
+      idleTimeoutMs: 10_000,
+    },
+  );
+});
+
+test('normalizeDeviceSettings validates and clamps per-device overrides', () => {
+  assert.deepEqual(normalizeDeviceSettings(undefined), DEFAULT_DEVICE_SETTINGS);
+  assert.deepEqual(
+    normalizeDeviceSettings({
+      wakeWordEnabled: false,
+      wakeSensitivity: 0.75,
+      soundEffects: false,
+    }),
+    {
+      wakeWordEnabled: false,
+      wakeSensitivity: 0.75,
+      soundEffects: false,
+    },
+  );
+  assert.deepEqual(
+    normalizeDeviceSettings({
+      wakeWordEnabled: 'yes',
+      wakeSensitivity: 5,
+      soundEffects: 1,
+    }),
+    {
+      wakeWordEnabled: true,
+      wakeSensitivity: 0.9,
+      soundEffects: true,
+    },
+  );
+  assert.deepEqual(parseSettingsJson('not json'), {});
+  assert.deepEqual(parseSettingsJson('{"soundEffects":false}'), { soundEffects: false });
 });

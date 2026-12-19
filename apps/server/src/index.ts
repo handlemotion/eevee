@@ -32,6 +32,13 @@ import {
 } from './live/interactions.js';
 import { D1MemoryStore } from './memory/d1.js';
 import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, listSecretNames, setSecret } from './secrets.js';
+import {
+  normalizeAccountSettings,
+  normalizeDeviceSettings,
+  parseSettingsJson,
+  type AccountSettings,
+  type DeviceSettings,
+} from './settings.js';
 import { mintEphemeralToken, TokenNotConfiguredError } from './token.js';
 
 export { ConfirmationStoreObject } from './do/confirmation-object.js';
@@ -52,7 +59,7 @@ app.use('*', async (c, next) => {
   return cors({
     origin: (origin) => (allowed.includes(origin) ? origin : allowed[0] ?? '*'),
     allowHeaders: ['content-type', 'authorization'],
-    allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
   })(c, next);
 });
@@ -163,8 +170,11 @@ app.use('/v1/boat/connect', requireUser);
 app.use('/v1/boat', requireUser);
 app.use('/v1/secrets/*', requireUser);
 app.use('/v1/secrets', requireUser);
+app.use('/v1/settings/*', requireUser);
+app.use('/v1/settings', requireUser);
 app.use('/v1/computers/*', requireUser);
 app.use('/v1/computers', requireUser);
+app.use('/v1/sessions/*', requireUser);
 app.use('/v1/memory/*', requireUser);
 app.use('/v1/confirmations/*', requireUser);
 app.use('/v1/confirmations', requireUser);
@@ -270,14 +280,49 @@ function describeSessionDevice(userAgent: string | null): { name: string; platfo
   return { name: osLabel, platform };
 }
 
+async function loadAccountSettings(env: Env, userId: string): Promise<AccountSettings> {
+  const row = await env.DB.prepare('select settings_json as settingsJson from user_settings where user_id = ?')
+    .bind(userId)
+    .first<{ settingsJson: string }>();
+  return normalizeAccountSettings(parseSettingsJson(row?.settingsJson));
+}
+
+app.get('/v1/settings', async (c) => {
+  const user = c.get('user');
+  return c.json({ settings: await loadAccountSettings(c.env, user.id) });
+});
+
+app.patch('/v1/settings', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<Partial<AccountSettings>>(c);
+  const current = await loadAccountSettings(c.env, user.id);
+  const next = normalizeAccountSettings(body, current);
+  const now = Date.now();
+  await c.env.DB.prepare(
+    'insert into user_settings (user_id, settings_json, updated_at) values (?, ?, ?) ' +
+      'on conflict (user_id) do update set settings_json = excluded.settings_json, updated_at = excluded.updated_at',
+  )
+    .bind(user.id, JSON.stringify(next), now)
+    .run();
+  return c.json({ settings: next });
+});
+
 app.get('/v1/computers', async (c) => {
   const user = c.get('user');
   const [compRes, sessRes] = await Promise.all([
     c.env.DB.prepare(
-      'select id, name, platform, capabilities, last_seen_at as lastSeenAt, created_at as createdAt from computers where user_id = ? order by last_seen_at desc',
+      'select id, name, platform, capabilities, settings_json as settingsJson, last_seen_at as lastSeenAt, created_at as createdAt from computers where user_id = ? order by last_seen_at desc',
     )
       .bind(user.id)
-      .all<{ id: string; name: string; platform: string; capabilities: string; lastSeenAt: number; createdAt: number }>(),
+      .all<{
+        id: string;
+        name: string;
+        platform: string;
+        capabilities: string;
+        settingsJson: string | null;
+        lastSeenAt: number;
+        createdAt: number;
+      }>(),
     c.env.DB.prepare(
       'select "id", "userAgent", "updatedAt", "createdAt", "expiresAt" from "session" where "userId" = ? order by "updatedAt" desc limit 10',
     )
@@ -286,8 +331,23 @@ app.get('/v1/computers', async (c) => {
   ]);
 
   const now = Date.now();
-  const devices: Array<{ id: string; name: string; platform: string; lastSeenAt: number; createdAt: number; kind?: string }> =
-    compRes.results.map((r) => ({ ...r, kind: 'computer' }));
+  const devices: Array<{
+    id: string;
+    name: string;
+    platform: string;
+    lastSeenAt: number;
+    createdAt: number;
+    kind: 'computer' | 'session';
+    settings?: DeviceSettings;
+  }> = compRes.results.map((r) => ({
+    id: r.id,
+    name: r.name,
+    platform: r.platform,
+    lastSeenAt: r.lastSeenAt,
+    createdAt: r.createdAt,
+    kind: 'computer',
+    settings: normalizeDeviceSettings(parseSettingsJson(r.settingsJson)),
+  }));
 
   const seenNames = new Set(devices.map((d) => d.name));
   for (const s of sessRes.results) {
@@ -306,19 +366,136 @@ app.get('/v1/computers', async (c) => {
 
 app.post('/v1/computers/register', async (c) => {
   const user = c.get('user');
-  const body = await readBody<{ id: string; name: string; platform: string; capabilities: string[] }>(c);
+  const body = await readBody<{
+    id: string;
+    name: string;
+    platform: string;
+    capabilities: string[];
+    settings?: Partial<DeviceSettings>;
+  }>(c);
   const id = body.id?.trim() || crypto.randomUUID();
   const name = body.name?.trim() || 'My Computer';
   const platform = body.platform?.trim() || 'darwin';
-  const capabilities = JSON.stringify(Array.isArray(body.capabilities) ? body.capabilities : ['agy']);
+  const capabilities = JSON.stringify(Array.isArray(body.capabilities) ? body.capabilities : ['voice']);
   const now = Date.now();
-  await c.env.DB.prepare(
-    'insert into computers (id, user_id, name, platform, capabilities, last_seen_at, created_at) values (?, ?, ?, ?, ?, ?, ?) ' +
-      'on conflict (id) do update set name = excluded.name, platform = excluded.platform, capabilities = excluded.capabilities, last_seen_at = excluded.last_seen_at where computers.user_id = excluded.user_id',
+
+  const existing = await c.env.DB.prepare(
+    'select name, settings_json as settingsJson from computers where id = ? and user_id = ?',
   )
-    .bind(id, user.id, name, platform, capabilities, now, now)
+    .bind(id, user.id)
+    .first<{ name: string; settingsJson: string | null }>();
+
+  const effectiveName = existing?.name?.trim() ? existing.name : name;
+  const effectiveSettings = existing
+    ? normalizeDeviceSettings(parseSettingsJson(existing.settingsJson))
+    : normalizeDeviceSettings(body.settings);
+
+  await c.env.DB.prepare(
+    'insert into computers (id, user_id, name, platform, capabilities, settings_json, last_seen_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?) ' +
+      'on conflict (id) do update set platform = excluded.platform, capabilities = excluded.capabilities, last_seen_at = excluded.last_seen_at where computers.user_id = excluded.user_id',
+  )
+    .bind(id, user.id, effectiveName, platform, capabilities, JSON.stringify(effectiveSettings), now, now)
     .run();
-  return c.json({ computer: { id, name, platform, lastSeenAt: now } });
+
+  const account = await loadAccountSettings(c.env, user.id);
+  return c.json({
+    computer: { id, name: effectiveName, platform, lastSeenAt: now, kind: 'computer', settings: effectiveSettings },
+    account,
+  });
+});
+
+app.get('/v1/computers/:id/config', async (c) => {
+  const user = c.get('user');
+  const computerId = c.req.param('id');
+  const row = await c.env.DB.prepare(
+    'select id, name, platform, settings_json as settingsJson, last_seen_at as lastSeenAt, created_at as createdAt from computers where id = ? and user_id = ?',
+  )
+    .bind(computerId, user.id)
+    .first<{
+      id: string;
+      name: string;
+      platform: string;
+      settingsJson: string | null;
+      lastSeenAt: number;
+      createdAt: number;
+    }>();
+  if (!row) return c.json({ error: 'not_found', message: 'Device not registered' }, 404);
+
+  const now = Date.now();
+  await c.env.DB.prepare('update computers set last_seen_at = ? where id = ? and user_id = ?')
+    .bind(now, computerId, user.id)
+    .run();
+
+  const account = await loadAccountSettings(c.env, user.id);
+  return c.json({
+    computer: {
+      id: row.id,
+      name: row.name,
+      platform: row.platform,
+      lastSeenAt: now,
+      createdAt: row.createdAt,
+      kind: 'computer',
+      settings: normalizeDeviceSettings(parseSettingsJson(row.settingsJson)),
+    },
+    account,
+  });
+});
+
+app.patch('/v1/computers/:id', async (c) => {
+  const user = c.get('user');
+  const computerId = c.req.param('id');
+  const body = await readBody<{ name?: string; settings?: Partial<DeviceSettings> }>(c);
+  const existing = await c.env.DB.prepare(
+    'select id, name, platform, settings_json as settingsJson, last_seen_at as lastSeenAt, created_at as createdAt from computers where id = ? and user_id = ?',
+  )
+    .bind(computerId, user.id)
+    .first<{
+      id: string;
+      name: string;
+      platform: string;
+      settingsJson: string | null;
+      lastSeenAt: number;
+      createdAt: number;
+    }>();
+  if (!existing) return c.json({ error: 'not_found', message: 'Device not found' }, 404);
+
+  const nextName = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : existing.name;
+  const currentSettings = normalizeDeviceSettings(parseSettingsJson(existing.settingsJson));
+  const nextSettings = body.settings ? normalizeDeviceSettings(body.settings, currentSettings) : currentSettings;
+
+  await c.env.DB.prepare('update computers set name = ?, settings_json = ? where id = ? and user_id = ?')
+    .bind(nextName, JSON.stringify(nextSettings), computerId, user.id)
+    .run();
+
+  return c.json({
+    computer: {
+      id: existing.id,
+      name: nextName,
+      platform: existing.platform,
+      lastSeenAt: existing.lastSeenAt,
+      createdAt: existing.createdAt,
+      kind: 'computer',
+      settings: nextSettings,
+    },
+  });
+});
+
+app.delete('/v1/computers/:id', async (c) => {
+  const user = c.get('user');
+  const computerId = c.req.param('id');
+  const res = await c.env.DB.prepare('delete from computers where id = ? and user_id = ?')
+    .bind(computerId, user.id)
+    .run();
+  return c.json({ ok: true, deleted: (res.meta.changes ?? 0) > 0 });
+});
+
+app.delete('/v1/sessions/:id', async (c) => {
+  const user = c.get('user');
+  const sessionId = c.req.param('id');
+  const res = await c.env.DB.prepare('delete from "session" where "id" = ? and "userId" = ?')
+    .bind(sessionId, user.id)
+    .run();
+  return c.json({ ok: true, deleted: (res.meta.changes ?? 0) > 0 });
 });
 
 app.get('/v1/computers/:id/poll', async (c) => {

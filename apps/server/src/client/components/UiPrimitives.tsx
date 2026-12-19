@@ -215,4 +215,107 @@ export function ThemeSelect({
   );
 }
 
+export function InlineSelect<T extends string>({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+  disabled = false,
+}: {
+  value: T;
+  options: Array<{ value: T; label: string; icon?: ReactNode }>;
+  onChange: (next: T) => void;
+  ariaLabel: string;
+  disabled?: boolean;
+}) {
+  const current = options.find((opt) => opt.value === value) ?? options[0];
+
+  return (
+    <Select.Root
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => {
+        if (typeof next === 'string' && options.some((opt) => opt.value === next)) {
+          onChange(next as T);
+        }
+      }}
+    >
+      <Select.Trigger
+        aria-label={ariaLabel}
+        className="inline-flex items-center gap-[6px] h-[28px] pl-[10px] pr-[7px] rounded-[7px] border-0 bg-transparent text-[var(--text)] text-[13px] leading-none cursor-pointer select-none transition-colors duration-150 ease-out hover:enabled:bg-[var(--btn-bg)] data-[popup-open]:bg-[var(--btn-bg)] disabled:opacity-45 disabled:cursor-not-allowed"
+      >
+        {current?.icon ? (
+          <span className="inline-flex items-center justify-center text-[var(--muted)] shrink-0">
+            {current.icon}
+          </span>
+        ) : null}
+        <span className="whitespace-nowrap">{current?.label ?? value}</span>
+        <span className="inline-flex items-center justify-center text-[var(--muted)] shrink-0">
+          <ChevronGrabberVerticalIcon />
+        </span>
+      </Select.Trigger>
+      <Select.Portal>
+        <Select.Positioner alignItemWithTrigger={false} sideOffset={6} align="end" className="z-50">
+          <Select.Popup className="ui-popup min-w-[144px] rounded-[10px] p-1 outline-none">
+            <Select.List className="flex flex-col gap-0.5">
+              {options.map((opt) => (
+                <Select.Item
+                  key={opt.value}
+                  value={opt.value}
+                  className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    {opt.icon ? (
+                      <span className="inline-flex items-center justify-center text-[var(--muted)] shrink-0">
+                        {opt.icon}
+                      </span>
+                    ) : null}
+                    <Select.ItemText>{opt.label}</Select.ItemText>
+                  </span>
+                  <Select.ItemIndicator className="inline-flex items-center justify-center text-[var(--text)] shrink-0">
+                    <CheckIcon />
+                  </Select.ItemIndicator>
+                </Select.Item>
+              ))}
+            </Select.List>
+          </Select.Popup>
+        </Select.Positioner>
+      </Select.Portal>
+    </Select.Root>
+  );
+}
+
+export function ToggleSwitch({
+  checked,
+  onChange,
+  ariaLabel,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  ariaLabel: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex items-center w-[34px] h-[20px] p-[2px] rounded-full border-0 cursor-pointer shrink-0 transition-colors duration-150 ease-out disabled:opacity-45 disabled:cursor-not-allowed ${
+        checked ? 'bg-[var(--ok)]' : 'bg-[var(--btn-prominent-bg)]'
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`block w-[16px] h-[16px] rounded-full bg-white shadow-sm transition-transform duration-150 ease-out ${
+          checked ? 'translate-x-[14px]' : 'translate-x-0'
+        }`}
+      />
+    </button>
+  );
+}
+
 export { Menu };

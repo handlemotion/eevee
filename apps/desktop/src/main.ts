@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -17,13 +18,12 @@ import {
   shell,
   systemPreferences,
 } from 'electron';
-import { BackendClient } from './backend-client.js';
+import { BackendClient, BackendHttpError, type CloudComputerConfig } from './backend-client.js';
 import type {
   BackendHealthStatus,
   DesktopBootstrap,
   OrbUpdatePayload,
   RendererStateReport,
-  SettingsTab,
   WakeWordEngineState,
 } from './bridge.js';
 import { loadDesktopConfig } from './config.js';
@@ -38,11 +38,6 @@ import { McpManager } from './mcp/manager.js';
 import type { McpServerUpsertInput } from './mcp/types.js';
 import { isAllowedOAuthUrl } from './mcp/oauth.js';
 import { DesktopStore, type SecretCipher, type UserSettings } from './secrets.js';
-import {
-  NativeSettingsController,
-  resolveNativeSettingsBinary,
-  type NativeSettingsSnapshot,
-} from './settings-window.js';
 import { TrayController } from './tray.js';
 import { UpdateController, type AutoUpdaterLike, type UpdateStatus } from './updater.js';
 import { HeyGranolaWakeWordEngine } from './wakeword/kws-engine.js';
@@ -73,13 +68,14 @@ const ORB_BOTTOM_MARGIN = 22;
 const GLOBAL_SHORTCUT = 'CommandOrControl+Shift+G';
 const SHORTCUT_LABEL = process.platform === 'darwin' ? '⌘⇧G' : 'Ctrl+Shift+G';
 
+const CLOUD_SYNC_INTERVAL_MS = 30_000;
+
 let store: DesktopStore;
 let mcpManager: McpManager;
 let backend: BackendClient;
 let tray: TrayController;
 let updater: UpdateController | undefined;
 let settingsWindow: BrowserWindow | undefined;
-let nativeSettings: NativeSettingsController | undefined;
 let orbWindow: BrowserWindow | undefined;
 let orbVisible = false;
 let orbPhase: OrbUpdatePayload['phase'] = 'hidden';
@@ -88,6 +84,8 @@ let wakeEngine: HeyGranolaWakeWordEngine | undefined;
 let wakeStatus: WakeWordEngineState = { status: 'loading', detail: 'Initializing wake word…' };
 let wakeDownloadInFlight: Promise<WakeWordEngineState> | undefined;
 let confirmationPoll: NodeJS.Timeout | undefined;
+let cloudSyncTimer: NodeJS.Timeout | undefined;
+let signInInFlight: Promise<{ ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }> | undefined;
 let isQuitting = false;
 let pendingCache: Awaited<ReturnType<BackendClient['pendingConfirmations']>>['confirmations'] = [];
 
@@ -131,27 +129,20 @@ function sendToOrb(payload: OrbUpdatePayload): void {
 function setWakeStatus(next: WakeWordEngineState): void {
   wakeStatus = next;
   sendToRenderer('granola:wake-status', next);
-  nativeSettings?.pushSnapshot();
 }
 
-function positionSettingsWindow(win: BrowserWindow): void {
-  const cursor = screen.getCursorScreenPoint();
-  const display = screen.getDisplayNearestPoint(cursor);
-  const workArea = display.workArea;
-  const x = Math.round(workArea.x + (workArea.width - SETTINGS_WIDTH) / 2);
-  const y = Math.round(workArea.y + Math.max(40, (workArea.height - SETTINGS_HEIGHT) / 3));
-  win.setPosition(x, y, false);
+function defaultDeviceName(): string {
+  const raw = hostname().replace(/\.local$/i, '').trim();
+  return raw || (process.platform === 'darwin' ? 'Mac' : process.platform === 'win32' ? 'Windows PC' : 'Computer');
 }
 
-function getNativeSettingsSnapshot(): NativeSettingsSnapshot {
-  return {
-    settings: store.getSettings(),
-    apiKey: store.getApiKeyStatus(),
-    wakeWord: wakeStatus,
-    mcpServers: mcpManager.listStatuses(),
-    shortcutLabel: SHORTCUT_LABEL,
-    appVersion: app.getVersion(),
-  };
+function openWebSettings(): void {
+  const baseUrl = store.getSettings().backendUrl.replace(/\/+$/, '');
+  const deviceId = store.getOrCreateDeviceId();
+  const target = store.getCloudSession()
+    ? `${baseUrl}/?device=${encodeURIComponent(deviceId)}`
+    : baseUrl;
+  void shell.openExternal(target);
 }
 
 async function checkBackendHealthStatus(urlOverride?: string): Promise<BackendHealthStatus> {
@@ -172,22 +163,148 @@ async function checkBackendHealthStatus(urlOverride?: string): Promise<BackendHe
   }
 }
 
-function showSettingsWindow(openSettingsView = true, tab?: SettingsTab): void {
-  if (nativeSettings !== undefined) {
-    const targetPane: SettingsTab =
-      tab ?? (!store.getApiKeyStatus().configured ? 'connections' : 'general');
-    nativeSettings.show(targetPane);
-    return;
+function applyRemoteConfig(config: CloudComputerConfig): void {
+  const current = store.getSettings();
+  const patch: Partial<UserSettings> = {};
+  if (config.account.model !== current.model) patch.model = config.account.model;
+  if (config.account.voice !== current.voice) patch.voice = config.account.voice;
+  if (config.account.thinkingLevel !== current.thinkingLevel) patch.thinkingLevel = config.account.thinkingLevel;
+  if (config.account.idleTimeoutMs !== current.idleTimeoutMs) patch.idleTimeoutMs = config.account.idleTimeoutMs;
+  if (config.computer.settings.wakeWordEnabled !== current.wakeWordEnabled) {
+    patch.wakeWordEnabled = config.computer.settings.wakeWordEnabled;
   }
-  if (settingsWindow === undefined || settingsWindow.isDestroyed()) return;
-  if (openSettingsView) {
-    sendToRenderer('granola:open-settings', tab);
+  if (Math.abs(config.computer.settings.wakeSensitivity - current.wakeSensitivity) > 0.001) {
+    patch.wakeSensitivity = config.computer.settings.wakeSensitivity;
   }
-  if (!settingsWindow.isVisible()) {
-    positionSettingsWindow(settingsWindow);
+  if (config.computer.settings.soundEffects !== current.soundEffects) {
+    patch.soundEffects = config.computer.settings.soundEffects;
   }
-  settingsWindow.show();
-  settingsWindow.focus();
+  if (Object.keys(patch).length > 0) {
+    applySettingsPatch(patch, { pushRemote: false });
+  }
+}
+
+async function registerAndSyncCloudConfig(): Promise<void> {
+  if (store.getCloudSession() === undefined) return;
+  const settings = store.getSettings();
+  try {
+    const config = await backend.registerComputer({
+      id: store.getOrCreateDeviceId(),
+      name: defaultDeviceName(),
+      platform: `${process.platform}-${process.arch}`,
+      capabilities: ['voice'],
+      settings: {
+        wakeWordEnabled: settings.wakeWordEnabled,
+        wakeSensitivity: settings.wakeSensitivity,
+        soundEffects: settings.soundEffects,
+      },
+    });
+    applyRemoteConfig(config);
+  } catch {
+    // Best effort; periodic sync will retry.
+  }
+}
+
+async function pollCloudConfig(): Promise<void> {
+  if (store.getCloudSession() === undefined) return;
+  try {
+    const config = await backend.getComputerConfig(store.getOrCreateDeviceId());
+    applyRemoteConfig(config);
+  } catch (error) {
+    if (error instanceof BackendHttpError && (error.status === 401 || error.status === 404)) {
+      // Device was removed or session was revoked in web settings.
+      handleCloudSignOut();
+    }
+  }
+}
+
+function startCloudSyncPolling(): void {
+  if (cloudSyncTimer !== undefined) return;
+  cloudSyncTimer = setInterval(() => void pollCloudConfig(), CLOUD_SYNC_INTERVAL_MS);
+  cloudSyncTimer.unref();
+}
+
+function handleCloudSignOut(): void {
+  const status = store.clearCloudSession();
+  tray?.setAuthState(false, '');
+  tray?.setStatus(status.configured ? 'listening' : 'setup');
+  sendToRenderer('granola:api-key-changed', status);
+}
+
+function startCloudSignIn(): Promise<{ ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }> {
+  if (signInInFlight !== undefined) return signInInFlight;
+
+  const verifier = randomBytes(32).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const state = randomBytes(16).toString('base64url');
+  const baseUrl = store.getSettings().backendUrl.replace(/\/+$/, '');
+
+  const promise = new Promise<{ ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }>((resolve) => {
+    const server = createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        if (url.pathname !== '/callback') {
+          res.writeHead(404);
+          res.end('Not found');
+          return;
+        }
+        const code = url.searchParams.get('code') ?? '';
+        const gotState = url.searchParams.get('state') ?? '';
+        if (!code || gotState !== state) {
+          res.writeHead(400, { 'content-type': 'text/html' });
+          res.end('<h3>Sign-in failed</h3><p>Invalid state or missing code.</p>');
+          server.close();
+          resolve({ ok: false, status: store.getApiKeyStatus(), error: 'Invalid sign-in callback.' });
+          return;
+        }
+        const exchanged = await backend.exchangeDesktopCode(code, verifier);
+        const status = store.saveCloudSession({
+          token: exchanged.token,
+          email: exchanged.user.email,
+          name: exchanged.user.name,
+        });
+        tray?.setAuthState(true, exchanged.user.email);
+        tray?.setStatus('listening');
+        sendToRenderer('granola:api-key-changed', status);
+        void registerAndSyncCloudConfig();
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<h3>Signed in to Eevee</h3><p>You can close this tab and return to the app.</p>');
+        server.close();
+        resolve({ ok: true, status });
+      } catch (error) {
+        res.writeHead(500, { 'content-type': 'text/html' });
+        res.end('<h3>Sign-in error</h3>');
+        server.close();
+        resolve({
+          ok: false,
+          status: store.getApiKeyStatus(),
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const redirectUri = `http://127.0.0.1:${port}/callback`;
+      const startUrl = new URL(`${baseUrl}/v1/auth/desktop/start`);
+      startUrl.searchParams.set('redirect_uri', redirectUri);
+      startUrl.searchParams.set('state', state);
+      startUrl.searchParams.set('code_challenge', challenge);
+      void shell.openExternal(startUrl.toString());
+    });
+
+    setTimeout(() => {
+      server.close();
+      resolve({ ok: false, status: store.getApiKeyStatus(), error: 'Cloud sign-in timed out.' });
+    }, 5 * 60_000).unref();
+  });
+
+  signInInFlight = promise;
+  void promise.finally(() => {
+    signInInFlight = undefined;
+  });
+  return promise;
 }
 
 function positionOrbWindow(win: BrowserWindow): void {
@@ -237,7 +354,10 @@ function syncOrbForState(state: RendererStateReport): void {
   }
 }
 
-function applySettingsPatch(patch: Partial<UserSettings>): UserSettings {
+function applySettingsPatch(
+  patch: Partial<UserSettings>,
+  options: { pushRemote?: boolean } = {},
+): UserSettings {
   const previous = store.getSettings();
   const updated = store.updateSettings(patch);
 
@@ -274,9 +394,18 @@ function applySettingsPatch(patch: Partial<UserSettings>): UserSettings {
     }
   }
 
+  if (options.pushRemote !== false && store.getCloudSession() !== undefined) {
+    const devicePatch: Partial<{ wakeWordEnabled: boolean; wakeSensitivity: number; soundEffects: boolean }> = {};
+    if (updated.wakeWordEnabled !== previous.wakeWordEnabled) devicePatch.wakeWordEnabled = updated.wakeWordEnabled;
+    if (updated.wakeSensitivity !== previous.wakeSensitivity) devicePatch.wakeSensitivity = updated.wakeSensitivity;
+    if (updated.soundEffects !== previous.soundEffects) devicePatch.soundEffects = updated.soundEffects;
+    if (Object.keys(devicePatch).length > 0) {
+      void backend.updateComputer(store.getOrCreateDeviceId(), { settings: devicePatch }).catch(() => undefined);
+    }
+  }
+
   tray.setSettings(updated);
   sendToRenderer('granola:settings-changed', updated);
-  nativeSettings?.pushSnapshot();
   return updated;
 }
 
@@ -370,7 +499,7 @@ async function createSettingsWindow(): Promise<BrowserWindow> {
     width: SETTINGS_WIDTH,
     height: SETTINGS_HEIGHT,
     show: false,
-    title: 'Granola Settings',
+    title: 'Eevee Settings',
     ...(iconPath !== undefined ? { icon: iconPath } : {}),
     autoHideMenuBar: process.platform !== 'darwin',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
@@ -455,7 +584,7 @@ async function refreshConfirmations(): Promise<void> {
     tray.setPending(confirmations);
     for (const request of fresh) {
       new Notification({
-        title: 'Granola needs a yes',
+        title: 'Eevee needs a yes',
         body: `${request.summary}\n${request.details}`.slice(0, 300),
       }).show();
       sendToRenderer('granola:confirmation', request);
@@ -522,93 +651,26 @@ function registerIpcHandlers(): void {
       await backend.saveCloudSecret('GEMINI_API_KEY', rawKey);
       const status = store.getApiKeyStatus();
       sendToRenderer('granola:api-key-changed', status);
-      nativeSettings?.pushSnapshot();
       return { ok: true, status };
     }
     const status = store.saveApiKey(rawKey);
     sendToRenderer('granola:api-key-changed', status);
-    nativeSettings?.pushSnapshot();
     return { ok: true, status };
   });
 
-  ipcMain.handle('granola:sign-in-cloud', async () => {
-    const verifier = randomBytes(32).toString('base64url');
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
-    const state = randomBytes(16).toString('base64url');
-    const baseUrl = store.getSettings().backendUrl.replace(/\/+$/, '');
-
-    return new Promise<{ ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }>((resolve) => {
-      const server = createServer(async (req, res) => {
-        try {
-          const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-          if (url.pathname !== '/callback') {
-            res.writeHead(404);
-            res.end('Not found');
-            return;
-          }
-          const code = url.searchParams.get('code') ?? '';
-          const gotState = url.searchParams.get('state') ?? '';
-          if (!code || gotState !== state) {
-            res.writeHead(400, { 'content-type': 'text/html' });
-            res.end('<h3>Sign-in failed</h3><p>Invalid state or missing code.</p>');
-            server.close();
-            resolve({ ok: false, status: store.getApiKeyStatus(), error: 'Invalid sign-in callback.' });
-            return;
-          }
-          const exchanged = await backend.exchangeDesktopCode(code, verifier);
-          const status = store.saveCloudSession({
-            token: exchanged.token,
-            email: exchanged.user.email,
-            name: exchanged.user.name,
-          });
-          sendToRenderer('granola:api-key-changed', status);
-          nativeSettings?.pushSnapshot();
-          res.writeHead(200, { 'content-type': 'text/html' });
-          res.end('<h3>Signed in to Granola</h3><p>You can close this tab and return to the app.</p>');
-          server.close();
-          resolve({ ok: true, status });
-        } catch (error) {
-          res.writeHead(500, { 'content-type': 'text/html' });
-          res.end('<h3>Sign-in error</h3>');
-          server.close();
-          resolve({
-            ok: false,
-            status: store.getApiKeyStatus(),
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      });
-
-      server.listen(0, '127.0.0.1', () => {
-        const addr = server.address();
-        const port = typeof addr === 'object' && addr ? addr.port : 0;
-        const redirectUri = `http://127.0.0.1:${port}/callback`;
-        const startUrl = new URL(`${baseUrl}/v1/auth/desktop/start`);
-        startUrl.searchParams.set('redirect_uri', redirectUri);
-        startUrl.searchParams.set('state', state);
-        startUrl.searchParams.set('code_challenge', challenge);
-        void shell.openExternal(startUrl.toString());
-      });
-
-      setTimeout(() => {
-        server.close();
-        resolve({ ok: false, status: store.getApiKeyStatus(), error: 'Cloud sign-in timed out.' });
-      }, 5 * 60_000).unref();
-    });
-  });
+  ipcMain.handle('granola:sign-in-cloud', () => startCloudSignIn());
 
   ipcMain.handle('granola:sign-out-cloud', () => {
-    const status = store.clearCloudSession();
-    sendToRenderer('granola:api-key-changed', status);
-    nativeSettings?.pushSnapshot();
-    return status;
+    handleCloudSignOut();
+    return store.getApiKeyStatus();
   });
 
   ipcMain.handle('granola:clear-api-key', () => {
     store.clearCloudSession();
     const status = store.clearApiKey();
+    tray?.setAuthState(false, '');
+    tray?.setStatus('setup');
     sendToRenderer('granola:api-key-changed', status);
-    nativeSettings?.pushSnapshot();
     return status;
   });
 
@@ -819,7 +881,11 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    showSettingsWindow(true);
+    if (store?.getCloudSession() !== undefined) {
+      openWebSettings();
+    } else if (store !== undefined) {
+      void startCloudSignIn();
+    }
   });
 
   app.whenReady().then(async () => {
@@ -865,82 +931,8 @@ if (!gotSingleInstanceLock) {
       onChange: (statuses) => {
         tray?.setMcpSummary(mcpManager.getSummaryCounts());
         sendToRenderer('granola:mcp-changed', statuses);
-        nativeSettings?.pushSnapshot();
       },
     });
-
-    const nativeBinary = resolveNativeSettingsBinary(here, process.resourcesPath);
-    if (nativeBinary !== undefined) {
-      nativeSettings = new NativeSettingsController(nativeBinary, {
-        getSnapshot: () => getNativeSettingsSnapshot(),
-        onUpdateSettings: (patch) => applySettingsPatch(patch),
-        onSaveApiKey: async (rawKey) => {
-          const trimmed = rawKey.trim();
-          if (trimmed === '') {
-            return { ok: false, error: 'Paste your Gemini API key first.' };
-          }
-          const check = await validateGeminiApiKey(trimmed);
-          if (!check.valid) {
-            return { ok: false, error: check.error ?? 'Could not verify API key.' };
-          }
-          const savedStatus = store.saveApiKey(trimmed);
-          sendToRenderer('granola:api-key-changed', savedStatus);
-          tray.setStatus('listening');
-          return { ok: true };
-        },
-        onClearApiKey: () => {
-          const clearedStatus = store.clearApiKey();
-          sendToRenderer('granola:api-key-changed', clearedStatus);
-          tray.setStatus('setup');
-        },
-        onSaveMcpServer: async (input) => {
-          try {
-            const status = await mcpManager.upsertServer(input);
-            if (
-              status.state === 'auth_required' &&
-              (input.authMode === 'oauth' || (input.id === undefined && (input.authMode ?? 'auto') === 'auto'))
-            ) {
-              void mcpManager.startOAuth(status.config.id);
-            }
-            return { ok: true };
-          } catch (error) {
-            return { ok: false, error: error instanceof Error ? error.message : String(error) };
-          }
-        },
-        onToggleMcpServer: async (id, enabled) => {
-          await mcpManager.setServerEnabled(id, enabled);
-        },
-        onRefreshMcpServer: async (id) => {
-          await mcpManager.connectServer(id);
-        },
-        onStartMcpOAuth: async (id) => {
-          await mcpManager.startOAuth(id);
-        },
-        onCancelMcpOAuth: (id) => {
-          mcpManager.cancelOAuth(id);
-        },
-        onSignOutMcpOAuth: async (id) => {
-          await mcpManager.signOutOAuth(id);
-        },
-        onRemoveMcpServer: async (id) => {
-          await mcpManager.removeServer(id);
-        },
-        onToggleMcpTool: (serverId, toolName, enabled) => {
-          mcpManager.toggleTool(serverId, toolName, enabled);
-        },
-        onTestWake: () => {
-          sendToRenderer('granola:wake-detected', store.getSettings().wakePhrase);
-        },
-        onEnsureWakeModel: async () => {
-          await initWakeWordEngine(true);
-        },
-        onCheckBackendHealth: (url) => checkBackendHealthStatus(url),
-        onQuit: () => {
-          isQuitting = true;
-          app.quit();
-        },
-      });
-    }
 
     updater = new UpdateController({
       currentVersion: app.getVersion(),
@@ -971,14 +963,20 @@ if (!gotSingleInstanceLock) {
     tray = new TrayController(resolveTrayAssetsDir(), {
       onToggleTalk: () => {
         if (!store.getApiKeyStatus().configured) {
-          showSettingsWindow(false);
+          void startCloudSignIn();
           return;
         }
         sendToRenderer('granola:toggle-talk');
       },
       onToggleMute: () => sendToRenderer('granola:toggle-mute'),
-      onOpenSettings: (tab) => {
-        showSettingsWindow(store.getApiKeyStatus().configured, tab);
+      onOpenSettings: () => {
+        openWebSettings();
+      },
+      onSignIn: () => {
+        void startCloudSignIn();
+      },
+      onSignOut: () => {
+        handleCloudSignOut();
       },
       onUpdateSettings: (patch) => {
         applySettingsPatch(patch);
@@ -1014,22 +1012,25 @@ if (!gotSingleInstanceLock) {
 
     registerIpcHandlers();
 
+    const initialSession = store.getCloudSession();
     tray.init(store.getSettings(), updater.getStatus());
-    tray.setMcpSummary(mcpManager.getSummaryCounts());
+    tray.setAuthState(initialSession !== undefined, initialSession?.email ?? '');
     tray.setStatus(store.getApiKeyStatus().configured ? 'listening' : 'setup');
 
     settingsWindow = await createSettingsWindow();
     orbWindow = await createOrbWindow();
     startConfirmationPolling();
+    startCloudSyncPolling();
     updater.start();
 
-    // Connect enabled MCP servers in the background so startup stays instant.
-    void mcpManager.connectEnabled();
+    if (initialSession !== undefined) {
+      void registerAndSyncCloudConfig();
+    }
 
     // Global shortcut for instant hands-free trigger or stop.
     globalShortcut.register(GLOBAL_SHORTCUT, () => {
       if (!store.getApiKeyStatus().configured) {
-        showSettingsWindow(false);
+        void startCloudSignIn();
         return;
       }
       sendToRenderer('granola:toggle-talk');
@@ -1038,10 +1039,16 @@ if (!gotSingleInstanceLock) {
     // Boot offline wake-word engine in the background (downloads once if missing).
     void initWakeWordEngine(true);
 
-    // Show the Setup window immediately on first launch when API key setup is needed
-    // so the user can paste their Gemini API key right away.
+    // On first launch when not signed in, prompt via notification to sign in via browser.
     if (!store.getApiKeyStatus().configured) {
-      showSettingsWindow(false);
+      const n = new Notification({
+        title: 'Sign in to Eevee',
+        body: 'Click here or choose “Sign in to Eevee…” in the menu bar to connect your account.',
+      });
+      n.on('click', () => {
+        void startCloudSignIn();
+      });
+      n.show();
     }
   });
 
@@ -1053,9 +1060,9 @@ if (!gotSingleInstanceLock) {
     isQuitting = true;
     globalShortcut.unregisterAll();
     if (confirmationPoll !== undefined) clearInterval(confirmationPoll);
+    if (cloudSyncTimer !== undefined) clearInterval(cloudSyncTimer);
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
     wakeEngine?.dispose();
-    nativeSettings?.dispose();
     updater?.dispose();
     void mcpManager?.dispose();
     tray?.dispose();

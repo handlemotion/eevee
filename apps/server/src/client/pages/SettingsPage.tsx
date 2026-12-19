@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
+  type AccountSettings,
   type AntigravityStatus,
   type BoatStatus,
   type Computer,
+  type DeviceSettings,
   type SecretItem,
   type SessionUser,
 } from '../api.js';
@@ -12,6 +14,7 @@ import { notify } from '../components/Toast.js';
 import {
   Button,
   IconBadge,
+  InlineSelect,
   Menu,
   RowDivider,
   SettingsCard,
@@ -20,6 +23,7 @@ import {
   StatusDot,
   TextInput,
   ThemeSelect,
+  ToggleSwitch,
   type ThemeMode,
 } from '../components/UiPrimitives.js';
 import {
@@ -32,8 +36,62 @@ import {
   GeminiIcon,
   GoogleIcon,
   MacbookIcon,
+  PencilIcon,
+  TrashIcon,
   WindowsIcon,
 } from '../icons.js';
+
+const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
+  model: 'gemini-live-duplex-1',
+  voice: 'Fola',
+  thinkingLevel: 'medium',
+  idleTimeoutMs: 25_000,
+};
+
+const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
+  wakeWordEnabled: true,
+  wakeSensitivity: 0.55,
+  soundEffects: true,
+};
+
+const MODEL_OPTIONS: Array<{ value: AccountSettings['model']; label: string }> = [
+  { value: 'gemini-live-duplex-1', label: 'Gemini Live Duplex 1' },
+  { value: 'gemini-live-1', label: 'Gemini Live 1 (Turn-based)' },
+];
+
+const VOICE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'Fola', label: 'Fola (Default)' },
+  { value: 'Aoede', label: 'Aoede' },
+  { value: 'Charon', label: 'Charon' },
+  { value: 'Fenrir', label: 'Fenrir' },
+  { value: 'Kore', label: 'Kore' },
+  { value: 'Puck', label: 'Puck' },
+];
+
+const THINKING_OPTIONS: Array<{ value: AccountSettings['thinkingLevel']; label: string }> = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+];
+
+const IDLE_TIMEOUT_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '15000', label: '15 seconds' },
+  { value: '25000', label: '25 seconds' },
+  { value: '45000', label: '45 seconds' },
+  { value: '60000', label: '60 seconds' },
+];
+
+const SENSITIVITY_OPTIONS: Array<{ value: '0.35' | '0.55' | '0.75'; label: string }> = [
+  { value: '0.35', label: 'Strict' },
+  { value: '0.55', label: 'Balanced' },
+  { value: '0.75', label: 'Sensitive' },
+];
+
+function sensitivityPreset(val: number): '0.35' | '0.55' | '0.75' {
+  if (val <= 0.45) return '0.35';
+  if (val >= 0.65) return '0.75';
+  return '0.55';
+}
 
 function getInitialTheme(): ThemeMode {
   const saved = localStorage.getItem('eevee.theme');
@@ -97,6 +155,10 @@ export function SettingsPage({
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
 
+  // Account-level voice & assistant settings
+  const [accountSettings, setAccountSettings] = useState<AccountSettings>(DEFAULT_ACCOUNT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+
   // Google Antigravity state
   const [agy, setAgy] = useState<AntigravityStatus | null>(null);
   const [agyStarting, setAgyStarting] = useState(false);
@@ -120,13 +182,44 @@ export function SettingsPage({
   const [geminiBusy, setGeminiBusy] = useState(false);
   const [geminiError, setGeminiError] = useState('');
 
-  // Signed-in devices
+  // Devices
   const [computers, setComputers] = useState<Computer[] | null>(null);
   const [computersError, setComputersError] = useState('');
   const [copiedDeviceId, setCopiedDeviceId] = useState<string | null>(null);
 
+  // Per-device edit dialog state
+  const [editingDevice, setEditingDevice] = useState<Computer | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editWakeWord, setEditWakeWord] = useState(true);
+  const [editSensitivity, setEditSensitivity] = useState<'0.35' | '0.55' | '0.75'>('0.55');
+  const [editSoundEffects, setEditSoundEffects] = useState(true);
+  const [deviceSaving, setDeviceSaving] = useState(false);
+  const [deviceError, setDeviceError] = useState('');
+  const handledDeviceQueryRef = useRef(false);
+
   useEffect(() => {
     document.title = 'Eevee';
+  }, []);
+
+  const openDeviceEditor = useCallback((device: Computer) => {
+    const s = device.settings ?? DEFAULT_DEVICE_SETTINGS;
+    setEditingDevice(device);
+    setEditName(device.name);
+    setEditWakeWord(s.wakeWordEnabled);
+    setEditSensitivity(sensitivityPreset(s.wakeSensitivity));
+    setEditSoundEffects(s.soundEffects);
+    setDeviceError('');
+  }, []);
+
+  const loadAccountSettings = useCallback(async () => {
+    try {
+      const { settings } = await api<{ settings: AccountSettings }>('/v1/settings');
+      setAccountSettings(settings);
+    } catch {
+      // Keep defaults on transient load error.
+    } finally {
+      setSettingsLoaded(true);
+    }
   }, []);
 
   const loadAgy = useCallback(async () => {
@@ -191,15 +284,112 @@ export function SettingsPage({
   }, []);
 
   useEffect(() => {
+    void loadAccountSettings();
     void loadAgy();
     void loadBoat();
     void loadGeminiKey();
     void loadComputers();
-  }, [loadAgy, loadBoat, loadGeminiKey, loadComputers]);
+  }, [loadAccountSettings, loadAgy, loadBoat, loadGeminiKey, loadComputers]);
+
+  // If opened via `/?device=<id>` from the desktop menu bar, open that device's edit dialog automatically.
+  useEffect(() => {
+    if (handledDeviceQueryRef.current || !computers) return;
+    const deviceId = new URLSearchParams(window.location.search).get('device');
+    if (!deviceId) return;
+    const match = computers.find((c) => c.id === deviceId && c.kind === 'computer');
+    if (match) {
+      handledDeviceQueryRef.current = true;
+      openDeviceEditor(match);
+    }
+  }, [computers, openDeviceEditor]);
 
   function handleThemeChange(next: ThemeMode) {
     setTheme(next);
     applyThemeToDocument(next);
+  }
+
+  async function updateAccountSetting(patch: Partial<AccountSettings>) {
+    const previous = accountSettings;
+    const optimistic = { ...previous, ...patch };
+    setAccountSettings(optimistic);
+    try {
+      const { settings } = await api<{ settings: AccountSettings }>('/v1/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      setAccountSettings(settings);
+    } catch (e) {
+      setAccountSettings(previous);
+      notify.error('Could not save setting', {
+        description: e instanceof Error ? e.message : 'Try again in a moment.',
+      });
+    }
+  }
+
+  async function handleDeviceSave(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingDevice) return;
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      setDeviceError('Enter a device name.');
+      return;
+    }
+    setDeviceSaving(true);
+    setDeviceError('');
+    try {
+      const { computer } = await api<{ computer: Computer }>(
+        `/v1/computers/${encodeURIComponent(editingDevice.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: trimmedName,
+            settings: {
+              wakeWordEnabled: editWakeWord,
+              wakeSensitivity: Number(editSensitivity),
+              soundEffects: editSoundEffects,
+            },
+          }),
+        },
+      );
+      setComputers((prev) =>
+        prev ? prev.map((c) => (c.id === computer.id ? computer : c)) : prev,
+      );
+      setEditingDevice(null);
+      notify.success('Device settings saved', {
+        description: `${computer.name} will sync automatically.`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not update device';
+      setDeviceError(msg);
+      notify.error('Could not update device', { description: msg });
+    } finally {
+      setDeviceSaving(false);
+    }
+  }
+
+  async function handleRemoveDevice(device: Computer) {
+    setDeviceSaving(true);
+    setDeviceError('');
+    try {
+      const endpoint =
+        device.kind === 'session'
+          ? `/v1/sessions/${encodeURIComponent(device.id)}`
+          : `/v1/computers/${encodeURIComponent(device.id)}`;
+      await api(endpoint, { method: 'DELETE' });
+      setComputers((prev) => (prev ? prev.filter((c) => c.id !== device.id) : prev));
+      if (editingDevice?.id === device.id) {
+        setEditingDevice(null);
+      }
+      notify.success(device.kind === 'session' ? 'Session signed out' : 'Device removed', {
+        description: device.name,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not remove device';
+      setDeviceError(msg);
+      notify.error('Could not remove device', { description: msg });
+    } finally {
+      setDeviceSaving(false);
+    }
   }
 
   async function handleAgyStart() {
@@ -361,6 +551,11 @@ export function SettingsPage({
       ? 'Complete Google sign-in'
       : 'Use your Google AI subscription';
 
+  const editingProvider = editingDevice ? deviceProvider(editingDevice.platform) : null;
+  const editingSubtitle = editingDevice
+    ? [editingProvider?.label, formatLastSeen(editingDevice.lastSeenAt)].filter(Boolean).join(' · ')
+    : '';
+
   return (
     <div className="min-h-dvh px-4 pt-12 pb-[72px] flex justify-center">
       <main className="w-full max-w-[450px] flex flex-col gap-5">
@@ -505,8 +700,8 @@ export function SettingsPage({
           </SettingsCard>
         </SettingsSection>
 
-        {/* Signed-in Devices */}
-        <SettingsSection title="Signed in">
+        {/* Devices */}
+        <SettingsSection title="Devices">
           <SettingsCard>
             {computers === null ? (
               <div className="min-h-[52px] flex items-center px-3 py-3 text-[12.5px] text-[var(--muted)]">
@@ -531,6 +726,7 @@ export function SettingsPage({
                   .filter(Boolean)
                   .join(' · ');
                 const copied = copiedDeviceId === c.id;
+                const isComputer = c.kind === 'computer';
 
                 return (
                   <div key={c.id}>
@@ -562,6 +758,19 @@ export function SettingsPage({
                         <Menu.Portal>
                           <Menu.Positioner sideOffset={6} align="end" className="z-50">
                             <Menu.Popup className="ui-popup min-w-[176px] rounded-[10px] p-1 outline-none">
+                              {isComputer ? (
+                                <Menu.Item
+                                  onClick={() => openDeviceEditor(c)}
+                                  className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                                >
+                                  <span className="inline-flex items-center gap-2">
+                                    <span className="text-[var(--muted)]">
+                                      <PencilIcon />
+                                    </span>
+                                    <span>Edit</span>
+                                  </span>
+                                </Menu.Item>
+                              ) : null}
                               <Menu.Item
                                 onClick={() => handleCopyDeviceId(c.id)}
                                 className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
@@ -573,6 +782,16 @@ export function SettingsPage({
                                   <span>{copied ? 'Copied ID' : 'Copy device ID'}</span>
                                 </span>
                               </Menu.Item>
+                              <div className="my-1 h-px bg-[var(--row-divider)]" />
+                              <Menu.Item
+                                onClick={() => void handleRemoveDevice(c)}
+                                className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--err)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  <TrashIcon />
+                                  <span>{isComputer ? 'Remove device' : 'Sign out'}</span>
+                                </span>
+                              </Menu.Item>
                             </Menu.Popup>
                           </Menu.Positioner>
                         </Menu.Portal>
@@ -582,6 +801,55 @@ export function SettingsPage({
                 );
               })
             )}
+          </SettingsCard>
+        </SettingsSection>
+
+        {/* Voice (All-device account settings) */}
+        <SettingsSection title="Voice">
+          <SettingsCard>
+            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+              <span className="text-[13.5px] font-normal text-[var(--text)]">Model</span>
+              <InlineSelect
+                ariaLabel="Model"
+                value={accountSettings.model}
+                options={MODEL_OPTIONS}
+                disabled={!settingsLoaded}
+                onChange={(model) => void updateAccountSetting({ model })}
+              />
+            </div>
+            <RowDivider />
+            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+              <span className="text-[13.5px] font-normal text-[var(--text)]">Voice</span>
+              <InlineSelect
+                ariaLabel="Voice"
+                value={accountSettings.voice}
+                options={VOICE_OPTIONS}
+                disabled={!settingsLoaded}
+                onChange={(voice) => void updateAccountSetting({ voice })}
+              />
+            </div>
+            <RowDivider />
+            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+              <span className="text-[13.5px] font-normal text-[var(--text)]">Thinking depth</span>
+              <InlineSelect
+                ariaLabel="Thinking depth"
+                value={accountSettings.thinkingLevel}
+                options={THINKING_OPTIONS}
+                disabled={!settingsLoaded}
+                onChange={(thinkingLevel) => void updateAccountSetting({ thinkingLevel })}
+              />
+            </div>
+            <RowDivider />
+            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+              <span className="text-[13.5px] font-normal text-[var(--text)]">Silence timeout</span>
+              <InlineSelect
+                ariaLabel="Silence timeout"
+                value={String(accountSettings.idleTimeoutMs)}
+                options={IDLE_TIMEOUT_OPTIONS}
+                disabled={!settingsLoaded}
+                onChange={(val) => void updateAccountSetting({ idleTimeoutMs: Number(val) })}
+              />
+            </div>
           </SettingsCard>
         </SettingsSection>
 
@@ -602,6 +870,104 @@ export function SettingsPage({
           </SettingsCard>
         </SettingsSection>
       </main>
+
+      {/* Edit Device Dialog */}
+      <SettingsDialog
+        open={editingDevice !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingDevice(null);
+        }}
+        title={editingDevice?.name || 'Edit device'}
+        description={editingSubtitle}
+      >
+        <form onSubmit={handleDeviceSave} className="flex flex-col gap-3.5">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--muted)] px-0.5">Name</span>
+            <TextInput
+              value={editName}
+              onChange={(e) => {
+                setEditName(e.target.value);
+                setDeviceError('');
+              }}
+              placeholder="Device name…"
+              maxLength={80}
+              disabled={deviceSaving}
+              required
+            />
+          </label>
+
+          <SettingsCard>
+            <div className="flex items-center justify-between gap-3 h-[48px] px-3">
+              <span className="text-[13px] font-normal text-[var(--text)]">
+                “Hey Eevee” wake word
+              </span>
+              <ToggleSwitch
+                ariaLabel="Hey Eevee wake word"
+                checked={editWakeWord}
+                onChange={setEditWakeWord}
+                disabled={deviceSaving}
+              />
+            </div>
+            <RowDivider />
+            <div className="flex items-center justify-between gap-3 h-[48px] px-3">
+              <span
+                className={`text-[13px] font-normal ${
+                  editWakeWord ? 'text-[var(--text)]' : 'text-[var(--muted)]'
+                }`}
+              >
+                Sensitivity
+              </span>
+              <InlineSelect
+                ariaLabel="Wake word sensitivity"
+                value={editSensitivity}
+                options={SENSITIVITY_OPTIONS}
+                disabled={deviceSaving || !editWakeWord}
+                onChange={setEditSensitivity}
+              />
+            </div>
+            <RowDivider />
+            <div className="flex items-center justify-between gap-3 h-[48px] px-3">
+              <span className="text-[13px] font-normal text-[var(--text)]">
+                Listening & hangup chimes
+              </span>
+              <ToggleSwitch
+                ariaLabel="Listening and hangup chimes"
+                checked={editSoundEffects}
+                onChange={setEditSoundEffects}
+                disabled={deviceSaving}
+              />
+            </div>
+          </SettingsCard>
+
+          {deviceError ? (
+            <div role="alert" className="text-[12.5px] text-[var(--err)]">
+              {deviceError}
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <div>
+              {editingDevice ? (
+                <Button
+                  variant="danger"
+                  disabled={deviceSaving}
+                  onClick={() => void handleRemoveDevice(editingDevice)}
+                >
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button disabled={deviceSaving} onClick={() => setEditingDevice(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" disabled={deviceSaving}>
+                {deviceSaving ? 'Saving…' : 'Save'}
+              </Button>
+            </div>
+          </div>
+        </form>
+      </SettingsDialog>
 
       {/* Google Antigravity Sign-in Dialog */}
       <SettingsDialog

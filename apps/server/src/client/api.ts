@@ -19,11 +19,26 @@ export interface BoatStatus {
   revoked?: { reason: string } | null;
 }
 
+export interface DeviceSettings {
+  wakeWordEnabled: boolean;
+  wakeSensitivity: number;
+  soundEffects: boolean;
+}
+
+export interface AccountSettings {
+  model: 'gemini-live-duplex-1' | 'gemini-live-1';
+  voice: string;
+  thinkingLevel: 'low' | 'medium' | 'high';
+  idleTimeoutMs: number;
+}
+
 export interface Computer {
   id: string;
   name: string;
   platform?: string;
   lastSeenAt: number;
+  kind?: 'computer' | 'session';
+  settings?: DeviceSettings;
 }
 
 export interface SecretItem {

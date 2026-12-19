@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DesktopConfig } from './config.js';
@@ -93,7 +94,9 @@ export class DesktopStore {
   private readonly secretsPath: string;
   private readonly cloudSessionPath: string;
   private readonly settingsPath: string;
+  private readonly deviceIdPath: string;
   private cachedSettings: UserSettings;
+  private cachedDeviceId: string | undefined;
 
   constructor(
     private readonly options: {
@@ -107,7 +110,27 @@ export class DesktopStore {
     this.secretsPath = join(options.userDataDir, 'secrets.enc.json');
     this.cloudSessionPath = join(options.userDataDir, 'cloud-session.enc.json');
     this.settingsPath = join(options.userDataDir, 'settings.json');
+    this.deviceIdPath = join(options.userDataDir, 'device-id.txt');
     this.cachedSettings = this.loadSettings();
+  }
+
+  getOrCreateDeviceId(): string {
+    if (this.cachedDeviceId) return this.cachedDeviceId;
+    if (existsSync(this.deviceIdPath)) {
+      try {
+        const existing = readFileSync(this.deviceIdPath, 'utf8').trim();
+        if (existing !== '') {
+          this.cachedDeviceId = existing;
+          return existing;
+        }
+      } catch {
+        // Fall through and regenerate.
+      }
+    }
+    const id = randomUUID();
+    writeFileSync(this.deviceIdPath, `${id}\n`, { encoding: 'utf8', mode: 0o600 });
+    this.cachedDeviceId = id;
+    return id;
   }
 
   private get env(): NodeJS.ProcessEnv {

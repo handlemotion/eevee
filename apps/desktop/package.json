@@ -6,8 +6,7 @@
   "description": "Granola desktop client: macOS & Windows menu-bar companion, offline Hey Granola wake word, and Gemini Live Duplex WebRTC voice.",
   "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && npm run build:renderer && npm run build:native",
-    "build:native": "node scripts/build-native-settings.mjs",
+    "build": "tsc -p tsconfig.json && npm run build:renderer",
     "build:renderer": "node scripts/build-renderer.mjs",
     "download-models": "node scripts/download-kws-model.mjs",
     "generate-icons": "node scripts/generate-icons.mjs",
@@ -19,7 +18,6 @@
     "dist:win": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --win nsis --publish never",
     "dist:win:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --win dir --publish never",
     "dist:linux:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --linux dir --publish never",
-    "preview:native": "npm run build:native && ./assets/native/GranolaSettings.app/Contents/MacOS/GranolaSettings --preview",
     "preview": "npm run build:renderer && node scripts/preview-server.mjs",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",

@@ -6,6 +6,41 @@
 
 import type { ConfirmationRequest, DeferredToolResult, EphemeralTokenResponse, ToolResult } from '@granola/shared';
 import type { LiveInteractionGrant, LiveInteractionTool } from './live/interactions.js';
+import type { LiveModelId, ThinkingLevel } from './secrets.js';
+
+export interface CloudAccountSettings {
+  model: LiveModelId;
+  voice: string;
+  thinkingLevel: ThinkingLevel;
+  idleTimeoutMs: number;
+}
+
+export interface CloudDeviceSettings {
+  wakeWordEnabled: boolean;
+  wakeSensitivity: number;
+  soundEffects: boolean;
+}
+
+export interface CloudComputerConfig {
+  computer: {
+    id: string;
+    name: string;
+    platform: string;
+    lastSeenAt: number;
+    settings: CloudDeviceSettings;
+  };
+  account: CloudAccountSettings;
+}
+
+export class BackendHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly path: string,
+    message: string,
+  ) {
+    super(`Backend ${path} failed (${status}): ${message}`);
+  }
+}
 
 /**
  * Thin HTTP client for the Granola cloud server. Main-process only: sends the
@@ -34,7 +69,7 @@ export class BackendClient {
         typeof body === 'object' && body !== null && 'message' in body
           ? String((body as { message: unknown }).message)
           : text.slice(0, 300);
-      throw new Error(`Backend ${path} failed (${response.status}): ${message}`);
+      throw new BackendHttpError(response.status, path, message);
     }
     return body as T;
   }
@@ -83,6 +118,33 @@ export class BackendClient {
     return this.request('/v1/secrets', {
       method: 'PUT',
       body: JSON.stringify({ name, value }),
+    });
+  }
+
+  registerComputer(input: {
+    id: string;
+    name: string;
+    platform: string;
+    capabilities?: string[];
+    settings?: Partial<CloudDeviceSettings>;
+  }): Promise<CloudComputerConfig> {
+    return this.request('/v1/computers/register', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  getComputerConfig(id: string): Promise<CloudComputerConfig> {
+    return this.request(`/v1/computers/${encodeURIComponent(id)}/config`);
+  }
+
+  updateComputer(
+    id: string,
+    patch: { name?: string; settings?: Partial<CloudDeviceSettings> },
+  ): Promise<{ computer: CloudComputerConfig['computer'] }> {
+    return this.request(`/v1/computers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
     });
   }
 
