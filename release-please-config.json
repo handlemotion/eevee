@@ -17,7 +17,7 @@
       "release-type": "node",
       "package-name": "@granola/desktop",
       "extra-files": [
-        { "type": "json", "path": "../../package.json", "jsonpath": "$.version" }
+        { "type": "json", "path": "/package.json", "jsonpath": "$.version" }
       ]
     }
   }
