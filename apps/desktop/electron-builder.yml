@@ -1,6 +1,6 @@
-appId: com.handlemotion.granola
-productName: Granola
-copyright: Copyright © 2026 Granola Contributors
+appId: com.handlemotion.eevee
+productName: Eevee
+copyright: Copyright © 2026 Eevee Contributors
 
 directories:
   app: .pack-stage
@@ -10,7 +10,7 @@ directories:
 publish:
   - provider: github
     owner: handlemotion
-    repo: granola
+    repo: eevee
     releaseType: release
 
 # sherpa-onnx-node ships prebuilt N-API binaries; skip node-gyp rebuild.
@@ -58,15 +58,16 @@ mac:
   hardenedRuntime: true
   gatekeeperAssess: false
   extraResources:
-    - from: assets/native
-      to: native
+    - from: assets/macos/Assets.car
+      to: Assets.car
   extendInfo:
     LSUIElement: true
-    NSMicrophoneUsageDescription: "Granola listens locally for 'Hey Granola' and streams your voice to Gemini Live Duplex when active."
+    CFBundleIconName: AppIcon
+    NSMicrophoneUsageDescription: "Eevee listens locally for 'Hey Eevee' and streams your voice to Gemini Live Duplex when active."
 
 win:
   icon: assets/icon.ico
-  artifactName: "Granola-Setup-${version}.${ext}"
+  artifactName: "Eevee-Setup-${version}.${ext}"
   target:
     - target: nsis
       arch:
@@ -78,7 +79,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Granola
+  shortcutName: Eevee
   runAfterFinish: true
   deleteAppDataOnUninstall: false
 
@@ -88,7 +89,7 @@ linux:
   icon: assets/icon.png
 
 dmg:
-  title: Granola
+  title: Eevee
   window:
     width: 520
     height: 360

@@ -54,13 +54,13 @@ test('semver parsing, comparison, and GitHub release URLs handle desktop-v tags'
   assert.equal(compareSemver('0.1.0-beta.1', '0.1.0') < 0, true);
   assert.equal(
     buildReleaseUrl('0.2.0'),
-    'https://github.com/handlemotion/granola/releases/tag/desktop-v0.2.0',
+    'https://github.com/handlemotion/eevee/releases/tag/desktop-v0.2.0',
   );
   assert.equal(
     buildReleaseUrl('desktop-v0.3.1'),
-    'https://github.com/handlemotion/granola/releases/tag/desktop-v0.3.1',
+    'https://github.com/handlemotion/eevee/releases/tag/desktop-v0.3.1',
   );
-  assert.equal(buildReleaseUrl(), 'https://github.com/handlemotion/granola/releases/latest');
+  assert.equal(buildReleaseUrl(), 'https://github.com/handlemotion/eevee/releases/latest');
 });
 
 test('UpdateController auto-downloads updates and installs on restart', async () => {
@@ -115,7 +115,7 @@ test('UpdateController falls back to GitHub Releases API when macOS build is uns
     new Response(
       JSON.stringify({
         tag_name: 'desktop-v0.2.0',
-        html_url: 'https://github.com/handlemotion/granola/releases/tag/desktop-v0.2.0',
+        html_url: 'https://github.com/handlemotion/eevee/releases/tag/desktop-v0.2.0',
       }),
       { status: 200, headers: { 'content-type': 'application/json' } },
     );
@@ -143,14 +143,14 @@ test('UpdateController falls back to GitHub Releases API when macOS build is uns
     assert.equal(status.canAutoInstall, false);
     assert.equal(
       status.releaseUrl,
-      'https://github.com/handlemotion/granola/releases/tag/desktop-v0.2.0',
+      'https://github.com/handlemotion/eevee/releases/tag/desktop-v0.2.0',
     );
   }
   assert.equal(notifications.length, 1);
 
   await controller.installOrOpenUpdate();
   assert.deepEqual(openedUrls, [
-    'https://github.com/handlemotion/granola/releases/tag/desktop-v0.2.0',
+    'https://github.com/handlemotion/eevee/releases/tag/desktop-v0.2.0',
   ]);
 
   controller.dispose();

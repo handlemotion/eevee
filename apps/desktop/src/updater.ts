@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 
 export const GITHUB_REPO_OWNER = 'handlemotion';
-export const GITHUB_REPO_NAME = 'granola';
+export const GITHUB_REPO_NAME = 'eevee';
 export const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 export const INITIAL_CHECK_DELAY_MS = 12_000;
 
@@ -298,7 +298,7 @@ export class UpdateController {
       if (this.notifiedVersion !== version) {
         this.notifiedVersion = version;
         this.options.onNotify?.(
-          `Granola ${version} is ready`,
+          `Eevee ${version} is ready`,
           'Click here or choose "Install Update & Restart" in the menu bar.',
           () => {
             void this.installOrOpenUpdate();
@@ -316,8 +316,8 @@ export class UpdateController {
       });
       if (this.lastManualCheck) {
         this.options.onNotify?.(
-          'Granola is up to date',
-          `You’re running Granola v${this.options.currentVersion}.`,
+          'Eevee is up to date',
+          `You’re running Eevee v${this.options.currentVersion}.`,
         );
       }
     });
@@ -344,7 +344,7 @@ export class UpdateController {
       const response = await this.fetchImpl(apiUrl, {
         headers: {
           Accept: 'application/vnd.github+json',
-          'User-Agent': `Granola/${this.options.currentVersion} (${this.platform})`,
+          'User-Agent': `Eevee/${this.options.currentVersion} (${this.platform})`,
         },
       });
       if (response.status === 404) {
@@ -356,8 +356,8 @@ export class UpdateController {
         });
         if (manual) {
           this.options.onNotify?.(
-            'Granola is up to date',
-            `You’re running Granola v${this.options.currentVersion}.`,
+            'Eevee is up to date',
+            `You’re running Eevee v${this.options.currentVersion}.`,
           );
         }
         return this.status;
@@ -381,7 +381,7 @@ export class UpdateController {
         if (this.notifiedVersion !== latestVersion) {
           this.notifiedVersion = latestVersion;
           this.options.onNotify?.(
-            `Granola v${latestVersion} is available`,
+            `Eevee v${latestVersion} is available`,
             'Open the menu bar or click here to download the update.',
             () => {
               void this.options.onOpenExternal(releaseUrl);
@@ -396,8 +396,8 @@ export class UpdateController {
         });
         if (manual) {
           this.options.onNotify?.(
-            'Granola is up to date',
-            `You’re running Granola v${this.options.currentVersion}.`,
+            'Eevee is up to date',
+            `You’re running Eevee v${this.options.currentVersion}.`,
           );
         }
       }

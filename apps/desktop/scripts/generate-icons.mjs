@@ -1,17 +1,23 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Pure Node.js antialiased PNG generator for Granola's macOS menu-bar template
- * waveform icons (static, animated listening frames, muted) and app icon.
- * Zero external image dependencies.
+ * Pure Node.js antialiased PNG generator for Eevee's:
+ * - macOS & Windows menu-bar ball icons (idle, animated listening pulse, muted)
+ * - macOS / Windows / Linux app icons: Eevee's signature two-tone speech ball
+ *   centered over a pitch-black (dark) or pitch-white (light) macOS squircle.
+ * - macOS Asset Catalog (Assets.car) with Light + Dark AppIcon appearances when
+ *   `xcrun actool` is available on macOS.
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
 const assetsDir = join(dirname(here), 'assets');
 const trayDir = join(assetsDir, 'tray');
+const macosAssetsDir = join(assetsDir, 'macos');
 
 function crc32(buf) {
   let c = 0xffffffff;
@@ -78,6 +84,15 @@ function clamp01(v) {
   return Math.max(0, Math.min(1, v));
 }
 
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function smoothstep(edge0, edge1, x) {
+  const t = clamp01((x - edge0) / (edge1 - edge0 || 1e-6));
+  return t * t * (3 - 2 * t);
+}
+
 function blendPixel(buf, idx, r, g, b, a) {
   const srcA = clamp01(a);
   if (srcA <= 0) return;
@@ -90,39 +105,43 @@ function blendPixel(buf, idx, r, g, b, a) {
   buf[idx + 3] = Math.round(outA * 255);
 }
 
-const DEFAULT_WAVE_HEIGHTS = [0.22, 0.48, 0.68, 0.42, 0.22];
-
-const LIVE_WAVE_FRAMES = [
-  [0.24, 0.56, 0.74, 0.46, 0.20],
-  [0.36, 0.68, 0.48, 0.72, 0.30],
-  [0.20, 0.44, 0.76, 0.58, 0.34],
-  [0.32, 0.72, 0.54, 0.38, 0.24],
+/**
+ * Draws Eevee's menu-bar ball glyph (18pt / 36px @2x).
+ * - Idle: crisp centered solid ball.
+ * - Listening frames: gently breathing ball with a subtle concentric halo ring.
+ * - Muted: ball with a crisp diagonal slash cut through it.
+ */
+const LIVE_BALL_FRAMES = [
+  { radius: 0.255, ringRadius: 0.375, ringAlpha: 0.32 },
+  { radius: 0.285, ringRadius: 0.405, ringAlpha: 0.48 },
+  { radius: 0.305, ringRadius: 0.43, ringAlpha: 0.38 },
+  { radius: 0.275, ringRadius: 0.39, ringAlpha: 0.28 },
 ];
 
-/** Draws a crisp 5-bar Apple-native macOS menu-bar waveform glyph. */
-function renderTrayIcon(size, color, options = {}) {
+function renderTrayBallIcon(size, color, options = {}) {
   const rgba = Buffer.alloc(size * size * 4);
-  const heights = options.heights ?? DEFAULT_WAVE_HEIGHTS;
-  const xs = [0.16, 0.33, 0.5, 0.67, 0.84];
-  const barRadius = 0.052;
   const aa = 1.15 / size;
+  const radius = options.radius ?? 0.285;
+  const ringRadius = options.ringRadius ?? 0;
+  const ringAlpha = options.ringAlpha ?? 0;
 
   for (let y = 0; y < size; y++) {
     const py = (y + 0.5) / size;
     for (let x = 0; x < size; x++) {
       const px = (x + 0.5) / size;
-      let d = 10;
-      for (let i = 0; i < xs.length; i++) {
-        const h = heights[i] ?? 0.3;
-        const half = Math.max(0.02, h / 2 - barRadius);
-        const bd = sdCapsule(px, py, xs[i], 0.5 - half, xs[i], 0.5 + half, barRadius);
-        if (bd < d) d = bd;
+      const dist = Math.hypot(px - 0.5, py - 0.5);
+      let alpha = clamp01(0.5 - (dist - radius) / aa);
+
+      if (ringRadius > 0 && ringAlpha > 0) {
+        const ringWidth = 0.045;
+        const ringD = Math.abs(dist - ringRadius) - ringWidth / 2;
+        const rA = clamp01(0.5 - ringD / aa) * ringAlpha;
+        alpha = clamp01(Math.max(alpha, rA));
       }
-      let alpha = clamp01(0.5 - d / aa);
 
       if (options.slash) {
-        const slashD = sdCapsule(px, py, 0.14, 0.86, 0.86, 0.14, 0.048);
-        const cutD = sdCapsule(px, py, 0.14, 0.86, 0.86, 0.14, 0.105);
+        const slashD = sdCapsule(px, py, 0.16, 0.84, 0.84, 0.16, 0.048);
+        const cutD = sdCapsule(px, py, 0.16, 0.84, 0.84, 0.16, 0.105);
         const cutMask = clamp01(0.5 - cutD / aa);
         const slashAlpha = clamp01(0.5 - slashD / aa);
         alpha = clamp01(alpha * (1 - cutMask) + slashAlpha);
@@ -136,18 +155,22 @@ function renderTrayIcon(size, color, options = {}) {
   return encodePng(size, size, rgba);
 }
 
-/** Draws the 512x512 macOS app icon (warm charcoal squircle + cream wave bars). */
-function renderAppIcon(size) {
+/**
+ * Draws Eevee's macOS application icon:
+ * The signature two-tone speech orb (orange + cyan glow + luminous bottom rim)
+ * centered over a pitch-black (#000000) or pitch-white (#FFFFFF) macOS squircle.
+ *
+ * When `fullBleed` is true (used inside macOS Asset Catalog AppIcon.appiconset,
+ * where macOS applies its own squircle mask), fills the entire canvas with the
+ * pitch-black or pitch-white surface.
+ */
+function renderEeveeAppIcon(size, theme = 'dark', { fullBleed = false } = {}) {
   const rgba = Buffer.alloc(size * size * 4);
-  const aa = 1.5 / size;
-  const bars = [
-    { x: 0.25, h: 0.16 },
-    { x: 0.375, h: 0.36 },
-    { x: 0.5, h: 0.48 },
-    { x: 0.625, h: 0.32 },
-    { x: 0.75, h: 0.16 },
-  ];
-  const barRadius = 0.038;
+  const aa = 1.4 / size;
+  const isLight = theme === 'light';
+
+  // Orb geometry: centered inside the squircle (matching Siri-style proportions)
+  const orbR = fullBleed ? 0.36 : 0.315;
 
   for (let y = 0; y < size; y++) {
     const py = (y + 0.5) / size;
@@ -155,38 +178,136 @@ function renderAppIcon(size) {
       const px = (x + 0.5) / size;
       const idx = (y * size + x) * 4;
 
-      const bgD = sdRoundedBox(px, py, 0.5, 0.5, 0.41, 0.41, 0.185);
-      const bgA = clamp01(0.5 - bgD / aa);
-      if (bgA > 0) {
-        const t = clamp01((py - 0.09) / 0.82);
-        const r = Math.round(33 - t * 14);
-        const g = Math.round(32 - t * 13);
-        const b = Math.round(30 - t * 12);
-        blendPixel(rgba, idx, r, g, b, bgA);
+      // 1. Background surface (pitch black or pitch white)
+      let bgA = 1;
+      let bgD = -1;
+      if (!fullBleed) {
+        bgD = sdRoundedBox(px, py, 0.5, 0.5, 0.412, 0.412, 0.186);
+        bgA = clamp01(0.5 - bgD / aa);
+      }
+      if (bgA <= 0) continue;
 
-        const ring = clamp01(1 - Math.abs(bgD + 0.008) / 0.009);
-        if (ring > 0) {
-          blendPixel(rgba, idx, 255, 252, 245, ring * 0.12 * bgA);
+      if (isLight) {
+        blendPixel(rgba, idx, 255, 255, 255, bgA);
+      } else {
+        blendPixel(rgba, idx, 0, 0, 0, bgA);
+      }
+
+      // Subtle hairline border on the squircle edge (non-fullBleed only)
+      if (!fullBleed) {
+        const edgeRing = clamp01(1 - Math.abs(bgD + 0.005) / 0.006);
+        if (edgeRing > 0) {
+          if (isLight) {
+            blendPixel(rgba, idx, 0, 0, 0, edgeRing * 0.07 * bgA);
+          } else {
+            blendPixel(rgba, idx, 255, 255, 255, edgeRing * 0.1 * bgA);
+          }
         }
       }
 
-      let waveD = 10;
-      for (const bar of bars) {
-        const bd = sdCapsule(px, py, bar.x, 0.5 - bar.h / 2, bar.x, 0.5 + bar.h / 2, barRadius);
-        if (bd < waveD) waveD = bd;
-      }
-      const waveA = clamp01(0.5 - waveD / aa);
-      if (waveA > 0) {
-        blendPixel(rgba, idx, 248, 246, 241, waveA);
+      // 2. Centered Eevee ball
+      const dx = px - 0.5;
+      const dy = py - 0.5;
+      const dist = Math.hypot(dx, dy);
+      const nx = dx / orbR; // normalized -1..1
+      const ny = dy / orbR;
+      const nr = dist / orbR;
+
+      // Subtle ambient drop glow behind the orb on dark surface
+      if (!isLight && nr >= 0.85 && nr < 1.38) {
+        const halo = Math.exp(-Math.pow((nr - 0.96) / 0.18, 2)) * smoothstep(-0.1, 0.85, ny);
+        if (halo > 0.002) {
+          const cyanMix = smoothstep(0.35, 0.95, ny) * (1 - Math.min(1, Math.abs(nx) * 1.15));
+          const hr = lerp(255, 76, cyanMix);
+          const hg = lerp(96, 206, cyanMix);
+          const hb = lerp(24, 255, cyanMix);
+          blendPixel(rgba, idx, hr, hg, hb, halo * 0.22 * bgA);
+        }
       }
 
-      const dotD = Math.hypot(px - 0.75, py - 0.31) - 0.032;
-      const dotA = clamp01(0.5 - dotD / aa);
-      if (dotA > 0) {
-        blendPixel(rgba, idx, 240, 148, 72, dotA);
+      // Subtle soft shadow under the orb on pitch-white surface
+      if (isLight && nr >= 0.92 && nr < 1.24) {
+        const shadowDist = Math.hypot(dx, dy - orbR * 0.06) / orbR;
+        const sh = Math.exp(-Math.pow(Math.max(0, shadowDist - 0.96) / 0.11, 2));
+        blendPixel(rgba, idx, 0, 0, 0, sh * 0.08 * bgA);
+      }
+
+      const orbA = clamp01(0.5 - (dist - orbR) / aa) * bgA;
+      if (orbA > 0) {
+        // Base orb sphere fill
+        if (isLight) {
+          // Soft luminous pearl sphere matching Eevee light-mode orb
+          const grad = clamp01(Math.hypot(nx + 0.28, ny + 0.4) / 1.45);
+          const br = Math.round(lerp(251, 232, grad));
+          const bg = Math.round(lerp(250, 231, grad));
+          const bb = Math.round(lerp(248, 237, grad));
+          blendPixel(rgba, idx, br, bg, bb, orbA);
+        } else {
+          // Pure deep black orb interior
+          blendPixel(rgba, idx, 0, 0, 0, orbA);
+        }
+
+        // Warm orange elliptical glow (#ff4708 -> #ffad1a)
+        const ox = nx / 0.72;
+        const oy = (ny - 0.16) / 0.42;
+        const oDist2 = ox * ox + oy * oy;
+        const orangeGlow = Math.exp(-oDist2 * 1.55) * 0.96;
+        if (orangeGlow > 0.002) {
+          const ot = clamp01((ny + 0.15) / 0.85);
+          const or = lerp(255, 255, ot);
+          const og = lerp(71, 173, ot);
+          const ob = lerp(8, 26, ot);
+          blendPixel(rgba, idx, or, og, ob, orangeGlow * orbA);
+        }
+
+        // Bright cyan lower elliptical glow (#38c2fa -> #c2f7ff)
+        const cx = nx / 0.56;
+        const cy = (ny - 0.52) / 0.32;
+        const cDist2 = cx * cx + cy * cy;
+        const cyanGlow = Math.exp(-cDist2 * 1.75) * 0.98;
+        if (cyanGlow > 0.002) {
+          const ct = clamp01((ny - 0.25) / 0.7);
+          const cr = lerp(56, 194, ct);
+          const cg = lerp(194, 247, ct);
+          const cb = lerp(250, 255, ct);
+          blendPixel(rgba, idx, cr, cg, cb, cyanGlow * orbA);
+        }
+
+        // Inner bottom rim glow (cyan + warm orange reflection along lower edge)
+        const innerEdge = smoothstep(0.76, 1.0, nr) * smoothstep(-0.05, 0.85, ny);
+        if (innerEdge > 0.002) {
+          const centerCyan = Math.exp(-Math.pow(nx / 0.65, 2));
+          const ir = lerp(255, 130, centerCyan);
+          const ig = lerp(118, 228, centerCyan);
+          const ib = lerp(22, 255, centerCyan);
+          blendPixel(rgba, idx, ir, ig, ib, innerEdge * 0.68 * orbA);
+        }
+
+        // Subtle crisp outer conic rim matching Eevee's .orb-rim-outer
+        const rimThickness = 0.032;
+        const rimMask = smoothstep(1 - rimThickness, 1 - rimThickness * 0.3, nr);
+        if (rimMask > 0.002) {
+          const bottomArc = smoothstep(-0.22, 0.72, ny);
+          const neutralWeight = 1 - bottomArc;
+          if (neutralWeight > 0.002) {
+            if (isLight) {
+              blendPixel(rgba, idx, 0, 0, 0, rimMask * neutralWeight * 0.09 * orbA);
+            } else {
+              blendPixel(rgba, idx, 255, 255, 255, rimMask * neutralWeight * 0.08 * orbA);
+            }
+          }
+          if (bottomArc > 0.002) {
+            const centerCyan = Math.exp(-Math.pow(nx / 0.45, 2));
+            const rr = lerp(255, 143, centerCyan);
+            const rg = lerp(112, 235, centerCyan);
+            const rb = lerp(20, 255, centerCyan);
+            blendPixel(rgba, idx, rr, rg, rb, rimMask * bottomArc * 0.95 * orbA);
+          }
+        }
       }
     }
   }
+
   return encodePng(size, size, rgba);
 }
 
@@ -217,44 +338,147 @@ function encodeIco(pngEntries) {
   return Buffer.concat([header, ...dirEntries, ...pngEntries.map((e) => e.png)]);
 }
 
+/**
+ * Compiles a macOS Assets.car with Light (pitch-white) and Dark (pitch-black)
+ * AppIcon appearances using Xcode's `actool`, when running on macOS.
+ */
+function buildMacOsAssetCatalog() {
+  if (process.platform !== 'darwin') return false;
+  try {
+    execFileSync('xcrun', ['actool', '--version'], { stdio: 'ignore' });
+  } catch {
+    return false;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'eevee-appicon-'));
+  try {
+    const xcassets = join(workDir, 'Assets.xcassets');
+    const appiconset = join(xcassets, 'AppIcon.appiconset');
+    mkdirSync(appiconset, { recursive: true });
+    mkdirSync(macosAssetsDir, { recursive: true });
+
+    writeFileSync(
+      join(xcassets, 'Contents.json'),
+      JSON.stringify({ info: { author: 'xcode', version: 1 } }, null, 2),
+    );
+
+    const sizes = [
+      { pt: 16, scale: 1, px: 16 },
+      { pt: 16, scale: 2, px: 32 },
+      { pt: 32, scale: 1, px: 32 },
+      { pt: 32, scale: 2, px: 64 },
+      { pt: 128, scale: 1, px: 128 },
+      { pt: 128, scale: 2, px: 256 },
+      { pt: 256, scale: 1, px: 256 },
+      { pt: 256, scale: 2, px: 512 },
+      { pt: 512, scale: 1, px: 512 },
+      { pt: 512, scale: 2, px: 1024 },
+    ];
+
+    const images = [];
+    const lightCache = new Map();
+    const darkCache = new Map();
+
+    for (const { pt, scale, px } of sizes) {
+      const lightFile = `icon-light-${px}.png`;
+      const darkFile = `icon-dark-${px}.png`;
+
+      if (!lightCache.has(px)) {
+        const png = renderEeveeAppIcon(px, 'light', { fullBleed: false });
+        lightCache.set(px, png);
+        writeFileSync(join(appiconset, lightFile), png);
+      }
+      if (!darkCache.has(px)) {
+        const png = renderEeveeAppIcon(px, 'dark', { fullBleed: false });
+        darkCache.set(px, png);
+        writeFileSync(join(appiconset, darkFile), png);
+      }
+
+      images.push({
+        filename: lightFile,
+        idiom: 'mac',
+        scale: `${scale}x`,
+        size: `${pt}x${pt}`,
+      });
+      images.push({
+        appearances: [{ appearance: 'luminosity', value: 'dark' }],
+        filename: darkFile,
+        idiom: 'mac',
+        scale: `${scale}x`,
+        size: `${pt}x${pt}`,
+      });
+    }
+
+    writeFileSync(
+      join(appiconset, 'Contents.json'),
+      JSON.stringify({ images, info: { author: 'xcode', version: 1 } }, null, 2),
+    );
+
+    execFileSync(
+      'xcrun',
+      [
+        'actool',
+        xcassets,
+        '--compile',
+        macosAssetsDir,
+        '--app-icon',
+        'AppIcon',
+        '--platform',
+        'macosx',
+        '--minimum-deployment-target',
+        '14.0',
+        '--output-partial-info-plist',
+        join(workDir, 'Info.plist'),
+      ],
+      { stdio: 'pipe' },
+    );
+    return true;
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
 mkdirSync(trayDir, { recursive: true });
 
-// Standard macOS 18pt template icons (black + alpha; macOS auto-inverts for light/dark menu bar)
-// Also used on Windows when the taskbar is in Light theme.
-writeFileSync(join(trayDir, 'trayTemplate.png'), renderTrayIcon(18, [0, 0, 0]));
-writeFileSync(join(trayDir, 'trayTemplate@2x.png'), renderTrayIcon(36, [0, 0, 0]));
+// Standard macOS 18pt template ball icons (black + alpha; macOS auto-inverts for light/dark menu bar)
+writeFileSync(join(trayDir, 'trayTemplate.png'), renderTrayBallIcon(18, [0, 0, 0]));
+writeFileSync(join(trayDir, 'trayTemplate@2x.png'), renderTrayBallIcon(36, [0, 0, 0]));
 
-// High-contrast light icons for Windows dark taskbar (Windows ignores macOS template inversion)
-writeFileSync(join(trayDir, 'trayLight.png'), renderTrayIcon(18, [248, 246, 241]));
-writeFileSync(join(trayDir, 'trayLight@2x.png'), renderTrayIcon(36, [248, 246, 241]));
+// High-contrast light ball icons for Windows dark taskbar
+writeFileSync(join(trayDir, 'trayLight.png'), renderTrayBallIcon(18, [248, 246, 241]));
+writeFileSync(join(trayDir, 'trayLight@2x.png'), renderTrayBallIcon(36, [248, 246, 241]));
 
-// Animated listening waveform template frames (18pt / 36px @2x) + Windows dark-taskbar light frames
-LIVE_WAVE_FRAMES.forEach((heights, index) => {
+// Animated listening pulse frames (18pt / 36px @2x)
+LIVE_BALL_FRAMES.forEach((frame, index) => {
   const n = index + 1;
-  writeFileSync(join(trayDir, `trayWave${n}Template.png`), renderTrayIcon(18, [0, 0, 0], { heights }));
-  writeFileSync(join(trayDir, `trayWave${n}Template@2x.png`), renderTrayIcon(36, [0, 0, 0], { heights }));
-  writeFileSync(join(trayDir, `trayWave${n}Light.png`), renderTrayIcon(18, [248, 246, 241], { heights }));
-  writeFileSync(join(trayDir, `trayWave${n}Light@2x.png`), renderTrayIcon(36, [248, 246, 241], { heights }));
+  writeFileSync(join(trayDir, `trayWave${n}Template.png`), renderTrayBallIcon(18, [0, 0, 0], frame));
+  writeFileSync(join(trayDir, `trayWave${n}Template@2x.png`), renderTrayBallIcon(36, [0, 0, 0], frame));
+  writeFileSync(join(trayDir, `trayWave${n}Light.png`), renderTrayBallIcon(18, [248, 246, 241], frame));
+  writeFileSync(join(trayDir, `trayWave${n}Light@2x.png`), renderTrayBallIcon(36, [248, 246, 241], frame));
 });
 
 // Live conversation fallback icon
-writeFileSync(join(trayDir, 'trayLive.png'), renderTrayIcon(18, [22, 163, 74], { heights: LIVE_WAVE_FRAMES[0] }));
-writeFileSync(join(trayDir, 'trayLive@2x.png'), renderTrayIcon(36, [22, 163, 74], { heights: LIVE_WAVE_FRAMES[0] }));
+writeFileSync(join(trayDir, 'trayLive.png'), renderTrayBallIcon(18, [22, 163, 74], LIVE_BALL_FRAMES[1]));
+writeFileSync(join(trayDir, 'trayLive@2x.png'), renderTrayBallIcon(36, [22, 163, 74], LIVE_BALL_FRAMES[1]));
 
-// Muted / paused template icon + Windows dark-taskbar light icon
-writeFileSync(join(trayDir, 'trayMutedTemplate.png'), renderTrayIcon(18, [0, 0, 0], { slash: true }));
-writeFileSync(join(trayDir, 'trayMutedTemplate@2x.png'), renderTrayIcon(36, [0, 0, 0], { slash: true }));
-writeFileSync(join(trayDir, 'trayMutedLight.png'), renderTrayIcon(18, [248, 246, 241], { slash: true }));
-writeFileSync(join(trayDir, 'trayMutedLight@2x.png'), renderTrayIcon(36, [248, 246, 241], { slash: true }));
+// Muted / paused ball icon with diagonal slash
+writeFileSync(join(trayDir, 'trayMutedTemplate.png'), renderTrayBallIcon(18, [0, 0, 0], { slash: true }));
+writeFileSync(join(trayDir, 'trayMutedTemplate@2x.png'), renderTrayBallIcon(36, [0, 0, 0], { slash: true }));
+writeFileSync(join(trayDir, 'trayMutedLight.png'), renderTrayBallIcon(18, [248, 246, 241], { slash: true }));
+writeFileSync(join(trayDir, 'trayMutedLight@2x.png'), renderTrayBallIcon(36, [248, 246, 241], { slash: true }));
 
-// High-res app icon for macOS/Linux bundle
-writeFileSync(join(assetsDir, 'icon.png'), renderAppIcon(512));
+// High-res app icons (dark pitch-black default + light pitch-white variant)
+writeFileSync(join(assetsDir, 'icon.png'), renderEeveeAppIcon(1024, 'dark'));
+writeFileSync(join(assetsDir, 'icon-light.png'), renderEeveeAppIcon(1024, 'light'));
 
 // Multi-resolution Windows .ico for NSIS installer, taskbar, and window icon
 const icoSizes = [16, 24, 32, 48, 64, 128, 256];
 writeFileSync(
   join(assetsDir, 'icon.ico'),
-  encodeIco(icoSizes.map((size) => ({ size, png: renderAppIcon(size) }))),
+  encodeIco(icoSizes.map((size) => ({ size, png: renderEeveeAppIcon(size, 'dark') }))),
 );
 
-console.log(`[generate-icons] Wrote 5-bar waveform tray icons (macOS + Windows), icon.png, and icon.ico to ${assetsDir}`);
+const compiledCar = buildMacOsAssetCatalog();
+console.log(
+  `[generate-icons] Wrote Eevee ball tray icons, icon.png (dark), icon-light.png (light), icon.ico${compiledCar ? ', and macOS Assets.car (Light + Dark AppIcon)' : ''} to ${assetsDir}`,
+);

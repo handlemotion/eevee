@@ -48,30 +48,31 @@ if [[ "${BUILD_DMG}" == "true" ]]; then
   echo "==> Packaging macOS .app, .dmg, and .zip..."
   "${PNPM[@]}" --filter @granola/desktop dist:mac
 else
-  echo "==> Packaging macOS Granola.app..."
+  echo "==> Packaging macOS Eevee.app..."
   "${PNPM[@]}" --filter @granola/desktop dist:mac:dir
 fi
 
 ARCH="$(uname -m)"
 if [[ "${ARCH}" == "arm64" ]]; then
-  APP_SRC="${DESKTOP_DIR}/release/mac-arm64/Granola.app"
+  APP_SRC="${DESKTOP_DIR}/release/mac-arm64/Eevee.app"
 else
-  APP_SRC="${DESKTOP_DIR}/release/mac/Granola.app"
+  APP_SRC="${DESKTOP_DIR}/release/mac/Eevee.app"
 fi
 
 if [[ ! -d "${APP_SRC}" ]]; then
-  APP_SRC="$(find "${DESKTOP_DIR}/release" -maxdepth 3 -name 'Granola.app' -type d | head -n 1 || true)"
+  APP_SRC="$(find "${DESKTOP_DIR}/release" -maxdepth 3 -name 'Eevee.app' -type d | head -n 1 || true)"
 fi
 
 if [[ -z "${APP_SRC}" || ! -d "${APP_SRC}" ]]; then
-  echo "Could not find built Granola.app under ${DESKTOP_DIR}/release" >&2
+  echo "Could not find built Eevee.app under ${DESKTOP_DIR}/release" >&2
   exit 1
 fi
 
-echo "==> Installing ${APP_SRC} to /Applications/Granola.app..."
+echo "==> Installing ${APP_SRC} to /Applications/Eevee.app..."
+pkill -x Eevee 2>/dev/null || true
 pkill -x Granola 2>/dev/null || true
-rm -rf /Applications/Granola.app
-ditto "${APP_SRC}" /Applications/Granola.app
+rm -rf /Applications/Eevee.app /Applications/Granola.app
+ditto "${APP_SRC}" /Applications/Eevee.app
 
 SIGN_IDENTITY="${GRANOLA_SIGN_IDENTITY:-}"
 if [[ -z "${SIGN_IDENTITY}" ]]; then
@@ -87,24 +88,18 @@ if [[ -z "${SIGN_IDENTITY}" ]]; then
 fi
 
 if [[ "${SIGN_IDENTITY}" == "-" ]]; then
-  echo "==> Ad-hoc signing /Applications/Granola.app (no codesigning identity found; macOS may re-prompt for Keychain/Microphone on updates)..."
+  echo "==> Ad-hoc signing /Applications/Eevee.app (no codesigning identity found; macOS may re-prompt for Keychain/Microphone on updates)..."
 else
-  echo "==> Signing /Applications/Granola.app with stable identity: ${SIGN_IDENTITY}..."
+  echo "==> Signing /Applications/Eevee.app with stable identity: ${SIGN_IDENTITY}..."
 fi
-# Sign nested native helper bundle first, then deep-sign the app bundle.
-if [[ -d "/Applications/Granola.app/Contents/Resources/native/GranolaSettings.app" ]]; then
-  codesign --force --deep --sign "${SIGN_IDENTITY}" "/Applications/Granola.app/Contents/Resources/native/GranolaSettings.app"
-elif [[ -f "/Applications/Granola.app/Contents/Resources/native/GranolaSettings" ]]; then
-  codesign --force --sign "${SIGN_IDENTITY}" "/Applications/Granola.app/Contents/Resources/native/GranolaSettings"
-fi
-codesign --force --deep --sign "${SIGN_IDENTITY}" /Applications/Granola.app
-xattr -dr com.apple.quarantine /Applications/Granola.app 2>/dev/null || true
+codesign --force --deep --sign "${SIGN_IDENTITY}" /Applications/Eevee.app
+xattr -dr com.apple.quarantine /Applications/Eevee.app 2>/dev/null || true
 
-echo "==> Launching Granola in your menu bar..."
-open -a /Applications/Granola.app
+echo "==> Launching Eevee in your menu bar..."
+open -a /Applications/Eevee.app
 
 echo ""
-echo "Granola is installed at /Applications/Granola.app and running in your menu bar."
+echo "Eevee is installed at /Applications/Eevee.app and running in your menu bar."
 if [[ "${BUILD_DMG}" == "true" ]]; then
   echo "Distributable DMG/ZIP artifacts:"
   ls -lh "${DESKTOP_DIR}"/release/*.dmg "${DESKTOP_DIR}"/release/*.zip 2>/dev/null || true

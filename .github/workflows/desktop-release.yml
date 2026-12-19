@@ -105,7 +105,9 @@ jobs:
             exit 1
           fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Granola ${TAG#desktop-}" --generate-notes
+            gh release create "$TAG" --title "Eevee ${TAG#desktop-}" --generate-notes
+          else
+            gh release edit "$TAG" --title "Eevee ${TAG#desktop-}"
           fi
           gh release upload "$TAG" --clobber "${assets[@]}"
 
@@ -172,6 +174,8 @@ jobs:
             exit 1
           fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Granola ${TAG#desktop-}" --generate-notes
+            gh release create "$TAG" --title "Eevee ${TAG#desktop-}" --generate-notes
+          else
+            gh release edit "$TAG" --title "Eevee ${TAG#desktop-}"
           fi
           gh release upload "$TAG" --clobber "${assets[@]}"

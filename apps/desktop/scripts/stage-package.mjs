@@ -144,13 +144,13 @@ for (const [name, version] of stagedVersions.entries()) {
 
 // 3. Write a clean, minimal package.json with no workspace:* symlinks.
 const stagedPkg = {
-  name: 'granola',
-  productName: 'Granola',
+  name: 'eevee',
+  productName: 'Eevee',
   version: desktopPkg.version ?? '0.1.0',
-  description: desktopPkg.description ?? 'Granola desktop voice assistant',
+  description: desktopPkg.description ?? 'Eevee desktop voice assistant',
   type: 'module',
   main: 'dist/main.js',
-  author: 'Granola Contributors',
+  author: 'Eevee Contributors',
   license: 'MIT',
   dependencies: stagedDeps,
 };
