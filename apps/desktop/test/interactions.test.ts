@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DEFAULT_LIVE_TOOLS,
   LIVE_INTERACTIONS_API_BASE,
+  buildEffectiveSystemInstruction,
   createLiveInteraction,
   revokeInteractionToken,
   validateGeminiApiKey,
@@ -106,4 +108,12 @@ test('revokeInteractionToken strips auth_tokens/ prefix and calls DELETE', async
   await revokeInteractionToken('AIzaSyKey', 'int_99', 'auth_tokens/deadbeef', fakeFetch);
   assert.equal(deletedMethod, 'DELETE');
   assert.equal(deletedUrl, `${LIVE_INTERACTIONS_API_BASE}/interactions/int_99/auth_tokens/deadbeef`);
+});
+
+test('buildEffectiveSystemInstruction upgrades legacy saved prompts that mention end_call weakly', () => {
+  const legacyPrompt =
+    'You are Granola. When the conversation is finished, say a brief goodbye and call end_call so the call closes cleanly.';
+  const effective = buildEffectiveSystemInstruction(legacyPrompt, DEFAULT_LIVE_TOOLS);
+  assert.match(effective, /does not close the call/i);
+  assert.match(effective, /MUST call the end_call tool/i);
 });

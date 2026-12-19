@@ -76,11 +76,37 @@ export function detectSignOff(text: string): boolean {
   return EXPLICIT_SIGN_OFF.test(trimmed) || STANDALONE_SIGN_OFF.test(trimmed);
 }
 
+const FAREWELL_CORE =
+  '(?:bye[- ]?bye|bye|goodbye|talk(?: to you)? (?:later|soon)|speak(?: to you)? (?:later|soon)|chat (?:later|soon)|see (?:ya|you)(?: (?:later|soon))?|catch you later|take care|have a (?:good|great|nice) (?:one|day|night|evening)|good ?night|later)';
+
+const MODEL_FAREWELL = new RegExp(
+  `^(?:(?:oh|ok|okay|alright|all right|cool|great|awesome|perfect|got it|sounds good|sure|no problem|anytime|you'?re welcome|of course|happy to help)[,!.\\s]+)*${FAREWELL_CORE}(?:[,!.\\s]+${FAREWELL_CORE})*(?:\\s+(?:for now|then)|,\\s*[A-Za-z][A-Za-z'-]{0,20})?[.!?\\u2026]*$`,
+  'i',
+);
+
+/**
+ * Matches standalone farewell replies spoken by Granola herself (e.g. "Talk later.",
+ * "Sounds good, bye!") so the call still closes cleanly even if the model's
+ * background tool orchestrator forgets to emit `end_call`.
+ */
+export function detectModelSignOff(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed === '') return false;
+  return MODEL_FAREWELL.test(trimmed);
+}
+
 interface RawServerEvent extends TranscriptWireEvent {
   status?: string;
   call_id?: string;
   name?: string;
   arguments?: Record<string, unknown>;
+  step?: {
+    type?: string;
+    id?: string;
+    call_id?: string;
+    name?: string;
+    arguments?: Record<string, unknown>;
+  };
   error?: { code?: unknown; message?: unknown };
 }
 
@@ -88,7 +114,7 @@ interface PendingAutoClose {
   timer: ReturnType<typeof setTimeout> | undefined;
   maxTimer: ReturnType<typeof setTimeout>;
   waitingForModelTurn: boolean;
-  source: 'tool' | 'sign_off';
+  source: 'tool' | 'sign_off' | 'model_sign_off';
 }
 
 export class LiveSession {
@@ -138,18 +164,21 @@ export class LiveSession {
     this.pendingAutoClose = undefined;
   }
 
-  private scheduleAutoClose(source: 'tool' | 'sign_off', detail?: string): void {
+  private scheduleAutoClose(source: 'tool' | 'sign_off' | 'model_sign_off', detail?: string): void {
     if (this.closed || this.completing) return;
     this.clearPendingAutoClose();
 
     const graceMs = this.deps.autoCloseGraceMs ?? 350;
     const maxWaitMs = this.deps.autoCloseMaxWaitMs ?? (source === 'tool' ? 1_800 : 1_500);
-    const waitingForModelTurn = source === 'sign_off' || this.openModelTranscriptIds.size > 0;
+    const waitingForModelTurn =
+      source === 'sign_off' || (source === 'tool' && this.openModelTranscriptIds.size > 0);
 
     this.deps.callbacks.onLog?.(
       source === 'tool'
         ? `Granola ending call${detail ? ` (${detail})` : ''}…`
-        : 'Sign-off detected; closing cleanly after reply…',
+        : source === 'model_sign_off'
+          ? 'Granola signed off; closing cleanly…'
+          : 'Sign-off detected; closing cleanly after reply…',
     );
 
     const triggerClose = (): void => {
@@ -290,21 +319,28 @@ export class LiveSession {
               this.deps.callbacks.onTranscript?.(update.completedTurn.source, update.completedTurn.text);
               if (update.completedTurn.source === 'user' && detectSignOff(update.completedTurn.text)) {
                 this.scheduleAutoClose('sign_off');
-              } else if (
-                update.completedTurn.source === 'model' &&
-                this.pendingAutoClose !== undefined &&
-                this.pendingAutoClose.waitingForModelTurn &&
-                this.openModelTranscriptIds.size === 0
-              ) {
-                const graceMs = this.deps.autoCloseGraceMs ?? 350;
-                this.pendingAutoClose.waitingForModelTurn = false;
-                if (this.pendingAutoClose.timer !== undefined) {
-                  globalThis.clearTimeout(this.pendingAutoClose.timer);
+              } else if (update.completedTurn.source === 'model') {
+                if (
+                  this.pendingAutoClose !== undefined &&
+                  this.pendingAutoClose.waitingForModelTurn &&
+                  this.openModelTranscriptIds.size === 0
+                ) {
+                  const graceMs = this.deps.autoCloseGraceMs ?? 350;
+                  this.pendingAutoClose.waitingForModelTurn = false;
+                  if (this.pendingAutoClose.timer !== undefined) {
+                    globalThis.clearTimeout(this.pendingAutoClose.timer);
+                  }
+                  this.pendingAutoClose.timer = globalThis.setTimeout(() => {
+                    this.clearPendingAutoClose();
+                    void this.complete('sign_off');
+                  }, graceMs);
+                } else if (
+                  this.pendingAutoClose === undefined &&
+                  this.openModelTranscriptIds.size === 0 &&
+                  detectModelSignOff(update.completedTurn.text)
+                ) {
+                  this.scheduleAutoClose('model_sign_off');
                 }
-                this.pendingAutoClose.timer = globalThis.setTimeout(() => {
-                  this.clearPendingAutoClose();
-                  void this.complete('sign_off');
-                }, graceMs);
               }
             }
             continue;
@@ -324,6 +360,17 @@ export class LiveSession {
           if (etype === 'function_call') {
             this.deps.callbacks.onActivity?.();
             void this.handleFunctionCall(activeConnection, event);
+            continue;
+          }
+
+          if (etype === 'step.start' && event.step?.type === 'function_call') {
+            this.deps.callbacks.onActivity?.();
+            void this.handleFunctionCall(activeConnection, {
+              event_type: 'function_call',
+              call_id: event.step.call_id ?? event.step.id,
+              name: event.step.name,
+              arguments: event.step.arguments,
+            });
             continue;
           }
 
@@ -389,24 +436,28 @@ export class LiveSession {
     const callId = typeof event.call_id === 'string' ? event.call_id : '';
     const name = typeof event.name === 'string' ? event.name : '';
     const args = typeof event.arguments === 'object' && event.arguments !== null ? event.arguments : {};
-    if (callId === '' || name === '') return;
+    if (name === '') return;
 
     this.deps.callbacks.onLog?.(`Tool call: ${name}`);
 
     if (name === END_CALL_TOOL_NAME) {
       const reason = typeof args.reason === 'string' && args.reason.trim() !== '' ? args.reason.trim() : 'end_call';
-      await connection
-        .send({
-          event_type: 'function_result',
-          call_id: callId,
-          name,
-          is_error: false,
-          result: { ended: true, reason },
-        } as never)
-        .catch(() => undefined);
+      if (callId !== '') {
+        await connection
+          .send({
+            event_type: 'function_result',
+            call_id: callId,
+            name,
+            is_error: false,
+            result: { ended: true, reason },
+          } as never)
+          .catch(() => undefined);
+      }
       this.scheduleAutoClose('tool', reason);
       return;
     }
+
+    if (callId === '') return;
 
     if (this.deps.onToolCall === undefined) {
       await connection

@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { LiveSessionState } from '@granola/shared';
 import type { LiveInteractionGrant } from '../src/live/interactions.js';
 import { IdleWatchdog } from '../src/session/idle-watchdog.js';
-import { LiveSession, type LiveConnectionLike } from '../src/session/live-session.js';
+import { LiveSession, detectModelSignOff, type LiveConnectionLike } from '../src/session/live-session.js';
 
 function createFakeConnection() {
   const listeners: Array<(event: unknown) => void> = [];
@@ -205,4 +205,155 @@ test('LiveSession cancels pending sign-off auto-close when user speaks again (ba
 
   await session.complete('user_request');
   assert.equal(session.state, 'closed');
+});
+
+test('detectModelSignOff matches standalone farewells and rejects mid-sentence phrases', () => {
+  assert.equal(detectModelSignOff('Talk later.'), true);
+  assert.equal(detectModelSignOff('Sounds good, talk later!'), true);
+  assert.equal(detectModelSignOff('Alright, bye, Rodrigo!'), true);
+  assert.equal(detectModelSignOff('Take care, bye!'), true);
+  assert.equal(detectModelSignOff('Talk soon.'), true);
+  assert.equal(detectModelSignOff('Have a good one!'), true);
+  assert.equal(detectModelSignOff('Got it. Bye for now.'), true);
+
+  assert.equal(detectModelSignOff('We can talk later about your calendar.'), false);
+  assert.equal(detectModelSignOff('Talk later about your roadmap if you want.'), false);
+  assert.equal(detectModelSignOff('Take care when restarting the server.'), false);
+  assert.equal(detectModelSignOff('Good night mode is enabled.'), false);
+  assert.equal(detectModelSignOff('Later today it will rain.'), false);
+  assert.equal(detectModelSignOff('See you at the meeting.'), false);
+  assert.equal(detectModelSignOff('Sure, no problem.'), false);
+});
+
+test('LiveSession auto-closes when Granola says "Talk later." even without end_call tool', async () => {
+  const fake = createFakeConnection();
+  const logs: string[] = [];
+
+  const session = new LiveSession({
+    createGrant: async () => FAKE_GRANT,
+    audioElement: { srcObject: null },
+    autoCloseGraceMs: 40,
+    autoCloseMaxWaitMs: 400,
+    connectInteraction: async () => ({ connection: fake.connection }),
+    callbacks: {
+      onState: () => undefined,
+      onLog: (msg) => logs.push(msg),
+    },
+  });
+
+  await session.start({} as MediaStream);
+
+  // User wraps up with a phrase that does not match detectSignOff directly.
+  fake.pushEvent({ event_type: 'output.transcript.start', transcript_id: 'u1', source: 'user' });
+  fake.pushEvent({ event_type: 'output.transcript.delta', transcript_id: 'u1', text: 'Okay cool, I am all set.' });
+  fake.pushEvent({ event_type: 'output.transcript.stop', transcript_id: 'u1' });
+
+  // Model says "Talk later." without emitting end_call.
+  fake.pushEvent({ event_type: 'output.transcript.start', transcript_id: 'm1', source: 'model' });
+  fake.pushEvent({ event_type: 'output.transcript.delta', transcript_id: 'm1', text: 'Talk later.' });
+  fake.pushEvent({ event_type: 'output.transcript.stop', transcript_id: 'm1' });
+
+  await sleep(90);
+
+  assert.equal(fake.completedCalls, 1);
+  assert.equal(session.state, 'closed');
+  assert.ok(logs.some((line) => line.includes('Granola signed off')));
+});
+
+test('LiveSession cancels model sign-off auto-close when user speaks again', async () => {
+  const fake = createFakeConnection();
+
+  const session = new LiveSession({
+    createGrant: async () => FAKE_GRANT,
+    audioElement: { srcObject: null },
+    autoCloseGraceMs: 50,
+    autoCloseMaxWaitMs: 200,
+    connectInteraction: async () => ({ connection: fake.connection }),
+    callbacks: {
+      onState: () => undefined,
+    },
+  });
+
+  await session.start({} as MediaStream);
+
+  fake.pushEvent({ event_type: 'output.transcript.start', transcript_id: 'm1', source: 'model' });
+  fake.pushEvent({ event_type: 'output.transcript.delta', transcript_id: 'm1', text: 'Talk later.' });
+  fake.pushEvent({ event_type: 'output.transcript.stop', transcript_id: 'm1' });
+  await sleep(15);
+
+  fake.pushEvent({ event_type: 'output.transcript.start', transcript_id: 'u2', source: 'user' });
+  fake.pushEvent({ event_type: 'output.transcript.delta', transcript_id: 'u2', text: 'Wait, one more thing.' });
+  fake.pushEvent({ event_type: 'output.transcript.stop', transcript_id: 'u2' });
+
+  await sleep(120);
+  assert.equal(fake.completedCalls, 0);
+  assert.equal(session.state, 'live');
+
+  await session.complete('user_request');
+  assert.equal(session.state, 'closed');
+});
+
+test('LiveSession handles end_call delivered via step.start and missing call_id', async () => {
+  const fake = createFakeConnection();
+
+  const session = new LiveSession({
+    createGrant: async () => FAKE_GRANT,
+    audioElement: { srcObject: null },
+    autoCloseGraceMs: 30,
+    autoCloseMaxWaitMs: 300,
+    connectInteraction: async () => ({ connection: fake.connection }),
+    callbacks: {
+      onState: () => undefined,
+    },
+  });
+
+  await session.start({} as MediaStream);
+
+  fake.pushEvent({
+    event_type: 'step.start',
+    index: 0,
+    step: {
+      type: 'function_call',
+      id: 'step_call_1',
+      name: 'end_call',
+      arguments: { reason: 'user_goodbye' },
+    },
+  });
+
+  await sleep(80);
+  assert.equal(fake.sent.length, 1);
+  assert.deepEqual(fake.sent[0], {
+    event_type: 'function_result',
+    call_id: 'step_call_1',
+    name: 'end_call',
+    is_error: false,
+    result: { ended: true, reason: 'user_goodbye' },
+  });
+  assert.equal(fake.completedCalls, 1);
+  assert.equal(session.state, 'closed');
+
+  // Missing call_id should still close without crashing or dropping end_call.
+  const fake2 = createFakeConnection();
+  const session2 = new LiveSession({
+    createGrant: async () => FAKE_GRANT,
+    audioElement: { srcObject: null },
+    autoCloseGraceMs: 30,
+    autoCloseMaxWaitMs: 300,
+    connectInteraction: async () => ({ connection: fake2.connection }),
+    callbacks: {
+      onState: () => undefined,
+    },
+  });
+
+  await session2.start({} as MediaStream);
+  fake2.pushEvent({
+    event_type: 'function_call',
+    name: 'end_call',
+    arguments: { reason: 'task_complete' },
+  });
+
+  await sleep(80);
+  assert.equal(fake2.sent.length, 0);
+  assert.equal(fake2.completedCalls, 1);
+  assert.equal(session2.state, 'closed');
 });

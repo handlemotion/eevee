@@ -20,7 +20,7 @@ export const DEFAULT_SYSTEM_INSTRUCTION =
   'Never use filler openers ("Sure!", "Of course!", "Great question!"), never repeat the user\'s question back, never read markdown or lists aloud, and never end with "Let me know if you need anything else." Only elaborate if the user explicitly asks for more detail. ' +
   'If the user is already speaking as the session opens, answer directly with no greeting; otherwise say a 1–2 word cue ("Yeah?" or "Listening."). ' +
   'Use Google Search when asked about current facts, weather, news, or places. ' +
-  'When the conversation is finished or the user says goodbye, thanks/that is all, or asks to hang up, say a 1–2 word goodbye and call end_call so the call closes cleanly.';
+  'Saying goodbye alone does not close the call — whenever the conversation is finished, the user wraps up or asks to hang up, or you say a farewell like "Bye" or "Talk later", say at most 1–2 words and call end_call immediately in the same turn.';
 
 export interface UserSettings {
   model: LiveModelId;

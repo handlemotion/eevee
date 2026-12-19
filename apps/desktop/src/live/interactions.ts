@@ -28,7 +28,7 @@ export const END_CALL_TOOL: LiveInteractionTool = {
   type: 'function',
   name: END_CALL_TOOL_NAME,
   description:
-    'End the live voice call cleanly once the conversation is finished, the user says goodbye/thanks/that is all/never mind, or asks to hang up or stop listening. Say a brief goodbye first if appropriate, then call this tool.',
+    'REQUIRED to actually hang up and close the live voice call. Saying goodbye alone does NOT close the call. Call this immediately whenever the conversation is finished, you say a goodbye (such as "Bye", "Talk later", "Talk soon", "See ya"), or the user says goodbye/thanks/that is all/never mind or asks to hang up or stop listening.',
   parameters: {
     type: 'object',
     properties: {
@@ -47,7 +47,8 @@ const BREVITY_INSTRUCTION_ADDENDUM =
 
 const END_CALL_INSTRUCTION_ADDENDUM =
   'If the user is already speaking or asking a question as the session opens, answer directly without a filler greeting. ' +
-  'When the conversation is naturally over or the user says goodbye, thanks/that is all, or asks to hang up, say a 1–2 word goodbye and call the end_call tool so the call closes cleanly.';
+  'Saying goodbye alone does not close the call — the mic stays open until you call end_call. ' +
+  'Whenever the conversation is over, the user wraps up (goodbye, thanks/that is all, hang up), or you say a farewell like "Bye" or "Talk later", you MUST call the end_call tool immediately in the same turn.';
 
 export function buildEffectiveSystemInstruction(baseInstruction: string, tools: LiveInteractionTool[]): string {
   const parts: string[] = [];
@@ -59,7 +60,7 @@ export function buildEffectiveSystemInstruction(baseInstruction: string, tools: 
     parts.push(BREVITY_INSTRUCTION_ADDENDUM);
   }
   const hasEndCallTool = tools.some((tool) => tool.type === 'function' && tool.name === END_CALL_TOOL_NAME);
-  if (hasEndCallTool && !trimmed.includes(END_CALL_TOOL_NAME)) {
+  if (hasEndCallTool && !trimmed.includes('does not close the call')) {
     parts.push(END_CALL_INSTRUCTION_ADDENDUM);
   }
   return parts.join(' ');
