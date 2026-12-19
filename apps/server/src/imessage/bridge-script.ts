@@ -2,10 +2,11 @@
  * Generates the self-contained, zero-dependency Node.js scripts installed inside
  * the user's persistent Boat.dev chat sandbox:
  *
- * 1. `~/.eevee/eevee-bridge.cjs` — Hardened single-instance bridge that polls
- *    `apps/server` for coalesced iMessage turns, executes unmodified `agy -p`
- *    in an isolated process group with strict timeouts & signal traps, and
- *    self-exits if idle for 12 minutes so no orphan process ever lingers.
+ * 1. `~/.eevee/eevee-bridge.cjs` — Hardened single-instance bridge that receives
+ *    real-time WebSocket turn pushes from `apps/server` (falling back seamlessly
+ *    to 1200ms HTTP polling), executes unmodified `agy -p` in an isolated process
+ *    group with strict timeouts & signal traps, and self-exits if idle for 12
+ *    minutes so no orphan process ever lingers.
  *
  * 2. `~/.eevee/eevee-mcp.cjs` — Stdio JSON-RPC 2.0 MCP server wired into
  *    `~/.gemini/config/mcp_config.json` exposing Eevee's shared MemoryEngine,
@@ -29,6 +30,10 @@ const PID_FILE = '/tmp/eevee-chat-bridge.pid';
 const POLL_INTERVAL_MS = 1200;
 const TURN_TIMEOUT_MS = 120_000;
 const SELF_EXIT_IDLE_MS = 12 * 60_000; // 2m safety margin past DO's 10m idle stop
+const WS_PING_INTERVAL_MS = 25_000;
+const WS_REPLY_ACK_TIMEOUT_MS = 3_000;
+const WS_RECONNECT_MIN_MS = 1_000;
+const WS_RECONNECT_MAX_MS = 30_000;
 
 if (!SERVER_URL) {
   console.error('[eevee-bridge] EEVEE_SERVER_URL is required');
@@ -83,6 +88,15 @@ try {
 let activeChild = null;
 let shuttingDown = false;
 let lastActivityAt = Date.now();
+let ws = null;
+let wsOpen = false;
+let wsReconnectMs = WS_RECONNECT_MIN_MS;
+let wsReconnectTimer = null;
+let wsPingTimer = null;
+let processingTurn = false;
+const turnQueue = [];
+const seenTurns = new Set();
+const pendingReplyAcks = new Map();
 
 function killActiveChildGroup(signal) {
   const child = activeChild;
@@ -103,9 +117,26 @@ function cleanupLock() {
   } catch {}
 }
 
+function closeWebSocket() {
+  wsOpen = false;
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  if (wsPingTimer) {
+    clearInterval(wsPingTimer);
+    wsPingTimer = null;
+  }
+  if (ws) {
+    try { ws.close(1000, 'shutdown'); } catch {}
+    ws = null;
+  }
+}
+
 function shutdown(reason, code) {
   if (shuttingDown) return;
   shuttingDown = true;
+  closeWebSocket();
   killActiveChildGroup('SIGTERM');
   setTimeout(() => {
     killActiveChildGroup('SIGKILL');
@@ -221,35 +252,171 @@ function runAgyTurn(prompt, modelOverride) {
   });
 }
 
-async function loop() {
-  while (!shuttingDown) {
-    if (Date.now() - lastActivityAt > SELF_EXIT_IDLE_MS) {
-      shutdown('idle_watchdog', 0);
-      return;
-    }
-
-    try {
-      const res = await api('GET', '/v1/imessage/bridge/poll');
-      if (!res) return;
-      if (res.ok && res.body && res.body.action === 'drain') {
-        shutdown('server_drain', 0);
-        return;
+async function deliverReply(payload) {
+  if (ws && wsOpen && ws.readyState === 1) {
+    const acked = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingReplyAcks.delete(payload.turnId);
+        resolve(false);
+      }, WS_REPLY_ACK_TIMEOUT_MS);
+      pendingReplyAcks.set(payload.turnId, () => {
+        clearTimeout(timer);
+        pendingReplyAcks.delete(payload.turnId);
+        resolve(true);
+      });
+      try {
+        ws.send(JSON.stringify({ type: 'reply', ...payload }));
+      } catch {
+        clearTimeout(timer);
+        pendingReplyAcks.delete(payload.turnId);
+        resolve(false);
       }
-      if (res.ok && res.body && res.body.turn) {
-        const turn = res.body.turn;
-        lastActivityAt = Date.now();
-        const result = await runAgyTurn(String(turn.prompt || ''), turn.model);
-        lastActivityAt = Date.now();
-        await api('POST', '/v1/imessage/bridge/reply', {
+    });
+    if (acked) return;
+  }
+  await api('POST', '/v1/imessage/bridge/reply', payload);
+}
+
+async function drainTurnQueue() {
+  if (processingTurn || shuttingDown) return;
+  processingTurn = true;
+  try {
+    while (!shuttingDown && turnQueue.length > 0) {
+      const turn = turnQueue.shift();
+      lastActivityAt = Date.now();
+      const result = await runAgyTurn(String(turn.prompt || ''), turn.model);
+      lastActivityAt = Date.now();
+      try {
+        await deliverReply({
           turnId: turn.turnId,
           ok: result.ok,
           reply: result.stdout || (result.timedOut ? result.error : ''),
           error: result.error,
         });
-        continue;
+      } catch {
+        // Transient network hiccup; DO timeout safety net handles unacked turns.
       }
-    } catch {
-      // Transient network hiccup; retry on next tick.
+    }
+  } finally {
+    processingTurn = false;
+  }
+}
+
+function enqueueTurn(turn) {
+  if (!turn || !turn.turnId) return;
+  if (seenTurns.has(turn.turnId)) return;
+  seenTurns.add(turn.turnId);
+  if (seenTurns.size > 64) {
+    const first = seenTurns.values().next().value;
+    if (first !== undefined) seenTurns.delete(first);
+  }
+  turnQueue.push(turn);
+  void drainTurnQueue();
+}
+
+function scheduleWsReconnect() {
+  if (shuttingDown || wsReconnectTimer) return;
+  const delay = wsReconnectMs;
+  wsReconnectMs = Math.min(wsReconnectMs * 2, WS_RECONNECT_MAX_MS);
+  wsReconnectTimer = setTimeout(() => {
+    wsReconnectTimer = null;
+    connectWebSocket();
+  }, delay);
+  wsReconnectTimer.unref();
+}
+
+function connectWebSocket() {
+  if (shuttingDown || typeof globalThis.WebSocket !== 'function') return;
+  if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+
+  const wsUrl =
+    SERVER_URL.replace(/^http/i, 'ws') +
+    '/v1/imessage/bridge/ws?token=' +
+    encodeURIComponent(BRIDGE_TOKEN);
+
+  let socket;
+  try {
+    socket = new globalThis.WebSocket(wsUrl);
+  } catch {
+    scheduleWsReconnect();
+    return;
+  }
+  ws = socket;
+
+  socket.addEventListener('open', () => {
+    if (ws !== socket) return;
+    wsOpen = true;
+    wsReconnectMs = WS_RECONNECT_MIN_MS;
+    if (wsPingTimer) clearInterval(wsPingTimer);
+    wsPingTimer = setInterval(() => {
+      if (ws === socket && wsOpen && socket.readyState === 1) {
+        try { socket.send(JSON.stringify({ type: 'ping' })); } catch {}
+      }
+    }, WS_PING_INTERVAL_MS);
+    wsPingTimer.unref();
+  });
+
+  socket.addEventListener('message', (event) => {
+    const raw = typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8');
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'drain') {
+      shutdown('server_drain', 0);
+      return;
+    }
+    if (msg.type === 'reply_ack' && typeof msg.turnId === 'string') {
+      const resolveAck = pendingReplyAcks.get(msg.turnId);
+      if (resolveAck) resolveAck();
+      return;
+    }
+    if (msg.type === 'turn' && msg.turn) {
+      enqueueTurn(msg.turn);
+    }
+  });
+
+  const handleDisconnect = () => {
+    if (ws === socket) {
+      ws = null;
+      wsOpen = false;
+      if (wsPingTimer) {
+        clearInterval(wsPingTimer);
+        wsPingTimer = null;
+      }
+    }
+    if (!shuttingDown) {
+      scheduleWsReconnect();
+    }
+  };
+
+  socket.addEventListener('close', handleDisconnect);
+  socket.addEventListener('error', handleDisconnect);
+}
+
+async function loop() {
+  connectWebSocket();
+  while (!shuttingDown) {
+    if (!processingTurn && Date.now() - lastActivityAt > SELF_EXIT_IDLE_MS) {
+      shutdown('idle_watchdog', 0);
+      return;
+    }
+
+    if (!wsOpen && !processingTurn) {
+      try {
+        const res = await api('GET', '/v1/imessage/bridge/poll');
+        if (!res) return;
+        if (res.ok && res.body && res.body.action === 'drain') {
+          shutdown('server_drain', 0);
+          return;
+        }
+        if (res.ok && res.body && res.body.turn) {
+          enqueueTurn(res.body.turn);
+          await drainTurnQueue();
+          continue;
+        }
+      } catch {
+        // Transient network hiccup; retry on next tick.
+      }
     }
 
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));

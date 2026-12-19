@@ -86,6 +86,9 @@ const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 
 // CORS for browser and desktop clients.
 app.use('*', async (c, next) => {
+  if (c.req.header('upgrade')?.toLowerCase() === 'websocket') {
+    return next();
+  }
   const allowed = (c.env.ALLOWED_ORIGIN ?? 'https://eevee.work')
     .split(',')
     .map((o) => o.trim())
@@ -1416,6 +1419,21 @@ app.delete('/v1/imessage', async (c) => {
 });
 
 // Scoped in-box bridge routes (authenticated by HMAC bridge token, never Better Auth cookies).
+app.get('/v1/imessage/bridge/ws', async (c) => {
+  const upgrade = c.req.header('upgrade');
+  if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
+    return c.json({ error: 'upgrade_required', message: 'Expected WebSocket upgrade' }, 426);
+  }
+  const auth = await authenticateBridgeRequest(c.env, c.req.header('authorization'), c.req.query('token'));
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+  return textSessionStub(c.env, auth.userId).fetch(
+    new Request(`https://text-session/bridge/ws?userId=${encodeURIComponent(auth.userId)}`, {
+      method: 'GET',
+      headers: c.req.raw.headers,
+    }),
+  );
+});
+
 app.get('/v1/imessage/bridge/poll', async (c) => {
   const auth = await authenticateBridgeRequest(c.env, c.req.header('authorization'));
   if (!auth) return c.json({ error: 'unauthorized' }, 401);

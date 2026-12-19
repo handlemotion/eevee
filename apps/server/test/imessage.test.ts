@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mintBridgeToken, verifyBridgeTokenFormat } from '../src/imessage/bridge-auth.js';
+import vm from 'node:vm';
+import type { Env } from '../src/env.js';
+import { authenticateBridgeRequest, mintBridgeToken, verifyBridgeTokenFormat } from '../src/imessage/bridge-auth.js';
 import {
   buildChatBridgeLaunchScript,
   EEVEE_BRIDGE_DRAIN_SCRIPT,
   EEVEE_BRIDGE_JS,
   EEVEE_MCP_JS,
 } from '../src/imessage/bridge-script.js';
+import { COALESCE_MS, DEFAULT_CHAT_MODEL } from '../src/imessage/constants.js';
 import {
   formatPlainTextReply,
   normalizeE164,
@@ -188,7 +191,20 @@ test('persona and task completion formatting preserve chat/task separation and c
   );
 });
 
-test('in-box bridge script includes orphan-process hardening and MCP wiring', () => {
+test('in-box bridge script includes WebSocket push, HTTP fallback, orphan-process hardening, and MCP wiring', () => {
+  // Valid CommonJS syntax (strip shebang before compiling)
+  assert.doesNotThrow(() => new vm.Script(EEVEE_BRIDGE_JS.replace(/^#!.*\n/, '')));
+  assert.doesNotThrow(() => new vm.Script(EEVEE_MCP_JS.replace(/^#!.*\n/, '')));
+  // Real-time WebSocket push + reconnect backoff + ping + reply_ack + HTTP poll fallback
+  assert.match(EEVEE_BRIDGE_JS, /\/v1\/imessage\/bridge\/ws\?token=/);
+  assert.match(EEVEE_BRIDGE_JS, /globalThis\.WebSocket/);
+  assert.match(EEVEE_BRIDGE_JS, /type: 'ping'/);
+  assert.match(EEVEE_BRIDGE_JS, /type: 'reply'/);
+  assert.match(EEVEE_BRIDGE_JS, /msg\.type === 'reply_ack'/);
+  assert.match(EEVEE_BRIDGE_JS, /msg\.type === 'drain'/);
+  assert.match(EEVEE_BRIDGE_JS, /msg\.type === 'turn'/);
+  assert.match(EEVEE_BRIDGE_JS, /\/v1\/imessage\/bridge\/poll/);
+  assert.match(EEVEE_BRIDGE_JS, /\/v1\/imessage\/bridge\/reply/);
   // Single-instance lockfile + /proc/<pid>/cmdline check
   assert.match(EEVEE_BRIDGE_JS, /eevee-chat-bridge\.pid/);
   assert.match(EEVEE_BRIDGE_JS, /\/proc\/' \+ pid \+ '\/cmdline/);
@@ -213,4 +229,32 @@ test('in-box bridge script includes orphan-process hardening and MCP wiring', ()
   assert.match(launch, /mcp_config\.json/);
   assert.match(launch, /bridge-token/);
   assert.match(EEVEE_BRIDGE_DRAIN_SCRIPT, /kill -TERM/);
+});
+
+test('TextSession latency defaults use 800ms coalescing and fast helium-low chat model', () => {
+  assert.equal(COALESCE_MS, 800);
+  assert.equal(DEFAULT_CHAT_MODEL, 'gemini-helium-low');
+});
+
+test('authenticateBridgeRequest accepts Bearer header or WebSocket ?token query param and enforces epoch', async () => {
+  const secret = 'test-ws-secret';
+  const token = await mintBridgeToken(secret, 'user_ws', 2);
+  const fakeEnv = {
+    SECRETS_KEK: secret,
+    DB: {
+      prepare: () => ({
+        bind: (userId: string) => ({
+          first: async () => (userId === 'user_ws' ? { enabled: 1, bridgeEpoch: 2 } : null),
+        }),
+      }),
+    },
+  } as unknown as Env;
+
+  assert.deepEqual(await authenticateBridgeRequest(fakeEnv, `Bearer ${token}`), { userId: 'user_ws', epoch: 2 });
+  assert.deepEqual(await authenticateBridgeRequest(fakeEnv, undefined, token), { userId: 'user_ws', epoch: 2 });
+  assert.equal(await authenticateBridgeRequest(fakeEnv, undefined, `${token}x`), null);
+  assert.equal(await authenticateBridgeRequest(fakeEnv, undefined, undefined), null);
+
+  const staleToken = await mintBridgeToken(secret, 'user_ws', 1);
+  assert.equal(await authenticateBridgeRequest(fakeEnv, undefined, staleToken), null);
 });

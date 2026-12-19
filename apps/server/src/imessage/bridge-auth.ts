@@ -57,18 +57,28 @@ export async function verifyBridgeTokenFormat(secret: string, rawToken: string):
 }
 
 /**
- * Verifies the `Authorization: Bearer <token>` header against `SECRETS_KEK`
- * and checks that the channel's `bridge_epoch` in D1 has not been rotated/revoked.
+ * Verifies the `Authorization: Bearer <token>` header (or optional `?token=` query param
+ * for WebSocket upgrades) against `SECRETS_KEK` and checks that the channel's `bridge_epoch`
+ * in D1 has not been rotated/revoked.
  */
 export async function authenticateBridgeRequest(
   env: Env,
   authHeader: string | null | undefined,
+  queryToken?: string | null | undefined,
 ): Promise<VerifiedBridgeToken | null> {
   const secret = env.SECRETS_KEK?.trim() || env.BETTER_AUTH_SECRET?.trim();
-  if (!secret || !authHeader) return null;
-  const m = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
-  if (!m?.[1]) return null;
-  const verified = await verifyBridgeTokenFormat(secret, m[1]);
+  if (!secret) return null;
+
+  let rawToken: string | null = null;
+  if (authHeader) {
+    const m = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
+    if (m?.[1]) rawToken = m[1];
+  } else if (queryToken && queryToken.trim()) {
+    rawToken = queryToken.trim();
+  }
+  if (!rawToken) return null;
+
+  const verified = await verifyBridgeTokenFormat(secret, rawToken);
   if (!verified) return null;
 
   const row = await env.DB.prepare(

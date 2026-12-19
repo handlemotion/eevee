@@ -2,7 +2,8 @@
  * Persistent per-user TextSession Durable Object (SQLite-backed).
  *
  * Owns Eevee's 1-on-1 iMessage text identity (separate from TaskCoordinator):
- * - 2s inbound burst coalescing so rapid texts fold into one turn.
+ * - 800ms inbound burst coalescing so rapid texts fold into one turn.
+ * - Real-time WebSocket push to the in-box bridge (with HTTP poll fallback).
  * - Immediate Inkbox typing indicator + 4.5s heartbeat refresh while thinking.
  * - 1 persistent Boat.dev chat sandbox per user (sleep/wake lifecycle):
  *     - 10-minute idle auto-stop with graceful bridge drain (no orphan `agy` processes).
@@ -19,6 +20,7 @@ import { BOAT_READY_STATES, BoatClient } from '../boat/client.js';
 import type { Env } from '../env.js';
 import { mintBridgeToken } from '../imessage/bridge-auth.js';
 import { buildChatBridgeLaunchScript, EEVEE_BRIDGE_DRAIN_SCRIPT } from '../imessage/bridge-script.js';
+import { COALESCE_MS, DEFAULT_CHAT_MODEL } from '../imessage/constants.js';
 import { InkboxClient } from '../imessage/inkbox.js';
 import { buildChatTurnPrompt, formatTaskCompletionText } from '../imessage/persona.js';
 import { resolveVoiceKey } from '../live/interactions.js';
@@ -26,8 +28,8 @@ import { buildTaskMcpConfig } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { getSecret } from '../secrets.js';
 
+export { COALESCE_MS, DEFAULT_CHAT_MODEL };
 export const IDLE_STOP_MS = 10 * 60_000; // 10 minutes
-export const COALESCE_MS = 2_000; // 2 seconds inbound burst coalescing
 export const TYPING_HEARTBEAT_MS = 4_500; // 4.5 seconds typing indicator refresh
 export const TURN_TIMEOUT_MS = 150_000; // 2.5 min DO safety ceiling above bridge's 120s timeout
 export const RETENTION_REFRESH_MS = 10 * 86_400_000; // 10 days (inside Boat's 14-day stopped-disk window)
@@ -258,6 +260,10 @@ export class TextSession extends DurableObject<Env> {
         };
         return Response.json(await this.handleInbound(body));
       }
+      if (request.method === 'GET' && url.pathname === '/bridge/ws') {
+        const userId = url.searchParams.get('userId') ?? '';
+        return await this.handleBridgeWebSocket(request, userId);
+      }
       if (request.method === 'GET' && url.pathname === '/bridge/poll') {
         const userId = url.searchParams.get('userId') ?? '';
         return Response.json(await this.handleBridgePoll(userId));
@@ -297,6 +303,7 @@ export class TextSession extends DurableObject<Env> {
           idleDeadlineAt: st?.idleDeadlineAt ?? null,
           activeTurnId: st?.activeTurnId ?? null,
           queuedTurns: queued,
+          wsConnected: this.ctx.getWebSockets().length > 0,
         });
       }
       if (request.method === 'POST' && url.pathname === '/stop') {
@@ -405,12 +412,13 @@ export class TextSession extends DurableObject<Env> {
 
     const turnId = crypto.randomUUID();
     const now = Date.now();
+    const model = channel?.model?.trim() || DEFAULT_CHAT_MODEL;
     this.ctx.storage.sql.exec(
-      'insert into pending_turns (turn_id, prompt, user_text, model, status, created_at) values (?, ?, ?, ?, \'queued\', ?)',
+      "insert into pending_turns (turn_id, prompt, user_text, model, status, created_at) values (?, ?, ?, ?, 'queued', ?)",
       turnId,
       prompt,
       userText,
-      channel?.model ?? null,
+      model,
       now,
     );
 
@@ -422,10 +430,14 @@ export class TextSession extends DurableObject<Env> {
       turnDeadlineAt: st.turnDeadlineAt ?? now + TURN_TIMEOUT_MS,
     });
 
-    // Wake or self-heal if sleeping OR if the in-box bridge has not polled in >15s.
-    const bridgeStale = now - (updated.lastBridgePollAt ?? 0) > 15_000;
+    const hasWs = this.ctx.getWebSockets().length > 0;
+    // Wake or self-heal if sleeping OR if the in-box bridge has no open WS and has not polled in >15s.
+    const bridgeStale = !hasWs && now - (updated.lastBridgePollAt ?? 0) > 15_000;
     if (updated.state === 'sleeping' || bridgeStale) {
       return await this.wakeChatSandbox(updated, channel);
+    }
+    if (hasWs) {
+      return await this.pushNextTurnOverWebSockets(st.userId, updated);
     }
     return updated;
   }
@@ -490,7 +502,7 @@ export class TextSession extends DurableObject<Env> {
       const launchCmd = buildChatBridgeLaunchScript({
         serverUrl,
         bridgeToken,
-        model: channel.model,
+        model: channel.model?.trim() || DEFAULT_CHAT_MODEL,
         agyToken: agyToken ?? null,
         userMcpServers: taskMcp.config.mcpServers,
       });
@@ -515,6 +527,169 @@ export class TextSession extends DurableObject<Env> {
         turnDeadlineAt: null,
       });
     }
+  }
+
+  private async handleBridgeWebSocket(request: Request, userId: string): Promise<Response> {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return Response.json({ error: 'upgrade_required' }, { status: 426 });
+    }
+    if (!userId) {
+      return Response.json({ error: 'unauthorized' }, { status: 401 });
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server, [`user:${userId}`]);
+    server.serializeAttachment({ userId });
+
+    const now = Date.now();
+    const st = this.getState();
+    if (st && st.userId === userId) {
+      if (st.state === 'draining' || st.state === 'sleeping') {
+        try {
+          server.send(JSON.stringify({ type: 'drain' }));
+          server.close(1000, 'draining');
+        } catch {}
+      } else {
+        const updated = this.upsertState(userId, {
+          state: 'warm',
+          lastBridgePollAt: now,
+        });
+        await this.pushNextTurnOverWebSockets(userId, updated);
+      }
+    }
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async pushNextTurnOverWebSockets(userId: string, currentState?: SessionRow): Promise<SessionRow> {
+    const st = currentState ?? this.getState();
+    if (!st || st.userId !== userId) return st ?? this.upsertState(userId, {});
+    if (st.state === 'draining' || st.state === 'sleeping') return st;
+
+    const sockets = this.ctx.getWebSockets();
+    if (sockets.length === 0) return st;
+
+    // Only dispatch one turn at a time; if a turn is already claimed, wait for its reply.
+    const alreadyClaimed =
+      this.ctx.storage.sql
+        .exec<{ turnId: string }>("select turn_id as turnId from pending_turns where status = 'claimed' limit 1")
+        .toArray()[0] ?? null;
+    if (alreadyClaimed) return st;
+
+    const next =
+      this.ctx.storage.sql
+        .exec<PendingTurn>(
+          "select turn_id as turnId, prompt, user_text as userText, model, status, created_at as createdAt, claimed_at as claimedAt from pending_turns where status = 'queued' order by created_at asc limit 1",
+        )
+        .toArray()[0] ?? null;
+    if (!next) return st;
+
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      "update pending_turns set status = 'claimed', claimed_at = ? where turn_id = ?",
+      now,
+      next.turnId,
+    );
+
+    const payload = JSON.stringify({
+      type: 'turn',
+      turn: {
+        turnId: next.turnId,
+        prompt: next.prompt,
+        model: next.model,
+      },
+    });
+
+    let delivered = false;
+    for (const ws of sockets) {
+      try {
+        ws.send(payload);
+        delivered = true;
+        break;
+      } catch {
+        try {
+          ws.close(1011, 'send_failed');
+        } catch {}
+      }
+    }
+
+    if (!delivered) {
+      // Revert to queued so HTTP poll fallback or a reconnecting WS can claim it.
+      this.ctx.storage.sql.exec(
+        "update pending_turns set status = 'queued', claimed_at = null where turn_id = ?",
+        next.turnId,
+      );
+      return st;
+    }
+
+    const updated = this.upsertState(userId, {
+      state: 'warm',
+      activeTurnId: next.turnId,
+      turnDeadlineAt: now + TURN_TIMEOUT_MS,
+      lastActivityAt: now,
+      idleDeadlineAt: now + IDLE_STOP_MS,
+      lastBridgePollAt: now,
+    });
+    await this.scheduleNextAlarm(updated);
+    return updated;
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.ensureSchema();
+    const raw = typeof message === 'string' ? message : new TextDecoder().decode(message);
+    let data: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed !== 'object' || parsed === null) return;
+      data = parsed as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const attachment = ws.deserializeAttachment() as { userId?: string } | null;
+    const st = this.getState();
+    const userId = attachment?.userId || st?.userId || '';
+    if (st && userId && st.userId === userId) {
+      this.upsertState(userId, { lastBridgePollAt: Date.now() });
+    }
+
+    if (data.type === 'ping') {
+      try {
+        ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        if (st && (st.state === 'draining' || st.state === 'sleeping')) {
+          ws.send(JSON.stringify({ type: 'drain' }));
+        }
+      } catch {}
+      return;
+    }
+
+    if (data.type === 'reply') {
+      const turnId = typeof data.turnId === 'string' ? data.turnId.trim() : '';
+      if (!turnId || !userId) return;
+      await this.handleBridgeReply({
+        userId,
+        turnId,
+        ok: data.ok !== false,
+        reply: typeof data.reply === 'string' ? data.reply : '',
+        error: typeof data.error === 'string' ? data.error : null,
+      });
+      try {
+        ws.send(JSON.stringify({ type: 'reply_ack', turnId }));
+      } catch {}
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, _reason: string, _wasClean: boolean): Promise<void> {
+    try {
+      ws.close(code, 'closed');
+    } catch {}
+  }
+
+  async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    try {
+      ws.close(1011, 'error');
+    } catch {}
   }
 
   private async handleBridgePoll(userId: string): Promise<Record<string, unknown>> {
@@ -641,6 +816,10 @@ export class TextSession extends DurableObject<Env> {
       idleDeadlineAt: now + IDLE_STOP_MS,
     });
     await this.scheduleNextAlarm(updated);
+
+    if (nextQueued && this.ctx.getWebSockets().length > 0) {
+      await this.pushNextTurnOverWebSockets(input.userId, updated);
+    }
     return { ok: true };
   }
 
@@ -681,6 +860,15 @@ export class TextSession extends DurableObject<Env> {
       idleDeadlineAt: null,
     });
 
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(JSON.stringify({ type: 'drain' }));
+      } catch {}
+      try {
+        ws.close(1000, 'draining');
+      } catch {}
+    }
+
     if (sandboxId) {
       const boatKey = await userBoatKey(this.env, userId).catch(() => undefined);
       if (boatKey) {
@@ -716,7 +904,7 @@ export class TextSession extends DurableObject<Env> {
 
     const now = Date.now();
 
-    // 1. Flush 2s inbound burst buffer if due.
+    // 1. Flush 800ms inbound burst buffer if due.
     if (st.coalesceAt !== null && now >= st.coalesceAt) {
       st = await this.flushInboundBuffer(st);
     }
