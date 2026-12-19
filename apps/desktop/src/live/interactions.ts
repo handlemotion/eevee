@@ -42,17 +42,27 @@ export const END_CALL_TOOL: LiveInteractionTool = {
 
 export const DEFAULT_LIVE_TOOLS: LiveInteractionTool[] = [{ type: 'google_search' }, END_CALL_TOOL];
 
+const BREVITY_INSTRUCTION_ADDENDUM =
+  'Be brief: default to 1 to 2 short spoken sentences, lead directly with the answer, skip filler openers or closing offers, and only elaborate if asked.';
+
 const END_CALL_INSTRUCTION_ADDENDUM =
   'If the user is already speaking or asking a question as the session opens, answer directly without a filler greeting. ' +
-  'When the conversation is naturally over or the user says goodbye, thanks/that is all, or asks to hang up, say a brief goodbye and call the end_call tool so the call closes cleanly.';
+  'When the conversation is naturally over or the user says goodbye, thanks/that is all, or asks to hang up, say a 1–2 word goodbye and call the end_call tool so the call closes cleanly.';
 
 export function buildEffectiveSystemInstruction(baseInstruction: string, tools: LiveInteractionTool[]): string {
+  const parts: string[] = [];
   const trimmed = baseInstruction.trim();
-  const hasEndCallTool = tools.some((tool) => tool.type === 'function' && tool.name === END_CALL_TOOL_NAME);
-  if (!hasEndCallTool || trimmed.includes(END_CALL_TOOL_NAME)) {
-    return trimmed;
+  if (trimmed !== '') {
+    parts.push(trimmed);
   }
-  return trimmed === '' ? END_CALL_INSTRUCTION_ADDENDUM : `${trimmed} ${END_CALL_INSTRUCTION_ADDENDUM}`;
+  if (!trimmed.includes('1 to 2 short spoken sentences')) {
+    parts.push(BREVITY_INSTRUCTION_ADDENDUM);
+  }
+  const hasEndCallTool = tools.some((tool) => tool.type === 'function' && tool.name === END_CALL_TOOL_NAME);
+  if (hasEndCallTool && !trimmed.includes(END_CALL_TOOL_NAME)) {
+    parts.push(END_CALL_INSTRUCTION_ADDENDUM);
+  }
+  return parts.join(' ');
 }
 
 export interface CreateLiveInteractionParams {

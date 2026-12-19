@@ -504,6 +504,11 @@ function registerIpcHandlers(): void {
     sendToOrb({ visible: true, phase: orbPhase, level: Math.max(0, Math.min(1, level)) });
   });
 
+  ipcMain.on('granola:mic-level', (_event, level: number) => {
+    if (typeof level !== 'number' || !Number.isFinite(level)) return;
+    tray.setUserAudioLevel(Math.max(0, Math.min(1, level)));
+  });
+
   ipcMain.handle('granola:open-external', async (_event, url: string) => {
     if (typeof url === 'string' && url.startsWith('https://')) {
       await shell.openExternal(url);

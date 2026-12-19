@@ -1,5 +1,6 @@
 import { playCloseChime, playTickChime, playWakeChime, preloadListeningChimes } from '../audio/chimes.js';
 import { openMicrophone, type MicStream } from '../audio/mic.js';
+import { RemoteAudioMonitor } from '../audio/remote-level.js';
 import { createStartupAudioBuffer, type StartupAudioBuffer } from '../audio/startup-buffer.js';
 import { WakeWordBridge } from '../audio/wakeword.js';
 import type { DesktopBootstrap, GranolaBridge, WakeWordEngineState } from '../bridge.js';
@@ -223,6 +224,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
     triggerTestWake: () => undefined,
     reportState: () => undefined,
     reportAudioLevel: () => undefined,
+    reportMicLevel: () => undefined,
     openExternal: async () => undefined,
     readClipboardText: async () => 'AIzaSyDemoPreviewKey928374',
     hideWindow: () => undefined,
@@ -271,6 +273,7 @@ async function boot(): Promise<void> {
   let connectingDetailText: string | undefined;
   let startingSession = false;
   let watchdog: IdleWatchdog | undefined;
+  let remoteAudioMonitor: RemoteAudioMonitor | undefined;
   let unsubscribeMicLevel: (() => void) | undefined;
 
   dom.settingsShortcut.textContent = initial.shortcutLabel;
@@ -471,7 +474,7 @@ async function boot(): Promise<void> {
         autoGainControl: true,
       });
       mic = opened;
-      let lastOrbLevelSentAt = 0;
+      let lastMicLevelSentAt = 0;
       unsubscribeMicLevel = opened.onLevel((level) => {
         renderVisualizer(level, phase, muted);
         if (phase === 'live' && !muted) {
@@ -479,9 +482,9 @@ async function boot(): Promise<void> {
         }
         if (phase === 'connecting' || phase === 'live') {
           const now = performance.now();
-          if (now - lastOrbLevelSentAt >= 32) {
-            lastOrbLevelSentAt = now;
-            bridge.reportAudioLevel(muted ? 0 : level);
+          if (now - lastMicLevelSentAt >= 48) {
+            lastMicLevelSentAt = now;
+            bridge.reportMicLevel(muted ? 0 : level);
           }
         }
       });
@@ -596,6 +599,15 @@ async function boot(): Promise<void> {
       callbacks: {
         onConnected: () => {
           startupBuffer?.startDrain();
+          if (remoteAudioMonitor === undefined) {
+            remoteAudioMonitor = new RemoteAudioMonitor({
+              audioElement: dom.remoteAudio,
+              onLevel: (aiLevel) => {
+                bridge.reportAudioLevel(aiLevel);
+              },
+            });
+          }
+          remoteAudioMonitor.start();
         },
         onState: (state, detail) => {
           if (state === 'connecting') {
@@ -626,6 +638,8 @@ async function boot(): Promise<void> {
             stopLiveTimer();
             watchdog?.stop();
             watchdog = undefined;
+            remoteAudioMonitor?.stop();
+            bridge.reportMicLevel(0);
             startupBuffer?.dispose();
             startupBuffer = undefined;
             capturedPreConnectSpeech = false;
@@ -645,8 +659,19 @@ async function boot(): Promise<void> {
             void syncWakeWordStreaming();
           }
         },
-        onCaptions: (rows) => renderCaptions(rows),
-        onTranscript: (source, text) => addLog(`${source === 'user' ? 'You' : 'Granola'}: ${text}`),
+        onCaptions: (rows) => {
+          renderCaptions(rows);
+          const last = rows[rows.length - 1];
+          if (last?.source === 'model') {
+            remoteAudioMonitor?.noteModelSpeech();
+          }
+        },
+        onTranscript: (source, text) => {
+          if (source === 'model') {
+            remoteAudioMonitor?.noteModelSpeech();
+          }
+          addLog(`${source === 'user' ? 'You' : 'Granola'}: ${text}`);
+        },
         onActivity: () => watchdog?.noteActivity(),
         onLog: (msg) => addLog(msg),
       },
@@ -988,6 +1013,7 @@ async function boot(): Promise<void> {
 
   window.addEventListener('beforeunload', () => {
     unsubscribeMicLevel?.();
+    remoteAudioMonitor?.stop();
     wakeBridge?.dispose();
     startupBuffer?.dispose();
     void session?.complete('user_request');

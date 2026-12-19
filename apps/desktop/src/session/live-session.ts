@@ -142,8 +142,8 @@ export class LiveSession {
     if (this.closed || this.completing) return;
     this.clearPendingAutoClose();
 
-    const graceMs = this.deps.autoCloseGraceMs ?? 900;
-    const maxWaitMs = this.deps.autoCloseMaxWaitMs ?? (source === 'tool' ? 3_500 : 2_600);
+    const graceMs = this.deps.autoCloseGraceMs ?? 350;
+    const maxWaitMs = this.deps.autoCloseMaxWaitMs ?? (source === 'tool' ? 1_800 : 1_500);
     const waitingForModelTurn = source === 'sign_off' || this.openModelTranscriptIds.size > 0;
 
     this.deps.callbacks.onLog?.(
@@ -296,7 +296,7 @@ export class LiveSession {
                 this.pendingAutoClose.waitingForModelTurn &&
                 this.openModelTranscriptIds.size === 0
               ) {
-                const graceMs = this.deps.autoCloseGraceMs ?? 900;
+                const graceMs = this.deps.autoCloseGraceMs ?? 350;
                 this.pendingAutoClose.waitingForModelTurn = false;
                 if (this.pendingAutoClose.timer !== undefined) {
                   globalThis.clearTimeout(this.pendingAutoClose.timer);
@@ -465,7 +465,7 @@ export class LiveSession {
       if (this.connection !== undefined) {
         await Promise.race([
           this.connection.complete().catch(() => undefined),
-          new Promise<void>((resolve) => globalThis.setTimeout(resolve, 1500)),
+          new Promise<void>((resolve) => globalThis.setTimeout(resolve, 600)),
         ]);
       }
     } finally {
