@@ -190,28 +190,71 @@ function renderAppIcon(size) {
   return encodePng(size, size, rgba);
 }
 
+/** Encodes multiple PNG images into a valid multi-resolution Windows .ico file. */
+function encodeIco(pngEntries) {
+  const count = pngEntries.length;
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0); // reserved
+  header.writeUInt16LE(1, 2); // type 1 = ICO
+  header.writeUInt16LE(count, 4);
+
+  const dirEntries = [];
+  let offset = 6 + count * 16;
+  for (const { size, png } of pngEntries) {
+    const entry = Buffer.alloc(16);
+    entry[0] = size >= 256 ? 0 : size;
+    entry[1] = size >= 256 ? 0 : size;
+    entry[2] = 0; // color palette
+    entry[3] = 0; // reserved
+    entry.writeUInt16LE(1, 4); // color planes
+    entry.writeUInt16LE(32, 6); // bits per pixel
+    entry.writeUInt32LE(png.length, 8);
+    entry.writeUInt32LE(offset, 12);
+    dirEntries.push(entry);
+    offset += png.length;
+  }
+
+  return Buffer.concat([header, ...dirEntries, ...pngEntries.map((e) => e.png)]);
+}
+
 mkdirSync(trayDir, { recursive: true });
 
 // Standard macOS 18pt template icons (black + alpha; macOS auto-inverts for light/dark menu bar)
+// Also used on Windows when the taskbar is in Light theme.
 writeFileSync(join(trayDir, 'trayTemplate.png'), renderTrayIcon(18, [0, 0, 0]));
 writeFileSync(join(trayDir, 'trayTemplate@2x.png'), renderTrayIcon(36, [0, 0, 0]));
 
-// Animated listening waveform template frames (18pt / 36px @2x)
+// High-contrast light icons for Windows dark taskbar (Windows ignores macOS template inversion)
+writeFileSync(join(trayDir, 'trayLight.png'), renderTrayIcon(18, [248, 246, 241]));
+writeFileSync(join(trayDir, 'trayLight@2x.png'), renderTrayIcon(36, [248, 246, 241]));
+
+// Animated listening waveform template frames (18pt / 36px @2x) + Windows dark-taskbar light frames
 LIVE_WAVE_FRAMES.forEach((heights, index) => {
   const n = index + 1;
   writeFileSync(join(trayDir, `trayWave${n}Template.png`), renderTrayIcon(18, [0, 0, 0], { heights }));
   writeFileSync(join(trayDir, `trayWave${n}Template@2x.png`), renderTrayIcon(36, [0, 0, 0], { heights }));
+  writeFileSync(join(trayDir, `trayWave${n}Light.png`), renderTrayIcon(18, [248, 246, 241], { heights }));
+  writeFileSync(join(trayDir, `trayWave${n}Light@2x.png`), renderTrayIcon(36, [248, 246, 241], { heights }));
 });
 
 // Live conversation fallback icon
 writeFileSync(join(trayDir, 'trayLive.png'), renderTrayIcon(18, [22, 163, 74], { heights: LIVE_WAVE_FRAMES[0] }));
 writeFileSync(join(trayDir, 'trayLive@2x.png'), renderTrayIcon(36, [22, 163, 74], { heights: LIVE_WAVE_FRAMES[0] }));
 
-// Muted / paused template icon
+// Muted / paused template icon + Windows dark-taskbar light icon
 writeFileSync(join(trayDir, 'trayMutedTemplate.png'), renderTrayIcon(18, [0, 0, 0], { slash: true }));
 writeFileSync(join(trayDir, 'trayMutedTemplate@2x.png'), renderTrayIcon(36, [0, 0, 0], { slash: true }));
+writeFileSync(join(trayDir, 'trayMutedLight.png'), renderTrayIcon(18, [248, 246, 241], { slash: true }));
+writeFileSync(join(trayDir, 'trayMutedLight@2x.png'), renderTrayIcon(36, [248, 246, 241], { slash: true }));
 
-// High-res app icon for macOS bundle
+// High-res app icon for macOS/Linux bundle
 writeFileSync(join(assetsDir, 'icon.png'), renderAppIcon(512));
 
-console.log(`[generate-icons] Wrote 5-bar waveform tray icons and icon.png to ${assetsDir}`);
+// Multi-resolution Windows .ico for NSIS installer, taskbar, and window icon
+const icoSizes = [16, 24, 32, 48, 64, 128, 256];
+writeFileSync(
+  join(assetsDir, 'icon.ico'),
+  encodeIco(icoSizes.map((size) => ({ size, png: renderAppIcon(size) }))),
+);
+
+console.log(`[generate-icons] Wrote 5-bar waveform tray icons (macOS + Windows), icon.png, and icon.ico to ${assetsDir}`);

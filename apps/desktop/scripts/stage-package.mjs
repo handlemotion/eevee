@@ -1,23 +1,35 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
  * Prepares a self-contained, symlink-free `.pack-stage/` directory for
  * `electron-builder`.
  *
- * Why: in a pnpm workspace, `apps/desktop/node_modules/@granola/shared` and
- * `sherpa-onnx-*` are symlinks pointing outside `apps/desktop/`, which causes
- * `electron-builder`'s ASAR packager to fail with:
+ * Why: in a pnpm workspace, `apps/desktop/node_modules/*` are symlinks pointing
+ * outside `apps/desktop/`, which causes `electron-builder`'s ASAR packager to
+ * fail with:
  *   `<file> must be under .../apps/desktop/`
  *
- * All TypeScript/JS app code is already compiled into `dist/` (and renderer +
- * `@google/genai` are bundled into `dist/renderer/bundle.js`). The only
- * runtime node_modules dependency of the Electron main process is
- * `sherpa-onnx-node` plus its prebuilt platform binary package
- * (`sherpa-onnx-<platform>-<arch>`), which we dereference cleanly into
- * `.pack-stage/node_modules/`.
+ * All TypeScript/JS app code is compiled into `dist/` (and renderer +
+ * `@google/genai` are bundled into `dist/renderer/bundle.js`). The runtime
+ * `node_modules` dependencies of the Electron main process are:
+ *   - `sherpa-onnx-node` (+ its installed `sherpa-onnx-<platform>-<arch>` binary)
+ *   - `electron-updater` (+ its transitive runtime dependencies)
+ *
+ * We dereference those packages and their transitive dependency trees cleanly
+ * into `.pack-stage/node_modules/` with zero symlinks.
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -43,49 +55,91 @@ cpSync(distSrc, join(stageDir, 'dist'), {
   filter: (src) => !src.endsWith('.map') && !src.endsWith('.d.ts'),
 });
 
-// 2. Copy sherpa-onnx-node and any installed sherpa-onnx-<platform>-<arch>
-//    native addon packages as real dereferenced directories.
-const sherpaPkgJsonPath = realpathSync(desktopRequire.resolve('sherpa-onnx-node/package.json'));
-const sherpaPkgDir = dirname(sherpaPkgJsonPath);
-const sherpaPkg = JSON.parse(readFileSync(sherpaPkgJsonPath, 'utf8'));
-
-cpSync(sherpaPkgDir, join(stageDir, 'node_modules', 'sherpa-onnx-node'), {
-  recursive: true,
-  dereference: true,
-});
-
-const sherpaRequire = createRequire(sherpaPkgJsonPath);
-const optionalDeps = Object.keys(sherpaPkg.optionalDependencies ?? {});
-const stagedPlatforms = [];
-
-for (const pkgName of optionalDeps) {
-  let pkgJsonPath;
+/**
+ * Resolves a package's real `package.json` path even if its `exports` map does
+ * not explicitly export `./package.json`.
+ */
+function resolvePackageJson(req, pkgName) {
   try {
-    pkgJsonPath = realpathSync(sherpaRequire.resolve(`${pkgName}/package.json`));
+    return realpathSync(req.resolve(`${pkgName}/package.json`));
   } catch {
-    // Platform package for another OS/arch not installed on this host.
-    continue;
+    const entry = realpathSync(req.resolve(pkgName));
+    let dir = dirname(entry);
+    while (true) {
+      const candidate = join(dir, 'package.json');
+      if (existsSync(candidate)) {
+        try {
+          const parsed = JSON.parse(readFileSync(candidate, 'utf8'));
+          if (parsed.name === pkgName) return candidate;
+        } catch {
+          // Keep walking up.
+        }
+      }
+      const parent = dirname(dir);
+      if (parent === dir) {
+        throw new Error(`Could not locate package.json for ${pkgName}`);
+      }
+      dir = parent;
+    }
   }
-  const pkgDir = dirname(pkgJsonPath);
-  cpSync(pkgDir, join(stageDir, 'node_modules', pkgName), {
-    recursive: true,
-    dereference: true,
-  });
-  stagedPlatforms.push(pkgName);
 }
 
-if (stagedPlatforms.length === 0) {
+const stagedVersions = new Map();
+const stagedSherpaPlatforms = [];
+
+function stagePackageTree(pkgName, parentRequire, optional = false) {
+  if (stagedVersions.has(pkgName)) return;
+
+  let pkgJsonPath;
+  try {
+    pkgJsonPath = resolvePackageJson(parentRequire, pkgName);
+  } catch (error) {
+    if (optional) return;
+    throw error;
+  }
+
+  const pkgDir = dirname(pkgJsonPath);
+  const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+  const targetDir = join(stageDir, 'node_modules', ...pkgName.split('/'));
+  mkdirSync(dirname(targetDir), { recursive: true });
+
+  // Copy package contents while skipping nested node_modules so pnpm symlinks
+  // do not leak in; dependencies are hoisted cleanly by the recursion below.
+  const nestedNodeModules = `${pkgDir}${sep}node_modules`;
+  cpSync(pkgDir, targetDir, {
+    recursive: true,
+    dereference: true,
+    filter: (src) => src !== nestedNodeModules && !src.startsWith(`${nestedNodeModules}${sep}`),
+  });
+
+  stagedVersions.set(pkgName, pkg.version ?? '*');
+  if (pkgName.startsWith('sherpa-onnx-') && pkgName !== 'sherpa-onnx-node') {
+    stagedSherpaPlatforms.push(pkgName);
+  }
+
+  const pkgRequire = createRequire(pkgJsonPath);
+  for (const dep of Object.keys(pkg.dependencies ?? {})) {
+    stagePackageTree(dep, pkgRequire, false);
+  }
+  for (const optDep of Object.keys(pkg.optionalDependencies ?? {})) {
+    stagePackageTree(optDep, pkgRequire, true);
+  }
+}
+
+// 2. Stage runtime main-process dependencies.
+stagePackageTree('sherpa-onnx-node', desktopRequire, false);
+stagePackageTree('electron-updater', desktopRequire, false);
+
+if (stagedSherpaPlatforms.length === 0) {
   throw new Error(
-    'No sherpa-onnx platform binary package (e.g. sherpa-onnx-darwin-arm64) was found. ' +
+    'No sherpa-onnx platform binary package (e.g. sherpa-onnx-darwin-arm64 or sherpa-onnx-win-x64) was found. ' +
       'Re-run `pnpm install` on the target OS/arch.',
   );
 }
 
-const stagedDeps = {
-  'sherpa-onnx-node': sherpaPkg.version,
-};
-for (const pkgName of stagedPlatforms) {
-  stagedDeps[pkgName] = sherpaPkg.optionalDependencies?.[pkgName] ?? sherpaPkg.version;
+const stagedDeps = {};
+for (const [name, version] of stagedVersions.entries()) {
+  stagedDeps[name] = version;
 }
 
 // 3. Write a clean, minimal package.json with no workspace:* symlinks.
@@ -118,5 +172,5 @@ function assertNoSymlinks(dir) {
 assertNoSymlinks(stageDir);
 
 console.log(
-  `[stage-package] Staged Granola app in ${stageDir} (sherpa-onnx-node + ${stagedPlatforms.join(', ')})`,
+  `[stage-package] Staged Granola app in ${stageDir} (${stagedVersions.size} packages, sherpa: ${stagedSherpaPlatforms.join(', ')})`,
 );

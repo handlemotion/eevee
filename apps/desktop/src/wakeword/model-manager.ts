@@ -1,4 +1,4 @@
-import { createWriteStream, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -127,10 +127,16 @@ export async function downloadKwsModel(
 
     for (const file of Object.values(KWS_FILES)) {
       const src = join(tmpExtract, file);
+      const dest = join(targetDir, file);
       if (!existsSync(src)) {
         throw new Error(`Downloaded archive missing ${file}`);
       }
-      await execFileAsync('mv', [src, join(targetDir, file)]);
+      try {
+        renameSync(src, dest);
+      } catch {
+        copyFileSync(src, dest);
+        rmSync(src, { force: true });
+      }
     }
 
     const keywordsPath = join(targetDir, 'granola_keywords.txt');

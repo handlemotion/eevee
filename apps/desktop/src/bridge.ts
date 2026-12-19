@@ -2,6 +2,7 @@ import type { ConfirmationRequest } from '@granola/shared';
 import type { LiveInteractionGrant } from './live/interactions.js';
 import type { McpServerStatus, McpServerUpsertInput } from './mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from './secrets.js';
+import type { UpdateStatus } from './updater.js';
 
 export type SettingsTab = 'general' | 'connections';
 
@@ -26,6 +27,8 @@ export interface DesktopBootstrap {
   mcpServers: McpServerStatus[];
   platform: string;
   shortcutLabel: string;
+  appVersion: string;
+  updateStatus: UpdateStatus;
 }
 
 export interface SaveApiKeyResult {
@@ -92,6 +95,9 @@ export interface GranolaBridge {
   onOrbUpdate(handler: (payload: OrbUpdatePayload) => void): () => void;
   onConfirmation(handler: (request: ConfirmationRequest) => void): () => void;
   decide(confirmationId: string, decision: 'approved' | 'denied'): Promise<{ executed: boolean }>;
+  checkForUpdates(): Promise<UpdateStatus>;
+  installOrOpenUpdate(): Promise<void>;
+  onUpdateStatus(handler: (status: UpdateStatus) => void): () => void;
 }
 
 declare global {

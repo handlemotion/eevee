@@ -1,0 +1,59 @@
+name: Release
+
+# release-please. Every push to main updates one open release pull request, "chore(main):
+# release main", that raises the version and writes the changelog of Granola Desktop from
+# Conventional Commit titles (pr-title.yml):
+#
+#   apps/desktop  @granola/desktop: package.json (and root package.json)   tag desktop-vX.Y.Z
+#
+# Nothing ships until someone merges that pull request. Merging it tags desktop-vX.Y.Z, creates
+# the GitHub release, and runs desktop-release.yml to build and attach macOS (.dmg, .zip,
+# latest-mac.yml) and Windows (.exe installer, latest.yml) binaries so the in-app auto-updater
+# immediately offers the new version in the menu bar.
+#
+# RELEASE_PLEASE_TOKEN (optional, fine-grained PAT with contents + pull-requests write):
+# pull requests created with the default GITHUB_TOKEN do not trigger PR checks automatically.
+# Without it, trigger CI manually on `release-please--branches--main` if branch protection
+# requires `Checks`.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    name: Release PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      desktop: ${{ steps.release.outputs['apps/desktop--release_created'] }}
+      desktop-tag: ${{ steps.release.outputs['apps/desktop--tag_name'] }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  desktop:
+    name: Desktop
+    needs: release-please
+    if: needs.release-please.outputs.desktop == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/desktop-release.yml
+    with:
+      tag: ${{ needs.release-please.outputs.desktop-tag }}
+    secrets: inherit

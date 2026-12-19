@@ -1,6 +1,6 @@
 {
   "name": "granola",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Open-source personal voice assistant: open-mic full-duplex voice front end with an async orchestration backend.",
   "license": "MIT",
@@ -17,6 +17,7 @@
     "dev:backend": "pnpm --filter @granola/backend dev",
     "dev:desktop": "pnpm --filter @granola/desktop dev",
     "dist:mac": "pnpm --filter @granola/shared build && pnpm --filter @granola/desktop dist:mac",
+    "dist:win": "pnpm --filter @granola/shared build && pnpm --filter @granola/desktop dist:win",
     "install:mac": "bash apps/desktop/scripts/install-mac.sh",
     "clean": "pnpm -r clean",
     "test": "pnpm --filter @granola/shared run build && pnpm -r --if-present run test"

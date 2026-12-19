@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -40,6 +41,7 @@ import {
   type NativeSettingsSnapshot,
 } from './settings-window.js';
 import { TrayController } from './tray.js';
+import { UpdateController, type AutoUpdaterLike, type UpdateStatus } from './updater.js';
 import { HeyGranolaWakeWordEngine } from './wakeword/kws-engine.js';
 import { downloadKwsModel, findExistingKwsModel } from './wakeword/model-manager.js';
 
@@ -72,6 +74,7 @@ let store: DesktopStore;
 let mcpManager: McpManager;
 let backend: BackendClient;
 let tray: TrayController;
+let updater: UpdateController | undefined;
 let settingsWindow: BrowserWindow | undefined;
 let nativeSettings: NativeSettingsController | undefined;
 let orbWindow: BrowserWindow | undefined;
@@ -89,6 +92,25 @@ function resolveTrayAssetsDir(): string {
   const packaged = join(process.resourcesPath, 'tray');
   if (existsSync(packaged)) return packaged;
   return join(here, '..', 'assets', 'tray');
+}
+
+function resolveAppIconPath(): string | undefined {
+  const filename = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const candidates = [
+    join(process.resourcesPath, filename),
+    join(here, '..', 'assets', filename),
+  ];
+  return candidates.find((candidate) => existsSync(candidate));
+}
+
+function loadElectronAutoUpdater(): AutoUpdaterLike | undefined {
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req('electron-updater') as { autoUpdater?: AutoUpdaterLike };
+    return mod.autoUpdater;
+  } catch {
+    return undefined;
+  }
 }
 
 function sendToRenderer(channel: string, ...args: unknown[]): void {
@@ -220,7 +242,7 @@ function applySettingsPatch(patch: Partial<UserSettings>): UserSettings {
     backend = new BackendClient(updated.backendUrl);
   }
 
-  if (process.platform === 'darwin' && updated.openAtLogin !== previous.openAtLogin) {
+  if ((process.platform === 'darwin' || process.platform === 'win32') && updated.openAtLogin !== previous.openAtLogin) {
     try {
       app.setLoginItemSettings({ openAtLogin: updated.openAtLogin });
     } catch {
@@ -340,17 +362,20 @@ async function initWakeWordEngine(allowDownload: boolean): Promise<WakeWordEngin
 }
 
 async function createSettingsWindow(): Promise<BrowserWindow> {
+  const iconPath = resolveAppIconPath();
   const win = new BrowserWindow({
     width: SETTINGS_WIDTH,
     height: SETTINGS_HEIGHT,
     show: false,
     title: 'Granola Settings',
+    ...(iconPath !== undefined ? { icon: iconPath } : {}),
+    autoHideMenuBar: process.platform !== 'darwin',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     resizable: false,
     fullscreenable: false,
     maximizable: false,
-    minimizable: false,
-    skipTaskbar: true,
+    minimizable: process.platform === 'win32',
+    skipTaskbar: process.platform === 'darwin',
     hasShadow: true,
     backgroundColor: '#f6f5f2',
     vibrancy: process.platform === 'darwin' ? 'sidebar' : undefined,
@@ -363,6 +388,10 @@ async function createSettingsWindow(): Promise<BrowserWindow> {
       backgroundThrottling: false, // Keep wake-word AudioWorklet running while hidden!
     },
   });
+
+  if (process.platform !== 'darwin') {
+    win.setMenuBarVisibility(false);
+  }
 
   win.on('close', (event) => {
     if (!isQuitting) {
@@ -401,7 +430,7 @@ async function createOrbWindow(): Promise<BrowserWindow> {
   });
 
   win.setIgnoreMouseEvents(true, { forward: true });
-  win.setAlwaysOnTop(true, 'floating');
+  win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
   win.on('close', (event) => {
@@ -459,7 +488,20 @@ function registerIpcHandlers(): void {
     mcpServers: mcpManager.listStatuses(),
     platform: process.platform,
     shortcutLabel: SHORTCUT_LABEL,
+    appVersion: app.getVersion(),
+    updateStatus: updater?.getStatus() ?? { phase: 'idle', currentVersion: app.getVersion() },
   }));
+
+  ipcMain.handle('granola:check-for-updates', async (): Promise<UpdateStatus> => {
+    if (updater === undefined) {
+      return { phase: 'idle', currentVersion: app.getVersion() };
+    }
+    return updater.checkForUpdates(true);
+  });
+
+  ipcMain.handle('granola:install-or-open-update', async (): Promise<void> => {
+    await updater?.installOrOpenUpdate();
+  });
 
   ipcMain.handle('granola:save-api-key', async (_event, payload: { apiKey: string; verify?: boolean }) => {
     const rawKey = typeof payload?.apiKey === 'string' ? payload.apiKey.trim() : '';
@@ -675,13 +717,15 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
-    // Menu-bar app on macOS: hide the Dock icon.
+    // Menu-bar app on macOS: hide the Dock icon. On Windows: set AppUserModelId for notifications.
     if (process.platform === 'darwin') {
       app.dock?.hide();
       const micAccess = systemPreferences.getMediaAccessStatus('microphone');
       if (micAccess === 'not-determined') {
         void systemPreferences.askForMediaAccess('microphone').catch(() => undefined);
       }
+    } else if (process.platform === 'win32') {
+      app.setAppUserModelId('com.handlemotion.granola');
     }
 
     // Grant microphone access for our own local renderer only.
@@ -792,6 +836,32 @@ if (!gotSingleInstanceLock) {
       });
     }
 
+    updater = new UpdateController({
+      currentVersion: app.getVersion(),
+      isPackaged: app.isPackaged,
+      platform: process.platform,
+      autoUpdater: loadElectronAutoUpdater(),
+      onStatusChange: (status) => {
+        tray?.setUpdateStatus(status);
+        sendToRenderer('granola:update-status', status);
+      },
+      onNotify: (title, body, onClick) => {
+        const notification = new Notification({ title, body });
+        if (onClick !== undefined) {
+          notification.on('click', onClick);
+        }
+        notification.show();
+      },
+      onOpenExternal: async (url) => {
+        if (url.startsWith('https://')) {
+          await shell.openExternal(url);
+        }
+      },
+      onBeforeQuitAndInstall: () => {
+        isQuitting = true;
+      },
+    });
+
     tray = new TrayController(resolveTrayAssetsDir(), {
       onToggleTalk: () => {
         if (!store.getApiKeyStatus().configured) {
@@ -806,6 +876,12 @@ if (!gotSingleInstanceLock) {
       },
       onUpdateSettings: (patch) => {
         applySettingsPatch(patch);
+      },
+      onCheckForUpdates: () => {
+        void updater?.checkForUpdates(true);
+      },
+      onInstallOrOpenUpdate: () => {
+        void updater?.installOrOpenUpdate();
       },
       onQuit: () => {
         isQuitting = true;
@@ -832,13 +908,14 @@ if (!gotSingleInstanceLock) {
 
     registerIpcHandlers();
 
-    tray.init(store.getSettings());
+    tray.init(store.getSettings(), updater.getStatus());
     tray.setMcpSummary(mcpManager.getSummaryCounts());
     tray.setStatus(store.getApiKeyStatus().configured ? 'listening' : 'setup');
 
     settingsWindow = await createSettingsWindow();
     orbWindow = await createOrbWindow();
     startConfirmationPolling();
+    updater.start();
 
     // Connect enabled MCP servers in the background so startup stays instant.
     void mcpManager.connectEnabled();
@@ -873,6 +950,7 @@ if (!gotSingleInstanceLock) {
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
     wakeEngine?.dispose();
     nativeSettings?.dispose();
+    updater?.dispose();
     void mcpManager?.dispose();
     tray?.dispose();
   });

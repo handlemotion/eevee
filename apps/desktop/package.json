@@ -1,31 +1,34 @@
 {
   "name": "@granola/desktop",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "Granola desktop client: macOS menu-bar companion, offline Hey Granola wake word, and Gemini Live Duplex WebRTC voice.",
+  "description": "Granola desktop client: macOS & Windows menu-bar companion, offline Hey Granola wake word, and Gemini Live Duplex WebRTC voice.",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json && npm run build:renderer && npm run build:native",
     "build:native": "node scripts/build-native-settings.mjs",
-    "build:renderer": "esbuild src/renderer/main.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/bundle.js && esbuild src/renderer/orb.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/orb-bundle.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && mkdir -p dist/renderer/chimes && cp src/renderer/index.html src/renderer/styles.css src/renderer/orb.html src/renderer/orb.css dist/renderer/ && cp assets/chimes/*.wav dist/renderer/chimes/",
+    "build:renderer": "node scripts/build-renderer.mjs",
     "download-models": "node scripts/download-kws-model.mjs",
     "generate-icons": "node scripts/generate-icons.mjs",
     "dev": "npm run build && electron .",
     "start": "electron .",
     "stage:pack": "node scripts/stage-package.mjs",
-    "dist:mac": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --mac dmg zip",
-    "dist:mac:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --mac dir",
-    "dist:linux:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --linux dir",
+    "dist:mac": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --mac dmg zip --publish never",
+    "dist:mac:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --mac dir --publish never",
+    "dist:win": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --win nsis --publish never",
+    "dist:win:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --win dir --publish never",
+    "dist:linux:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --linux dir --publish never",
     "preview:native": "npm run build:native && ./assets/native/GranolaSettings.app/Contents/MacOS/GranolaSettings --preview",
     "preview": "npm run build:renderer && node scripts/preview-server.mjs",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "clean": "rm -rf dist release .pack-stage"
+    "clean": "node -e \"import('node:fs').then(fs => ['dist','release','.pack-stage'].forEach(p => fs.rmSync(p, {recursive:true,force:true})))\""
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
     "@granola/shared": "workspace:*",
+    "electron-updater": "^6.8.11",
     "sherpa-onnx-node": "^2.0.4"
   },
   "devDependencies": {

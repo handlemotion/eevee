@@ -6,6 +6,13 @@ directories:
   app: .pack-stage
   output: release
 
+# Publish metadata so electron-builder emits latest-mac.yml and latest.yml for electron-updater.
+publish:
+  - provider: github
+    owner: handlemotion
+    repo: granola
+    releaseType: release
+
 # sherpa-onnx-node ships prebuilt N-API binaries; skip node-gyp rebuild.
 npmRebuild: false
 nodeGypRebuild: false
@@ -16,12 +23,13 @@ files:
   - "package.json"
 
 # Native ONNX Runtime binaries for sherpa-onnx-node must be unpacked from asar
-# so dlopen can load .node, .dylib, and .so files on macOS and Linux.
+# so dlopen / LoadLibrary can load .node, .dylib, .dll, and .so files on macOS, Windows, and Linux.
 asar: true
 asarUnpack:
   - "node_modules/sherpa-onnx-*/**"
   - "**/*.node"
   - "**/*.dylib"
+  - "**/*.dll"
   - "**/*.so"
 
 extraResources:
@@ -29,8 +37,10 @@ extraResources:
     to: tray
   - from: assets/chimes
     to: chimes
-  - from: assets/native
-    to: native
+  - from: assets/icon.png
+    to: icon.png
+  - from: assets/icon.ico
+    to: icon.ico
   - from: assets/models/kws
     to: models/kws
     filter:
@@ -45,13 +55,32 @@ mac:
   target:
     - dmg
     - zip
-  # Unsigned / ad-hoc local build for v1; set CSC_LINK or identity for notarized releases.
-  identity: null
-  hardenedRuntime: false
+  hardenedRuntime: true
   gatekeeperAssess: false
+  extraResources:
+    - from: assets/native
+      to: native
   extendInfo:
     LSUIElement: true
     NSMicrophoneUsageDescription: "Granola listens locally for 'Hey Granola' and streams your voice to Gemini Live Duplex when active."
+
+win:
+  icon: assets/icon.ico
+  artifactName: "Granola-Setup-${version}.${ext}"
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Granola
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
 
 linux:
   target:

@@ -1,15 +1,18 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Menu, Tray, nativeImage, type NativeImage, type Rectangle } from 'electron';
+import { Menu, Tray, nativeImage, nativeTheme, type NativeImage, type Rectangle } from 'electron';
 import type { ConfirmationRequest } from '@granola/shared';
 import type { SettingsTab } from './bridge.js';
 import type { UserSettings } from './secrets.js';
+import type { UpdateStatus } from './updater.js';
 
 export interface TrayHandlers {
   onToggleTalk: () => void;
   onToggleMute: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
+  onCheckForUpdates: () => void;
+  onInstallOrOpenUpdate: () => void;
   onQuit: () => void;
   onDecide: (confirmationId: string, decision: 'approved' | 'denied') => void;
 }
@@ -23,13 +26,15 @@ export interface TrayMcpSummary {
 export type TrayStatus = 'setup' | 'idle' | 'listening' | 'connecting' | 'live' | 'error';
 
 /**
- * Pure macOS native menu-bar controller.
+ * Cross-platform native menu-bar / system-tray controller (macOS & Windows).
  *
- * - Clicking the menu-bar waveform opens a native macOS NSMenu (no custom HTML
- *   popover).
- * - Displays an 18pt Apple-native template 5-bar waveform icon that adapts
- *   automatically to Light and Dark menu bars, and subtly animates through
- *   4 waveform frames while Granola is actively connecting or live.
+ * - On macOS: displays an 18pt Apple-native template 5-bar waveform icon that
+ *   adapts automatically to Light/Dark menu bars and opens a native NSMenu.
+ * - On Windows: selects dark or high-contrast light waveform icons to match
+ *   the taskbar theme (`nativeTheme`), updates dynamically on theme change,
+ *   and opens the context menu on left-click for macOS parity.
+ * - Surfaces available / ready-to-install app updates prominently right in the
+ *   menu bar so users can restart to install or download in one click.
  */
 export class TrayController {
   private tray: Tray | undefined;
@@ -39,10 +44,12 @@ export class TrayController {
   private settings: UserSettings | undefined;
   private mcpSummary: TrayMcpSummary = { serverCount: 0, connectedCount: 0, enabledToolCount: 0 };
   private pending: ConfirmationRequest[] = [];
+  private updateStatus: UpdateStatus = { phase: 'idle', currentVersion: '' };
   private waveTimer: NodeJS.Timeout | undefined;
   private waveFrameIndex = 0;
   private userAudioLevel = 0;
   private lastUserSpeechAt = 0;
+  private themeListener: (() => void) | undefined;
   private icons:
     | {
         default: NativeImage;
@@ -56,22 +63,30 @@ export class TrayController {
     private readonly handlers: TrayHandlers,
   ) {}
 
-  init(initialSettings?: UserSettings): void {
+  init(initialSettings?: UserSettings, initialUpdateStatus?: UpdateStatus): void {
     this.settings = initialSettings;
+    if (initialUpdateStatus !== undefined) {
+      this.updateStatus = initialUpdateStatus;
+    }
 
-    const defaultIcon = this.loadIcon('trayTemplate.png', true);
-    const waveFrames = [1, 2, 3, 4]
-      .map((n) => this.loadIcon(`trayWave${n}Template.png`, true))
-      .filter((img) => !img.isEmpty());
-
-    this.icons = {
-      default: defaultIcon,
-      muted: this.loadIcon('trayMutedTemplate.png', true),
-      waveFrames: waveFrames.length > 0 ? waveFrames : [defaultIcon],
-    };
+    this.icons = this.loadIconSet();
 
     this.tray = new Tray(this.icons.default);
     this.tray.setToolTip('Granola');
+
+    if (process.platform === 'win32') {
+      // Left-clicking the Windows system tray icon opens the Granola menu, matching macOS.
+      this.tray.on('click', () => {
+        this.tray?.popUpContextMenu();
+      });
+
+      this.themeListener = () => {
+        this.icons = this.loadIconSet();
+        this.render();
+      };
+      nativeTheme.on('updated', this.themeListener);
+    }
+
     this.render();
   }
 
@@ -87,6 +102,11 @@ export class TrayController {
   setMcpSummary(summary: TrayMcpSummary): void {
     this.mcpSummary = summary;
     this.renderMenu();
+  }
+
+  setUpdateStatus(status: UpdateStatus): void {
+    this.updateStatus = status;
+    this.render();
   }
 
   setStatus(status: TrayStatus, detail = '', muted = false): void {
@@ -116,8 +136,29 @@ export class TrayController {
 
   dispose(): void {
     this.stopWaveAnimation();
+    if (this.themeListener !== undefined) {
+      nativeTheme.removeListener('updated', this.themeListener);
+      this.themeListener = undefined;
+    }
     this.tray?.destroy();
     this.tray = undefined;
+  }
+
+  private loadIconSet(): { default: NativeImage; muted: NativeImage; waveFrames: NativeImage[] } {
+    const isMac = process.platform === 'darwin';
+    const useLightVariant = !isMac && nativeTheme.shouldUseDarkColors;
+    const suffix = useLightVariant ? 'Light' : 'Template';
+
+    const defaultIcon = this.loadIcon(`tray${suffix}.png`, isMac);
+    const waveFrames = [1, 2, 3, 4]
+      .map((n) => this.loadIcon(`trayWave${n}${suffix}.png`, isMac))
+      .filter((img) => !img.isEmpty());
+
+    return {
+      default: defaultIcon,
+      muted: this.loadIcon(`trayMuted${suffix}.png`, isMac),
+      waveFrames: waveFrames.length > 0 ? waveFrames : [defaultIcon],
+    };
   }
 
   private loadIcon(filename: string, isTemplate: boolean): NativeImage {
@@ -197,7 +238,7 @@ export class TrayController {
       this.tray.setImage(this.muted ? this.icons.muted : this.icons.default);
     }
 
-    const tooltipStatus = {
+    const baseTooltip = {
       setup: 'Granola — Add Gemini API key to start',
       idle: 'Granola — Ready',
       listening: `Granola — Listening for "${this.settings?.wakePhrase ?? 'Hey Granola'}"`,
@@ -205,8 +246,15 @@ export class TrayController {
       live: this.muted ? 'Granola — Live (Muted)' : 'Granola — Listening',
       error: `Granola — ${this.detail || 'Error'}`,
     }[this.status];
-    this.tray.setToolTip(tooltipStatus);
 
+    const updateSuffix =
+      this.updateStatus.phase === 'downloaded'
+        ? ` (Update v${this.updateStatus.version} ready to install)`
+        : this.updateStatus.phase === 'available'
+          ? ` (Update v${this.updateStatus.version} available)`
+          : '';
+
+    this.tray.setToolTip(`${baseTooltip}${updateSuffix}`);
     this.renderMenu();
   }
 
@@ -215,9 +263,48 @@ export class TrayController {
     this.tray.setContextMenu(this.buildMenu());
   }
 
+  private buildUpdateMenuItems(): Electron.MenuItemConstructorOptions[] {
+    const u = this.updateStatus;
+    switch (u.phase) {
+      case 'downloaded':
+        return [
+          {
+            label: `Install Update v${u.version} & Restart`,
+            click: () => this.handlers.onInstallOrOpenUpdate(),
+          },
+        ];
+      case 'downloading':
+        return [
+          {
+            label: `Downloading Update v${u.version} (${u.percent}%)…`,
+            enabled: false,
+          },
+        ];
+      case 'available':
+        return [
+          {
+            label: u.canAutoInstall
+              ? `Update Available (v${u.version}) — Download…`
+              : `Update Available (v${u.version}) — Download Release…`,
+            click: () => this.handlers.onInstallOrOpenUpdate(),
+          },
+        ];
+      case 'checking':
+        return [{ label: 'Checking for Updates…', enabled: false }];
+      default:
+        return [
+          {
+            label: 'Check for Updates…',
+            click: () => this.handlers.onCheckForUpdates(),
+          },
+        ];
+    }
+  }
+
   private buildMenu(): Menu {
     const wakePhrase = this.settings?.wakePhrase ?? 'Hey Granola';
     const wakeEnabled = this.settings?.wakeWordEnabled ?? true;
+    const versionSuffix = this.updateStatus.currentVersion ? ` v${this.updateStatus.currentVersion}` : '';
     const statusLabel = {
       setup: 'Setup required',
       idle: 'Ready',
@@ -230,7 +317,20 @@ export class TrayController {
     const isLive = this.status === 'live' || this.status === 'connecting';
 
     const items: Electron.MenuItemConstructorOptions[] = [
-      { label: `Granola · ${statusLabel}`, enabled: false },
+      { label: `Granola${versionSuffix} · ${statusLabel}`, enabled: false },
+    ];
+
+    // Surface ready / available updates prominently at the top of the menu bar!
+    const hasProminentUpdate =
+      this.updateStatus.phase === 'downloaded' ||
+      this.updateStatus.phase === 'available' ||
+      this.updateStatus.phase === 'downloading';
+
+    if (hasProminentUpdate) {
+      items.push(...this.buildUpdateMenuItems());
+    }
+
+    items.push(
       { type: 'separator' },
       {
         label: isLive ? 'End Conversation' : 'Start Listening',
@@ -238,7 +338,7 @@ export class TrayController {
         enabled: this.status !== 'setup',
         click: () => this.handlers.onToggleTalk(),
       },
-    ];
+    );
 
     if (this.status === 'live') {
       items.push({
@@ -265,8 +365,13 @@ export class TrayController {
       });
     }
 
+    items.push({ type: 'separator' });
+
+    if (!hasProminentUpdate) {
+      items.push(...this.buildUpdateMenuItems());
+    }
+
     items.push(
-      { type: 'separator' },
       {
         label: this.status === 'setup' ? 'Connect Gemini API Key…' : 'Settings…',
         accelerator: 'CommandOrControl+,',

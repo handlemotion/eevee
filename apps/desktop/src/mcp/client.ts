@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { delimiter, dirname, isAbsolute } from 'node:path';
 import { McpAuthError, parseWwwAuthenticate, type WwwAuthenticateChallenge } from './oauth.js';
 import type { McpRawTool, McpServerConfig, McpServerSecret, McpToolExecutionResult } from './types.js';
 
@@ -276,14 +276,24 @@ export function buildQualifiedToolName(
   return candidate;
 }
 
-function buildSubprocessEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+export function buildSubprocessEnv(
+  extraEnv?: Record<string, string>,
+  platform: NodeJS.Platform = process.platform,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  if (platform === 'win32') {
+    return {
+      ...baseEnv,
+      ...(extraEnv ?? {}),
+    };
+  }
   const extraPaths = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
-  const currentPath = process.env.PATH ?? '';
+  const currentPath = baseEnv.PATH ?? '';
   const merged = new Set(
     [...currentPath.split(':'), ...extraPaths].map((p) => p.trim()).filter((p) => p !== ''),
   );
   return {
-    ...process.env,
+    ...baseEnv,
     PATH: [...merged].join(':'),
     ...(extraEnv ?? {}),
   };
@@ -754,15 +764,21 @@ export class McpClient {
     const resolvedCwd = cwd && existsSync(cwd) ? cwd : undefined;
     const env = buildSubprocessEnv(this.options.secret?.env);
 
-    // Ensure macOS apps can also find sibling node/python binaries when given an absolute command.
-    if (command.startsWith('/') && existsSync(command)) {
+    // Ensure desktop apps can also find sibling node/python binaries when given an absolute command.
+    if (isAbsolute(command) && existsSync(command)) {
       const binDir = dirname(command);
-      env.PATH = `${binDir}:${env.PATH ?? ''}`;
+      const pathKey = process.platform === 'win32' ? (Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'Path') : 'PATH';
+      env[pathKey] = env[pathKey] ? `${binDir}${delimiter}${env[pathKey]}` : binDir;
     }
+
+    // On Windows, bare commands like `npx`, `pnpm`, or `.cmd`/`.bat` wrappers need shell execution.
+    const needsWindowsShell =
+      process.platform === 'win32' && (!command.toLowerCase().endsWith('.exe') || /\.(cmd|bat)$/i.test(command));
 
     const proc = spawn(command, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
+      shell: needsWindowsShell,
+      windowsHide: true,
       env,
       ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
     });

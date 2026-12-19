@@ -3,6 +3,7 @@ import type { ConfirmationRequest } from '@granola/shared';
 import type { GranolaBridge, OrbUpdatePayload, SettingsTab, WakeWordEngineState } from './bridge.js';
 import type { McpServerStatus } from './mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from './secrets.js';
+import type { UpdateStatus } from './updater.js';
 
 const bridge: GranolaBridge = {
   bootstrap: () => ipcRenderer.invoke('granola:bootstrap'),
@@ -90,6 +91,13 @@ const bridge: GranolaBridge = {
     return () => ipcRenderer.removeListener('granola:confirmation', listener);
   },
   decide: (confirmationId, decision) => ipcRenderer.invoke('granola:decide', { confirmationId, decision }),
+  checkForUpdates: () => ipcRenderer.invoke('granola:check-for-updates'),
+  installOrOpenUpdate: () => ipcRenderer.invoke('granola:install-or-open-update'),
+  onUpdateStatus: (handler) => {
+    const listener = (_event: unknown, status: UpdateStatus) => handler(status);
+    ipcRenderer.on('granola:update-status', listener);
+    return () => ipcRenderer.removeListener('granola:update-status', listener);
+  },
 };
 
 contextBridge.exposeInMainWorld('granola', bridge);

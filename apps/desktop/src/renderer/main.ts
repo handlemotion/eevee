@@ -6,6 +6,7 @@ import { WakeWordBridge } from '../audio/wakeword.js';
 import type { DesktopBootstrap, GranolaBridge, SettingsTab, WakeWordEngineState } from '../bridge.js';
 import type { McpAuthMode, McpServerStatus, McpTransportType } from '../mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from '../secrets.js';
+import type { UpdateStatus } from '../updater.js';
 import { IdleWatchdog } from '../session/idle-watchdog.js';
 import { LiveSession } from '../session/live-session.js';
 import type { CaptionRow } from '../session/rolling-captions.js';
@@ -128,7 +129,9 @@ const dom = {
   inputBackendUrl: el<HTMLInputElement>('input-backend-url'),
   btnTestSidecar: el<HTMLButtonElement>('btn-test-sidecar'),
   sidecarFeedback: el<HTMLDivElement>('sidecar-feedback'),
+  settingsVersion: el<HTMLSpanElement>('settings-version'),
   settingsShortcut: el<HTMLSpanElement>('settings-shortcut'),
+  btnCheckUpdates: el<HTMLButtonElement>('btn-check-updates'),
   btnQuit: el<HTMLButtonElement>('btn-quit'),
 
   remoteAudio: el<HTMLAudioElement>('remote-audio'),
@@ -312,6 +315,8 @@ function createPreviewBridge(mode: string): GranolaBridge {
       mcpServers,
       platform: 'darwin',
       shortcutLabel: '⌘⇧G',
+      appVersion: '0.1.0',
+      updateStatus: { phase: 'idle', currentVersion: '0.1.0' },
     }),
     saveApiKey: async (key) => {
       if (key.trim().length < 8) {
@@ -422,6 +427,9 @@ function createPreviewBridge(mode: string): GranolaBridge {
     onOrbUpdate: () => () => undefined,
     onConfirmation: () => () => undefined,
     decide: async () => ({ executed: false }),
+    checkForUpdates: async () => ({ phase: 'up-to-date', currentVersion: '0.1.0', checkedAt: Date.now() }),
+    installOrOpenUpdate: async () => undefined,
+    onUpdateStatus: () => () => undefined,
   };
 }
 
@@ -466,13 +474,56 @@ async function boot(): Promise<void> {
   let remoteAudioMonitor: RemoteAudioMonitor | undefined;
   let unsubscribeMicLevel: (() => void) | undefined;
 
+  dom.settingsVersion.textContent = `Granola v${initial.appVersion}`;
   dom.settingsShortcut.textContent = initial.shortcutLabel;
   if (initial.platform === 'darwin' && !isPreview) {
     document.body.classList.add('platform-darwin');
   }
-  if (initial.platform !== 'darwin') {
+  if (initial.platform !== 'darwin' && initial.platform !== 'win32') {
     dom.rowLoginItem.classList.add('hidden');
   }
+
+  let updateStatus: UpdateStatus = initial.updateStatus;
+  function renderUpdateButton(): void {
+    switch (updateStatus.phase) {
+      case 'checking':
+        dom.btnCheckUpdates.textContent = 'Checking…';
+        dom.btnCheckUpdates.disabled = true;
+        break;
+      case 'downloading':
+        dom.btnCheckUpdates.textContent = `Downloading v${updateStatus.version} (${updateStatus.percent}%)…`;
+        dom.btnCheckUpdates.disabled = true;
+        break;
+      case 'downloaded':
+        dom.btnCheckUpdates.textContent = `Install v${updateStatus.version} & Restart`;
+        dom.btnCheckUpdates.disabled = false;
+        break;
+      case 'available':
+        dom.btnCheckUpdates.textContent = `Update to v${updateStatus.version}`;
+        dom.btnCheckUpdates.disabled = false;
+        break;
+      case 'up-to-date':
+        dom.btnCheckUpdates.textContent = 'Up to date';
+        dom.btnCheckUpdates.disabled = false;
+        break;
+      default:
+        dom.btnCheckUpdates.textContent = 'Check for updates';
+        dom.btnCheckUpdates.disabled = false;
+        break;
+    }
+  }
+  renderUpdateButton();
+  dom.btnCheckUpdates.addEventListener('click', () => {
+    if (updateStatus.phase === 'downloaded' || updateStatus.phase === 'available') {
+      void bridge.installOrOpenUpdate();
+    } else {
+      void bridge.checkForUpdates();
+    }
+  });
+  bridge.onUpdateStatus((next) => {
+    updateStatus = next;
+    renderUpdateButton();
+  });
 
   preloadListeningChimes();
 
@@ -562,9 +613,18 @@ async function boot(): Promise<void> {
   function updateSettingsUi(): void {
     dom.settingsKeyMasked.textContent = apiKey.maskedKey ?? 'Not set';
     dom.settingsKeySource.className = apiKey.configured ? 'pill pill-green' : 'pill pill-amber';
+    const vaultShortLabel =
+      initial.platform === 'darwin' ? 'Keychain' : initial.platform === 'win32' ? 'Windows DPAPI' : 'Keyring';
+    const vaultLongLabel =
+      initial.platform === 'darwin'
+        ? 'Encrypted in macOS Keychain · Never leaves your Mac'
+        : initial.platform === 'win32'
+          ? 'Encrypted with Windows DPAPI · Never leaves your PC'
+          : 'Encrypted in system keyring · Never sent to third-party servers';
+
     dom.settingsKeySource.textContent =
       apiKey.source === 'keychain'
-        ? 'Keychain'
+        ? vaultShortLabel
         : apiKey.source === 'env'
           ? 'Environment'
           : apiKey.source === 'local-file'
@@ -572,7 +632,7 @@ async function boot(): Promise<void> {
             : 'Missing';
 
     dom.setupKeychainLabel.textContent = apiKey.keychainAvailable
-      ? 'Encrypted in macOS Keychain · Never leaves your Mac'
+      ? vaultLongLabel
       : 'Stored locally with 0600 permissions · Never sent to third-party servers';
 
     dom.selectModel.value = settings.model;

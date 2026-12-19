@@ -1,4 +1,4 @@
-import { createWriteStream, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -56,10 +56,16 @@ async function main() {
 
     for (const file of REQUIRED_FILES) {
       const src = join(tmpExtract, file);
+      const dest = join(targetDir, file);
       if (!existsSync(src)) {
         throw new Error(`Expected model file missing from archive: ${file}`);
       }
-      execFileSync('mv', [src, join(targetDir, file)]);
+      try {
+        renameSync(src, dest);
+      } catch {
+        copyFileSync(src, dest);
+        rmSync(src, { force: true });
+      }
     }
 
     writeFileSync(keywordsPath, DEFAULT_KEYWORDS, 'utf8');
