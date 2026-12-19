@@ -1187,9 +1187,25 @@ const handleInkboxWebhook = async (c: { req: { text: () => Promise<string>; head
 
   const parsed = parseInkboxWebhook(parsedJson);
   if (parsed.kind === 'ignored') {
+    const obj = typeof parsedJson === 'object' && parsedJson !== null ? (parsedJson as Record<string, unknown>) : {};
+    const dataObj = typeof obj.data === 'object' && obj.data !== null ? (obj.data as Record<string, unknown>) : {};
+    const msgObj = typeof dataObj.message === 'object' && dataObj.message !== null ? (dataObj.message as Record<string, unknown>) : {};
+    console.log('imessage_webhook_ignored', JSON.stringify({
+      reason: parsed.reason,
+      topKeys: Object.keys(obj),
+      eventType: obj.event_type ?? obj.type ?? obj.event ?? null,
+      dataKeys: Object.keys(dataObj),
+      msgKeys: Object.keys(msgObj),
+    }));
     return c.json({ ok: true, ignored: parsed.reason }, 200);
   }
   const msg = parsed.message;
+  console.log('imessage_webhook_parsed', JSON.stringify({
+    eventId: msg.eventId,
+    identityId: msg.identityId,
+    conversationId: msg.conversationId,
+    senderNumber: msg.senderNumber,
+  }));
 
   // Match the target user channel by exact E.164 phone first (supports shared @eeveeai handle),
   // then fall back to identity_id for single-user dedicated identities.

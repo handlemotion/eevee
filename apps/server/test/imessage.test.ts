@@ -123,6 +123,33 @@ test('parseInkboxWebhook parses 1:1 imessage.received and ignores groups, echoes
     parseInkboxWebhook({ id: 'inbev_4', event_type: 'imessage.reaction', data: {} }),
     { kind: 'ignored', reason: 'unsupported_event:imessage.reaction' },
   );
+
+  // Live Inkbox payload shape: conversation_id and content live on data.message
+  const liveShape = parseInkboxWebhook({
+    id: 'inbev_live',
+    event_type: 'imessage.received',
+    timestamp: '2026-12-19T23:13:44Z',
+    data: {
+      agent_identities: [{ id: 'ea417e54-5d91-4e0a-a6b0-ca54f74592d2' }],
+      contacts: [],
+      message: {
+        id: 'msg_live',
+        conversation_id: 'conv_live_99',
+        content: 'test',
+        direction: 'inbound',
+        sender_number: '+525567067414',
+        remote_number: '+525567067414',
+        is_group: false,
+        media: [],
+      },
+    },
+  });
+  assert.equal(liveShape.kind, 'message');
+  if (liveShape.kind === 'message') {
+    assert.equal(liveShape.message.conversationId, 'conv_live_99');
+    assert.equal(liveShape.message.text, 'test');
+    assert.equal(liveShape.message.senderNumber, '+525567067414');
+  }
 });
 
 test('formatPlainTextReply strips markdown clutter cleanly for iMessage', () => {

@@ -173,23 +173,40 @@ export function parseInkboxWebhook(raw: unknown): InkboxParseResult {
     return { kind: 'ignored', reason: 'outbound_echo' };
   }
 
-  const conversationId = typeof data.conversation_id === 'string' ? data.conversation_id.trim() : '';
+  const conversationId =
+    (typeof data.conversation_id === 'string' && data.conversation_id.trim()) ||
+    (typeof msg.conversation_id === 'string' && msg.conversation_id.trim()) ||
+    '';
   const senderNumber = normalizeE164(
     typeof msg.sender_number === 'string'
       ? msg.sender_number
-      : typeof msg.from === 'string'
-        ? msg.from
-        : null,
+      : typeof msg.remote_number === 'string'
+        ? msg.remote_number
+        : typeof msg.from === 'string'
+          ? msg.from
+          : null,
   );
   const remoteNumber = normalizeE164(typeof msg.remote_number === 'string' ? msg.remote_number : senderNumber);
   if (!conversationId || !senderNumber) {
     return { kind: 'ignored', reason: 'missing_sender_or_conversation' };
   }
 
-  const text = typeof msg.text === 'string' ? msg.text.trim() : '';
-  const mediaUrls = Array.isArray(msg.media_urls)
-    ? msg.media_urls.filter((u): u is string => typeof u === 'string' && u.trim().length > 0).slice(0, 8)
-    : [];
+  const text =
+    typeof msg.text === 'string'
+      ? msg.text.trim()
+      : typeof msg.content === 'string'
+        ? msg.content.trim()
+        : '';
+  const rawMedia = Array.isArray(msg.media_urls)
+    ? msg.media_urls
+    : Array.isArray(msg.media)
+      ? msg.media.map((m) =>
+          typeof m === 'string' ? m : typeof m === 'object' && m !== null && typeof (m as { url?: unknown }).url === 'string' ? (m as { url: string }).url : '',
+        )
+      : [];
+  const mediaUrls = rawMedia
+    .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+    .slice(0, 8);
 
   if (!text && mediaUrls.length === 0) {
     return { kind: 'ignored', reason: 'empty_message' };
