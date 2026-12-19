@@ -168,33 +168,49 @@ struct SettingsRootView: View {
                 .frame(width: 0.5)
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-            // Detail pane scrolling cleanly beneath the unified 52pt titlebar with native macOS 26
-            // soft scroll-edge blur/fade automatically applied behind the top safe-area header.
-            ScrollView(.vertical, showsIndicators: false) {
-                Group {
-                    switch model.selectedPane {
-                    case .general:
-                        GeneralPane(model: model)
-                    case .voice:
-                        VoicePane(model: model)
-                    case .wakeWord:
-                        WakeWordPane(model: model)
-                    case .privacy:
-                        PrivacyPane(model: model)
-                    case .connections:
-                        ConnectionsPane(model: model)
-                    case .developers:
-                        DevelopersPane(model: model)
+            // Detail pane scrolling cleanly beneath the unified 52pt titlebar, masked smoothly
+            // at the top edge so content fades cleanly behind the title with zero resting tint.
+            ZStack(alignment: .top) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    Group {
+                        switch model.selectedPane {
+                        case .general:
+                            GeneralPane(model: model)
+                        case .voice:
+                            VoicePane(model: model)
+                        case .wakeWord:
+                            WakeWordPane(model: model)
+                        case .privacy:
+                            PrivacyPane(model: model)
+                        case .connections:
+                            ConnectionsPane(model: model)
+                        case .developers:
+                            DevelopersPane(model: model)
+                        }
                     }
+                    .frame(maxWidth: 620, alignment: .leading)
+                    .padding(.horizontal, 28)
+                    .padding(.top, Self.titlebarHeight + 12)
+                    .padding(.bottom, 28)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 620, alignment: .leading)
-                .padding(.horizontal, 28)
-                .padding(.top, 12)
-                .padding(.bottom, 28)
-                .frame(maxWidth: .infinity)
-            }
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .safeAreaBar(edge: .top, spacing: 0) {
+                .mask(
+                    VStack(spacing: 0) {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .clear, location: 0.28),
+                                .init(color: .black.opacity(0.35), location: 0.62),
+                                .init(color: .black, location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: Self.titlebarHeight + 24)
+                        Color.black
+                    }
+                )
+
                 MainPanelHeader(model: model)
                     .frame(height: Self.titlebarHeight)
             }
