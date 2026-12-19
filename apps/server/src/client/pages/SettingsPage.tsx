@@ -205,6 +205,10 @@ export function SettingsPage({
       url.searchParams.set('tab', next);
     }
     window.history.replaceState(null, '', url.pathname + url.search);
+    if (window.scrollY > 0) {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduced ? 'instant' : 'smooth' });
+    }
   }
 
   // Account-level voice & assistant settings
@@ -702,8 +706,8 @@ export function SettingsPage({
   return (
     <div className="min-h-dvh px-4 pt-12 pb-[72px] flex justify-center">
       <main className="w-full max-w-[450px] flex flex-col gap-5">
-        {/* Hero + Pill Tabs */}
-        <header className="flex flex-col items-center gap-4 pt-3 pb-2 text-center">
+        {/* Hero (scrolls out naturally) */}
+        <header className="flex flex-col items-center gap-4 pt-3 text-center">
           <EeveeOrb />
           <div className="flex flex-col items-center gap-1">
             <h1 className="m-0 text-[17px] font-normal leading-[1.2] text-[var(--text)] text-balance">
@@ -713,9 +717,17 @@ export function SettingsPage({
               {user.email}
             </p>
           </div>
+        </header>
+
+        {/* Sticky Pill Tabs (32px off top when stuck, progressive fade/blur underneath) */}
+        <div className="sticky top-0 z-20 -mx-4 -mt-4 px-4 pt-8 pb-3 flex justify-center">
+          <div
+            aria-hidden="true"
+            className="sticky-tabs-backdrop pointer-events-none absolute inset-x-0 top-0 -bottom-5 -z-10"
+          />
           <nav
             aria-label="Settings sections"
-            className="flex flex-wrap items-center justify-center gap-1 pt-1"
+            className="flex flex-wrap items-center justify-center gap-1"
           >
             {SETTINGS_TABS.map((tab) => {
               const selected = activeTab === tab.id;
@@ -737,10 +749,9 @@ export function SettingsPage({
               );
             })}
           </nav>
-        </header>
+        </div>
 
-        {activeTab === 'connections' ? (
-          <>
+        <div className={activeTab === 'connections' ? 'flex flex-col gap-5' : 'hidden'}>
             {/* Primary Connections & API Key */}
             <SettingsSection>
           <SettingsCard>
@@ -933,11 +944,9 @@ export function SettingsPage({
 
         {/* Remote MCP Connections */}
         <ConnectionsSection />
-          </>
-        ) : null}
+        </div>
 
-        {activeTab === 'general' ? (
-          <>
+        <div className={activeTab === 'general' ? 'flex flex-col gap-5' : 'hidden'}>
             {/* Devices */}
         <SettingsSection title="Devices">
           <SettingsCard>
@@ -1104,12 +1113,15 @@ export function SettingsPage({
             </div>
           </SettingsCard>
         </SettingsSection>
-          </>
-        ) : null}
+        </div>
 
-        {activeTab === 'memory' ? <MemorySection /> : null}
+        <div className={activeTab === 'memory' ? 'flex flex-col gap-5' : 'hidden'}>
+          <MemorySection />
+        </div>
 
-        {activeTab === 'vault' ? <VaultSection showTitle={false} /> : null}
+        <div className={activeTab === 'vault' ? 'flex flex-col gap-5' : 'hidden'}>
+          <VaultSection showTitle={false} />
+        </div>
       </main>
 
       {/* Edit Device Dialog */}
