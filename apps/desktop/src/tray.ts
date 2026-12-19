@@ -283,6 +283,13 @@ export class TrayController {
             click: () => this.handlers.onInstallOrOpenUpdate(),
           },
         ];
+      case 'installing':
+        return [
+          {
+            label: `Installing Update v${u.version}…`,
+            enabled: false,
+          },
+        ];
       case 'downloading':
         return [
           {
@@ -294,7 +301,7 @@ export class TrayController {
         return [
           {
             label: u.canAutoInstall
-              ? `Update Available (v${u.version}) — Download…`
+              ? `Update to v${u.version}`
               : `Update Available (v${u.version}) — Download Release…`,
             click: () => this.handlers.onInstallOrOpenUpdate(),
           },
@@ -338,7 +345,8 @@ export class TrayController {
     const hasProminentUpdate =
       this.updateStatus.phase === 'downloaded' ||
       this.updateStatus.phase === 'available' ||
-      this.updateStatus.phase === 'downloading';
+      this.updateStatus.phase === 'downloading' ||
+      this.updateStatus.phase === 'installing';
 
     if (hasProminentUpdate) {
       items.push(...this.buildUpdateMenuItems());

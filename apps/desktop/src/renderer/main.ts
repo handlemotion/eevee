@@ -494,6 +494,10 @@ async function boot(): Promise<void> {
         dom.btnCheckUpdates.textContent = `Downloading v${updateStatus.version} (${updateStatus.percent}%)…`;
         dom.btnCheckUpdates.disabled = true;
         break;
+      case 'installing':
+        dom.btnCheckUpdates.textContent = `Installing v${updateStatus.version}…`;
+        dom.btnCheckUpdates.disabled = true;
+        break;
       case 'downloaded':
         dom.btnCheckUpdates.textContent = `Install v${updateStatus.version} & Restart`;
         dom.btnCheckUpdates.disabled = false;

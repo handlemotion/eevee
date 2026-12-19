@@ -10,7 +10,12 @@ import {
   buildReleaseUrl,
   compareSemver,
   parseSemver,
+  resolveMacAppBundlePath,
+  selectMacZipAsset,
+  verifySha256Digest,
   type AutoUpdaterLike,
+  type GitHubReleaseAsset,
+  type MacZipInstaller,
   type UpdateStatus,
 } from '../src/updater.js';
 
@@ -152,6 +157,149 @@ test('UpdateController falls back to GitHub Releases API when macOS build is uns
   assert.deepEqual(openedUrls, [
     'https://github.com/handlemotion/eevee/releases/tag/desktop-v0.2.0',
   ]);
+
+  controller.dispose();
+});
+
+test('macOS bundle resolution, zip asset selection, and SHA-256 verification', () => {
+  assert.equal(
+    resolveMacAppBundlePath('/Applications/Eevee.app/Contents/MacOS/Eevee'),
+    '/Applications/Eevee.app',
+  );
+  assert.equal(
+    resolveMacAppBundlePath('/Users/rodrigo/Applications/Eevee.app/Contents/MacOS/Eevee'),
+    '/Users/rodrigo/Applications/Eevee.app',
+  );
+  assert.equal(resolveMacAppBundlePath('/Volumes/Eevee/Eevee.app/Contents/MacOS/Eevee'), null);
+  assert.equal(
+    resolveMacAppBundlePath('/private/var/folders/xx/AppTranslocation/abc/d/Eevee.app/Contents/MacOS/Eevee'),
+    null,
+  );
+  assert.equal(resolveMacAppBundlePath('/usr/local/bin/electron'), null);
+
+  const assets: GitHubReleaseAsset[] = [
+    {
+      name: 'Eevee-0.2.0-arm64-mac.zip.blockmap',
+      browser_download_url:
+        'https://github.com/handlemotion/eevee/releases/download/desktop-v0.2.0/Eevee-0.2.0-arm64-mac.zip.blockmap',
+    },
+    {
+      name: 'Eevee-0.2.0-arm64.dmg',
+      browser_download_url:
+        'https://github.com/handlemotion/eevee/releases/download/desktop-v0.2.0/Eevee-0.2.0-arm64.dmg',
+    },
+    {
+      name: 'Eevee-0.2.0-arm64-mac.zip',
+      browser_download_url:
+        'https://github.com/handlemotion/eevee/releases/download/desktop-v0.2.0/Eevee-0.2.0-arm64-mac.zip',
+      digest: `sha256:${'a'.repeat(64)}`,
+    },
+    {
+      name: 'Eevee-0.2.0-mac.zip',
+      browser_download_url:
+        'https://github.com/handlemotion/eevee/releases/download/desktop-v0.2.0/Eevee-0.2.0-mac.zip',
+    },
+    {
+      name: 'Eevee-0.2.0-arm64-mac.zip',
+      browser_download_url: 'https://evil.example.com/Eevee-0.2.0-arm64-mac.zip',
+    },
+  ];
+
+  assert.equal(selectMacZipAsset(assets, 'arm64')?.name, 'Eevee-0.2.0-arm64-mac.zip');
+  assert.equal(selectMacZipAsset(assets, 'x64')?.name, 'Eevee-0.2.0-mac.zip');
+  assert.equal(
+    selectMacZipAsset(
+      [
+        {
+          name: 'Eevee-0.2.0-arm64-mac.zip',
+          browser_download_url: 'https://evil.example.com/Eevee-0.2.0-arm64-mac.zip',
+        },
+      ],
+      'arm64',
+    ),
+    null,
+  );
+
+  assert.equal(verifySha256Digest('a'.repeat(64), `sha256:${'A'.repeat(64)}`), true);
+  assert.equal(verifySha256Digest('a'.repeat(64), null), true);
+  assert.equal(verifySha256Digest('a'.repeat(64), `sha256:${'b'.repeat(64)}`), false);
+  assert.equal(verifySha256Digest('a'.repeat(64), 'md5:1234'), false);
+});
+
+test('UpdateController installs unsigned macOS updates in-app without opening GitHub', async () => {
+  const fake = new FakeAutoUpdater();
+  fake.nextCheckError = new Error('Could not get code signature for running application');
+
+  const openedUrls: string[] = [];
+  const phases: UpdateStatus['phase'][] = [];
+  let installedAssetName: string | undefined;
+  let beforeQuitCalled = false;
+  let quitCalled = false;
+
+  const fakeInstaller: MacZipInstaller = {
+    canInstallInPlace: () => true,
+    async downloadAndInstall({ asset, onProgress, onExtracting }) {
+      installedAssetName = asset.name;
+      onProgress(35);
+      onProgress(100);
+      onExtracting();
+    },
+  };
+
+  const fakeFetch: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({
+        tag_name: 'desktop-v0.3.0',
+        html_url: 'https://github.com/handlemotion/eevee/releases/tag/desktop-v0.3.0',
+        assets: [
+          {
+            name: 'Eevee-0.3.0-arm64-mac.zip',
+            browser_download_url:
+              'https://github.com/handlemotion/eevee/releases/download/desktop-v0.3.0/Eevee-0.3.0-arm64-mac.zip',
+            size: 108_000_000,
+            digest: `sha256:${'f'.repeat(64)}`,
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+
+  const controller = new UpdateController({
+    currentVersion: '0.2.0',
+    isPackaged: true,
+    platform: 'darwin',
+    arch: 'arm64',
+    autoUpdater: fake,
+    macZipInstaller: fakeInstaller,
+    fetchImpl: fakeFetch,
+    initialDelayMs: 60_000,
+    onStatusChange: (status) => phases.push(status.phase),
+    onOpenExternal: (url) => {
+      openedUrls.push(url);
+    },
+    onBeforeQuitAndInstall: () => {
+      beforeQuitCalled = true;
+    },
+    onQuitForInstall: () => {
+      quitCalled = true;
+    },
+  });
+
+  controller.start();
+  const status = await controller.checkForUpdates(true);
+  assert.equal(status.phase, 'available');
+  if (status.phase === 'available') {
+    assert.equal(status.version, '0.3.0');
+    assert.equal(status.canAutoInstall, true);
+  }
+
+  await controller.installOrOpenUpdate();
+  assert.equal(installedAssetName, 'Eevee-0.3.0-arm64-mac.zip');
+  assert.equal(beforeQuitCalled, true);
+  assert.equal(quitCalled, true);
+  assert.deepEqual(openedUrls, []);
+  assert.ok(phases.includes('downloading'));
+  assert.ok(phases.includes('installing'));
 
   controller.dispose();
 });

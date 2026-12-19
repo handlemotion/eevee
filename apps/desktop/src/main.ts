@@ -958,6 +958,10 @@ if (!gotSingleInstanceLock) {
       onBeforeQuitAndInstall: () => {
         isQuitting = true;
       },
+      onQuitForInstall: () => {
+        isQuitting = true;
+        app.quit();
+      },
     });
 
     tray = new TrayController(resolveTrayAssetsDir(), {
