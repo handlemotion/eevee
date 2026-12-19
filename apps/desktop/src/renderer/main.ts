@@ -1,4 +1,4 @@
-import { playCloseChime, playTickChime, playWakeChime } from '../audio/chimes.js';
+import { playCloseChime, playTickChime, playWakeChime, preloadListeningChimes } from '../audio/chimes.js';
 import { openMicrophone, type MicStream } from '../audio/mic.js';
 import { createStartupAudioBuffer, type StartupAudioBuffer } from '../audio/startup-buffer.js';
 import { WakeWordBridge } from '../audio/wakeword.js';
@@ -222,6 +222,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
     ensureWakeModel: async () => ({ status: 'ready', phrase: settings.wakePhrase }),
     triggerTestWake: () => undefined,
     reportState: () => undefined,
+    reportAudioLevel: () => undefined,
     openExternal: async () => undefined,
     readClipboardText: async () => 'AIzaSyDemoPreviewKey928374',
     hideWindow: () => undefined,
@@ -231,6 +232,8 @@ function createPreviewBridge(mode: string): GranolaBridge {
     onToggleTalk: () => () => undefined,
     onToggleMute: () => () => undefined,
     onOpenSettings: () => () => undefined,
+    onSettingsChanged: () => () => undefined,
+    onOrbUpdate: () => () => undefined,
     onConfirmation: () => () => undefined,
     decide: async () => ({ executed: false }),
   };
@@ -271,9 +274,14 @@ async function boot(): Promise<void> {
   let unsubscribeMicLevel: (() => void) | undefined;
 
   dom.settingsShortcut.textContent = initial.shortcutLabel;
+  if (initial.platform === 'darwin' && !isPreview) {
+    document.body.classList.add('platform-darwin');
+  }
   if (initial.platform !== 'darwin') {
     dom.rowLoginItem.classList.add('hidden');
   }
+
+  preloadListeningChimes();
 
   function showMainError(message: string | null): void {
     if (message === null || message.trim() === '') {
@@ -463,10 +471,18 @@ async function boot(): Promise<void> {
         autoGainControl: true,
       });
       mic = opened;
+      let lastOrbLevelSentAt = 0;
       unsubscribeMicLevel = opened.onLevel((level) => {
         renderVisualizer(level, phase, muted);
         if (phase === 'live' && !muted) {
           watchdog?.noteLevel(level);
+        }
+        if (phase === 'connecting' || phase === 'live') {
+          const now = performance.now();
+          if (now - lastOrbLevelSentAt >= 32) {
+            lastOrbLevelSentAt = now;
+            bridge.reportAudioLevel(muted ? 0 : level);
+          }
         }
       });
       addLog('Microphone ready (WebRTC AEC enabled).');
@@ -675,6 +691,10 @@ async function boot(): Promise<void> {
   });
 
   dom.btnBack.addEventListener('click', () => {
+    if (!isPreview && apiKey.configured) {
+      bridge.hideWindow();
+      return;
+    }
     setView(apiKey.configured ? 'main' : 'setup');
   });
 
@@ -901,10 +921,11 @@ async function boot(): Promise<void> {
   });
 
   dom.btnTestWake.addEventListener('click', () => {
-    setView('main');
     if (isPreview) {
+      setView('main');
       dom.btnTalk.click();
     } else {
+      bridge.hideWindow();
       bridge.triggerTestWake();
     }
   });
@@ -932,7 +953,21 @@ async function boot(): Promise<void> {
   bridge.onToggleMute(() => toggleMute());
 
   bridge.onOpenSettings(() => {
-    setView('settings');
+    dom.settingsKeyForm.classList.add('hidden');
+    dom.settingsKeySummary.classList.remove('hidden');
+    dom.settingsKeyError.classList.add('hidden');
+    setView(apiKey.configured ? 'settings' : 'setup');
+  });
+
+  bridge.onSettingsChanged((updated) => {
+    settings = updated;
+    if (session === undefined && apiKey.configured && phase !== 'error') {
+      phase = settings.wakeWordEnabled && wakeState.status === 'ready' ? 'listening' : 'idle';
+    }
+    updateSettingsUi();
+    updateWakeUi();
+    updateStageUi();
+    void syncWakeWordStreaming();
   });
 
   bridge.onConfirmation((request) => {

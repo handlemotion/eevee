@@ -27,6 +27,8 @@ asarUnpack:
 extraResources:
   - from: assets/tray
     to: tray
+  - from: assets/chimes
+    to: chimes
   - from: assets/models/kws
     to: models/kws
     filter:

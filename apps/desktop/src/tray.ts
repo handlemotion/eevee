@@ -2,67 +2,84 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Menu, Tray, nativeImage, type NativeImage, type Rectangle } from 'electron';
 import type { ConfirmationRequest } from '@granola/shared';
+import type { UserSettings } from './secrets.js';
 
 export interface TrayHandlers {
-  onTogglePopover: () => void;
   onToggleTalk: () => void;
   onToggleMute: () => void;
   onOpenSettings: () => void;
+  onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onQuit: () => void;
   onDecide: (confirmationId: string, decision: 'approved' | 'denied') => void;
 }
 
 export type TrayStatus = 'setup' | 'idle' | 'listening' | 'connecting' | 'live' | 'error';
 
+export const AVAILABLE_VOICES = ['Fola', 'Aoede', 'Charon', 'Fenrir', 'Kore', 'Puck'] as const;
+
+export const SENSITIVITY_PRESETS = [
+  { label: 'Strict', value: 0.35 },
+  { label: 'Balanced', value: 0.55 },
+  { label: 'Sensitive', value: 0.75 },
+] as const;
+
 /**
- * Native macOS menu-bar controller.
+ * Pure macOS native menu-bar controller.
  *
- * - Left-click toggles the compact Granola popover anchored below the icon.
- * - Right-click opens the quick native context menu (Start/End, Mute,
- *   Settings, Pending Confirmations, Quit).
- * - Uses macOS template images for idle/listening/muted so the icon adapts
- *   automatically to Light & Dark menu bars, and a crisp green icon while live.
+ * - Clicking the menu-bar waveform opens a native macOS NSMenu (no custom HTML
+ *   popover).
+ * - Displays an 18pt Apple-native template 5-bar waveform icon that adapts
+ *   automatically to Light and Dark menu bars, and subtly animates through
+ *   4 waveform frames while Granola is actively connecting or live.
  */
 export class TrayController {
   private tray: Tray | undefined;
   private status: TrayStatus = 'idle';
   private muted = false;
   private detail = '';
+  private settings: UserSettings | undefined;
   private pending: ConfirmationRequest[] = [];
-  private icons: {
-    default: NativeImage;
-    live: NativeImage;
-    muted: NativeImage;
-  } | undefined;
+  private waveTimer: NodeJS.Timeout | undefined;
+  private waveFrameIndex = 0;
+  private icons:
+    | {
+        default: NativeImage;
+        muted: NativeImage;
+        waveFrames: NativeImage[];
+      }
+    | undefined;
 
   constructor(
     private readonly trayAssetsDir: string,
     private readonly handlers: TrayHandlers,
   ) {}
 
-  init(): void {
+  init(initialSettings?: UserSettings): void {
+    this.settings = initialSettings;
+
+    const defaultIcon = this.loadIcon('trayTemplate.png', true);
+    const waveFrames = [1, 2, 3, 4]
+      .map((n) => this.loadIcon(`trayWave${n}Template.png`, true))
+      .filter((img) => !img.isEmpty());
+
     this.icons = {
-      default: this.loadIcon('trayTemplate.png', true),
-      live: this.loadIcon('trayLive.png', false),
+      default: defaultIcon,
       muted: this.loadIcon('trayMutedTemplate.png', true),
+      waveFrames: waveFrames.length > 0 ? waveFrames : [defaultIcon],
     };
 
     this.tray = new Tray(this.icons.default);
     this.tray.setToolTip('Granola');
-
-    this.tray.on('click', () => {
-      this.handlers.onTogglePopover();
-    });
-
-    this.tray.on('right-click', () => {
-      this.tray?.popUpContextMenu(this.buildMenu());
-    });
-
     this.render();
   }
 
   getBounds(): Rectangle | undefined {
     return this.tray?.getBounds();
+  }
+
+  setSettings(settings: UserSettings): void {
+    this.settings = settings;
+    this.renderMenu();
   }
 
   setStatus(status: TrayStatus, detail = '', muted = false): void {
@@ -74,7 +91,13 @@ export class TrayController {
 
   setPending(requests: ConfirmationRequest[]): void {
     this.pending = requests;
-    this.render();
+    this.renderMenu();
+  }
+
+  dispose(): void {
+    this.stopWaveAnimation();
+    this.tray?.destroy();
+    this.tray = undefined;
   }
 
   private loadIcon(filename: string, isTemplate: boolean): NativeImage {
@@ -89,45 +112,68 @@ export class TrayController {
     return img;
   }
 
+  private startWaveAnimation(): void {
+    if (this.waveTimer !== undefined || this.icons === undefined || this.icons.waveFrames.length <= 1) {
+      return;
+    }
+    this.waveFrameIndex = 0;
+    this.tray?.setImage(this.icons.waveFrames[0]!);
+    this.waveTimer = setInterval(() => {
+      if (this.tray === undefined || this.icons === undefined) return;
+      this.waveFrameIndex = (this.waveFrameIndex + 1) % this.icons.waveFrames.length;
+      const frame = this.icons.waveFrames[this.waveFrameIndex];
+      if (frame !== undefined) {
+        this.tray.setImage(frame);
+      }
+    }, 170);
+    this.waveTimer.unref();
+  }
+
+  private stopWaveAnimation(): void {
+    if (this.waveTimer !== undefined) {
+      clearInterval(this.waveTimer);
+      this.waveTimer = undefined;
+    }
+  }
+
   private render(): void {
     if (this.tray === undefined || this.icons === undefined) return;
 
-    const icon =
-      this.status === 'live'
-        ? this.muted
-          ? this.icons.muted
-          : this.icons.live
-        : this.muted
-          ? this.icons.muted
-          : this.icons.default;
+    const isActivelyListening = (this.status === 'live' || this.status === 'connecting') && !this.muted;
 
-    this.tray.setImage(icon);
+    if (isActivelyListening) {
+      this.startWaveAnimation();
+    } else {
+      this.stopWaveAnimation();
+      this.tray.setImage(this.muted ? this.icons.muted : this.icons.default);
+    }
 
     const tooltipStatus = {
       setup: 'Granola — Add Gemini API key to start',
       idle: 'Granola — Ready',
-      listening: 'Granola — Listening for "Hey Granola"',
+      listening: `Granola — Listening for "${this.settings?.wakePhrase ?? 'Hey Granola'}"`,
       connecting: 'Granola — Connecting…',
-      live: this.muted ? 'Granola — Live (Muted)' : 'Granola — Live conversation',
+      live: this.muted ? 'Granola — Live (Muted)' : 'Granola — Listening',
       error: `Granola — ${this.detail || 'Error'}`,
     }[this.status];
     this.tray.setToolTip(tooltipStatus);
 
-    // On non-macOS platforms where left-click may not show a popover easily,
-    // keep the context menu accessible via right-click; on macOS, leaving
-    // contextMenu unset lets left-click fire 'click' cleanly for the popover.
-    if (process.platform !== 'darwin') {
-      this.tray.setContextMenu(this.buildMenu());
-    }
+    this.renderMenu();
+  }
+
+  private renderMenu(): void {
+    if (this.tray === undefined) return;
+    this.tray.setContextMenu(this.buildMenu());
   }
 
   private buildMenu(): Menu {
+    const wakePhrase = this.settings?.wakePhrase ?? 'Hey Granola';
     const statusLabel = {
       setup: 'Setup required',
       idle: 'Ready',
-      listening: 'Listening for "Hey Granola"',
+      listening: `Listening for "${wakePhrase}"`,
       connecting: 'Connecting…',
-      live: this.muted ? 'Live (Muted)' : 'Live conversation',
+      live: this.muted ? 'Live (Muted)' : 'Listening',
       error: this.detail ? `Error: ${this.detail}` : 'Error',
     }[this.status];
 
@@ -137,38 +183,114 @@ export class TrayController {
       { label: `Granola · ${statusLabel}`, enabled: false },
       { type: 'separator' },
       {
-        label: isLive ? 'End conversation' : 'Start talking',
+        label: isLive ? 'End Conversation' : 'Start Listening',
         accelerator: 'CommandOrControl+Shift+G',
+        enabled: this.status !== 'setup',
         click: () => this.handlers.onToggleTalk(),
       },
     ];
 
     if (this.status === 'live') {
       items.push({
-        label: this.muted ? 'Unmute microphone' : 'Mute microphone',
+        label: this.muted ? 'Unmute Microphone' : 'Mute Microphone',
         click: () => this.handlers.onToggleMute(),
       });
     }
 
-    if (this.pending.length > 0) {
-      items.push({ type: 'separator' }, { label: 'Waiting for your confirmation', enabled: false });
-      for (const request of this.pending) {
-        items.push({
-          label: request.summary,
+    if (this.settings !== undefined) {
+      const currentSettings = this.settings;
+      const closestSensitivity =
+        currentSettings.wakeSensitivity <= 0.45
+          ? 0.35
+          : currentSettings.wakeSensitivity >= 0.65
+            ? 0.75
+            : 0.55;
+
+      items.push(
+        { type: 'separator' },
+        {
+          label: `“${wakePhrase}” Wake Word`,
+          type: 'checkbox',
+          checked: currentSettings.wakeWordEnabled,
+          click: (menuItem) => {
+            this.handlers.onUpdateSettings({ wakeWordEnabled: menuItem.checked });
+          },
+        },
+        {
+          label: 'Voice',
+          submenu: AVAILABLE_VOICES.map((voice) => ({
+            label: voice === 'Fola' ? 'Fola (Default)' : voice,
+            type: 'radio' as const,
+            checked: currentSettings.voice === voice,
+            click: () => this.handlers.onUpdateSettings({ voice }),
+          })),
+        },
+        {
+          label: 'Model',
           submenu: [
-            { label: 'Approve', click: () => this.handlers.onDecide(request.id, 'approved') },
-            { label: 'Deny', click: () => this.handlers.onDecide(request.id, 'denied') },
+            {
+              label: 'Gemini Live Duplex 1',
+              type: 'radio',
+              checked: currentSettings.model === 'gemini-live-duplex-1',
+              click: () => this.handlers.onUpdateSettings({ model: 'gemini-live-duplex-1' }),
+            },
+            {
+              label: 'Gemini Live 1 (Turn-based)',
+              type: 'radio',
+              checked: currentSettings.model === 'gemini-live-1',
+              click: () => this.handlers.onUpdateSettings({ model: 'gemini-live-1' }),
+            },
           ],
-        });
-      }
+        },
+        {
+          label: 'Wake Sensitivity',
+          submenu: SENSITIVITY_PRESETS.map((preset) => ({
+            label: preset.label,
+            type: 'radio' as const,
+            checked: closestSensitivity === preset.value,
+            click: () => this.handlers.onUpdateSettings({ wakeSensitivity: preset.value }),
+          })),
+        },
+        {
+          label: 'Listening Chimes',
+          type: 'checkbox',
+          checked: currentSettings.soundEffects,
+          click: (menuItem) => {
+            this.handlers.onUpdateSettings({ soundEffects: menuItem.checked });
+          },
+        },
+      );
+    }
+
+    if (this.pending.length > 0) {
+      items.push(
+        { type: 'separator' },
+        {
+          label: `Pending Confirmations (${this.pending.length})`,
+          submenu: this.pending.map((request) => ({
+            label: request.summary,
+            submenu: [
+              { label: 'Approve', click: () => this.handlers.onDecide(request.id, 'approved') },
+              { label: 'Deny', click: () => this.handlers.onDecide(request.id, 'denied') },
+            ],
+          })),
+        },
+      );
     }
 
     items.push(
       { type: 'separator' },
-      { label: 'Open Granola', click: () => this.handlers.onTogglePopover() },
-      { label: 'Settings & API Key…', click: () => this.handlers.onOpenSettings() },
+      {
+        label: this.status === 'setup' ? 'Connect Gemini API Key…' : 'Settings…',
+        accelerator: 'CommandOrControl+,',
+        click: () => this.handlers.onOpenSettings(),
+      },
       { type: 'separator' },
-      { label: 'Quit Granola', accelerator: 'CommandOrControl+Q', click: () => this.handlers.onQuit() },
+      {
+        label: 'Quit Granola',
+        accelerator: 'CommandOrControl+Q',
+        click: () => this.handlers.onQuit(),
+      },
     );
 
     return Menu.buildFromTemplate(items);

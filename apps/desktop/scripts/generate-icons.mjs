@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 /**
  * Pure Node.js antialiased PNG generator for Granola's macOS menu-bar template
- * icons and app icon. Zero external image dependencies.
+ * waveform icons (static, animated listening frames, muted) and app icon.
+ * Zero external image dependencies.
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -89,32 +90,39 @@ function blendPixel(buf, idx, r, g, b, a) {
   buf[idx + 3] = Math.round(outA * 255);
 }
 
-/** Draws a crisp 4-bar Granola acoustic wave glyph in normalized 0..1 coords. */
+const DEFAULT_WAVE_HEIGHTS = [0.22, 0.48, 0.68, 0.42, 0.22];
+
+const LIVE_WAVE_FRAMES = [
+  [0.24, 0.56, 0.74, 0.46, 0.20],
+  [0.36, 0.68, 0.48, 0.72, 0.30],
+  [0.20, 0.44, 0.76, 0.58, 0.34],
+  [0.32, 0.72, 0.54, 0.38, 0.24],
+];
+
+/** Draws a crisp 5-bar Apple-native macOS menu-bar waveform glyph. */
 function renderTrayIcon(size, color, options = {}) {
   const rgba = Buffer.alloc(size * size * 4);
-  const bars = [
-    { x: 0.22, h: 0.24 },
-    { x: 0.405, h: 0.54 },
-    { x: 0.595, h: 0.40 },
-    { x: 0.78, h: 0.20 },
-  ];
-  const barRadius = 0.068;
-  const aa = 1.25 / size;
+  const heights = options.heights ?? DEFAULT_WAVE_HEIGHTS;
+  const xs = [0.16, 0.33, 0.5, 0.67, 0.84];
+  const barRadius = 0.052;
+  const aa = 1.15 / size;
 
   for (let y = 0; y < size; y++) {
     const py = (y + 0.5) / size;
     for (let x = 0; x < size; x++) {
       const px = (x + 0.5) / size;
       let d = 10;
-      for (const bar of bars) {
-        const bd = sdCapsule(px, py, bar.x, 0.5 - bar.h / 2, bar.x, 0.5 + bar.h / 2, barRadius);
+      for (let i = 0; i < xs.length; i++) {
+        const h = heights[i] ?? 0.3;
+        const half = Math.max(0.02, h / 2 - barRadius);
+        const bd = sdCapsule(px, py, xs[i], 0.5 - half, xs[i], 0.5 + half, barRadius);
         if (bd < d) d = bd;
       }
       let alpha = clamp01(0.5 - d / aa);
 
       if (options.slash) {
-        const slashD = sdCapsule(px, py, 0.16, 0.84, 0.84, 0.16, 0.055);
-        const cutD = sdCapsule(px, py, 0.16, 0.84, 0.84, 0.16, 0.11);
+        const slashD = sdCapsule(px, py, 0.14, 0.86, 0.86, 0.14, 0.048);
+        const cutD = sdCapsule(px, py, 0.14, 0.86, 0.86, 0.14, 0.105);
         const cutMask = clamp01(0.5 - cutD / aa);
         const slashAlpha = clamp01(0.5 - slashD / aa);
         alpha = clamp01(alpha * (1 - cutMask) + slashAlpha);
@@ -122,14 +130,6 @@ function renderTrayIcon(size, color, options = {}) {
 
       if (alpha > 0) {
         blendPixel(rgba, (y * size + x) * 4, color[0], color[1], color[2], alpha);
-      }
-
-      if (options.dotColor) {
-        const dotD = Math.hypot(px - 0.83, py - 0.22) - 0.11;
-        const dotAlpha = clamp01(0.5 - dotD / aa);
-        if (dotAlpha > 0) {
-          blendPixel(rgba, (y * size + x) * 4, options.dotColor[0], options.dotColor[1], options.dotColor[2], dotAlpha);
-        }
       }
     }
   }
@@ -141,12 +141,13 @@ function renderAppIcon(size) {
   const rgba = Buffer.alloc(size * size * 4);
   const aa = 1.5 / size;
   const bars = [
-    { x: 0.29, h: 0.17 },
-    { x: 0.43, h: 0.40 },
-    { x: 0.57, h: 0.28 },
-    { x: 0.71, h: 0.14 },
+    { x: 0.25, h: 0.16 },
+    { x: 0.375, h: 0.36 },
+    { x: 0.5, h: 0.48 },
+    { x: 0.625, h: 0.32 },
+    { x: 0.75, h: 0.16 },
   ];
-  const barRadius = 0.044;
+  const barRadius = 0.038;
 
   for (let y = 0; y < size; y++) {
     const py = (y + 0.5) / size;
@@ -154,25 +155,21 @@ function renderAppIcon(size) {
       const px = (x + 0.5) / size;
       const idx = (y * size + x) * 4;
 
-      // Squircle outer pad (macOS HIG icon safe area ~82% of canvas)
       const bgD = sdRoundedBox(px, py, 0.5, 0.5, 0.41, 0.41, 0.185);
       const bgA = clamp01(0.5 - bgD / aa);
       if (bgA > 0) {
-        // Subtle vertical warm-obsidian gradient
         const t = clamp01((py - 0.09) / 0.82);
         const r = Math.round(33 - t * 14);
         const g = Math.round(32 - t * 13);
         const b = Math.round(30 - t * 12);
         blendPixel(rgba, idx, r, g, b, bgA);
 
-        // Subtle crisp inner highlight ring
-        const ring = clamp01(1 - Math.abs(bgD + 0.008) / (0.009));
+        const ring = clamp01(1 - Math.abs(bgD + 0.008) / 0.009);
         if (ring > 0) {
           blendPixel(rgba, idx, 255, 252, 245, ring * 0.12 * bgA);
         }
       }
 
-      // Warm cream acoustic bars
       let waveD = 10;
       for (const bar of bars) {
         const bd = sdCapsule(px, py, bar.x, 0.5 - bar.h / 2, bar.x, 0.5 + bar.h / 2, barRadius);
@@ -183,8 +180,7 @@ function renderAppIcon(size) {
         blendPixel(rgba, idx, 248, 246, 241, waveA);
       }
 
-      // Subtle warm amber listening accent dot
-      const dotD = Math.hypot(px - 0.71, py - 0.305) - 0.036;
+      const dotD = Math.hypot(px - 0.75, py - 0.31) - 0.032;
       const dotA = clamp01(0.5 - dotD / aa);
       if (dotA > 0) {
         blendPixel(rgba, idx, 240, 148, 72, dotA);
@@ -196,19 +192,26 @@ function renderAppIcon(size) {
 
 mkdirSync(trayDir, { recursive: true });
 
-// Standard macOS template icons (black + alpha; macOS auto-inverts for light/dark menu bar)
-writeFileSync(join(trayDir, 'trayTemplate.png'), renderTrayIcon(16, [0, 0, 0]));
-writeFileSync(join(trayDir, 'trayTemplate@2x.png'), renderTrayIcon(32, [0, 0, 0]));
+// Standard macOS 18pt template icons (black + alpha; macOS auto-inverts for light/dark menu bar)
+writeFileSync(join(trayDir, 'trayTemplate.png'), renderTrayIcon(18, [0, 0, 0]));
+writeFileSync(join(trayDir, 'trayTemplate@2x.png'), renderTrayIcon(36, [0, 0, 0]));
 
-// Live conversation icon (emerald active bars)
-writeFileSync(join(trayDir, 'trayLive.png'), renderTrayIcon(16, [22, 163, 74]));
-writeFileSync(join(trayDir, 'trayLive@2x.png'), renderTrayIcon(32, [22, 163, 74]));
+// Animated listening waveform template frames (18pt / 36px @2x)
+LIVE_WAVE_FRAMES.forEach((heights, index) => {
+  const n = index + 1;
+  writeFileSync(join(trayDir, `trayWave${n}Template.png`), renderTrayIcon(18, [0, 0, 0], { heights }));
+  writeFileSync(join(trayDir, `trayWave${n}Template@2x.png`), renderTrayIcon(36, [0, 0, 0], { heights }));
+});
+
+// Live conversation fallback icon
+writeFileSync(join(trayDir, 'trayLive.png'), renderTrayIcon(18, [22, 163, 74], { heights: LIVE_WAVE_FRAMES[0] }));
+writeFileSync(join(trayDir, 'trayLive@2x.png'), renderTrayIcon(36, [22, 163, 74], { heights: LIVE_WAVE_FRAMES[0] }));
 
 // Muted / paused template icon
-writeFileSync(join(trayDir, 'trayMutedTemplate.png'), renderTrayIcon(16, [0, 0, 0], { slash: true }));
-writeFileSync(join(trayDir, 'trayMutedTemplate@2x.png'), renderTrayIcon(32, [0, 0, 0], { slash: true }));
+writeFileSync(join(trayDir, 'trayMutedTemplate.png'), renderTrayIcon(18, [0, 0, 0], { slash: true }));
+writeFileSync(join(trayDir, 'trayMutedTemplate@2x.png'), renderTrayIcon(36, [0, 0, 0], { slash: true }));
 
 // High-res app icon for macOS bundle
 writeFileSync(join(assetsDir, 'icon.png'), renderAppIcon(512));
 
-console.log(`[generate-icons] Wrote tray icons and icon.png to ${assetsDir}`);
+console.log(`[generate-icons] Wrote 5-bar waveform tray icons and icon.png to ${assetsDir}`);

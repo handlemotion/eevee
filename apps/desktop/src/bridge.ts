@@ -29,6 +29,12 @@ export interface RendererStateReport {
   detail?: string;
 }
 
+export interface OrbUpdatePayload {
+  visible: boolean;
+  phase: 'hidden' | 'connecting' | 'live' | 'muted';
+  level?: number;
+}
+
 /** What the preload script exposes to the renderer as `window.granola`. */
 export interface GranolaBridge {
   bootstrap(): Promise<DesktopBootstrap>;
@@ -48,6 +54,7 @@ export interface GranolaBridge {
   ensureWakeModel(): Promise<WakeWordEngineState>;
   triggerTestWake(): void;
   reportState(state: RendererStateReport): void;
+  reportAudioLevel(level: number): void;
   openExternal(url: string): Promise<void>;
   readClipboardText(): Promise<string>;
   hideWindow(): void;
@@ -57,6 +64,8 @@ export interface GranolaBridge {
   onToggleTalk(handler: () => void): () => void;
   onToggleMute(handler: () => void): () => void;
   onOpenSettings(handler: () => void): () => void;
+  onSettingsChanged(handler: (settings: UserSettings) => void): () => void;
+  onOrbUpdate(handler: (payload: OrbUpdatePayload) => void): () => void;
   onConfirmation(handler: (request: ConfirmationRequest) => void): () => void;
   decide(confirmationId: string, decision: 'approved' | 'denied'): Promise<{ executed: boolean }>;
 }

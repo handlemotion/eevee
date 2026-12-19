@@ -7,7 +7,7 @@
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json && npm run build:renderer",
-    "build:renderer": "esbuild src/renderer/main.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/bundle.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && cp src/renderer/index.html dist/renderer/index.html && cp src/renderer/styles.css dist/renderer/styles.css",
+    "build:renderer": "esbuild src/renderer/main.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/bundle.js && esbuild src/renderer/orb.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/orb-bundle.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && mkdir -p dist/renderer/chimes && cp src/renderer/index.html src/renderer/styles.css src/renderer/orb.html src/renderer/orb.css dist/renderer/ && cp assets/chimes/*.wav dist/renderer/chimes/",
     "download-models": "node scripts/download-kws-model.mjs",
     "generate-icons": "node scripts/generate-icons.mjs",
     "dev": "npm run build && electron .",
