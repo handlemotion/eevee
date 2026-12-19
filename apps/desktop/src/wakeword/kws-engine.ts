@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { formatKeywordLine, loadSentencePieceModel } from './bpe.js';
@@ -47,12 +47,62 @@ export interface SensitivityTuning {
 /**
  * Maps a friendly 0.1..0.9 sensitivity slider to sherpa-onnx KWS parameters.
  * Higher sensitivity -> higher boosting score + slightly lower threshold.
+ *
+ * Tuned empirically against English and Spanish TTS voices on the GigaSpeech
+ * Zipformer 3.3M model so default (0.55) lands at score 2.16 / threshold 0.20
+ * (0 false positives across English & Spanish negatives while staying forgiving
+ * of everyday volume and accents).
  */
 export function sensitivityToKwsTuning(sensitivity: number): SensitivityTuning {
   const clamped = Math.max(0.1, Math.min(0.9, sensitivity));
-  const keywordsScore = Number((1.0 + clamped * 1.4).toFixed(2));
-  const keywordsThreshold = Number((0.45 - clamped * 0.35).toFixed(2));
+  const keywordsScore = Number((1.5 + clamped * 1.2).toFixed(2));
+  const keywordsThreshold = Number((0.36 - clamped * 0.29).toFixed(2));
   return { keywordsScore, keywordsThreshold };
+}
+
+/**
+ * Validated GigaSpeech BPE token sequences covering English ("Hey Granola")
+ * and Spanish /ɡɾaˈnola/ acoustic paths ("Hey/Ey/Oye/Hola Granola") with
+ * zero false positives on Spanish phrases like "ya no la encuentro" or
+ * "Hola Manola".
+ */
+const GRANOLA_BILINGUAL_TOKEN_SEQUENCES: readonly string[] = [
+  '▁HE Y ▁GRA N O LA',
+  '▁HE Y ▁G RA N O LA',
+  '▁HE Y ▁GRA ▁NO LA',
+  '▁HE Y ▁A ▁NO LA',
+  '▁A ▁NO LA',
+  '▁GA ▁NO LA',
+  '▁G A ▁NO LA',
+  '▁GRA ▁NO LA',
+];
+
+const GRANOLA_PHRASE_PATTERN = /^(?:(?:hey|hi|ok|okay|oye|hola|ey)\s+)?granola$/i;
+
+function loadAvailableTokens(tokensPath: string): Set<string> | undefined {
+  if (!existsSync(tokensPath)) return undefined;
+  const set = new Set<string>();
+  for (const line of readFileSync(tokensPath, 'utf8').split(/\r?\n/)) {
+    const token = line.split(/\s+/)[0];
+    if (token) set.add(token);
+  }
+  return set;
+}
+
+export function buildKeywordLines(phrase: string, modelPaths: KwsModelPaths): string[] {
+  const trimmed = phrase.trim() || 'Hey Granola';
+  const tag = trimmed.replace(/\s+/g, '_');
+
+  if (GRANOLA_PHRASE_PATTERN.test(trimmed)) {
+    const available = loadAvailableTokens(modelPaths.tokens);
+    const lines = GRANOLA_BILINGUAL_TOKEN_SEQUENCES.filter(
+      (seq) => available === undefined || seq.split(' ').every((tok) => available.has(tok)),
+    ).map((seq) => `${seq} @${tag}`);
+    if (lines.length > 0) return lines;
+  }
+
+  const scores = loadSentencePieceModel(modelPaths.bpeModel);
+  return [formatKeywordLine(trimmed, scores, trimmed)];
 }
 
 /**
@@ -94,10 +144,9 @@ export class HeyGranolaWakeWordEngine {
     const { modelPaths, runtimeDir } = this.options;
     mkdirSync(runtimeDir, { recursive: true });
 
-    const scores = loadSentencePieceModel(modelPaths.bpeModel);
-    const keywordLine = formatKeywordLine(this.phrase, scores, this.phrase);
+    const keywordLines = buildKeywordLines(this.phrase, modelPaths);
     const keywordsFile = join(runtimeDir, 'active_keywords.txt');
-    writeFileSync(keywordsFile, `${keywordLine}\n`, 'utf8');
+    writeFileSync(keywordsFile, `${keywordLines.join('\n')}\n`, 'utf8');
 
     const { keywordsScore, keywordsThreshold } = sensitivityToKwsTuning(this.sensitivity);
 

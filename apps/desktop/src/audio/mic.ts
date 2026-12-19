@@ -55,11 +55,27 @@ class Pcm16kResamplerProcessor extends AudioWorkletProcessor {
     const len = channel.length;
 
     while (this.srcOffset < len) {
-      const idx = Math.floor(this.srcOffset);
-      const frac = this.srcOffset - idx;
-      const s0 = channel[idx];
-      const s1 = idx + 1 < len ? channel[idx + 1] : s0;
-      this.out[this.outPos++] = s0 + (s1 - s0) * frac;
+      let sample;
+      if (this.ratio > 1.05) {
+        // Simple boxcar anti-aliasing low-pass across the decimation window so
+        // >8 kHz hiss/fricatives don't fold back into the 16 kHz speech band.
+        const start = Math.floor(this.srcOffset);
+        const end = Math.min(len, Math.ceil(this.srcOffset + this.ratio));
+        let sum = 0;
+        let count = 0;
+        for (let i = start; i < end; i++) {
+          sum += channel[i];
+          count++;
+        }
+        sample = count > 0 ? sum / count : channel[start];
+      } else {
+        const idx = Math.floor(this.srcOffset);
+        const frac = this.srcOffset - idx;
+        const s0 = channel[idx];
+        const s1 = idx + 1 < len ? channel[idx + 1] : s0;
+        sample = s0 + (s1 - s0) * frac;
+      }
+      this.out[this.outPos++] = sample;
       this.srcOffset += this.ratio;
 
       if (this.outPos >= this.frameSize) {
@@ -117,6 +133,7 @@ export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS):
   const pcmHandlers = new Set<(samples: Float32Array) => void>();
   let pcmCleanup: (() => void) | undefined;
   let pcmStarting = false;
+  let workletModuleLoaded = false;
 
   const emitPcm = (samples: Float32Array): void => {
     for (const handler of pcmHandlers) {
@@ -132,12 +149,15 @@ export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS):
         await context.resume();
       }
       if (context.audioWorklet !== undefined) {
-        const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
-        const url = URL.createObjectURL(blob);
-        try {
-          await context.audioWorklet.addModule(url);
-        } finally {
-          URL.revokeObjectURL(url);
+        if (!workletModuleLoaded) {
+          const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
+          const url = URL.createObjectURL(blob);
+          try {
+            await context.audioWorklet.addModule(url);
+            workletModuleLoaded = true;
+          } finally {
+            URL.revokeObjectURL(url);
+          }
         }
 
         if (pcmHandlers.size === 0) return;

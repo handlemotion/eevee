@@ -19,7 +19,16 @@ export const KWS_FILES = {
   bpeModel: 'bpe.model',
 } as const;
 
-export const DEFAULT_GRANOLA_KEYWORDS = '▁HE Y ▁GRA N O LA @Hey_Granola\n';
+export const DEFAULT_GRANOLA_KEYWORDS = [
+  '▁HE Y ▁GRA N O LA @Hey_Granola',
+  '▁HE Y ▁G RA N O LA @Hey_Granola',
+  '▁HE Y ▁GRA ▁NO LA @Hey_Granola',
+  '▁HE Y ▁A ▁NO LA @Hey_Granola',
+  '▁A ▁NO LA @Hey_Granola',
+  '▁GA ▁NO LA @Hey_Granola',
+  '▁G A ▁NO LA @Hey_Granola',
+  '▁GRA ▁NO LA @Hey_Granola',
+].join('\n') + '\n';
 
 export interface KwsModelPaths {
   dir: string;

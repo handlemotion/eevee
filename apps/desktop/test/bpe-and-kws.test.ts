@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { WakeAudioNormalizer } from '../src/audio/wakeword.js';
 import { formatKeywordLine, loadSentencePieceModel } from '../src/wakeword/bpe.js';
-import { HeyGranolaWakeWordEngine, sensitivityToKwsTuning } from '../src/wakeword/kws-engine.js';
+import { HeyGranolaWakeWordEngine, buildKeywordLines, sensitivityToKwsTuning } from '../src/wakeword/kws-engine.js';
 import { isValidKwsModelDir, toModelPaths } from '../src/wakeword/model-manager.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,6 +24,51 @@ test('sensitivityToKwsTuning maps 0.1..0.9 monotonically and clamps out-of-range
 
   assert.deepEqual(sensitivityToKwsTuning(-5), sensitivityToKwsTuning(0.1));
   assert.deepEqual(sensitivityToKwsTuning(99), sensitivityToKwsTuning(0.9));
+  assert.deepEqual(balanced, { keywordsScore: 2.16, keywordsThreshold: 0.2 });
+});
+
+test('buildKeywordLines emits bilingual English + Spanish Granola variants and falls back for custom phrases', (t) => {
+  if (!isValidKwsModelDir(kwsDir)) {
+    t.skip('KWS model not downloaded in this environment');
+    return;
+  }
+
+  const paths = toModelPaths(kwsDir);
+  const granolaLines = buildKeywordLines('Hey Granola', paths);
+  assert.ok(granolaLines.includes('▁HE Y ▁GRA N O LA @Hey_Granola'));
+  assert.ok(granolaLines.includes('▁A ▁NO LA @Hey_Granola'));
+  assert.ok(granolaLines.includes('▁GA ▁NO LA @Hey_Granola'));
+  assert.ok(granolaLines.every((line) => line.endsWith('@Hey_Granola')));
+
+  const spanishPhraseLines = buildKeywordLines('Oye Granola', paths);
+  assert.equal(spanishPhraseLines.length, granolaLines.length);
+  assert.ok(spanishPhraseLines.every((line) => line.endsWith('@Oye_Granola')));
+
+  const customLines = buildKeywordLines('Hello World', paths);
+  assert.deepEqual(customLines, ['▁HE LL O ▁WORLD @Hello_World']);
+});
+
+test('WakeAudioNormalizer boosts quiet speech without amplifying silence and clamps peaks', () => {
+  const normalizer = new WakeAudioNormalizer({ targetRms: 0.1, noiseFloorRms: 0.005, maxGain: 6.0 });
+
+  const silence = new Float32Array(1280).fill(0.0005);
+  const silOut = normalizer.process(silence);
+  assert.ok(silOut[0]! < 0.001, 'silence below noise floor should not be amplified');
+
+  const quiet = new Float32Array(1280);
+  for (let i = 0; i < quiet.length; i++) quiet[i] = Math.sin(i * 0.2) * 0.02;
+  let lastRms = 0;
+  for (let k = 0; k < 10; k++) {
+    const out = normalizer.process(quiet);
+    let sq = 0;
+    for (const s of out) sq += s * s;
+    lastRms = Math.sqrt(sq / out.length);
+  }
+  assert.ok(lastRms > 0.06, `expected quiet speech RMS to be boosted above 0.06, got ${lastRms}`);
+
+  const loud = new Float32Array(1280).fill(0.95);
+  const loudOut = normalizer.process(loud);
+  assert.ok(loudOut.every((s) => s >= -1 && s <= 1));
 });
 
 test('SentencePiece Viterbi tokenizer matches GigaSpeech BPE tokens and formats Hey Granola', (t) => {

@@ -1012,10 +1012,23 @@ async function boot(): Promise<void> {
     }
   }
 
+  function releaseMicrophone(): void {
+    unsubscribeMicLevel?.();
+    unsubscribeMicLevel = undefined;
+    mic?.stop();
+    mic = undefined;
+    renderVisualizer(0, phase, false);
+  }
+
   async function syncWakeWordStreaming(): Promise<void> {
     if (isPreview) return;
     if (!apiKey.configured || !settings.wakeWordEnabled || session !== undefined) {
       wakeBridge?.pauseStreaming();
+      // Release the mic when wake word is disabled and no call is active so
+      // macOS clears the orange microphone indicator.
+      if ((!apiKey.configured || !settings.wakeWordEnabled) && session === undefined && !startingSession) {
+        releaseMicrophone();
+      }
       return;
     }
     const opened = await ensureMicrophone();
