@@ -15,7 +15,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { ANTIGRAVITY_TOKEN } from '../antigravity/sign-in.js';
 import { userBoatKey } from '../boat/auth.js';
-import { BoatClient } from '../boat/client.js';
+import { BOAT_READY_STATES, BoatClient } from '../boat/client.js';
 import type { Env } from '../env.js';
 import { mintBridgeToken } from '../imessage/bridge-auth.js';
 import { buildChatBridgeLaunchScript, EEVEE_BRIDGE_DRAIN_SCRIPT } from '../imessage/bridge-script.js';
@@ -48,6 +48,7 @@ type SessionRow = {
   lastTypingAt: number | null;
   activeTurnId: string | null;
   turnDeadlineAt: number | null;
+  lastBridgePollAt: number | null;
 };
 
 interface SessionStatePatch {
@@ -61,6 +62,7 @@ interface SessionStatePatch {
   lastTypingAt?: number | null;
   activeTurnId?: string | null;
   turnDeadlineAt?: number | null;
+  lastBridgePollAt?: number | null;
 }
 
 type BufferedMsg = {
@@ -111,7 +113,8 @@ export class TextSession extends DurableObject<Env> {
         retention_refresh_at integer,
         last_typing_at integer,
         active_turn_id text,
-        turn_deadline_at integer
+        turn_deadline_at integer,
+        last_bridge_poll_at integer
       );
       create table if not exists inbound_buffer (
         id text primary key,
@@ -129,6 +132,11 @@ export class TextSession extends DurableObject<Env> {
         claimed_at integer
       );
     `);
+    try {
+      this.ctx.storage.sql.exec('alter table session_state add column last_bridge_poll_at integer');
+    } catch {
+      // Column already exists on fresh or migrated DOs.
+    }
     this.initialized = true;
   }
 
@@ -140,7 +148,7 @@ export class TextSession extends DurableObject<Env> {
                   state, last_activity_at as lastActivityAt, coalesce_at as coalesceAt,
                   idle_deadline_at as idleDeadlineAt, retention_refresh_at as retentionRefreshAt,
                   last_typing_at as lastTypingAt, active_turn_id as activeTurnId,
-                  turn_deadline_at as turnDeadlineAt
+                  turn_deadline_at as turnDeadlineAt, last_bridge_poll_at as lastBridgePollAt
            from session_state where id = 1`,
         )
         .toArray()[0] ?? null
@@ -162,11 +170,12 @@ export class TextSession extends DurableObject<Env> {
       lastTypingAt: patch.lastTypingAt !== undefined ? patch.lastTypingAt : (existing?.lastTypingAt ?? null),
       activeTurnId: patch.activeTurnId !== undefined ? patch.activeTurnId : (existing?.activeTurnId ?? null),
       turnDeadlineAt: patch.turnDeadlineAt !== undefined ? patch.turnDeadlineAt : (existing?.turnDeadlineAt ?? null),
+      lastBridgePollAt: patch.lastBridgePollAt !== undefined ? patch.lastBridgePollAt : (existing?.lastBridgePollAt ?? null),
     };
     this.ctx.storage.sql.exec(
       `insert into session_state
-        (id, user_id, sandbox_id, conversation_id, state, last_activity_at, coalesce_at, idle_deadline_at, retention_refresh_at, last_typing_at, active_turn_id, turn_deadline_at)
-       values (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, user_id, sandbox_id, conversation_id, state, last_activity_at, coalesce_at, idle_deadline_at, retention_refresh_at, last_typing_at, active_turn_id, turn_deadline_at, last_bridge_poll_at)
+       values (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict(id) do update set
          user_id = excluded.user_id,
          sandbox_id = excluded.sandbox_id,
@@ -178,7 +187,8 @@ export class TextSession extends DurableObject<Env> {
          retention_refresh_at = excluded.retention_refresh_at,
          last_typing_at = excluded.last_typing_at,
          active_turn_id = excluded.active_turn_id,
-         turn_deadline_at = excluded.turn_deadline_at`,
+         turn_deadline_at = excluded.turn_deadline_at,
+         last_bridge_poll_at = excluded.last_bridge_poll_at`,
       next.userId,
       next.sandboxId,
       next.conversationId,
@@ -190,6 +200,7 @@ export class TextSession extends DurableObject<Env> {
       next.lastTypingAt,
       next.activeTurnId,
       next.turnDeadlineAt,
+      next.lastBridgePollAt,
     );
     return next;
   }
@@ -411,8 +422,9 @@ export class TextSession extends DurableObject<Env> {
       turnDeadlineAt: st.turnDeadlineAt ?? now + TURN_TIMEOUT_MS,
     });
 
-    // Wake or ensure persistent chat Boat sandbox is running.
-    if (updated.state === 'sleeping') {
+    // Wake or self-heal if sleeping OR if the in-box bridge has not polled in >15s.
+    const bridgeStale = now - (updated.lastBridgePollAt ?? 0) > 15_000;
+    if (updated.state === 'sleeping' || bridgeStale) {
       return await this.wakeChatSandbox(updated, channel);
     }
     return updated;
@@ -449,8 +461,11 @@ export class TextSession extends DurableObject<Env> {
     try {
       if (sandboxId) {
         try {
-          await boat.resumeSandbox(sandboxId);
-          await boat.waitReady(sandboxId, 90_000);
+          const current = await boat.getSandbox(sandboxId);
+          if (!(BOAT_READY_STATES as readonly string[]).includes(current.state)) {
+            await boat.resumeSandbox(sandboxId);
+            await boat.waitReady(sandboxId, 90_000);
+          }
         } catch {
           // Stopped disk expired or sandbox deleted; recreate cleanly.
           sandboxId = null;
@@ -508,6 +523,9 @@ export class TextSession extends DurableObject<Env> {
     if (st.state === 'draining' || st.state === 'sleeping') {
       return { action: 'drain', turn: null };
     }
+
+    const pollNow = Date.now();
+    this.upsertState(userId, { lastBridgePollAt: pollNow });
 
     const next =
       this.ctx.storage.sql
