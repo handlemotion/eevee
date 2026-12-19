@@ -39,8 +39,9 @@ private struct SidebarVibrancyView: NSViewRepresentable {
     }
 }
 
-/// Full-bleed edge-to-edge sidebar matching the Aside reference while preserving
-/// native macOS 26 Liquid Glass toolbar controls and buttons in the detail pane.
+/// Full-bleed edge-to-edge frosted sidebar paired with real macOS 26 unified NSToolbar
+/// (giving proper traffic light placement, the genuine Liquid Glass `< | >` capsule,
+/// and zero floating sidebar gap or truncation).
 struct SettingsRootView: View {
     let model: SettingsModel
 
@@ -64,17 +65,17 @@ struct SettingsRootView: View {
         @Bindable var model = model
 
         HStack(spacing: 0) {
-            // Edge-to-edge frosted macOS sidebar (no floating bubble margin, full width)
+            // Edge-to-edge frosted macOS sidebar (no floating bubble margin)
             ZStack(alignment: .topLeading) {
                 SidebarVibrancyView()
 
                 VStack(alignment: .leading, spacing: 0) {
-                    // Proper breathing room beneath the native red/yellow/green traffic lights
+                    // Exact clearance matching the 52pt unified toolbar so traffic lights sit evenly above Search.
                     Spacer()
                         .frame(height: 52)
 
-                    // Rounded Search capsule aligned cleanly with sidebar rows below
-                    HStack(spacing: 7) {
+                    // Rounded Search capsule — magnifier aligns vertically with red traffic light & sidebar icons.
+                    HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
@@ -92,7 +93,7 @@ struct SettingsRootView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 11)
                     .frame(height: 30)
                     .background(
                         Color(nsColor: NSColor(name: nil) { appearance in
@@ -106,7 +107,7 @@ struct SettingsRootView: View {
                         Capsule()
                             .strokeBorder(SettingsPalette.cardBorder, lineWidth: 0.75)
                     )
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 12)
                     .padding(.bottom, 14)
 
                     ScrollView(.vertical, showsIndicators: false) {
@@ -140,94 +141,46 @@ struct SettingsRootView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 10)
                         .padding(.bottom, 16)
                     }
                 }
             }
-            .frame(width: 222)
+            .frame(width: 224)
             .ignoresSafeArea(.container, edges: .top)
 
-            // Ultra-subtle hairline separator (matches reference edge)
+            // Ultra-subtle hairline separator matching reference
             Rectangle()
                 .fill(SettingsPalette.cardBorder)
                 .frame(width: 0.5)
                 .ignoresSafeArea(.container, edges: .top)
 
-            // Detail pane with real macOS 26 Liquid Glass `< | >` toolbar capsule
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    GlassEffectContainer(spacing: 0) {
-                        HStack(spacing: 0) {
-                            Button {
-                                model.goBack()
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .frame(width: 30, height: 28)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(model.canGoBack ? Color.primary : Color.secondary.opacity(0.42))
-                            .disabled(!model.canGoBack)
-                            .help("Back")
-
-                            Rectangle()
-                                .fill(SettingsPalette.cardBorder)
-                                .frame(width: 0.75, height: 14)
-
-                            Button {
-                                model.goForward()
-                            } label: {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .frame(width: 30, height: 28)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(model.canGoForward ? Color.primary : Color.secondary.opacity(0.42))
-                            .disabled(!model.canGoForward)
-                            .help("Forward")
-                        }
-                        .glassEffect(.regular, in: Capsule())
+            // Detail pane scrolling cleanly beneath the real transparent macOS 26 NSToolbar
+            ScrollView(.vertical) {
+                Group {
+                    switch model.selectedPane {
+                    case .general:
+                        GeneralPane(model: model)
+                    case .voice:
+                        VoicePane(model: model)
+                    case .wakeWord:
+                        WakeWordPane(model: model)
+                    case .privacy:
+                        PrivacyPane(model: model)
+                    case .connections:
+                        ConnectionsPane(model: model)
+                    case .developers:
+                        DevelopersPane(model: model)
                     }
-
-                    Text(model.selectedPane.title)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary)
-
-                    Spacer()
                 }
-                .padding(.horizontal, 18)
-                .frame(height: 52)
-
-                ScrollView(.vertical) {
-                    Group {
-                        switch model.selectedPane {
-                        case .general:
-                            GeneralPane(model: model)
-                        case .voice:
-                            VoicePane(model: model)
-                        case .wakeWord:
-                            WakeWordPane(model: model)
-                        case .privacy:
-                            PrivacyPane(model: model)
-                        case .connections:
-                            ConnectionsPane(model: model)
-                        case .developers:
-                            DevelopersPane(model: model)
-                        }
-                    }
-                    .frame(maxWidth: 620, alignment: .leading)
-                    .padding(.horizontal, 26)
-                    .padding(.top, 8)
-                    .padding(.bottom, 28)
-                    .frame(maxWidth: .infinity)
-                }
-                .scrollEdgeEffectStyle(.soft, for: .top)
+                .frame(maxWidth: 620, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.top, 14)
+                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity)
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .background(SettingsPalette.windowBackground)
-            .ignoresSafeArea(.container, edges: .top)
         }
         .frame(minWidth: 860, minHeight: 580)
         .sheet(isPresented: $model.isShowingApiKeySheet) {
@@ -334,11 +287,17 @@ private struct AboutSheet: View {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate {
     private let bridge: StdioBridge?
     private let model: SettingsModel
     private let isPreview: Bool
     private var window: NSWindow?
+    private static let sidebarSpacerID = NSToolbarItem.Identifier("granola.sidebar.spacer")
+    private static let navButtonsID = NSToolbarItem.Identifier("granola.nav.buttons")
+    private static let paneTitleID = NSToolbarItem.Identifier("granola.pane.title")
+    private var navControl: NSSegmentedControl?
+    private var paneTitleLabel: NSTextField?
+    private var titleSyncTimer: Timer?
 
     override init() {
         let args = CommandLine.arguments
@@ -387,13 +346,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = ""
+        win.contentViewController = host
+        win.contentMinSize = NSSize(width: 860, height: 580)
+        // Own the native macOS 26 NSToolbar directly so traffic lights stay centered in the
+        // 52pt unified bar and the genuine Liquid Glass `< | >` capsule sits cleanly past the 224pt sidebar.
+        let toolbar = NSToolbar(identifier: "com.handlemotion.granola.settings.toolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        win.toolbar = toolbar
+        win.toolbarStyle = .unified
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.titlebarSeparatorStyle = .none
-        win.isMovableByWindowBackground = true
-        win.contentViewController = host
-        win.contentMinSize = NSSize(width: 860, height: 580)
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.center()
@@ -401,6 +366,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.window = win
         WindowCoordinator.window = win
         WindowCoordinator.showWindow()
+
+        titleSyncTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.syncToolbarState()
+            }
+        }
 
         if let bridge {
             bridge.start(
@@ -413,6 +384,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             )
             bridge.send(BridgeMessageOut(type: "ready"))
         }
+    }
+
+    private func syncToolbarState() {
+        paneTitleLabel?.stringValue = model.selectedPane.title
+        navControl?.setEnabled(model.canGoBack, forSegment: 0)
+        navControl?.setEnabled(model.canGoForward, forSegment: 1)
+    }
+
+    @objc private func handleNavSegment(_ sender: NSSegmentedControl) {
+        if sender.selectedSegment == 0 {
+            model.goBack()
+        } else if sender.selectedSegment == 1 {
+            model.goForward()
+        }
+        syncToolbarState()
+    }
+
+    func toolbar(
+        _ toolbar: NSToolbar,
+        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        if itemIdentifier == Self.sidebarSpacerID {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            let spacer = NSView(frame: NSRect(x: 0, y: 0, width: 136, height: 1))
+            spacer.translatesAutoresizingMaskIntoConstraints = false
+            spacer.widthAnchor.constraint(equalToConstant: 136).isActive = true
+            spacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            item.view = spacer
+            item.isBordered = false
+            return item
+        }
+        if itemIdentifier == Self.navButtonsID {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            let backImg = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back") ?? NSImage()
+            let fwdImg = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Forward") ?? NSImage()
+            let seg = NSSegmentedControl(
+                images: [backImg, fwdImg],
+                trackingMode: .momentary,
+                target: self,
+                action: #selector(handleNavSegment(_:))
+            )
+            seg.segmentStyle = .separated
+            seg.setWidth(30, forSegment: 0)
+            seg.setWidth(30, forSegment: 1)
+            seg.setEnabled(model.canGoBack, forSegment: 0)
+            seg.setEnabled(model.canGoForward, forSegment: 1)
+            item.view = seg
+            self.navControl = seg
+            return item
+        }
+        if itemIdentifier == Self.paneTitleID {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            let label = NSTextField(labelWithString: model.selectedPane.title)
+            label.font = .systemFont(ofSize: 13.5, weight: .semibold)
+            label.textColor = .labelColor
+            label.alignment = .center
+            item.view = label
+            item.isBordered = false
+            self.paneTitleLabel = label
+            return item
+        }
+        return nil
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [Self.sidebarSpacerID, Self.navButtonsID, Self.paneTitleID, .flexibleSpace]
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [Self.sidebarSpacerID, Self.navButtonsID, .flexibleSpace, Self.paneTitleID, .flexibleSpace]
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
