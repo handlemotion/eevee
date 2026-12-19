@@ -80,9 +80,9 @@ struct SettingsRootView: View {
             ZStack(alignment: .topLeading) {
                 SidebarVibrancyView(isDark: colorScheme == .dark)
 
-                // Cool neutral veil that keeps behind-window blur while cancelling wallpaper warmth.
+                // Cool neutral veil that keeps behind-window blur while making the sidebar darker and more opaque.
                 if colorScheme == .dark {
-                    Color(nsColor: NSColor(srgbRed: 0.11, green: 0.11, blue: 0.125, alpha: 0.40))
+                    Color(nsColor: NSColor(srgbRed: 0.085, green: 0.085, blue: 0.095, alpha: 0.66))
                         .allowsHitTesting(false)
                 }
 
@@ -168,38 +168,33 @@ struct SettingsRootView: View {
                 .frame(width: 0.5)
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-            // Detail pane scrolling cleanly beneath the unified 52pt titlebar.
-            // Header controls live directly inside the main panel's own coordinate space
-            // so `< | >` always sits 16pt past the sidebar divider and the title is always
-            // mathematically dead-center over the main panel at every window width.
-            ZStack(alignment: .top) {
-                ScrollView(.vertical) {
-                    Group {
-                        switch model.selectedPane {
-                        case .general:
-                            GeneralPane(model: model)
-                        case .voice:
-                            VoicePane(model: model)
-                        case .wakeWord:
-                            WakeWordPane(model: model)
-                        case .privacy:
-                            PrivacyPane(model: model)
-                        case .connections:
-                            ConnectionsPane(model: model)
-                        case .developers:
-                            DevelopersPane(model: model)
-                        }
+            // Detail pane scrolling cleanly beneath the unified 52pt titlebar with native macOS 26
+            // soft scroll-edge blur/fade automatically applied behind the top safe-area header.
+            ScrollView(.vertical) {
+                Group {
+                    switch model.selectedPane {
+                    case .general:
+                        GeneralPane(model: model)
+                    case .voice:
+                        VoicePane(model: model)
+                    case .wakeWord:
+                        WakeWordPane(model: model)
+                    case .privacy:
+                        PrivacyPane(model: model)
+                    case .connections:
+                        ConnectionsPane(model: model)
+                    case .developers:
+                        DevelopersPane(model: model)
                     }
-                    .frame(maxWidth: 620, alignment: .leading)
-                    .padding(.horizontal, 28)
-                    .padding(.top, 12)
-                    .padding(.bottom, 28)
-                    .frame(maxWidth: .infinity)
                 }
-                .contentMargins(.top, Self.titlebarHeight, for: .scrollContent)
-                .contentMargins(.top, Self.titlebarHeight, for: .scrollIndicators)
-                .scrollEdgeEffectStyle(.soft, for: .top)
-
+                .frame(maxWidth: 620, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .safeAreaBar(edge: .top, spacing: 0) {
                 MainPanelHeader(model: model)
                     .frame(height: Self.titlebarHeight)
             }

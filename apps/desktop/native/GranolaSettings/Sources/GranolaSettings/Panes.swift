@@ -158,7 +158,7 @@ struct GeneralPane: View {
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
-                        .tint(model.accentPreset.color)
+                        .tint(.green)
                         .onChange(of: model.openAtLogin) {
                             model.updateSetting("openAtLogin", .bool(model.openAtLogin))
                         }
@@ -255,7 +255,7 @@ struct VoicePane: View {
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
-                        .tint(model.accentPreset.color)
+                        .tint(.green)
                         .onChange(of: model.soundEffects) {
                             model.updateSetting("soundEffects", .bool(model.soundEffects))
                         }
@@ -309,7 +309,7 @@ struct WakeWordPane: View {
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
-                        .tint(model.accentPreset.color)
+                        .tint(.green)
                         .onChange(of: model.wakeWordEnabled) {
                             model.updateSetting("wakeWordEnabled", .bool(model.wakeWordEnabled))
                         }
@@ -544,7 +544,7 @@ private struct McpServerCardRow: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    .tint(model.accentPreset.color)
+                    .tint(.green)
 
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 11.5, weight: .regular))
@@ -602,7 +602,7 @@ private struct McpServerCardRow: View {
                                 .labelsHidden()
                                 .toggleStyle(.switch)
                                 .controlSize(.small)
-                                .tint(model.accentPreset.color)
+                                .tint(.green)
                                 .disabled(!server.config.enabled)
                             }
                             .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
