@@ -228,6 +228,9 @@ importers:
       '@base-ui/react':
         specifier: ^1.10.0
         version: 1.10.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@central-icons-react/round-filled-radius-2-stroke-2':
+        specifier: ^1.2.119
+        version: 1.2.119(react@19.3.1)
       '@central-icons-react/round-outlined-radius-2-stroke-2':
         specifier: ^1.2.119
         version: 1.2.119(react@19.3.1)
@@ -526,6 +529,11 @@ packages:
 
   '@better-fetch/fetch@1.3.3':
     resolution: {integrity: sha512-U6SlDt/GUWtK2JAxS/NhdoYTEim+EL1G5byz2TUj83KjLZBUpYzb5SmX0aXaCnbGkAjFKnV/o/0+cyXMbEcqqg==}
+
+  '@central-icons-react/round-filled-radius-2-stroke-2@1.2.119':
+    resolution: {integrity: sha512-BegaUFKBEw3/cvTeM7oMSs+J0J7ET80PirQ8rTpW6Kf5MSKugKqf7Q/0fxxjce1aoA0pE5jx/oHXMzqUfSF6Lw==}
+    peerDependencies:
+      react: '>=16.6.0 <20'
 
   '@central-icons-react/round-outlined-radius-2-stroke-2@1.2.119':
     resolution: {integrity: sha512-t6t98QjPTL7maFBTVOLd3tsEarC474/fucAGUtPDwgX6SsZC8WzSTDRsDepixn6uqcst0ni78AzM/ln69A5Ylw==}
@@ -3642,6 +3650,10 @@ snapshots:
       '@noble/hashes': 2.5.0
 
   '@better-fetch/fetch@1.3.3': {}
+
+  '@central-icons-react/round-filled-radius-2-stroke-2@1.2.119(react@19.3.1)':
+    dependencies:
+      react: 19.3.1
 
   '@central-icons-react/round-outlined-radius-2-stroke-2@1.2.119(react@19.3.1)':
     dependencies:

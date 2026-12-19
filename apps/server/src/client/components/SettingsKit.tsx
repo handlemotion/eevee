@@ -1,12 +1,16 @@
+/**
+ * SettingsKit — shared UI primitives for Eevee's settings interface.
+ */
 import { Dialog } from '@base-ui/react/dialog';
 import { Menu } from '@base-ui/react/menu';
 import { Select } from '@base-ui/react/select';
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import {
   CheckIcon,
   ChevronGrabberVerticalIcon,
   MacbookIcon,
   MoonIcon,
+  PlugIcon,
   SunIcon,
 } from '../icons.js';
 
@@ -76,6 +80,52 @@ export function IconBadge({ children }: { children: ReactNode }) {
     >
       {children}
     </span>
+  );
+}
+
+function faviconUrlFor(rawUrl: string): string | null {
+  try {
+    const normalized = rawUrl.includes('://') ? rawUrl : `https://${rawUrl}`;
+    const { hostname } = new URL(normalized);
+    if (!hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') {
+      return null;
+    }
+    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=64`;
+  } catch {
+    return null;
+  }
+}
+
+export function ServiceFavicon({
+  url,
+  fallback,
+}: {
+  url: string;
+  fallback?: ReactNode;
+}) {
+  const [failed, setFailed] = useState(false);
+  const src = faviconUrlFor(url);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [url]);
+
+  if (!src || failed) {
+    return <>{fallback ?? <PlugIcon />}</>;
+  }
+
+  return (
+    <img
+      src={src}
+      width={18}
+      height={18}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="w-[18px] h-[18px] rounded-[4px] object-contain block select-none pointer-events-none"
+    />
   );
 }
 

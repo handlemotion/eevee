@@ -3,7 +3,6 @@ import { api, type McpAuthMode, type McpConnection } from '../api.js';
 import {
   EllipsisIcon,
   PencilIcon,
-  PlugIcon,
   PlusIcon,
   RefreshIcon,
   TrashIcon,
@@ -15,13 +14,14 @@ import {
   InlineSelect,
   Menu,
   RowDivider,
+  ServiceFavicon,
   SettingsCard,
   SettingsDialog,
   SettingsSection,
   StatusDot,
   TextInput,
   ToggleSwitch,
-} from './UiPrimitives.js';
+} from './SettingsKit.js';
 
 const AUTH_MODE_OPTIONS: Array<{ value: McpAuthMode; label: string }> = [
   { value: 'auto', label: 'Auto (OAuth)' },
@@ -36,45 +36,6 @@ function hostOf(rawUrl: string): string {
   } catch {
     return rawUrl;
   }
-}
-
-function faviconUrlFor(rawUrl: string): string | null {
-  try {
-    const { hostname } = new URL(rawUrl);
-    if (!hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') {
-      return null;
-    }
-    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=64`;
-  } catch {
-    return null;
-  }
-}
-
-function McpServerIcon({ url }: { url: string }) {
-  const [failed, setFailed] = useState(false);
-  const src = faviconUrlFor(url);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [url]);
-
-  if (!src || failed) {
-    return <PlugIcon />;
-  }
-
-  return (
-    <img
-      src={src}
-      width={18}
-      height={18}
-      alt=""
-      aria-hidden="true"
-      draggable={false}
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className="w-[18px] h-[18px] rounded-[4px] object-contain block select-none pointer-events-none"
-    />
-  );
 }
 
 function statusTone(conn: McpConnection): 'connected' | 'signing_in' | 'error' | 'idle' {
@@ -444,7 +405,7 @@ export function ConnectionsSection() {
                   <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       <IconBadge>
-                        <McpServerIcon url={conn.url} />
+                        <ServiceFavicon url={conn.url} />
                       </IconBadge>
                       <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                         <div className="flex items-center gap-[7px] min-w-0">

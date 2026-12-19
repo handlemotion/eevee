@@ -1,11 +1,12 @@
-import { IconBrain1 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconBrain1';
-import { IconCreditCard1 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCreditCard1';
-import { IconKey2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconKey2';
-import { IconLock } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconLock';
-import { IconNoteText } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconNoteText';
-import { IconPlugin1 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconPlugin1';
+import { IconBrain1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconBrain1';
+import { IconBubble2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconBubble2';
+import { IconCreditCard1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCreditCard1';
+import { IconKey2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconKey2';
+import { IconLock } from '@central-icons-react/round-filled-radius-2-stroke-2/IconLock';
+import { IconNoteText } from '@central-icons-react/round-filled-radius-2-stroke-2/IconNoteText';
+import { IconPlugin1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPlugin1';
+import { IconSettingsSliderHor } from '@central-icons-react/round-filled-radius-2-stroke-2/IconSettingsSliderHor';
 import { IconPlusMedium } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconPlusMedium';
-import { IconSettingsSliderHor } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconSettingsSliderHor';
 import { ICON_BOAT_APP, ICON_GEMINI, ICON_GOOGLE } from '../ui/brand-icons.js';
 import { ICON_CHEVRON_GRABBER_VERTICAL } from '../ui/icons.js';
 import {
@@ -63,12 +64,12 @@ export function BoatAppIcon() {
   return (
     <img
       src={BOAT_IMG_SRC}
-      width={34}
-      height={34}
+      width={18}
+      height={18}
       alt=""
       aria-hidden="true"
       draggable={false}
-      className="h-[34px] w-[34px] shrink-0 rounded-[8px] object-cover block select-none pointer-events-none"
+      className="h-[18px] w-[18px] shrink-0 rounded-[4px] object-contain block select-none pointer-events-none"
     />
   );
 }
@@ -232,6 +233,10 @@ export function NoteTextIcon({ className }: { className?: string }) {
 
 export function PlugIcon({ className }: { className?: string }) {
   return <IconPlugin1 size={14} aria-hidden="true" className={className} />;
+}
+
+export function MessageBubbleIcon({ className }: { className?: string }) {
+  return <IconBubble2 size={15} aria-hidden="true" className={className} />;
 }
 
 export function PlusIcon({ className }: { className?: string }) {

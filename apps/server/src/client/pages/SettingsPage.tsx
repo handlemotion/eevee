@@ -22,6 +22,7 @@ import {
   InlineSelect,
   Menu,
   RowDivider,
+  ServiceFavicon,
   SettingsCard,
   SettingsDialog,
   SettingsSection,
@@ -30,7 +31,7 @@ import {
   ThemeSelect,
   ToggleSwitch,
   type ThemeMode,
-} from '../components/UiPrimitives.js';
+} from '../components/SettingsKit.js';
 import {
   AppleIcon,
   BoatAppIcon,
@@ -705,23 +706,10 @@ export function SettingsPage({
     : '';
 
   return (
-    <div className="min-h-dvh px-4 pt-12 pb-[72px] flex justify-center">
+    <div className="min-h-dvh px-4 pb-[72px] flex justify-center">
       <main className="w-full max-w-[450px] flex flex-col gap-5">
-        {/* Hero (scrolls out naturally) */}
-        <header className="flex flex-col items-center gap-4 pt-3 text-center">
-          <EeveeOrb />
-          <div className="flex flex-col items-center gap-1">
-            <h1 className="m-0 text-[17px] font-normal leading-[1.2] text-[var(--text)] text-balance">
-              {displayName}
-            </h1>
-            <p className="m-0 text-[12.5px] font-normal leading-[1.25] text-[var(--muted)]">
-              {user.email}
-            </p>
-          </div>
-        </header>
-
-        {/* Sticky Pill Tabs (32px off top when stuck, progressive fade/blur underneath) */}
-        <div className="sticky top-0 z-20 -mx-4 -mt-5 px-4 pt-8 pb-3 flex justify-center">
+        {/* Sticky Pill Tabs (always on top, progressive fade/blur underneath) */}
+        <div className="sticky top-0 z-20 -mx-4 px-4 pt-8 pb-3 flex justify-center">
           <div
             aria-hidden="true"
             className="sticky-tabs-backdrop pointer-events-none absolute inset-x-0 top-0 -bottom-5 -z-10"
@@ -738,13 +726,21 @@ export function SettingsPage({
                   type="button"
                   aria-current={selected ? 'page' : undefined}
                   onClick={() => handleTabChange(tab.id)}
-                  className={`inline-flex items-center gap-1.5 h-[30px] px-3 rounded-full border-0 text-[13px] font-normal leading-none cursor-pointer select-none transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.98] ${
+                  className={`group inline-flex items-center gap-1.5 h-[30px] px-3 rounded-full border-0 text-[13px] font-normal leading-none cursor-pointer select-none transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.98] ${
                     selected
                       ? 'bg-[var(--btn-bg)] text-[var(--text)]'
                       : 'bg-transparent text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]'
                   }`}
                 >
-                  <span className="inline-flex items-center justify-center shrink-0">{tab.icon}</span>
+                  <span
+                    className={`inline-flex items-center justify-center shrink-0 transition-colors duration-150 ease-out ${
+                      selected
+                        ? 'text-[var(--tab-icon-active)]'
+                        : 'text-[var(--tab-icon)] group-hover:text-[var(--tab-icon-active)]'
+                    }`}
+                  >
+                    {tab.icon}
+                  </span>
                   <span>{tab.label}</span>
                 </button>
               );
@@ -801,7 +797,9 @@ export function SettingsPage({
             {/* Boat.dev */}
             <div className="flex items-center justify-between gap-3 h-[56px] px-3">
               <div className="flex items-center gap-3 min-w-0 flex-1">
-                <BoatAppIcon />
+                <IconBadge>
+                  <ServiceFavicon url="https://boat.dev" fallback={<BoatAppIcon />} />
+                </IconBadge>
                 <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                   <div className="flex items-center gap-[7px] min-w-0">
                     <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
@@ -948,7 +946,29 @@ export function SettingsPage({
         </div>
 
         <div className={activeTab === 'general' ? 'flex flex-col gap-5' : 'hidden'}>
-            {/* Devices */}
+          {/* Agent & Account */}
+          <SettingsSection>
+            <SettingsCard>
+              <div className="flex items-center justify-between gap-3 h-[60px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <EeveeOrb size="sm" />
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                      {displayName}
+                    </span>
+                    <span className="text-[12px] text-[var(--muted)] truncate">
+                      {user.email}
+                    </span>
+                  </div>
+                </div>
+                <Button variant="danger" onClick={() => void handleSignOut()}>
+                  Sign out
+                </Button>
+              </div>
+            </SettingsCard>
+          </SettingsSection>
+
+          {/* Devices */}
         <SettingsSection title="Devices">
           <SettingsCard>
             {computers === null ? (
@@ -1099,19 +1119,12 @@ export function SettingsPage({
           </SettingsCard>
         </SettingsSection>
 
-        {/* General */}
-        <SettingsSection title="General">
+        {/* Appearance */}
+        <SettingsSection title="Appearance">
           <SettingsCard>
             <div className="flex items-center justify-between gap-3 h-[52px] px-3">
               <span className="text-[13.5px] font-normal text-[var(--text)]">Theme</span>
               <ThemeSelect value={theme} onChange={handleThemeChange} />
-            </div>
-            <RowDivider />
-            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-              <span className="text-[13.5px] font-normal text-[var(--text)]">Account</span>
-              <Button variant="danger" onClick={() => void handleSignOut()}>
-                Sign out
-              </Button>
             </div>
           </SettingsCard>
         </SettingsSection>

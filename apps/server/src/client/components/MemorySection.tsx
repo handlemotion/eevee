@@ -11,7 +11,7 @@ import {
   SettingsSection,
   TextInput,
   ToggleSwitch,
-} from './UiPrimitives.js';
+} from './SettingsKit.js';
 
 const KIND_LABELS: Record<MemoryItemKind, string> = {
   fact: 'Fact',

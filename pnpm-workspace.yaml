@@ -10,7 +10,8 @@ allowBuilds:
   esbuild: true
   workerd: true
   protobufjs: false
-  "@central-icons-react/round-outlined-radius-2-stroke-2": set this to true or false
+  "@central-icons-react/round-outlined-radius-2-stroke-2": false
+  "@central-icons-react/round-filled-radius-2-stroke-2": false
 
 minimumReleaseAgeExclude:
   - "@google/genai@3.12.0"

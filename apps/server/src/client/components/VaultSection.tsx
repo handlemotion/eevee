@@ -29,7 +29,7 @@ import {
   SettingsDialog,
   SettingsSection,
   TextInput,
-} from './UiPrimitives.js';
+} from './SettingsKit.js';
 
 const KIND_ORDER: Record<VaultKind, number> = { login: 0, card: 1, secret: 2, note: 3 };
 
