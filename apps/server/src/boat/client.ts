@@ -92,14 +92,30 @@ export class BoatClient {
     }
 
     if (!response.ok) {
-      const code = typeof payload.code === 'string' ? payload.code : `http_${response.status}`;
+      const errObj =
+        typeof payload.error === 'object' && payload.error !== null
+          ? (payload.error as { code?: string; message?: string; details?: { retryable?: boolean } })
+          : null;
+      const code =
+        typeof errObj?.code === 'string'
+          ? errObj.code
+          : typeof payload.code === 'string'
+            ? payload.code
+            : `http_${response.status}`;
       const message =
-        typeof payload.message === 'string'
-          ? payload.message
-          : typeof payload.error === 'string'
-            ? payload.error
-            : `Boat API ${init.method ?? 'GET'} ${path} failed (${response.status})`;
-      throw new BoatApiError(response.status, code, message, response.status === 429 || response.status >= 500);
+        typeof errObj?.message === 'string'
+          ? errObj.message
+          : typeof payload.message === 'string'
+            ? payload.message
+            : typeof payload.error === 'string'
+              ? payload.error
+              : `Boat API ${init.method ?? 'GET'} ${path} failed (${response.status})`;
+      throw new BoatApiError(
+        response.status,
+        code,
+        message,
+        errObj?.details?.retryable ?? (response.status === 429 || response.status >= 500),
+      );
     }
 
     return payload as T;
@@ -147,7 +163,7 @@ export class BoatClient {
 
   async execSync(sandboxId: string, command: string, timeoutSeconds = 60): Promise<BoatExecResult> {
     const res = await this.request<{ exitCode?: number | null; stdout?: string; stderr?: string }>(
-      `/sandboxes/${encodeURIComponent(sandboxId)}/exec`,
+      `/sandboxes/${encodeURIComponent(sandboxId)}/commands`,
       {
         method: 'POST',
         body: { command, timeout: timeoutSeconds },
@@ -161,15 +177,15 @@ export class BoatClient {
   }
 
   async execDetached(sandboxId: string, command: string): Promise<BoatDetachedStart> {
-    const res = await this.request<{ commandId?: string; id?: string }>(
-      `/sandboxes/${encodeURIComponent(sandboxId)}/exec`,
+    const res = await this.request<{ processId?: number; commandId?: string; id?: string }>(
+      `/sandboxes/${encodeURIComponent(sandboxId)}/commands`,
       {
         method: 'POST',
         body: { command, detached: true },
       },
     );
-    const commandId = res.commandId ?? res.id;
-    if (!commandId) throw new BoatApiError(502, 'invalid_response', 'Boat API did not return a detached commandId');
+    const commandId = res.processId !== undefined ? String(res.processId) : res.commandId ?? res.id;
+    if (!commandId) throw new BoatApiError(502, 'invalid_response', 'Boat API did not return a command processId');
     return { commandId };
   }
 
