@@ -50,7 +50,11 @@ const END_CALL_INSTRUCTION_ADDENDUM =
   'Saying goodbye alone does not close the call — the mic stays open until you call end_call. ' +
   'Whenever the conversation is over, the user wraps up (goodbye, thanks/that is all, hang up), or you say a farewell like "Bye" or "Talk later", you MUST call the end_call tool immediately in the same turn.';
 
-export function buildEffectiveSystemInstruction(baseInstruction: string, tools: LiveInteractionTool[]): string {
+export function buildEffectiveSystemInstruction(
+  baseInstruction: string,
+  tools: LiveInteractionTool[],
+  toolContextHint?: string,
+): string {
   const parts: string[] = [];
   const trimmed = baseInstruction.trim();
   if (trimmed !== '') {
@@ -62,6 +66,10 @@ export function buildEffectiveSystemInstruction(baseInstruction: string, tools: 
   const hasEndCallTool = tools.some((tool) => tool.type === 'function' && tool.name === END_CALL_TOOL_NAME);
   if (hasEndCallTool && !trimmed.includes('does not close the call')) {
     parts.push(END_CALL_INSTRUCTION_ADDENDUM);
+  }
+  const trimmedHint = toolContextHint?.trim() ?? '';
+  if (trimmedHint !== '') {
+    parts.push(trimmedHint);
   }
   return parts.join(' ');
 }
@@ -76,6 +84,8 @@ export interface CreateLiveInteractionParams {
   /** Optional silent memory context seeded at create time (`input_mode: "silent"`). */
   memoryContext?: string;
   tools?: LiveInteractionTool[];
+  /** Optional instruction addendum describing connected MCP tools. */
+  toolContextHint?: string;
   tokenTtlSeconds?: number;
   fetchImpl?: typeof fetch;
   now?: number;
@@ -156,7 +166,11 @@ export async function createLiveInteraction(params: CreateLiveInteractionParams)
   const createBody: Record<string, unknown> = {
     model: params.model,
     store: false,
-    system_instruction: buildEffectiveSystemInstruction(params.systemInstruction, tools),
+    system_instruction: buildEffectiveSystemInstruction(
+      params.systemInstruction,
+      tools,
+      params.toolContextHint,
+    ),
     tools,
     generation_config: {
       thinking_level: params.thinkingLevel,

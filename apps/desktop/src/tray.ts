@@ -2,26 +2,25 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Menu, Tray, nativeImage, type NativeImage, type Rectangle } from 'electron';
 import type { ConfirmationRequest } from '@granola/shared';
+import type { SettingsTab } from './bridge.js';
 import type { UserSettings } from './secrets.js';
 
 export interface TrayHandlers {
   onToggleTalk: () => void;
   onToggleMute: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onQuit: () => void;
   onDecide: (confirmationId: string, decision: 'approved' | 'denied') => void;
 }
 
+export interface TrayMcpSummary {
+  serverCount: number;
+  connectedCount: number;
+  enabledToolCount: number;
+}
+
 export type TrayStatus = 'setup' | 'idle' | 'listening' | 'connecting' | 'live' | 'error';
-
-export const AVAILABLE_VOICES = ['Fola', 'Aoede', 'Charon', 'Fenrir', 'Kore', 'Puck'] as const;
-
-export const SENSITIVITY_PRESETS = [
-  { label: 'Strict', value: 0.35 },
-  { label: 'Balanced', value: 0.55 },
-  { label: 'Sensitive', value: 0.75 },
-] as const;
 
 /**
  * Pure macOS native menu-bar controller.
@@ -38,6 +37,7 @@ export class TrayController {
   private muted = false;
   private detail = '';
   private settings: UserSettings | undefined;
+  private mcpSummary: TrayMcpSummary = { serverCount: 0, connectedCount: 0, enabledToolCount: 0 };
   private pending: ConfirmationRequest[] = [];
   private waveTimer: NodeJS.Timeout | undefined;
   private waveFrameIndex = 0;
@@ -81,6 +81,11 @@ export class TrayController {
 
   setSettings(settings: UserSettings): void {
     this.settings = settings;
+    this.renderMenu();
+  }
+
+  setMcpSummary(summary: TrayMcpSummary): void {
+    this.mcpSummary = summary;
     this.renderMenu();
   }
 
@@ -243,67 +248,14 @@ export class TrayController {
 
     if (this.settings !== undefined) {
       const currentSettings = this.settings;
-      const closestSensitivity =
-        currentSettings.wakeSensitivity <= 0.45
-          ? 0.35
-          : currentSettings.wakeSensitivity >= 0.65
-            ? 0.75
-            : 0.55;
-
-      items.push(
-        { type: 'separator' },
-        {
-          label: `“${wakePhrase}” Wake Word`,
-          type: 'checkbox',
-          checked: currentSettings.wakeWordEnabled,
-          click: (menuItem) => {
-            this.handlers.onUpdateSettings({ wakeWordEnabled: menuItem.checked });
-          },
+      items.push({
+        label: `“${wakePhrase}” Wake Word`,
+        type: 'checkbox',
+        checked: currentSettings.wakeWordEnabled,
+        click: (menuItem) => {
+          this.handlers.onUpdateSettings({ wakeWordEnabled: menuItem.checked });
         },
-        {
-          label: 'Voice',
-          submenu: AVAILABLE_VOICES.map((voice) => ({
-            label: voice === 'Fola' ? 'Fola (Default)' : voice,
-            type: 'radio' as const,
-            checked: currentSettings.voice === voice,
-            click: () => this.handlers.onUpdateSettings({ voice }),
-          })),
-        },
-        {
-          label: 'Model',
-          submenu: [
-            {
-              label: 'Gemini Live Duplex 1',
-              type: 'radio',
-              checked: currentSettings.model === 'gemini-live-duplex-1',
-              click: () => this.handlers.onUpdateSettings({ model: 'gemini-live-duplex-1' }),
-            },
-            {
-              label: 'Gemini Live 1 (Turn-based)',
-              type: 'radio',
-              checked: currentSettings.model === 'gemini-live-1',
-              click: () => this.handlers.onUpdateSettings({ model: 'gemini-live-1' }),
-            },
-          ],
-        },
-        {
-          label: 'Wake Sensitivity',
-          submenu: SENSITIVITY_PRESETS.map((preset) => ({
-            label: preset.label,
-            type: 'radio' as const,
-            checked: closestSensitivity === preset.value,
-            click: () => this.handlers.onUpdateSettings({ wakeSensitivity: preset.value }),
-          })),
-        },
-        {
-          label: 'Listening Chimes',
-          type: 'checkbox',
-          checked: currentSettings.soundEffects,
-          click: (menuItem) => {
-            this.handlers.onUpdateSettings({ soundEffects: menuItem.checked });
-          },
-        },
-      );
+      });
     }
 
     if (this.pending.length > 0) {
@@ -322,12 +274,23 @@ export class TrayController {
       );
     }
 
+    const connectionsLabel =
+      this.mcpSummary.connectedCount > 0
+        ? `Connections (${this.mcpSummary.connectedCount} active)…`
+        : this.mcpSummary.serverCount > 0
+          ? `Connections (${this.mcpSummary.serverCount})…`
+          : 'Connections…';
+
     items.push(
       { type: 'separator' },
       {
+        label: connectionsLabel,
+        click: () => this.handlers.onOpenSettings('connections'),
+      },
+      {
         label: this.status === 'setup' ? 'Connect Gemini API Key…' : 'Settings…',
         accelerator: 'CommandOrControl+,',
-        click: () => this.handlers.onOpenSettings(),
+        click: () => this.handlers.onOpenSettings('general'),
       },
       { type: 'separator' },
       {

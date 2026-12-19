@@ -3,7 +3,8 @@ import { openMicrophone, type MicStream } from '../audio/mic.js';
 import { RemoteAudioMonitor } from '../audio/remote-level.js';
 import { createStartupAudioBuffer, type StartupAudioBuffer } from '../audio/startup-buffer.js';
 import { WakeWordBridge } from '../audio/wakeword.js';
-import type { DesktopBootstrap, GranolaBridge, WakeWordEngineState } from '../bridge.js';
+import type { DesktopBootstrap, GranolaBridge, SettingsTab, WakeWordEngineState } from '../bridge.js';
+import type { McpServerStatus, McpTransportType } from '../mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from '../secrets.js';
 import { IdleWatchdog } from '../session/idle-watchdog.js';
 import { LiveSession } from '../session/live-session.js';
@@ -67,6 +68,11 @@ const dom = {
   logList: el<HTMLDivElement>('log'),
 
   viewSettings: el<HTMLElement>('view-settings'),
+  tabGeneral: el<HTMLButtonElement>('tab-general'),
+  tabConnections: el<HTMLButtonElement>('tab-connections'),
+  tabConnectionsBadge: el<HTMLSpanElement>('tab-connections-badge'),
+  panelGeneral: el<HTMLDivElement>('panel-general'),
+  panelConnections: el<HTMLDivElement>('panel-connections'),
   settingsKeySource: el<HTMLSpanElement>('settings-key-source'),
   settingsKeySummary: el<HTMLDivElement>('settings-key-summary'),
   settingsKeyMasked: el<HTMLSpanElement>('settings-key-masked'),
@@ -81,12 +87,40 @@ const dom = {
   selectModel: el<HTMLSelectElement>('select-model'),
   selectVoice: el<HTMLSelectElement>('select-voice'),
   segThinking: el<HTMLDivElement>('seg-thinking'),
+  toggleWakeSettings: el<HTMLInputElement>('toggle-wake-settings'),
   segSensitivity: el<HTMLDivElement>('seg-sensitivity'),
   selectIdle: el<HTMLSelectElement>('select-idle'),
   toggleChimes: el<HTMLInputElement>('toggle-chimes'),
   toggleLogin: el<HTMLInputElement>('toggle-login'),
   rowLoginItem: el<HTMLDivElement>('row-login-item'),
   btnTestWake: el<HTMLButtonElement>('btn-test-wake'),
+  mcpSummaryPill: el<HTMLSpanElement>('mcp-summary-pill'),
+  btnMcpAdd: el<HTMLButtonElement>('btn-mcp-add'),
+  mcpForm: el<HTMLFormElement>('mcp-form'),
+  mcpFormTitle: el<HTMLSpanElement>('mcp-form-title'),
+  segMcpTransport: el<HTMLDivElement>('seg-mcp-transport'),
+  mcpInputName: el<HTMLInputElement>('mcp-input-name'),
+  mcpFieldsHttp: el<HTMLDivElement>('mcp-fields-http'),
+  mcpInputUrl: el<HTMLInputElement>('mcp-input-url'),
+  mcpInputHeader: el<HTMLInputElement>('mcp-input-header'),
+  mcpInputToken: el<HTMLInputElement>('mcp-input-token'),
+  mcpSecretHint: el<HTMLDivElement>('mcp-secret-hint'),
+  mcpFieldsStdio: el<HTMLDivElement>('mcp-fields-stdio'),
+  mcpInputCommand: el<HTMLInputElement>('mcp-input-command'),
+  mcpInputArgs: el<HTMLInputElement>('mcp-input-args'),
+  mcpInputCwd: el<HTMLInputElement>('mcp-input-cwd'),
+  mcpInputEnv: el<HTMLTextAreaElement>('mcp-input-env'),
+  mcpFormError: el<HTMLDivElement>('mcp-form-error'),
+  btnMcpCancel: el<HTMLButtonElement>('btn-mcp-cancel'),
+  btnMcpSave: el<HTMLButtonElement>('btn-mcp-save'),
+  mcpEmpty: el<HTMLDivElement>('mcp-empty'),
+  mcpList: el<HTMLDivElement>('mcp-list'),
+  btnToggleSidecar: el<HTMLButtonElement>('btn-toggle-sidecar'),
+  sidecarStatusPill: el<HTMLSpanElement>('sidecar-status-pill'),
+  sidecarDrawer: el<HTMLDivElement>('sidecar-drawer'),
+  inputBackendUrl: el<HTMLInputElement>('input-backend-url'),
+  btnTestSidecar: el<HTMLButtonElement>('btn-test-sidecar'),
+  sidecarFeedback: el<HTMLDivElement>('sidecar-feedback'),
   settingsShortcut: el<HTMLSpanElement>('settings-shortcut'),
   btnQuit: el<HTMLButtonElement>('btn-quit'),
 
@@ -166,6 +200,33 @@ function setSegmentedValue(container: HTMLElement, value: string): void {
   }
 }
 
+function parseArgsInput(raw: string): string[] {
+  const tokens: string[] = [];
+  const regex = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(raw)) !== null) {
+    tokens.push(match[1] ?? match[2] ?? match[3] ?? '');
+  }
+  return tokens;
+}
+
+function parseEnvInput(raw: string): Record<string, string> | undefined {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !line.startsWith('#'));
+  if (lines.length === 0) return undefined;
+  const env: Record<string, string> = {};
+  for (const line of lines) {
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1);
+    if (key !== '') env[key] = val;
+  }
+  return Object.keys(env).length > 0 ? env : undefined;
+}
+
 function createPreviewBridge(mode: string): GranolaBridge {
   let settings: UserSettings = {
     model: 'gemini-live-duplex-1',
@@ -185,11 +246,62 @@ function createPreviewBridge(mode: string): GranolaBridge {
       ? { configured: false, maskedKey: null, source: 'none', keychainAvailable: true }
       : { configured: true, maskedKey: 'AIza••••••8kQ4', source: 'keychain', keychainAvailable: true };
 
+  let mcpServers: McpServerStatus[] =
+    mode === 'connections' || mode === 'settings'
+      ? [
+          {
+            config: {
+              id: 'my-email',
+              name: 'My Email',
+              transport: 'http',
+              enabled: true,
+              url: 'http://127.0.0.1:3100/mcp',
+            },
+            state: 'connected',
+            serverInfo: { name: 'email-mcp', version: '1.2.0' },
+            tools: [
+              {
+                name: 'list_emails',
+                qualifiedName: 'mcp_my_email_list_emails',
+                description: 'List recent emails from your inbox with sender, subject, and preview.',
+                inputSchema: { type: 'object', properties: {} },
+                readOnlyHint: true,
+                destructiveHint: false,
+                enabled: true,
+              },
+              {
+                name: 'read_email',
+                qualifiedName: 'mcp_my_email_read_email',
+                description: 'Read the full body and thread of a specific email message.',
+                inputSchema: { type: 'object', properties: {} },
+                readOnlyHint: true,
+                destructiveHint: false,
+                enabled: true,
+              },
+              {
+                name: 'send_email',
+                qualifiedName: 'mcp_my_email_send_email',
+                description: 'Send a reply or new email from your connected account.',
+                inputSchema: { type: 'object', properties: {} },
+                readOnlyHint: false,
+                destructiveHint: true,
+                enabled: false,
+              },
+            ],
+            lastConnectedAt: new Date().toISOString(),
+            secretConfigured: true,
+            maskedSecret: 'mail••••••91ab',
+            envKeys: [],
+          },
+        ]
+      : [];
+
   return {
     bootstrap: async () => ({
       settings,
       apiKey,
       wakeWord: { status: 'ready', phrase: settings.wakePhrase },
+      mcpServers,
       platform: 'darwin',
       shortcutLabel: '⌘⇧G',
     }),
@@ -218,6 +330,54 @@ function createPreviewBridge(mode: string): GranolaBridge {
     }),
     revokeLiveToken: async () => undefined,
     callBackendTool: async () => ({ isError: false, result: { ok: true } }),
+    listMcpServers: async () => mcpServers,
+    saveMcpServer: async (input) => {
+      const id = input.id ?? input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const next: McpServerStatus = {
+        config: {
+          id,
+          name: input.name,
+          transport: input.transport,
+          enabled: input.enabled ?? true,
+          url: input.url,
+          command: input.command,
+          args: input.args,
+        },
+        state: 'connected',
+        tools: [],
+        secretConfigured: Boolean(input.authToken),
+        maskedSecret: input.authToken ? 'tokn••••••prev' : null,
+        envKeys: input.env ? Object.keys(input.env) : [],
+      };
+      mcpServers = [...mcpServers.filter((s) => s.config.id !== id), next];
+      return { ok: true, status: next, servers: mcpServers };
+    },
+    removeMcpServer: async (id) => {
+      mcpServers = mcpServers.filter((s) => s.config.id !== id);
+      return mcpServers;
+    },
+    toggleMcpServer: async (id, enabled) => {
+      mcpServers = mcpServers.map((s) =>
+        s.config.id === id ? { ...s, config: { ...s.config, enabled }, state: enabled ? 'connected' : 'disconnected' } : s,
+      );
+      return mcpServers;
+    },
+    refreshMcpServer: async () => mcpServers,
+    toggleMcpTool: async (serverId, toolName, enabled) => {
+      mcpServers = mcpServers.map((s) => {
+        if (s.config.id !== serverId) return s;
+        return {
+          ...s,
+          tools: s.tools.map((t) => (t.name === toolName ? { ...t, enabled } : t)),
+        };
+      });
+      return mcpServers;
+    },
+    checkBackendHealth: async (url) => ({
+      reachable: false,
+      url: url ?? settings.backendUrl,
+      error: 'Preview mode (no local backend running).',
+    }),
     sendWakeAudio: () => undefined,
     setWakePaused: () => undefined,
     ensureWakeModel: async () => ({ status: 'ready', phrase: settings.wakePhrase }),
@@ -235,6 +395,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
     onToggleMute: () => () => undefined,
     onOpenSettings: () => () => undefined,
     onSettingsChanged: () => () => undefined,
+    onMcpChanged: () => () => undefined,
     onOrbUpdate: () => () => undefined,
     onConfirmation: () => () => undefined,
     decide: async () => ({ executed: false }),
@@ -260,6 +421,12 @@ async function boot(): Promise<void> {
   let settings: UserSettings = initial.settings;
   let apiKey: ApiKeyStatus = initial.apiKey;
   let wakeState: WakeWordEngineState = initial.wakeWord;
+  let mcpServers: McpServerStatus[] = initial.mcpServers ?? [];
+  let activeSettingsTab: SettingsTab = 'general';
+  let editingMcpId: string | undefined;
+  let mcpFormTransport: McpTransportType = 'http';
+  const expandedMcpIds = new Set<string>(mcpServers.length === 1 ? [mcpServers[0]!.config.id] : []);
+  let pendingDeleteMcpId: string | undefined;
   let currentView: ViewMode = apiKey.configured ? 'main' : 'setup';
   let phase: AppPhase = apiKey.configured ? 'listening' : 'setup';
   let muted = false;
@@ -331,6 +498,7 @@ async function boot(): Promise<void> {
   function updateWakeUi(): void {
     dom.wakePhraseLabel.textContent = settings.wakePhrase;
     dom.toggleWake.checked = settings.wakeWordEnabled;
+    dom.toggleWakeSettings.checked = settings.wakeWordEnabled;
 
     if (wakeState.status === 'ready') {
       dom.wakeStatusText.textContent = settings.wakeWordEnabled
@@ -387,8 +555,10 @@ async function boot(): Promise<void> {
     dom.selectModel.value = settings.model;
     dom.selectVoice.value = settings.voice;
     dom.selectIdle.value = String(settings.idleTimeoutMs);
+    dom.toggleWakeSettings.checked = settings.wakeWordEnabled;
     dom.toggleChimes.checked = settings.soundEffects;
     dom.toggleLogin.checked = settings.openAtLogin;
+    dom.inputBackendUrl.value = settings.backendUrl;
 
     setSegmentedValue(dom.segThinking, settings.thinkingLevel);
     const closestSens =
@@ -397,6 +567,348 @@ async function boot(): Promise<void> {
 
     const shortModel = settings.model === 'gemini-live-duplex-1' ? 'duplex-1' : 'live-1';
     dom.modelMeta.textContent = `${shortModel} · ${settings.voice}`;
+  }
+
+  function setSettingsTab(tab: SettingsTab): void {
+    activeSettingsTab = tab;
+    const isConnections = tab === 'connections';
+    dom.tabGeneral.classList.toggle('active', !isConnections);
+    dom.tabGeneral.setAttribute('aria-selected', String(!isConnections));
+    dom.tabConnections.classList.toggle('active', isConnections);
+    dom.tabConnections.setAttribute('aria-selected', String(isConnections));
+    dom.panelGeneral.classList.toggle('hidden', isConnections);
+    dom.panelConnections.classList.toggle('hidden', !isConnections);
+  }
+
+  function setMcpFormTransport(transport: McpTransportType): void {
+    mcpFormTransport = transport;
+    setSegmentedValue(dom.segMcpTransport, transport);
+    dom.mcpFieldsHttp.classList.toggle('hidden', transport !== 'http');
+    dom.mcpFieldsStdio.classList.toggle('hidden', transport !== 'stdio');
+  }
+
+  function closeMcpForm(): void {
+    editingMcpId = undefined;
+    dom.mcpForm.classList.add('hidden');
+    dom.mcpFormError.classList.add('hidden');
+    dom.mcpSecretHint.classList.add('hidden');
+    dom.btnMcpAdd.classList.remove('hidden');
+  }
+
+  function openMcpForm(existing?: McpServerStatus): void {
+    dom.mcpFormError.classList.add('hidden');
+    dom.btnMcpAdd.classList.add('hidden');
+    if (existing !== undefined) {
+      editingMcpId = existing.config.id;
+      dom.mcpFormTitle.textContent = `Edit ${existing.config.name}`;
+      setMcpFormTransport(existing.config.transport);
+      dom.mcpInputName.value = existing.config.name;
+      dom.mcpInputUrl.value = existing.config.url ?? '';
+      dom.mcpInputHeader.value = existing.config.authHeaderName ?? '';
+      dom.mcpInputToken.value = '';
+      dom.mcpInputCommand.value = existing.config.command ?? '';
+      dom.mcpInputArgs.value = (existing.config.args ?? []).join(' ');
+      dom.mcpInputCwd.value = existing.config.cwd ?? '';
+      dom.mcpInputEnv.value = '';
+      if (existing.config.transport === 'http' && existing.secretConfigured) {
+        dom.mcpSecretHint.textContent = `Secret saved in Keychain (${existing.maskedSecret}). Leave blank to keep.`;
+        dom.mcpSecretHint.classList.remove('hidden');
+      } else {
+        dom.mcpSecretHint.classList.add('hidden');
+      }
+    } else {
+      editingMcpId = undefined;
+      dom.mcpFormTitle.textContent = 'Add MCP server';
+      setMcpFormTransport('http');
+      dom.mcpInputName.value = '';
+      dom.mcpInputUrl.value = '';
+      dom.mcpInputHeader.value = '';
+      dom.mcpInputToken.value = '';
+      dom.mcpInputCommand.value = '';
+      dom.mcpInputArgs.value = '';
+      dom.mcpInputCwd.value = '';
+      dom.mcpInputEnv.value = '';
+      dom.mcpSecretHint.classList.add('hidden');
+    }
+    dom.mcpForm.classList.remove('hidden');
+    window.setTimeout(() => dom.mcpInputName.focus(), 30);
+  }
+
+  function renderMcpServers(): void {
+    let connectedCount = 0;
+    let enabledToolsCount = 0;
+    for (const server of mcpServers) {
+      if (server.config.enabled && server.state === 'connected') {
+        connectedCount += 1;
+        enabledToolsCount += server.tools.filter((t) => t.enabled).length;
+      }
+    }
+
+    if (connectedCount > 0) {
+      dom.mcpSummaryPill.className = 'pill pill-green';
+      dom.mcpSummaryPill.textContent = `${connectedCount} live · ${enabledToolsCount} tool${enabledToolsCount === 1 ? '' : 's'}`;
+      dom.tabConnectionsBadge.textContent = String(connectedCount);
+      dom.tabConnectionsBadge.classList.remove('hidden');
+    } else if (mcpServers.some((s) => s.state === 'error' && s.config.enabled)) {
+      dom.mcpSummaryPill.className = 'pill pill-red';
+      dom.mcpSummaryPill.textContent = 'Error';
+      dom.tabConnectionsBadge.classList.add('hidden');
+    } else if (mcpServers.length > 0) {
+      dom.mcpSummaryPill.className = 'pill pill-neutral';
+      dom.mcpSummaryPill.textContent = `${mcpServers.length} saved`;
+      dom.tabConnectionsBadge.classList.add('hidden');
+    } else {
+      dom.mcpSummaryPill.className = 'pill pill-neutral';
+      dom.mcpSummaryPill.textContent = '0 tools';
+      dom.tabConnectionsBadge.classList.add('hidden');
+    }
+
+    dom.mcpEmpty.classList.toggle('hidden', mcpServers.length > 0);
+    dom.mcpList.textContent = '';
+
+    for (const server of mcpServers) {
+      const id = server.config.id;
+      const expanded = expandedMcpIds.has(id);
+      const card = document.createElement('div');
+      card.className = 'mcp-item';
+
+      const header = document.createElement('div');
+      header.className = 'mcp-item-header';
+
+      const mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = 'mcp-item-main';
+      mainBtn.addEventListener('click', () => {
+        if (expandedMcpIds.has(id)) {
+          expandedMcpIds.delete(id);
+        } else {
+          expandedMcpIds.add(id);
+        }
+        pendingDeleteMcpId = undefined;
+        renderMcpServers();
+      });
+
+      const dot = document.createElement('span');
+      dot.className = `mcp-dot state-${server.state}`;
+      dot.setAttribute('aria-hidden', 'true');
+
+      const textWrap = document.createElement('div');
+      textWrap.className = 'mcp-item-text';
+
+      const titleRow = document.createElement('div');
+      titleRow.className = 'mcp-item-title-row';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'mcp-item-name';
+      nameEl.textContent = server.config.name;
+
+      const transportTag = document.createElement('span');
+      transportTag.className = 'mcp-tag';
+      transportTag.textContent = server.config.transport === 'stdio' ? 'Local' : 'HTTP';
+
+      titleRow.append(nameEl, transportTag);
+
+      const meta = document.createElement('div');
+      meta.className = 'mcp-item-meta';
+      if (!server.config.enabled) {
+        meta.textContent = 'Disabled';
+      } else if (server.state === 'connecting') {
+        meta.textContent = 'Connecting…';
+      } else if (server.state === 'error') {
+        meta.classList.add('is-error');
+        meta.textContent = server.error ?? 'Connection failed';
+      } else if (server.state === 'connected') {
+        const activeTools = server.tools.filter((t) => t.enabled).length;
+        meta.textContent =
+          server.tools.length === 0
+            ? 'Connected · no tools reported'
+            : `Connected · ${activeTools}/${server.tools.length} tools active`;
+      } else {
+        meta.textContent = 'Disconnected';
+      }
+
+      textWrap.append(titleRow, meta);
+      mainBtn.append(dot, textWrap);
+
+      const actions = document.createElement('div');
+      actions.className = 'mcp-item-actions';
+
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'mini-icon-btn';
+      refreshBtn.title = 'Reconnect & refresh tools';
+      refreshBtn.setAttribute('aria-label', `Refresh ${server.config.name}`);
+      refreshBtn.innerHTML =
+        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';
+      refreshBtn.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        refreshBtn.disabled = true;
+        try {
+          mcpServers = await bridge.refreshMcpServer(id);
+          renderMcpServers();
+        } finally {
+          refreshBtn.disabled = false;
+        }
+      });
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'mini-icon-btn';
+      editBtn.title = 'Edit connection';
+      editBtn.setAttribute('aria-label', `Edit ${server.config.name}`);
+      editBtn.innerHTML =
+        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+      editBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        openMcpForm(server);
+      });
+
+      const toggleLabel = document.createElement('label');
+      toggleLabel.className = 'switch switch-sm';
+      toggleLabel.title = server.config.enabled ? 'Disable server' : 'Enable server';
+      const toggleInput = document.createElement('input');
+      toggleInput.type = 'checkbox';
+      toggleInput.checked = server.config.enabled;
+      toggleInput.addEventListener('click', (event) => event.stopPropagation());
+      toggleInput.addEventListener('change', async () => {
+        mcpServers = await bridge.toggleMcpServer(id, toggleInput.checked);
+        renderMcpServers();
+      });
+      const toggleTrack = document.createElement('span');
+      toggleTrack.className = 'switch-track';
+      const toggleKnob = document.createElement('span');
+      toggleKnob.className = 'switch-knob';
+      toggleTrack.appendChild(toggleKnob);
+      toggleLabel.append(toggleInput, toggleTrack);
+
+      const chevronBtn = document.createElement('button');
+      chevronBtn.type = 'button';
+      chevronBtn.className = 'mini-icon-btn';
+      chevronBtn.setAttribute('aria-expanded', String(expanded));
+      chevronBtn.setAttribute('aria-label', expanded ? `Collapse ${server.config.name}` : `Expand ${server.config.name}`);
+      chevronBtn.innerHTML =
+        '<svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+      chevronBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (expandedMcpIds.has(id)) {
+          expandedMcpIds.delete(id);
+        } else {
+          expandedMcpIds.add(id);
+        }
+        pendingDeleteMcpId = undefined;
+        renderMcpServers();
+      });
+
+      actions.append(refreshBtn, editBtn, toggleLabel, chevronBtn);
+      header.append(mainBtn, actions);
+      card.appendChild(header);
+
+      if (expanded) {
+        const drawer = document.createElement('div');
+        drawer.className = 'mcp-drawer';
+
+        const endpoint = document.createElement('div');
+        endpoint.className = 'mcp-endpoint mono';
+        endpoint.textContent =
+          server.config.transport === 'http'
+            ? server.config.url ?? ''
+            : [server.config.command ?? '', ...(server.config.args ?? [])].join(' ').trim();
+        drawer.appendChild(endpoint);
+
+        if (server.state === 'error' && server.error) {
+          const errBox = document.createElement('div');
+          errBox.className = 'inline-error';
+          errBox.textContent = server.error;
+          drawer.appendChild(errBox);
+        }
+
+        if (server.tools.length > 0) {
+          const toolsList = document.createElement('div');
+          toolsList.className = 'mcp-tools-list';
+
+          for (const tool of server.tools) {
+            const row = document.createElement('div');
+            row.className = 'mcp-tool-row';
+
+            const info = document.createElement('div');
+            info.className = 'mcp-tool-info';
+
+            const head = document.createElement('div');
+            head.className = 'mcp-tool-head';
+
+            const tName = document.createElement('span');
+            tName.className = 'mcp-tool-name mono';
+            tName.textContent = tool.name;
+
+            const hint = document.createElement('span');
+            hint.className = `mcp-tag ${tool.readOnlyHint ? 'mcp-tag-read' : 'mcp-tag-action'}`;
+            hint.textContent = tool.readOnlyHint ? 'Read-only' : 'Action';
+
+            head.append(tName, hint);
+
+            const tDesc = document.createElement('div');
+            tDesc.className = 'mcp-tool-desc';
+            tDesc.textContent = tool.description;
+
+            info.append(head, tDesc);
+
+            const tSwitch = document.createElement('label');
+            tSwitch.className = 'switch switch-sm';
+            const tInput = document.createElement('input');
+            tInput.type = 'checkbox';
+            tInput.checked = tool.enabled;
+            tInput.disabled = !server.config.enabled;
+            tInput.setAttribute('aria-label', `Enable tool ${tool.name}`);
+            tInput.addEventListener('change', async () => {
+              mcpServers = await bridge.toggleMcpTool(id, tool.name, tInput.checked);
+              renderMcpServers();
+            });
+            const tTrack = document.createElement('span');
+            tTrack.className = 'switch-track';
+            const tKnob = document.createElement('span');
+            tKnob.className = 'switch-knob';
+            tTrack.appendChild(tKnob);
+            tSwitch.append(tInput, tTrack);
+
+            row.append(info, tSwitch);
+            toolsList.appendChild(row);
+          }
+
+          drawer.appendChild(toolsList);
+        }
+
+        const footer = document.createElement('div');
+        footer.className = 'mcp-drawer-footer';
+
+        const secretNote = document.createElement('span');
+        secretNote.className = 'row-meta';
+        secretNote.textContent = server.secretConfigured
+          ? `Credentials: ${server.maskedSecret ?? 'Keychain'}`
+          : 'No auth credentials saved';
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'link-btn link-danger';
+        removeBtn.textContent = pendingDeleteMcpId === id ? 'Confirm remove?' : 'Remove';
+        removeBtn.addEventListener('click', async () => {
+          if (pendingDeleteMcpId !== id) {
+            pendingDeleteMcpId = id;
+            renderMcpServers();
+            return;
+          }
+          pendingDeleteMcpId = undefined;
+          expandedMcpIds.delete(id);
+          mcpServers = await bridge.removeMcpServer(id);
+          renderMcpServers();
+        });
+
+        footer.append(secretNote, removeBtn);
+        drawer.appendChild(footer);
+        card.appendChild(drawer);
+      }
+
+      dom.mcpList.appendChild(card);
+    }
   }
 
   function updateStageUi(connectingDetail?: string): void {
@@ -712,7 +1224,119 @@ async function boot(): Promise<void> {
     dom.settingsKeyForm.classList.add('hidden');
     dom.settingsKeySummary.classList.remove('hidden');
     dom.settingsKeyError.classList.add('hidden');
+    setSettingsTab('general');
     setView('settings');
+  });
+
+  dom.tabGeneral.addEventListener('click', () => setSettingsTab('general'));
+  dom.tabConnections.addEventListener('click', () => setSettingsTab('connections'));
+
+  dom.toggleWakeSettings.addEventListener('change', async () => {
+    settings = await bridge.updateSettings({ wakeWordEnabled: dom.toggleWakeSettings.checked });
+    if (session === undefined) {
+      phase = settings.wakeWordEnabled && wakeState.status === 'ready' ? 'listening' : 'idle';
+    }
+    updateWakeUi();
+    updateStageUi();
+    void syncWakeWordStreaming();
+  });
+
+  dom.btnMcpAdd.addEventListener('click', () => openMcpForm());
+  dom.btnMcpCancel.addEventListener('click', () => closeMcpForm());
+
+  dom.segMcpTransport.addEventListener('click', (event) => {
+    const target = (event.target as HTMLElement).closest<HTMLButtonElement>('.seg-btn');
+    const val = target?.dataset.value;
+    if (val === 'http' || val === 'stdio') {
+      setMcpFormTransport(val);
+    }
+  });
+
+  dom.mcpForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    dom.mcpFormError.classList.add('hidden');
+    dom.btnMcpSave.disabled = true;
+    dom.btnMcpSave.textContent = 'Connecting…';
+
+    try {
+      const name = dom.mcpInputName.value.trim();
+      const rawToken = dom.mcpInputToken.value.trim();
+      const envMap = parseEnvInput(dom.mcpInputEnv.value);
+
+      const res = await bridge.saveMcpServer(
+        mcpFormTransport === 'http'
+          ? {
+              ...(editingMcpId !== undefined ? { id: editingMcpId } : {}),
+              name,
+              transport: 'http',
+              url: dom.mcpInputUrl.value.trim(),
+              ...(dom.mcpInputHeader.value.trim() !== ''
+                ? { authHeaderName: dom.mcpInputHeader.value.trim() }
+                : {}),
+              ...(rawToken !== '' ? { authToken: rawToken } : {}),
+            }
+          : {
+              ...(editingMcpId !== undefined ? { id: editingMcpId } : {}),
+              name,
+              transport: 'stdio',
+              command: dom.mcpInputCommand.value.trim(),
+              args: parseArgsInput(dom.mcpInputArgs.value),
+              ...(dom.mcpInputCwd.value.trim() !== '' ? { cwd: dom.mcpInputCwd.value.trim() } : {}),
+              ...(envMap !== undefined ? { env: envMap } : {}),
+            },
+      );
+
+      if (!res.ok) {
+        dom.mcpFormError.textContent = res.error ?? 'Could not save MCP server.';
+        dom.mcpFormError.classList.remove('hidden');
+        return;
+      }
+
+      mcpServers = res.servers;
+      if (res.status !== undefined) {
+        expandedMcpIds.add(res.status.config.id);
+      }
+      closeMcpForm();
+      renderMcpServers();
+      addLog(
+        res.status?.state === 'connected'
+          ? `Connected MCP server "${res.status.config.name}" (${res.status.tools.length} tools).`
+          : `Saved MCP server "${name}".`,
+      );
+    } finally {
+      dom.btnMcpSave.disabled = false;
+      dom.btnMcpSave.textContent = 'Save & Connect';
+    }
+  });
+
+  dom.btnToggleSidecar.addEventListener('click', () => {
+    const expanded = dom.btnToggleSidecar.getAttribute('aria-expanded') === 'true';
+    dom.btnToggleSidecar.setAttribute('aria-expanded', String(!expanded));
+    dom.sidecarDrawer.classList.toggle('hidden', expanded);
+  });
+
+  dom.btnTestSidecar.addEventListener('click', async () => {
+    const nextUrl = dom.inputBackendUrl.value.trim() || settings.backendUrl;
+    dom.btnTestSidecar.disabled = true;
+    dom.btnTestSidecar.textContent = '…';
+    dom.sidecarFeedback.classList.remove('hidden');
+    dom.sidecarFeedback.textContent = 'Checking…';
+    try {
+      settings = await bridge.updateSettings({ backendUrl: nextUrl });
+      const health = await bridge.checkBackendHealth(nextUrl);
+      if (health.reachable) {
+        dom.sidecarStatusPill.className = 'pill pill-green';
+        dom.sidecarStatusPill.textContent = 'Online';
+        dom.sidecarFeedback.textContent = `Connected${health.model ? ` · ${health.model}` : ''}`;
+      } else {
+        dom.sidecarStatusPill.className = 'pill pill-neutral';
+        dom.sidecarStatusPill.textContent = 'Offline';
+        dom.sidecarFeedback.textContent = health.error ?? 'Not reachable';
+      }
+    } finally {
+      dom.btnTestSidecar.disabled = false;
+      dom.btnTestSidecar.textContent = 'Test';
+    }
   });
 
   dom.btnBack.addEventListener('click', () => {
@@ -977,11 +1601,19 @@ async function boot(): Promise<void> {
 
   bridge.onToggleMute(() => toggleMute());
 
-  bridge.onOpenSettings(() => {
+  bridge.onOpenSettings((tab) => {
     dom.settingsKeyForm.classList.add('hidden');
     dom.settingsKeySummary.classList.remove('hidden');
     dom.settingsKeyError.classList.add('hidden');
+    if (tab === 'connections' || tab === 'general') {
+      setSettingsTab(tab);
+    }
     setView(apiKey.configured ? 'settings' : 'setup');
+  });
+
+  bridge.onMcpChanged((servers) => {
+    mcpServers = servers;
+    renderMcpServers();
   });
 
   bridge.onSettingsChanged((updated) => {
@@ -1023,6 +1655,7 @@ async function boot(): Promise<void> {
   // Initial render
   updateSettingsUi();
   updateWakeUi();
+  renderMcpServers();
 
   if (isPreview) {
     addLog('Offline sherpa-onnx KWS ready ("Hey Granola").');
@@ -1031,6 +1664,11 @@ async function boot(): Promise<void> {
       setView('setup');
       updateStatusPill();
     } else if (previewMode === 'settings') {
+      setSettingsTab('general');
+      setView('settings');
+      updateStatusPill();
+    } else if (previewMode === 'connections') {
+      setSettingsTab('connections');
       setView('settings');
       updateStatusPill();
     } else if (previewMode === 'connecting') {

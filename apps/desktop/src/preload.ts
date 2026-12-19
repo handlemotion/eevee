@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ConfirmationRequest } from '@granola/shared';
-import type { GranolaBridge, OrbUpdatePayload, WakeWordEngineState } from './bridge.js';
+import type { GranolaBridge, OrbUpdatePayload, SettingsTab, WakeWordEngineState } from './bridge.js';
+import type { McpServerStatus } from './mcp/types.js';
 import type { UserSettings } from './secrets.js';
 
 const bridge: GranolaBridge = {
@@ -12,6 +13,14 @@ const bridge: GranolaBridge = {
   revokeLiveToken: (interactionId, authToken) =>
     ipcRenderer.invoke('granola:revoke-live-token', { interactionId, authToken }),
   callBackendTool: (input) => ipcRenderer.invoke('granola:call-backend-tool', input),
+  listMcpServers: () => ipcRenderer.invoke('granola:mcp-list'),
+  saveMcpServer: (input) => ipcRenderer.invoke('granola:mcp-save', input),
+  removeMcpServer: (id) => ipcRenderer.invoke('granola:mcp-remove', id),
+  toggleMcpServer: (id, enabled) => ipcRenderer.invoke('granola:mcp-toggle', { id, enabled }),
+  refreshMcpServer: (id) => ipcRenderer.invoke('granola:mcp-refresh', id),
+  toggleMcpTool: (serverId, toolName, enabled) =>
+    ipcRenderer.invoke('granola:mcp-toggle-tool', { serverId, toolName, enabled }),
+  checkBackendHealth: (url) => ipcRenderer.invoke('granola:backend-health', url),
   sendWakeAudio: (samples) => {
     // Copy exact byte view to send cleanly over structured clone IPC.
     const view = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
@@ -48,7 +57,7 @@ const bridge: GranolaBridge = {
     return () => ipcRenderer.removeListener('granola:toggle-mute', listener);
   },
   onOpenSettings: (handler) => {
-    const listener = () => handler();
+    const listener = (_event: unknown, tab?: SettingsTab) => handler(tab);
     ipcRenderer.on('granola:open-settings', listener);
     return () => ipcRenderer.removeListener('granola:open-settings', listener);
   },
@@ -56,6 +65,11 @@ const bridge: GranolaBridge = {
     const listener = (_event: unknown, settings: UserSettings) => handler(settings);
     ipcRenderer.on('granola:settings-changed', listener);
     return () => ipcRenderer.removeListener('granola:settings-changed', listener);
+  },
+  onMcpChanged: (handler) => {
+    const listener = (_event: unknown, servers: McpServerStatus[]) => handler(servers);
+    ipcRenderer.on('granola:mcp-changed', listener);
+    return () => ipcRenderer.removeListener('granola:mcp-changed', listener);
   },
   onOrbUpdate: (handler) => {
     const listener = (_event: unknown, payload: OrbUpdatePayload) => handler(payload);

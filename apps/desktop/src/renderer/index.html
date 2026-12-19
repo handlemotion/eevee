@@ -194,125 +194,352 @@
 
       <!-- SETTINGS VIEW -->
       <main id="view-settings" class="view hidden">
+        <!-- Tab switcher -->
+        <nav class="settings-tabs" role="tablist" aria-label="Settings sections">
+          <button
+            id="tab-general"
+            class="settings-tab active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-general"
+          >
+            General
+          </button>
+          <button
+            id="tab-connections"
+            class="settings-tab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-connections"
+          >
+            <span>Connections</span>
+            <span id="tab-connections-badge" class="tab-badge hidden">0</span>
+          </button>
+        </nav>
+
         <div class="settings-scroll">
-          <!-- API Key Card -->
-          <section class="card settings-card">
-            <div class="settings-card-header">
-              <span class="settings-title">Gemini API Key</span>
-              <span id="settings-key-source" class="pill pill-green">Keychain</span>
-            </div>
-
-            <div id="settings-key-summary" class="row-between">
-              <span id="settings-key-masked" class="mono key-masked">AIza••••••0000</span>
-              <div class="row-controls">
-                <button id="btn-change-key" class="utility-pill" type="button">Change</button>
-                <button id="btn-clear-key" class="utility-pill utility-danger" type="button">Remove</button>
+          <!-- GENERAL TAB -->
+          <div id="panel-general" class="tab-panel" role="tabpanel" aria-labelledby="tab-general">
+            <!-- Voice & Model Card -->
+            <section class="card settings-card">
+              <div class="settings-card-header">
+                <span class="settings-title">Voice &amp; Model</span>
               </div>
-            </div>
 
-            <form id="settings-key-form" class="key-form hidden" novalidate>
-              <div class="input-row">
-                <input
-                  id="settings-api-key"
-                  class="field-input mono"
-                  type="password"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="AIzaSy…"
-                />
-                <button id="btn-settings-paste" class="field-action" type="button">Paste</button>
+              <div class="setting-row">
+                <label class="setting-label" for="select-model">Model</label>
+                <select id="select-model" class="field-select">
+                  <option value="gemini-live-duplex-1">Gemini Live Duplex 1</option>
+                  <option value="gemini-live-1">Gemini Live 1 (Turn-based)</option>
+                </select>
               </div>
-              <div id="settings-key-error" class="field-error hidden" role="alert"></div>
-              <div class="form-actions">
-                <button id="btn-cancel-key" class="btn btn-secondary btn-compact" type="button">Cancel</button>
-                <button id="btn-save-key" class="btn btn-primary btn-compact" type="submit">Save &amp; Verify</button>
+
+              <div class="setting-row">
+                <label class="setting-label" for="select-voice">Voice</label>
+                <select id="select-voice" class="field-select">
+                  <option value="Fola">Fola (Default)</option>
+                  <option value="Aoede">Aoede</option>
+                  <option value="Charon">Charon</option>
+                  <option value="Fenrir">Fenrir</option>
+                  <option value="Kore">Kore</option>
+                  <option value="Puck">Puck</option>
+                </select>
               </div>
-            </form>
-          </section>
 
-          <!-- Voice & Model Card -->
-          <section class="card settings-card">
-            <div class="settings-card-header">
-              <span class="settings-title">Voice &amp; Model</span>
-            </div>
-
-            <div class="setting-row">
-              <label class="setting-label" for="select-model">Model</label>
-              <select id="select-model" class="field-select">
-                <option value="gemini-live-duplex-1">Gemini Live Duplex 1</option>
-                <option value="gemini-live-1">Gemini Live 1 (Turn-based)</option>
-              </select>
-            </div>
-
-            <div class="setting-row">
-              <label class="setting-label" for="select-voice">Voice</label>
-              <select id="select-voice" class="field-select">
-                <option value="Fola">Fola (Default)</option>
-                <option value="Aoede">Aoede</option>
-                <option value="Charon">Charon</option>
-                <option value="Fenrir">Fenrir</option>
-                <option value="Kore">Kore</option>
-                <option value="Puck">Puck</option>
-              </select>
-            </div>
-
-            <div class="setting-row">
-              <span class="setting-label">Thinking</span>
-              <div class="segmented" id="seg-thinking" role="radiogroup" aria-label="Thinking depth">
-                <button type="button" class="seg-btn" data-value="low">Low</button>
-                <button type="button" class="seg-btn" data-value="medium">Medium</button>
-                <button type="button" class="seg-btn" data-value="high">High</button>
+              <div class="setting-row">
+                <span class="setting-label">Thinking</span>
+                <div class="segmented" id="seg-thinking" role="radiogroup" aria-label="Thinking depth">
+                  <button type="button" class="seg-btn" data-value="low">Low</button>
+                  <button type="button" class="seg-btn" data-value="medium">Medium</button>
+                  <button type="button" class="seg-btn" data-value="high">High</button>
+                </div>
               </div>
-            </div>
-          </section>
+            </section>
 
-          <!-- Wake Word & Session Card -->
-          <section class="card settings-card">
-            <div class="settings-card-header">
-              <span class="settings-title">Wake Word &amp; Session</span>
-              <button id="btn-test-wake" class="utility-pill" type="button">Test wake</button>
-            </div>
-
-            <div class="setting-row">
-              <span class="setting-label">Sensitivity</span>
-              <div class="segmented" id="seg-sensitivity" role="radiogroup" aria-label="Wake word sensitivity">
-                <button type="button" class="seg-btn" data-value="0.35">Strict</button>
-                <button type="button" class="seg-btn" data-value="0.55">Balanced</button>
-                <button type="button" class="seg-btn" data-value="0.75">Sensitive</button>
+            <!-- Wake Word & Session Card -->
+            <section class="card settings-card">
+              <div class="settings-card-header">
+                <span class="settings-title">Wake Word &amp; Session</span>
+                <button id="btn-test-wake" class="utility-pill" type="button">Test wake</button>
               </div>
-            </div>
 
-            <div class="setting-row">
-              <label class="setting-label" for="select-idle">Silence timeout</label>
-              <select id="select-idle" class="field-select">
-                <option value="15000">15 seconds</option>
-                <option value="25000">25 seconds</option>
-                <option value="45000">45 seconds</option>
-                <option value="60000">60 seconds</option>
-              </select>
-            </div>
+              <div class="setting-row">
+                <span class="setting-label">“Hey Granola” wake word</span>
+                <label class="switch" aria-label="Toggle wake word in settings">
+                  <input id="toggle-wake-settings" type="checkbox" checked />
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                </label>
+              </div>
 
-            <div class="setting-row">
-              <span class="setting-label">Wake &amp; end chimes</span>
-              <label class="switch">
-                <input id="toggle-chimes" type="checkbox" checked />
-                <span class="switch-track"><span class="switch-knob"></span></span>
-              </label>
-            </div>
+              <div class="setting-row">
+                <span class="setting-label">Sensitivity</span>
+                <div class="segmented" id="seg-sensitivity" role="radiogroup" aria-label="Wake word sensitivity">
+                  <button type="button" class="seg-btn" data-value="0.35">Strict</button>
+                  <button type="button" class="seg-btn" data-value="0.55">Balanced</button>
+                  <button type="button" class="seg-btn" data-value="0.75">Sensitive</button>
+                </div>
+              </div>
 
-            <div class="setting-row" id="row-login-item">
-              <span class="setting-label">Launch at login</span>
-              <label class="switch">
-                <input id="toggle-login" type="checkbox" />
-                <span class="switch-track"><span class="switch-knob"></span></span>
-              </label>
-            </div>
-          </section>
+              <div class="setting-row">
+                <label class="setting-label" for="select-idle">Silence timeout</label>
+                <select id="select-idle" class="field-select">
+                  <option value="15000">15 seconds</option>
+                  <option value="25000">25 seconds</option>
+                  <option value="45000">45 seconds</option>
+                  <option value="60000">60 seconds</option>
+                </select>
+              </div>
 
-          <div class="settings-footer">
-            <span class="row-meta">Granola v0.1 · Shortcut <span id="settings-shortcut" class="mono">⌘⇧G</span></span>
-            <button id="btn-quit" class="link-btn link-danger" type="button">Quit Granola</button>
+              <div class="setting-row">
+                <span class="setting-label">Wake &amp; end chimes</span>
+                <label class="switch">
+                  <input id="toggle-chimes" type="checkbox" checked />
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                </label>
+              </div>
+
+              <div class="setting-row" id="row-login-item">
+                <span class="setting-label">Launch at login</span>
+                <label class="switch">
+                  <input id="toggle-login" type="checkbox" />
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                </label>
+              </div>
+            </section>
           </div>
+
+          <!-- CONNECTIONS TAB -->
+          <div id="panel-connections" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-connections">
+            <!-- API Key Card -->
+            <section class="card settings-card">
+              <div class="settings-card-header">
+                <span class="settings-title">Gemini API</span>
+                <span id="settings-key-source" class="pill pill-green">Keychain</span>
+              </div>
+
+              <div id="settings-key-summary" class="row-between">
+                <span id="settings-key-masked" class="mono key-masked">AIza••••••0000</span>
+                <div class="row-controls">
+                  <button id="btn-change-key" class="utility-pill" type="button">Change</button>
+                  <button id="btn-clear-key" class="utility-pill utility-danger" type="button">Remove</button>
+                </div>
+              </div>
+
+              <form id="settings-key-form" class="key-form hidden" novalidate>
+                <div class="input-row">
+                  <input
+                    id="settings-api-key"
+                    class="field-input mono"
+                    type="password"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="AIzaSy…"
+                  />
+                  <button id="btn-settings-paste" class="field-action" type="button">Paste</button>
+                </div>
+                <div id="settings-key-error" class="field-error hidden" role="alert"></div>
+                <div class="form-actions">
+                  <button id="btn-cancel-key" class="btn btn-secondary btn-compact" type="button">Cancel</button>
+                  <button id="btn-save-key" class="btn btn-primary btn-compact" type="submit">Save &amp; Verify</button>
+                </div>
+              </form>
+            </section>
+
+            <!-- MCP Connections Card -->
+            <section class="card settings-card">
+              <div class="settings-card-header">
+                <div class="mcp-header-left">
+                  <span class="settings-title">MCP Servers</span>
+                  <span id="mcp-summary-pill" class="pill pill-neutral">0 tools</span>
+                </div>
+                <button id="btn-mcp-add" class="utility-pill utility-accent" type="button">+ Add</button>
+              </div>
+
+              <!-- Add / Edit MCP Server Form -->
+              <form id="mcp-form" class="mcp-form hidden" novalidate>
+                <div class="mcp-form-top">
+                  <span id="mcp-form-title" class="mcp-form-title">Add MCP server</span>
+                  <div class="segmented" id="seg-mcp-transport" role="radiogroup" aria-label="Transport type">
+                    <button type="button" class="seg-btn active" data-value="http">HTTP</button>
+                    <button type="button" class="seg-btn" data-value="stdio">Local</button>
+                  </div>
+                </div>
+
+                <label class="mcp-field">
+                  <span class="field-label">Name</span>
+                  <div class="input-row">
+                    <input
+                      id="mcp-input-name"
+                      class="field-input"
+                      type="text"
+                      autocomplete="off"
+                      placeholder="My Email"
+                    />
+                  </div>
+                </label>
+
+                <div id="mcp-fields-http" class="mcp-field-group">
+                  <label class="mcp-field">
+                    <span class="field-label">Endpoint URL</span>
+                    <div class="input-row">
+                      <input
+                        id="mcp-input-url"
+                        class="field-input mono"
+                        type="url"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="http://127.0.0.1:3000/mcp"
+                      />
+                    </div>
+                  </label>
+
+                  <div class="mcp-field-row">
+                    <label class="mcp-field mcp-field-header">
+                      <span class="field-label">Auth header</span>
+                      <div class="input-row">
+                        <input
+                          id="mcp-input-header"
+                          class="field-input mono"
+                          type="text"
+                          autocomplete="off"
+                          spellcheck="false"
+                          placeholder="Authorization"
+                        />
+                      </div>
+                    </label>
+                    <label class="mcp-field mcp-field-token">
+                      <span class="field-label">Secret token (optional)</span>
+                      <div class="input-row">
+                        <input
+                          id="mcp-input-token"
+                          class="field-input mono"
+                          type="password"
+                          autocomplete="off"
+                          spellcheck="false"
+                          placeholder="Bearer token or API key"
+                        />
+                      </div>
+                    </label>
+                  </div>
+                  <div id="mcp-secret-hint" class="row-meta hidden"></div>
+                </div>
+
+                <div id="mcp-fields-stdio" class="mcp-field-group hidden">
+                  <label class="mcp-field">
+                    <span class="field-label">Command</span>
+                    <div class="input-row">
+                      <input
+                        id="mcp-input-command"
+                        class="field-input mono"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="npx"
+                      />
+                    </div>
+                  </label>
+
+                  <label class="mcp-field">
+                    <span class="field-label">Arguments (one per line or space-separated)</span>
+                    <div class="input-row">
+                      <input
+                        id="mcp-input-args"
+                        class="field-input mono"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="-y your-email-mcp-server"
+                      />
+                    </div>
+                  </label>
+
+                  <label class="mcp-field">
+                    <span class="field-label">Working directory (optional)</span>
+                    <div class="input-row">
+                      <input
+                        id="mcp-input-cwd"
+                        class="field-input mono"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="/Users/you/projects/email-client"
+                      />
+                    </div>
+                  </label>
+
+                  <label class="mcp-field">
+                    <span class="field-label">Environment variables (Keychain · optional)</span>
+                    <div class="input-row input-row-textarea">
+                      <textarea
+                        id="mcp-input-env"
+                        class="field-textarea mono"
+                        rows="2"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="IMAP_PASSWORD=…"
+                      ></textarea>
+                    </div>
+                  </label>
+                </div>
+
+                <div id="mcp-form-error" class="field-error hidden" role="alert"></div>
+
+                <div class="form-actions">
+                  <button id="btn-mcp-cancel" class="btn btn-secondary btn-compact" type="button">Cancel</button>
+                  <button id="btn-mcp-save" class="btn btn-primary btn-compact" type="submit">Save &amp; Connect</button>
+                </div>
+              </form>
+
+              <!-- Empty State -->
+              <div id="mcp-empty" class="mcp-empty">
+                <div class="mcp-empty-title">No MCP servers connected</div>
+                <p class="mcp-empty-desc">
+                  Connect your email client, calendar, or any local/HTTP MCP server so Granola can read info and take action by voice.
+                </p>
+              </div>
+
+              <!-- Connected Servers List -->
+              <div id="mcp-list" class="mcp-list"></div>
+            </section>
+
+            <!-- Optional Local Backend Sidecar -->
+            <section class="card settings-card">
+              <button id="btn-toggle-sidecar" class="accordion-trigger" type="button" aria-expanded="false">
+                <span class="mcp-header-left">
+                  <span class="settings-title">Local Sidecar</span>
+                  <span id="sidecar-status-pill" class="pill pill-neutral">Optional</span>
+                </span>
+                <svg class="chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
+
+              <div id="sidecar-drawer" class="sidecar-drawer hidden">
+                <p class="row-meta">
+                  Optional Granola backend for memory and confirmation-gated tools.
+                </p>
+                <div class="input-row">
+                  <input
+                    id="input-backend-url"
+                    class="field-input mono"
+                    type="url"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="http://127.0.0.1:8787"
+                  />
+                  <button id="btn-test-sidecar" class="field-action" type="button">Test</button>
+                </div>
+                <div id="sidecar-feedback" class="row-meta hidden"></div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <div class="settings-footer">
+          <span class="row-meta">Granola v0.1 · Shortcut <span id="settings-shortcut" class="mono">⌘⇧G</span></span>
+          <button id="btn-quit" class="link-btn link-danger" type="button">Quit Granola</button>
         </div>
       </main>
 

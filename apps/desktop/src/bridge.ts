@@ -1,6 +1,16 @@
 import type { ConfirmationRequest } from '@granola/shared';
 import type { LiveInteractionGrant } from './live/interactions.js';
+import type { McpServerStatus, McpServerUpsertInput } from './mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from './secrets.js';
+
+export type SettingsTab = 'general' | 'connections';
+
+export interface BackendHealthStatus {
+  reachable: boolean;
+  url: string;
+  model?: string;
+  error?: string;
+}
 
 export type WakeWordEngineState =
   | { status: 'loading'; detail?: string }
@@ -13,6 +23,7 @@ export interface DesktopBootstrap {
   settings: UserSettings;
   apiKey: ApiKeyStatus;
   wakeWord: WakeWordEngineState;
+  mcpServers: McpServerStatus[];
   platform: string;
   shortcutLabel: string;
 }
@@ -49,6 +60,13 @@ export interface GranolaBridge {
     arguments: Record<string, unknown>;
     sessionId: string;
   }): Promise<{ isError?: boolean; result: unknown }>;
+  listMcpServers(): Promise<McpServerStatus[]>;
+  saveMcpServer(input: McpServerUpsertInput): Promise<{ ok: boolean; status?: McpServerStatus; servers: McpServerStatus[]; error?: string }>;
+  removeMcpServer(id: string): Promise<McpServerStatus[]>;
+  toggleMcpServer(id: string, enabled: boolean): Promise<McpServerStatus[]>;
+  refreshMcpServer(id: string): Promise<McpServerStatus[]>;
+  toggleMcpTool(serverId: string, toolName: string, enabled: boolean): Promise<McpServerStatus[]>;
+  checkBackendHealth(url?: string): Promise<BackendHealthStatus>;
   sendWakeAudio(samples: Float32Array): void;
   setWakePaused(paused: boolean): void;
   ensureWakeModel(): Promise<WakeWordEngineState>;
@@ -64,8 +82,9 @@ export interface GranolaBridge {
   onWakeStatus(handler: (status: WakeWordEngineState) => void): () => void;
   onToggleTalk(handler: () => void): () => void;
   onToggleMute(handler: () => void): () => void;
-  onOpenSettings(handler: () => void): () => void;
+  onOpenSettings(handler: (tab?: SettingsTab) => void): () => void;
   onSettingsChanged(handler: (settings: UserSettings) => void): () => void;
+  onMcpChanged(handler: (servers: McpServerStatus[]) => void): () => void;
   onOrbUpdate(handler: (payload: OrbUpdatePayload) => void): () => void;
   onConfirmation(handler: (request: ConfirmationRequest) => void): () => void;
   decide(confirmationId: string, decision: 'approved' | 'denied'): Promise<{ executed: boolean }>;

@@ -15,10 +15,24 @@ import {
   systemPreferences,
 } from 'electron';
 import { BackendClient } from './backend-client.js';
-import type { DesktopBootstrap, OrbUpdatePayload, RendererStateReport, WakeWordEngineState } from './bridge.js';
+import type {
+  BackendHealthStatus,
+  DesktopBootstrap,
+  OrbUpdatePayload,
+  RendererStateReport,
+  SettingsTab,
+  WakeWordEngineState,
+} from './bridge.js';
 import { loadDesktopConfig } from './config.js';
-import { createLiveInteraction, revokeInteractionToken, validateGeminiApiKey } from './live/interactions.js';
-import { DesktopStore, type UserSettings } from './secrets.js';
+import {
+  DEFAULT_LIVE_TOOLS,
+  createLiveInteraction,
+  revokeInteractionToken,
+  validateGeminiApiKey,
+} from './live/interactions.js';
+import { McpManager } from './mcp/manager.js';
+import type { McpServerUpsertInput } from './mcp/types.js';
+import { DesktopStore, type SecretCipher, type UserSettings } from './secrets.js';
 import { TrayController } from './tray.js';
 import { HeyGranolaWakeWordEngine } from './wakeword/kws-engine.js';
 import { downloadKwsModel, findExistingKwsModel } from './wakeword/model-manager.js';
@@ -41,14 +55,15 @@ import { downloadKwsModel, findExistingKwsModel } from './wakeword/model-manager
 const here = dirname(fileURLToPath(import.meta.url));
 const desktopConfig = loadDesktopConfig();
 
-const SETTINGS_WIDTH = 392;
-const SETTINGS_HEIGHT = 560;
+const SETTINGS_WIDTH = 448;
+const SETTINGS_HEIGHT = 610;
 const ORB_SIZE = 116;
 const ORB_BOTTOM_MARGIN = 22;
 const GLOBAL_SHORTCUT = 'CommandOrControl+Shift+G';
 const SHORTCUT_LABEL = process.platform === 'darwin' ? '⌘⇧G' : 'Ctrl+Shift+G';
 
 let store: DesktopStore;
+let mcpManager: McpManager;
 let backend: BackendClient;
 let tray: TrayController;
 let settingsWindow: BrowserWindow | undefined;
@@ -95,10 +110,10 @@ function positionSettingsWindow(win: BrowserWindow): void {
   win.setPosition(x, y, false);
 }
 
-function showSettingsWindow(openSettingsView = true): void {
+function showSettingsWindow(openSettingsView = true, tab?: SettingsTab): void {
   if (settingsWindow === undefined || settingsWindow.isDestroyed()) return;
   if (openSettingsView) {
-    sendToRenderer('granola:open-settings');
+    sendToRenderer('granola:open-settings', tab);
   }
   if (!settingsWindow.isVisible()) {
     positionSettingsWindow(settingsWindow);
@@ -397,6 +412,7 @@ function registerIpcHandlers(): void {
     settings: store.getSettings(),
     apiKey: store.getApiKeyStatus(),
     wakeWord: wakeStatus,
+    mcpServers: mcpManager.listStatuses(),
     platform: process.platform,
     shortcutLabel: SHORTCUT_LABEL,
   }));
@@ -427,6 +443,8 @@ function registerIpcHandlers(): void {
     }
     const settings = store.getSettings();
     const memoryContext = await fetchOptionalMemoryContext();
+    const mcpToolset = mcpManager.getGeminiFunctionTools();
+    const tools = [...DEFAULT_LIVE_TOOLS, ...mcpToolset.declarations];
 
     return createLiveInteraction({
       apiKey: key,
@@ -434,6 +452,8 @@ function registerIpcHandlers(): void {
       voice: settings.voice,
       thinkingLevel: settings.thinkingLevel,
       systemInstruction: settings.systemInstruction,
+      tools,
+      ...(mcpToolset.contextHint !== '' ? { toolContextHint: mcpToolset.contextHint } : {}),
       ...(memoryContext !== undefined ? { memoryContext } : {}),
     });
   });
@@ -451,6 +471,9 @@ function registerIpcHandlers(): void {
       input: { callId: string; name: string; arguments: Record<string, unknown>; sessionId: string },
     ) => {
       try {
+        if (mcpManager.hasQualifiedTool(input.name)) {
+          return await mcpManager.callQualifiedTool(input.name, input.arguments);
+        }
         const result = await backend.callTool({
           callId: input.callId,
           toolName: input.name,
@@ -469,6 +492,56 @@ function registerIpcHandlers(): void {
       }
     },
   );
+
+  ipcMain.handle('granola:mcp-list', () => mcpManager.listStatuses());
+
+  ipcMain.handle('granola:mcp-save', async (_event, input: McpServerUpsertInput) => {
+    try {
+      const status = await mcpManager.upsertServer(input);
+      return { ok: true, status, servers: mcpManager.listStatuses() };
+    } catch (error) {
+      return {
+        ok: false,
+        servers: mcpManager.listStatuses(),
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  });
+
+  ipcMain.handle('granola:mcp-remove', (_event, id: string) => mcpManager.removeServer(id));
+
+  ipcMain.handle('granola:mcp-toggle', (_event, payload: { id: string; enabled: boolean }) =>
+    mcpManager.setServerEnabled(payload.id, payload.enabled),
+  );
+
+  ipcMain.handle('granola:mcp-refresh', async (_event, id: string) => {
+    await mcpManager.connectServer(id);
+    return mcpManager.listStatuses();
+  });
+
+  ipcMain.handle(
+    'granola:mcp-toggle-tool',
+    (_event, payload: { serverId: string; toolName: string; enabled: boolean }) =>
+      mcpManager.toggleTool(payload.serverId, payload.toolName, payload.enabled),
+  );
+
+  ipcMain.handle('granola:backend-health', async (_event, urlOverride?: string): Promise<BackendHealthStatus> => {
+    const targetUrl =
+      typeof urlOverride === 'string' && urlOverride.trim() !== ''
+        ? urlOverride.trim()
+        : store.getSettings().backendUrl;
+    try {
+      const probe = new BackendClient(targetUrl);
+      const result = await probe.health();
+      return { reachable: true, url: targetUrl, model: result.model };
+    } catch (error) {
+      return {
+        reachable: false,
+        url: targetUrl,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  });
 
   ipcMain.on('granola:wake-audio', (_event, rawBytes: Uint8Array) => {
     if (wakeEngine === undefined || !wakeEngine.isReady || wakeEngine.isPaused) return;
@@ -559,17 +632,28 @@ if (!gotSingleInstanceLock) {
       callback(permission === 'media');
     });
 
+    const cipher: SecretCipher = {
+      isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+      encryptString: (text) => safeStorage.encryptString(text),
+      decryptString: (buf) => safeStorage.decryptString(buf),
+    };
+
     store = new DesktopStore({
       userDataDir: app.getPath('userData'),
-      cipher: {
-        isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-        encryptString: (text) => safeStorage.encryptString(text),
-        decryptString: (buf) => safeStorage.decryptString(buf),
-      },
+      cipher,
       defaults: desktopConfig,
     });
 
     backend = new BackendClient(store.getSettings().backendUrl);
+
+    mcpManager = new McpManager({
+      userDataDir: app.getPath('userData'),
+      cipher,
+      onChange: (statuses) => {
+        tray?.setMcpSummary(mcpManager.getSummaryCounts());
+        sendToRenderer('granola:mcp-changed', statuses);
+      },
+    });
 
     tray = new TrayController(resolveTrayAssetsDir(), {
       onToggleTalk: () => {
@@ -580,8 +664,8 @@ if (!gotSingleInstanceLock) {
         sendToRenderer('granola:toggle-talk');
       },
       onToggleMute: () => sendToRenderer('granola:toggle-mute'),
-      onOpenSettings: () => {
-        showSettingsWindow(store.getApiKeyStatus().configured);
+      onOpenSettings: (tab) => {
+        showSettingsWindow(store.getApiKeyStatus().configured, tab);
       },
       onUpdateSettings: (patch) => {
         applySettingsPatch(patch);
@@ -612,11 +696,15 @@ if (!gotSingleInstanceLock) {
     registerIpcHandlers();
 
     tray.init(store.getSettings());
+    tray.setMcpSummary(mcpManager.getSummaryCounts());
     tray.setStatus(store.getApiKeyStatus().configured ? 'listening' : 'setup');
 
     settingsWindow = await createSettingsWindow();
     orbWindow = await createOrbWindow();
     startConfirmationPolling();
+
+    // Connect enabled MCP servers in the background so startup stays instant.
+    void mcpManager.connectEnabled();
 
     // Global shortcut for instant hands-free trigger or stop.
     globalShortcut.register(GLOBAL_SHORTCUT, () => {
@@ -647,6 +735,7 @@ if (!gotSingleInstanceLock) {
     if (confirmationPoll !== undefined) clearInterval(confirmationPoll);
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
     wakeEngine?.dispose();
+    void mcpManager?.dispose();
     tray?.dispose();
   });
 }
