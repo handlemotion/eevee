@@ -23,8 +23,8 @@
   --text: rgba(255, 255, 255, 0.92);
   --ink: #ffffff;
   --muted: rgba(255, 255, 255, 0.55);
-  --tab-icon: rgba(255, 255, 255, 0.72);
-  --tab-icon-active: rgba(255, 255, 255, 0.92);
+  --tab-icon: rgba(255, 255, 255, 0.46);
+  --tab-icon-active: rgba(255, 255, 255, 0.78);
   --tertiary: rgba(255, 255, 255, 0.3);
   --accent-ring: rgba(10, 132, 255, 0.65);
   --ok: #30d158;
@@ -62,8 +62,8 @@
     --text: rgba(0, 0, 0, 0.88);
     --ink: #000000;
     --muted: rgba(0, 0, 0, 0.52);
-    --tab-icon: #333336;
-    --tab-icon-active: #1c1c1e;
+    --tab-icon: rgba(0, 0, 0, 0.42);
+    --tab-icon-active: rgba(0, 0, 0, 0.68);
     --tertiary: rgba(0, 0, 0, 0.28);
     --ok: #28a745;
     --warn: #d97706;
@@ -98,8 +98,8 @@
   --text: rgba(0, 0, 0, 0.88);
   --ink: #000000;
   --muted: rgba(0, 0, 0, 0.52);
-  --tab-icon: #333336;
-  --tab-icon-active: #1c1c1e;
+  --tab-icon: rgba(0, 0, 0, 0.42);
+  --tab-icon-active: rgba(0, 0, 0, 0.68);
   --tertiary: rgba(0, 0, 0, 0.28);
   --ok: #28a745;
   --warn: #d97706;

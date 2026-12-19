@@ -5,7 +5,7 @@ import { IconKey2 } from '@central-icons-react/round-filled-radius-2-stroke-2/Ic
 import { IconLock } from '@central-icons-react/round-filled-radius-2-stroke-2/IconLock';
 import { IconNoteText } from '@central-icons-react/round-filled-radius-2-stroke-2/IconNoteText';
 import { IconPlugin1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPlugin1';
-import { IconSettingsSliderHor } from '@central-icons-react/round-filled-radius-2-stroke-2/IconSettingsSliderHor';
+import { IconSettingsGear2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconSettingsGear2';
 import { IconPlusMedium } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconPlusMedium';
 import { ICON_BOAT_APP, ICON_GEMINI, ICON_GOOGLE } from '../ui/brand-icons.js';
 import { ICON_CHEVRON_GRABBER_VERTICAL } from '../ui/icons.js';
@@ -208,7 +208,7 @@ export function TrashIcon({ className }: { className?: string }) {
 }
 
 export function SlidersIcon({ className }: { className?: string }) {
-  return <IconSettingsSliderHor size={14} aria-hidden="true" className={className} />;
+  return <IconSettingsGear2 size={14} aria-hidden="true" className={className} />;
 }
 
 export function BrainIcon({ className }: { className?: string }) {
