@@ -22,6 +22,9 @@ export interface NativeSettingsHandlers {
   onSaveMcpServer: (input: McpServerUpsertInput) => Promise<{ ok: boolean; error?: string }>;
   onToggleMcpServer: (id: string, enabled: boolean) => Promise<void>;
   onRefreshMcpServer: (id: string) => Promise<void>;
+  onStartMcpOAuth: (id: string) => Promise<void>;
+  onCancelMcpOAuth: (id: string) => void;
+  onSignOutMcpOAuth: (id: string) => Promise<void>;
   onRemoveMcpServer: (id: string) => Promise<void>;
   onToggleMcpTool: (serverId: string, toolName: string, enabled: boolean) => void;
   onTestWake: () => void;
@@ -222,6 +225,28 @@ export class NativeSettingsController {
       case 'refreshMcpServer': {
         if (msg.serverId !== undefined) {
           await this.handlers.onRefreshMcpServer(msg.serverId);
+          this.pushSnapshot();
+        }
+        break;
+      }
+      case 'startMcpOAuth': {
+        if (msg.serverId !== undefined) {
+          void this.handlers.onStartMcpOAuth(msg.serverId).then(() => {
+            this.pushSnapshot();
+          });
+        }
+        break;
+      }
+      case 'cancelMcpOAuth': {
+        if (msg.serverId !== undefined) {
+          this.handlers.onCancelMcpOAuth(msg.serverId);
+          this.pushSnapshot();
+        }
+        break;
+      }
+      case 'signOutMcpOAuth': {
+        if (msg.serverId !== undefined) {
+          await this.handlers.onSignOutMcpOAuth(msg.serverId);
           this.pushSnapshot();
         }
         break;

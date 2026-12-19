@@ -21,28 +21,39 @@ enum WindowCoordinator {
     }
 }
 
-/// Real AppKit `NSVisualEffectView` for genuine macOS behind-window frosted sidebar vibrancy.
+/// Full-bleed AppKit `NSVisualEffectView` using `.hudWindow` in dark mode (neutral cool frost,
+/// no warm/red wallpaper tinting like `.sidebar`) and `.popover` in light mode.
 private struct SidebarVibrancyView: NSViewRepresentable {
+    var isDark: Bool
+
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = .sidebar
+        view.material = isDark ? .hudWindow : .popover
         view.blendingMode = .behindWindow
         view.state = .active
-        view.isEmphasized = false
+        view.isEmphasized = true
+        view.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         return view
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = .sidebar
+        nsView.material = isDark ? .hudWindow : .popover
         nsView.blendingMode = .behindWindow
         nsView.state = .active
+        nsView.isEmphasized = true
+        nsView.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
     }
 }
 
-/// Full-bleed edge-to-edge frosted sidebar paired with real macOS 26 unified NSToolbar
-/// (giving proper traffic light placement, the genuine Liquid Glass `< | >` capsule,
-/// and zero floating sidebar gap or truncation).
+/// Full-bleed edge-to-edge frosted sidebar paired with a unified 52pt titlebar.
+/// The Liquid Glass `< | >` capsule and centered pane title live inside the
+/// main panel's own coordinate space so `< | >` always sits outside the sidebar
+/// and the title is always dead-center over the main panel at every window width.
 struct SettingsRootView: View {
+    static let sidebarWidth: CGFloat = 224
+    static let titlebarHeight: CGFloat = 52
+
+    @Environment(\.colorScheme) private var colorScheme
     let model: SettingsModel
 
     private var primaryPanes: [SettingsPane] {
@@ -65,16 +76,22 @@ struct SettingsRootView: View {
         @Bindable var model = model
 
         HStack(spacing: 0) {
-            // Edge-to-edge frosted macOS sidebar (no floating bubble margin)
+            // Full-bleed edge-to-edge neutral frosted sidebar flush against window edges & divider.
             ZStack(alignment: .topLeading) {
-                SidebarVibrancyView()
+                SidebarVibrancyView(isDark: colorScheme == .dark)
+
+                // Cool neutral veil that keeps behind-window blur while cancelling wallpaper warmth.
+                if colorScheme == .dark {
+                    Color(nsColor: NSColor(srgbRed: 0.11, green: 0.11, blue: 0.125, alpha: 0.40))
+                        .allowsHitTesting(false)
+                }
 
                 VStack(alignment: .leading, spacing: 0) {
                     // Exact clearance matching the 52pt unified toolbar so traffic lights sit evenly above Search.
                     Spacer()
-                        .frame(height: 52)
+                        .frame(height: Self.titlebarHeight)
 
-                    // Rounded Search capsule — magnifier aligns vertically with red traffic light & sidebar icons.
+                    // Rounded Search capsule aligned edge-for-edge with sidebar rows below.
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 12, weight: .medium))
@@ -93,12 +110,12 @@ struct SettingsRootView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 9)
                     .frame(height: 30)
                     .background(
                         Color(nsColor: NSColor(name: nil) { appearance in
                             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                                ? NSColor.black.withAlphaComponent(0.24)
+                                ? NSColor.black.withAlphaComponent(0.32)
                                 : NSColor.black.withAlphaComponent(0.06)
                         }),
                         in: Capsule()
@@ -107,8 +124,8 @@ struct SettingsRootView: View {
                         Capsule()
                             .strokeBorder(SettingsPalette.cardBorder, lineWidth: 0.75)
                     )
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 14)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 10)
 
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -126,8 +143,8 @@ struct SettingsRootView: View {
                                 Text("Agent")
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(.secondary.opacity(0.85))
-                                    .padding(.horizontal, 10)
-                                    .padding(.top, 16)
+                                    .padding(.horizontal, 5)
+                                    .padding(.top, 14)
                                     .padding(.bottom, 4)
 
                                 ForEach(agentPanes) { pane in
@@ -141,46 +158,58 @@ struct SettingsRootView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.bottom, 16)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 12)
                     }
                 }
             }
-            .frame(width: 224)
-            .ignoresSafeArea(.container, edges: .top)
+            .frame(width: Self.sidebarWidth)
+            .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-            // Ultra-subtle hairline separator matching reference
+            // Ultra-subtle hairline separator flush between sidebar and main panel.
             Rectangle()
                 .fill(SettingsPalette.cardBorder)
                 .frame(width: 0.5)
-                .ignoresSafeArea(.container, edges: .top)
+                .ignoresSafeArea(.container, edges: [.top, .bottom])
 
-            // Detail pane scrolling cleanly beneath the real transparent macOS 26 NSToolbar
-            ScrollView(.vertical) {
-                Group {
-                    switch model.selectedPane {
-                    case .general:
-                        GeneralPane(model: model)
-                    case .voice:
-                        VoicePane(model: model)
-                    case .wakeWord:
-                        WakeWordPane(model: model)
-                    case .privacy:
-                        PrivacyPane(model: model)
-                    case .connections:
-                        ConnectionsPane(model: model)
-                    case .developers:
-                        DevelopersPane(model: model)
+            // Detail pane scrolling cleanly beneath the unified 52pt titlebar.
+            // Header controls live directly inside the main panel's own coordinate space
+            // so `< | >` always sits 16pt past the sidebar divider and the title is always
+            // mathematically dead-center over the main panel at every window width.
+            ZStack(alignment: .top) {
+                ScrollView(.vertical) {
+                    Group {
+                        switch model.selectedPane {
+                        case .general:
+                            GeneralPane(model: model)
+                        case .voice:
+                            VoicePane(model: model)
+                        case .wakeWord:
+                            WakeWordPane(model: model)
+                        case .privacy:
+                            PrivacyPane(model: model)
+                        case .connections:
+                            ConnectionsPane(model: model)
+                        case .developers:
+                            DevelopersPane(model: model)
+                        }
                     }
+                    .frame(maxWidth: 620, alignment: .leading)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 12)
+                    .padding(.bottom, 28)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 620, alignment: .leading)
-                .padding(.horizontal, 28)
-                .padding(.top, 14)
-                .padding(.bottom, 28)
-                .frame(maxWidth: .infinity)
+                .contentMargins(.top, Self.titlebarHeight, for: .scrollContent)
+                .contentMargins(.top, Self.titlebarHeight, for: .scrollIndicators)
+                .scrollEdgeEffectStyle(.soft, for: .top)
+
+                MainPanelHeader(model: model)
+                    .frame(height: Self.titlebarHeight)
             }
-            .scrollEdgeEffectStyle(.soft, for: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(SettingsPalette.windowBackground)
+            .ignoresSafeArea(.container, edges: [.top, .bottom])
         }
         .frame(minWidth: 860, minHeight: 580)
         .sheet(isPresented: $model.isShowingApiKeySheet) {
@@ -210,6 +239,38 @@ struct SettingsRootView: View {
     }
 }
 
+/// Draggable empty titlebar region so clicking/dragging the main panel header moves the window.
+private struct WindowDragRegion: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        DraggableView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DraggableView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+    }
+}
+
+/// Pure SwiftUI title centered strictly inside the main panel's 52pt titlebar band.
+/// The `< | >` navigation buttons are native `NSSegmentedControl` items in `NSToolbar`.
+private struct MainPanelHeader: View {
+    let model: SettingsModel
+
+    var body: some View {
+        ZStack {
+            WindowDragRegion()
+
+            Text(model.selectedPane.title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .allowsHitTesting(false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        }
+    }
+}
+
 private struct SidebarButtonRow: View {
     let pane: SettingsPane
     let isSelected: Bool
@@ -231,16 +292,17 @@ private struct SidebarButtonRow: View {
                     Text("\(badgeCount)")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .frame(minWidth: 18)
                         .background(.quaternary.opacity(0.7), in: Capsule())
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 5)
             .frame(height: 30)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(
                         isSelected
                             ? SettingsPalette.sidebarSelection
@@ -294,10 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     private var window: NSWindow?
     private static let sidebarSpacerID = NSToolbarItem.Identifier("granola.sidebar.spacer")
     private static let navButtonsID = NSToolbarItem.Identifier("granola.nav.buttons")
-    private static let paneTitleID = NSToolbarItem.Identifier("granola.pane.title")
     private var navControl: NSSegmentedControl?
-    private var paneTitleLabel: NSTextField?
-    private var titleSyncTimer: Timer?
 
     override init() {
         let args = CommandLine.arguments
@@ -326,9 +385,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         }
     }
 
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App menu (Quit, Close shortcuts)
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Granola")
+        appMenu.addItem(
+            withTitle: "Quit Granola",
+            action: #selector(handleQuitMenuItem),
+            keyEquivalent: "q"
+        )
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // Edit menu — required on macOS for Cmd+V/C/X/A/Z in text fields inside standalone NSApplication apps.
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        // Window menu (Cmd+W / Cmd+M)
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func handleQuitMenuItem() {
+        model.quitApp()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
         loadAppIcon()
+        setupMainMenu()
         NSApp.setActivationPolicy(.regular)
         model.applyAppearance()
 
@@ -348,8 +452,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         )
         win.contentViewController = host
         win.contentMinSize = NSSize(width: 860, height: 580)
-        // Own the native macOS 26 NSToolbar directly so traffic lights stay centered in the
-        // 52pt unified bar and the genuine Liquid Glass `< | >` capsule sits cleanly past the 224pt sidebar.
+        // Keep an empty unified macOS 26 NSToolbar so traffic lights stay centered in the
+        // 52pt header bar above Search while `< | >` and the centered pane title render
+        // inside the main panel's exact coordinate space.
         let toolbar = NSToolbar(identifier: "com.handlemotion.granola.settings.toolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -363,15 +468,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         win.delegate = self
         win.center()
 
+        model.onNavigationStateChange = { [weak self] in
+            self?.syncToolbarNavState()
+        }
+
         self.window = win
         WindowCoordinator.window = win
         WindowCoordinator.showWindow()
-
-        titleSyncTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.syncToolbarState()
-            }
-        }
 
         if let bridge {
             bridge.start(
@@ -386,8 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         }
     }
 
-    private func syncToolbarState() {
-        paneTitleLabel?.stringValue = model.selectedPane.title
+    private func syncToolbarNavState() {
         navControl?.setEnabled(model.canGoBack, forSegment: 0)
         navControl?.setEnabled(model.canGoForward, forSegment: 1)
     }
@@ -398,7 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         } else if sender.selectedSegment == 1 {
             model.goForward()
         }
-        syncToolbarState()
+        syncToolbarNavState()
     }
 
     func toolbar(
@@ -408,9 +510,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     ) -> NSToolbarItem? {
         if itemIdentifier == Self.sidebarSpacerID {
             let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            let spacer = NSView(frame: NSRect(x: 0, y: 0, width: 136, height: 1))
+            let spacer = NSView(frame: NSRect(x: 0, y: 0, width: 130, height: 1))
             spacer.translatesAutoresizingMaskIntoConstraints = false
-            spacer.widthAnchor.constraint(equalToConstant: 136).isActive = true
+            spacer.widthAnchor.constraint(equalToConstant: 130).isActive = true
             spacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
             item.view = spacer
             item.isBordered = false
@@ -435,26 +537,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             self.navControl = seg
             return item
         }
-        if itemIdentifier == Self.paneTitleID {
-            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            let label = NSTextField(labelWithString: model.selectedPane.title)
-            label.font = .systemFont(ofSize: 13.5, weight: .semibold)
-            label.textColor = .labelColor
-            label.alignment = .center
-            item.view = label
-            item.isBordered = false
-            self.paneTitleLabel = label
-            return item
-        }
         return nil
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.sidebarSpacerID, Self.navButtonsID, Self.paneTitleID, .flexibleSpace]
+        [Self.sidebarSpacerID, Self.navButtonsID]
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.sidebarSpacerID, Self.navButtonsID, .flexibleSpace, Self.paneTitleID, .flexibleSpace]
+        [Self.sidebarSpacerID, Self.navButtonsID]
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

@@ -4,13 +4,13 @@ import SwiftUI
 enum SettingsPalette {
     static let sidebarSelection = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.14)
+            ? NSColor.white.withAlphaComponent(0.16)
             : NSColor.black.withAlphaComponent(0.085)
     })
 
     static let windowBackground = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.110, green: 0.110, blue: 0.114, alpha: 1.0) // #1C1C1D
+            ? NSColor(srgbRed: 0.071, green: 0.071, blue: 0.075, alpha: 1.0) // #121213
             : NSColor(srgbRed: 0.945, green: 0.945, blue: 0.953, alpha: 1.0) // #F1F1F3
     })
 
@@ -53,12 +53,12 @@ enum SettingsPalette {
 
 /// Shared row geometry constants so every island row lines up to the pixel.
 enum SettingsMetrics {
-    static let standardRowHeight: CGFloat = 48
-    static let heroRowHeight: CGFloat = 66
-    static let rowHorizontalPadding: CGFloat = 16
+    static let standardRowHeight: CGFloat = 50
+    static let heroRowHeight: CGFloat = 62
+    static let rowHorizontalPadding: CGFloat = 14
     static let cardCornerRadius: CGFloat = 12
     static let hoverInset: CGFloat = 4
-    static let hoverCornerRadius: CGFloat = 9
+    static let hoverCornerRadius: CGFloat = 8
     static let cardSpacing: CGFloat = 20
 }
 
@@ -195,7 +195,7 @@ struct SettingsRow<Content: View>: View {
 
 /// Flexible-height row for multi-line content (thumbnails, expanded MCP drawers, empty states).
 struct SettingsFlexibleRow<Content: View>: View {
-    var verticalPadding: CGFloat = 14
+    var verticalPadding: CGFloat = 12
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -287,12 +287,13 @@ struct InlineChoiceMenu<Value: Hashable>: View {
                 .foregroundStyle(.secondary)
                 .allowsHitTesting(false)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(isHovering ? SettingsPalette.floatingHoverFill : .clear)
         )
+        .padding(.trailing, -6)
         .onHover { isHovering = $0 }
     }
 }
@@ -413,7 +414,7 @@ struct StatusPill: View {
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(tint)
             .padding(.horizontal, 8)
-            .padding(.vertical, 2.5)
+            .padding(.vertical, 3)
             .background(tint.opacity(0.14), in: Capsule())
     }
 }
@@ -427,7 +428,8 @@ struct ConnectionDot: View {
         guard enabled else { return .secondary.opacity(0.55) }
         switch state {
         case "connected": return .green
-        case "connecting": return .orange
+        case "connecting", "auth_required": return .orange
+        case "authorizing": return .blue
         case "error": return .red
         default: return .secondary.opacity(0.55)
         }

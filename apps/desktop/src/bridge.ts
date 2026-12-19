@@ -65,6 +65,9 @@ export interface GranolaBridge {
   removeMcpServer(id: string): Promise<McpServerStatus[]>;
   toggleMcpServer(id: string, enabled: boolean): Promise<McpServerStatus[]>;
   refreshMcpServer(id: string): Promise<McpServerStatus[]>;
+  startMcpOAuth(id: string): Promise<McpServerStatus[]>;
+  cancelMcpOAuth(id: string): Promise<McpServerStatus[]>;
+  signOutMcpOAuth(id: string): Promise<McpServerStatus[]>;
   toggleMcpTool(serverId: string, toolName: string, enabled: boolean): Promise<McpServerStatus[]>;
   checkBackendHealth(url?: string): Promise<BackendHealthStatus>;
   sendWakeAudio(samples: Float32Array): void;

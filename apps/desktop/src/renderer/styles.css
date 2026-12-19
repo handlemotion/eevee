@@ -1181,9 +1181,18 @@ select:focus-visible {
   background: var(--green-9);
 }
 
-.mcp-dot.state-connecting {
+.mcp-dot.state-connecting,
+.mcp-dot.state-auth_required {
   background: var(--amber-9);
+}
+
+.mcp-dot.state-connecting,
+.mcp-dot.state-authorizing {
   animation: granola-pulse 900ms var(--ease-out) infinite alternate;
+}
+
+.mcp-dot.state-authorizing {
+  background: var(--blue-9, #3b82f6);
 }
 
 .mcp-dot.state-error {
@@ -1248,6 +1257,10 @@ select:focus-visible {
 
 .mcp-item-meta.is-error {
   color: var(--red-11);
+}
+
+.mcp-item-meta.is-warning {
+  color: var(--amber-11);
 }
 
 .mcp-item-actions {

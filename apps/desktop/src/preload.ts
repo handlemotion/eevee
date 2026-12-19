@@ -18,6 +18,9 @@ const bridge: GranolaBridge = {
   removeMcpServer: (id) => ipcRenderer.invoke('granola:mcp-remove', id),
   toggleMcpServer: (id, enabled) => ipcRenderer.invoke('granola:mcp-toggle', { id, enabled }),
   refreshMcpServer: (id) => ipcRenderer.invoke('granola:mcp-refresh', id),
+  startMcpOAuth: (id) => ipcRenderer.invoke('granola:mcp-oauth-start', id),
+  cancelMcpOAuth: (id) => ipcRenderer.invoke('granola:mcp-oauth-cancel', id),
+  signOutMcpOAuth: (id) => ipcRenderer.invoke('granola:mcp-oauth-signout', id),
   toggleMcpTool: (serverId, toolName, enabled) =>
     ipcRenderer.invoke('granola:mcp-toggle-tool', { serverId, toolName, enabled }),
   checkBackendHealth: (url) => ipcRenderer.invoke('granola:backend-health', url),

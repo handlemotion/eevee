@@ -4,7 +4,7 @@ import { RemoteAudioMonitor } from '../audio/remote-level.js';
 import { createStartupAudioBuffer, type StartupAudioBuffer } from '../audio/startup-buffer.js';
 import { WakeWordBridge } from '../audio/wakeword.js';
 import type { DesktopBootstrap, GranolaBridge, SettingsTab, WakeWordEngineState } from '../bridge.js';
-import type { McpServerStatus, McpTransportType } from '../mcp/types.js';
+import type { McpAuthMode, McpServerStatus, McpTransportType } from '../mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from '../secrets.js';
 import { IdleWatchdog } from '../session/idle-watchdog.js';
 import { LiveSession } from '../session/live-session.js';
@@ -102,8 +102,15 @@ const dom = {
   mcpInputName: el<HTMLInputElement>('mcp-input-name'),
   mcpFieldsHttp: el<HTMLDivElement>('mcp-fields-http'),
   mcpInputUrl: el<HTMLInputElement>('mcp-input-url'),
+  mcpSelectAuthMode: el<HTMLSelectElement>('mcp-select-auth-mode'),
+  mcpAuthTokenFields: el<HTMLDivElement>('mcp-auth-token-fields'),
+  mcpAuthOauthFields: el<HTMLDivElement>('mcp-auth-oauth-fields'),
   mcpInputHeader: el<HTMLInputElement>('mcp-input-header'),
   mcpInputToken: el<HTMLInputElement>('mcp-input-token'),
+  mcpInputOauthClientId: el<HTMLInputElement>('mcp-input-oauth-client-id'),
+  mcpInputOauthClientSecret: el<HTMLInputElement>('mcp-input-oauth-client-secret'),
+  mcpInputOauthScopes: el<HTMLInputElement>('mcp-input-oauth-scopes'),
+  mcpInputOauthPort: el<HTMLInputElement>('mcp-input-oauth-port'),
   mcpSecretHint: el<HTMLDivElement>('mcp-secret-hint'),
   mcpFieldsStdio: el<HTMLDivElement>('mcp-fields-stdio'),
   mcpInputCommand: el<HTMLInputElement>('mcp-input-command'),
@@ -258,6 +265,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
               url: 'http://127.0.0.1:3100/mcp',
             },
             state: 'connected',
+            authMode: 'token',
             serverInfo: { name: 'email-mcp', version: '1.2.0' },
             tools: [
               {
@@ -343,8 +351,9 @@ function createPreviewBridge(mode: string): GranolaBridge {
           command: input.command,
           args: input.args,
         },
-        state: 'connected',
+        state: input.authMode === 'oauth' ? 'auth_required' : 'connected',
         tools: [],
+        authMode: input.authMode ?? 'auto',
         secretConfigured: Boolean(input.authToken),
         maskedSecret: input.authToken ? 'tokn••••••prev' : null,
         envKeys: input.env ? Object.keys(input.env) : [],
@@ -363,6 +372,19 @@ function createPreviewBridge(mode: string): GranolaBridge {
       return mcpServers;
     },
     refreshMcpServer: async () => mcpServers,
+    startMcpOAuth: async (id) => {
+      mcpServers = mcpServers.map((s) =>
+        s.config.id === id ? { ...s, state: 'connected', error: undefined, maskedSecret: 'OAuth · 59m left', secretConfigured: true } : s,
+      );
+      return mcpServers;
+    },
+    cancelMcpOAuth: async () => mcpServers,
+    signOutMcpOAuth: async (id) => {
+      mcpServers = mcpServers.map((s) =>
+        s.config.id === id ? { ...s, state: 'auth_required', error: 'Signed out.', maskedSecret: null, secretConfigured: false } : s,
+      );
+      return mcpServers;
+    },
     toggleMcpTool: async (serverId, toolName, enabled) => {
       mcpServers = mcpServers.map((s) => {
         if (s.config.id !== serverId) return s;
@@ -581,12 +603,24 @@ async function boot(): Promise<void> {
     dom.panelConnections.classList.toggle('hidden', !isConnections);
   }
 
+  function syncMcpAuthFields(): void {
+    const mode = dom.mcpSelectAuthMode.value as McpAuthMode;
+    dom.mcpAuthTokenFields.classList.toggle('hidden', mode !== 'token');
+    dom.mcpAuthOauthFields.classList.toggle('hidden', mode !== 'auto' && mode !== 'oauth');
+  }
+
   function setMcpFormTransport(transport: McpTransportType): void {
     mcpFormTransport = transport;
-    setSegmentedValue(dom.segMcpTransport, transport);
-    dom.mcpFieldsHttp.classList.toggle('hidden', transport !== 'http');
-    dom.mcpFieldsStdio.classList.toggle('hidden', transport !== 'stdio');
+    const isRemote = transport !== 'stdio';
+    setSegmentedValue(dom.segMcpTransport, isRemote ? 'http' : 'stdio');
+    dom.mcpFieldsHttp.classList.toggle('hidden', !isRemote);
+    dom.mcpFieldsStdio.classList.toggle('hidden', isRemote);
+    syncMcpAuthFields();
   }
+
+  dom.mcpSelectAuthMode.addEventListener('change', () => {
+    syncMcpAuthFields();
+  });
 
   function closeMcpForm(): void {
     editingMcpId = undefined;
@@ -605,14 +639,20 @@ async function boot(): Promise<void> {
       setMcpFormTransport(existing.config.transport);
       dom.mcpInputName.value = existing.config.name;
       dom.mcpInputUrl.value = existing.config.url ?? '';
+      dom.mcpSelectAuthMode.value = existing.config.authMode ?? existing.authMode ?? 'auto';
       dom.mcpInputHeader.value = existing.config.authHeaderName ?? '';
       dom.mcpInputToken.value = '';
+      dom.mcpInputOauthClientId.value = existing.config.oauthClientId ?? '';
+      dom.mcpInputOauthClientSecret.value = '';
+      dom.mcpInputOauthScopes.value = existing.config.oauthScopes ?? '';
+      dom.mcpInputOauthPort.value = existing.config.oauthCallbackPort ? String(existing.config.oauthCallbackPort) : '';
       dom.mcpInputCommand.value = existing.config.command ?? '';
       dom.mcpInputArgs.value = (existing.config.args ?? []).join(' ');
       dom.mcpInputCwd.value = existing.config.cwd ?? '';
       dom.mcpInputEnv.value = '';
-      if (existing.config.transport === 'http' && existing.secretConfigured) {
-        dom.mcpSecretHint.textContent = `Secret saved in Keychain (${existing.maskedSecret}). Leave blank to keep.`;
+      syncMcpAuthFields();
+      if (existing.config.transport !== 'stdio' && existing.secretConfigured) {
+        dom.mcpSecretHint.textContent = `Credentials saved in Keychain (${existing.maskedSecret}). Leave blank to keep.`;
         dom.mcpSecretHint.classList.remove('hidden');
       } else {
         dom.mcpSecretHint.classList.add('hidden');
@@ -620,11 +660,16 @@ async function boot(): Promise<void> {
     } else {
       editingMcpId = undefined;
       dom.mcpFormTitle.textContent = 'Add MCP server';
+      dom.mcpSelectAuthMode.value = 'auto';
       setMcpFormTransport('http');
       dom.mcpInputName.value = '';
       dom.mcpInputUrl.value = '';
       dom.mcpInputHeader.value = '';
       dom.mcpInputToken.value = '';
+      dom.mcpInputOauthClientId.value = '';
+      dom.mcpInputOauthClientSecret.value = '';
+      dom.mcpInputOauthScopes.value = '';
+      dom.mcpInputOauthPort.value = '';
       dom.mcpInputCommand.value = '';
       dom.mcpInputArgs.value = '';
       dom.mcpInputCwd.value = '';
@@ -705,7 +750,8 @@ async function boot(): Promise<void> {
 
       const transportTag = document.createElement('span');
       transportTag.className = 'mcp-tag';
-      transportTag.textContent = server.config.transport === 'stdio' ? 'Local' : 'HTTP';
+      transportTag.textContent =
+        server.config.transport === 'stdio' ? 'Local' : server.config.transport === 'sse' ? 'SSE' : 'Remote';
 
       titleRow.append(nameEl, transportTag);
 
@@ -715,6 +761,11 @@ async function boot(): Promise<void> {
         meta.textContent = 'Disabled';
       } else if (server.state === 'connecting') {
         meta.textContent = 'Connecting…';
+      } else if (server.state === 'authorizing') {
+        meta.textContent = 'Waiting for browser sign-in…';
+      } else if (server.state === 'auth_required') {
+        meta.classList.add('is-warning');
+        meta.textContent = server.error ?? 'Sign in required';
       } else if (server.state === 'error') {
         meta.classList.add('is-error');
         meta.textContent = server.error ?? 'Connection failed';
@@ -733,6 +784,30 @@ async function boot(): Promise<void> {
 
       const actions = document.createElement('div');
       actions.className = 'mcp-item-actions';
+
+      if (server.config.enabled && server.state === 'auth_required') {
+        const signInBtn = document.createElement('button');
+        signInBtn.type = 'button';
+        signInBtn.className = 'utility-pill utility-accent';
+        signInBtn.textContent = 'Sign In';
+        signInBtn.addEventListener('click', async (event) => {
+          event.stopPropagation();
+          mcpServers = await bridge.startMcpOAuth(id);
+          renderMcpServers();
+        });
+        actions.append(signInBtn);
+      } else if (server.config.enabled && server.state === 'authorizing') {
+        const cancelAuthBtn = document.createElement('button');
+        cancelAuthBtn.type = 'button';
+        cancelAuthBtn.className = 'utility-pill';
+        cancelAuthBtn.textContent = 'Cancel';
+        cancelAuthBtn.addEventListener('click', async (event) => {
+          event.stopPropagation();
+          mcpServers = await bridge.cancelMcpOAuth(id);
+          renderMcpServers();
+        });
+        actions.append(cancelAuthBtn);
+      }
 
       const refreshBtn = document.createElement('button');
       refreshBtn.type = 'button';
@@ -811,14 +886,14 @@ async function boot(): Promise<void> {
         const endpoint = document.createElement('div');
         endpoint.className = 'mcp-endpoint mono';
         endpoint.textContent =
-          server.config.transport === 'http'
+          server.config.transport !== 'stdio'
             ? server.config.url ?? ''
             : [server.config.command ?? '', ...(server.config.args ?? [])].join(' ').trim();
         drawer.appendChild(endpoint);
 
-        if (server.state === 'error' && server.error) {
+        if ((server.state === 'error' || server.state === 'auth_required') && server.error) {
           const errBox = document.createElement('div');
-          errBox.className = 'inline-error';
+          errBox.className = server.state === 'auth_required' ? 'row-meta' : 'inline-error';
           errBox.textContent = server.error;
           drawer.appendChild(errBox);
         }
@@ -903,7 +978,19 @@ async function boot(): Promise<void> {
           renderMcpServers();
         });
 
-        footer.append(secretNote, removeBtn);
+        footer.append(secretNote);
+        if (server.oauthStatus?.authenticated) {
+          const signOutBtn = document.createElement('button');
+          signOutBtn.type = 'button';
+          signOutBtn.className = 'link-btn';
+          signOutBtn.textContent = 'Sign Out';
+          signOutBtn.addEventListener('click', async () => {
+            mcpServers = await bridge.signOutMcpOAuth(id);
+            renderMcpServers();
+          });
+          footer.append(signOutBtn);
+        }
+        footer.append(removeBtn);
         drawer.appendChild(footer);
         card.appendChild(drawer);
       }
@@ -1275,19 +1362,37 @@ async function boot(): Promise<void> {
     try {
       const name = dom.mcpInputName.value.trim();
       const rawToken = dom.mcpInputToken.value.trim();
+      const authMode = dom.mcpSelectAuthMode.value as McpAuthMode;
+      const clientId = dom.mcpInputOauthClientId.value.trim();
+      const clientSecret = dom.mcpInputOauthClientSecret.value.trim();
+      const scopes = dom.mcpInputOauthScopes.value.trim();
+      const parsedPort = Number.parseInt(dom.mcpInputOauthPort.value.trim(), 10);
       const envMap = parseEnvInput(dom.mcpInputEnv.value);
 
       const res = await bridge.saveMcpServer(
-        mcpFormTransport === 'http'
+        mcpFormTransport !== 'stdio'
           ? {
               ...(editingMcpId !== undefined ? { id: editingMcpId } : {}),
               name,
-              transport: 'http',
+              transport: mcpFormTransport,
               url: dom.mcpInputUrl.value.trim(),
-              ...(dom.mcpInputHeader.value.trim() !== ''
+              authMode,
+              ...(authMode === 'token' && dom.mcpInputHeader.value.trim() !== ''
                 ? { authHeaderName: dom.mcpInputHeader.value.trim() }
                 : {}),
-              ...(rawToken !== '' ? { authToken: rawToken } : {}),
+              ...(authMode === 'token' && rawToken !== '' ? { authToken: rawToken } : {}),
+              ...((authMode === 'auto' || authMode === 'oauth') && clientId !== ''
+                ? { oauthClientId: clientId }
+                : {}),
+              ...((authMode === 'auto' || authMode === 'oauth') && clientSecret !== ''
+                ? { oauthClientSecret: clientSecret }
+                : {}),
+              ...((authMode === 'auto' || authMode === 'oauth') && scopes !== ''
+                ? { oauthScopes: scopes }
+                : {}),
+              ...((authMode === 'auto' || authMode === 'oauth') && Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535
+                ? { oauthCallbackPort: parsedPort }
+                : {}),
             }
           : {
               ...(editingMcpId !== undefined ? { id: editingMcpId } : {}),

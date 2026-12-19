@@ -113,7 +113,7 @@ struct GeneralPane: View {
             }
 
             SettingsCard("Appearance") {
-                SettingsFlexibleRow(verticalPadding: 14) {
+                SettingsFlexibleRow(verticalPadding: 12) {
                     Text("Window style")
                         .font(.system(size: 13.5))
                     Spacer()
@@ -367,7 +367,7 @@ struct WakeWordPane: View {
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 4)
                         .background(SettingsPalette.rowIconFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
 
@@ -467,7 +467,7 @@ struct ConnectionsPane: View {
                             .foregroundStyle(.secondary)
                         Text("No MCP servers connected")
                             .font(.system(size: 13.5, weight: .semibold))
-                        Text("Connect your email client, calendar, or any HTTP / local command MCP server so Granola can read info and take action by voice.")
+                        Text("Connect remote MCP servers (OAuth, Streamable HTTP, SSE) or local commands so Granola can read info and take action by voice.")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -479,8 +479,7 @@ struct ConnectionsPane: View {
                         .padding(.top, 4)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 26)
-                    .padding(.horizontal, 16)
+                    .padding(24)
                 } else {
                     ForEach(Array(model.mcpServers.enumerated()), id: \.element.id) { index, server in
                         if index > 0 {
@@ -518,6 +517,8 @@ private struct McpServerCardRow: View {
         guard server.config.enabled else { return "Disabled" }
         switch server.state {
         case "connecting": return "Connecting…"
+        case "authorizing": return "Waiting for browser sign-in…"
+        case "auth_required": return server.error ?? "Sign in required"
         case "error": return server.error ?? "Connection failed"
         case "connected":
             let active = server.tools.filter(\.enabled).count
@@ -525,6 +526,24 @@ private struct McpServerCardRow: View {
                 ? "Connected · No tools reported"
                 : "Connected · \(active)/\(server.tools.count) tools active"
         default: return "Disconnected"
+        }
+    }
+
+    private var statusColor: Color {
+        guard server.config.enabled else { return .secondary }
+        switch server.state {
+        case "error": return .red
+        case "auth_required": return .orange
+        case "authorizing": return .blue
+        default: return .secondary
+        }
+    }
+
+    private var transportLabel: String {
+        switch server.config.transport {
+        case "stdio": return "Local"
+        case "sse": return "SSE"
+        default: return "Remote"
         }
     }
 
@@ -544,20 +563,30 @@ private struct McpServerCardRow: View {
                     HStack(spacing: 6) {
                         Text(server.config.name)
                             .font(.system(size: 13.5, weight: .semibold))
-                        Text(server.config.transport == "stdio" ? "Local" : "HTTP")
+                        Text(transportLabel)
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
+                            .padding(.vertical, 2)
                             .background(SettingsPalette.rowIconFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
                     Text(statusSubtitle)
                         .font(.system(size: 12))
-                        .foregroundStyle(server.state == "error" && server.config.enabled ? Color.red : .secondary)
+                        .foregroundStyle(statusColor)
                         .lineLimit(1)
                 }
 
                 Spacer()
+
+                if server.config.enabled && server.state == "auth_required" {
+                    NativeActionButton(title: "Sign In…", prominent: true, controlSize: .small) {
+                        model.startMcpOAuth(id: server.id)
+                    }
+                } else if server.config.enabled && server.state == "authorizing" {
+                    NativeActionButton(title: "Cancel", controlSize: .small) {
+                        model.cancelMcpOAuth(id: server.id)
+                    }
+                }
 
                 Button {
                     model.refreshMcpServer(id: server.id)
@@ -614,10 +643,10 @@ private struct McpServerCardRow: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    if server.state == "error", let error = server.error {
+                    if (server.state == "error" || server.state == "auth_required"), let error = server.error {
                         Text(error)
                             .font(.system(size: 12))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(server.state == "auth_required" ? Color.orange : Color.red)
                     }
 
                     if !server.tools.isEmpty {
@@ -653,7 +682,7 @@ private struct McpServerCardRow: View {
                                     .disabled(!server.config.enabled)
                                 }
                                 .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
+                                .padding(.vertical, 10)
                                 .background(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                                         .fill(SettingsPalette.rowIconFill)
@@ -673,13 +702,19 @@ private struct McpServerCardRow: View {
 
                         Spacer()
 
+                        if server.oauthStatus?.authenticated == true {
+                            NativeActionButton(title: "Sign Out", controlSize: .small) {
+                                model.signOutMcpOAuth(id: server.id)
+                            }
+                        }
+
                         NativeActionButton(title: "Remove", destructive: true, controlSize: .small) {
                             model.pendingDeleteServer = server
                         }
                     }
                     .padding(.top, 2)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
                 .padding(.vertical, 12)
             }
         }

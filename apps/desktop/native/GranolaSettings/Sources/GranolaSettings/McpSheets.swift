@@ -62,12 +62,22 @@ struct McpServerEditorSheet: View {
     @State private var name: String = ""
     @State private var transport: String = "http"
     @State private var url: String = ""
+    @State private var authMode: String = "auto"
     @State private var authHeaderName: String = ""
     @State private var authToken: String = ""
+    @State private var oauthClientId: String = ""
+    @State private var oauthClientSecret: String = ""
+    @State private var oauthScopes: String = ""
+    @State private var oauthCallbackPortText: String = ""
+    @State private var showAdvancedOAuth: Bool = false
     @State private var command: String = ""
     @State private var argsText: String = ""
     @State private var cwd: String = ""
     @State private var envText: String = ""
+
+    private var isRemote: Bool {
+        transport == "http" || transport == "sse"
+    }
 
     private func parseArgs(_ raw: String) -> [String] {
         var result: [String] = []
@@ -112,14 +122,30 @@ struct McpServerEditorSheet: View {
         return map.isEmpty ? nil : map
     }
 
+    private var editorFormHeight: CGFloat {
+        if !isRemote { return 258 }
+        if authMode == "token" { return 250 }
+        if authMode == "none" { return 160 }
+        return showAdvancedOAuth ? 360 : 210
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(target.existing == nil ? "Add MCP Server" : "Edit \(target.existing!.config.name)")
                     .font(.headline)
                 Spacer()
-                Picker("Transport", selection: $transport) {
-                    Text("HTTP").tag("http")
+                Picker("Transport", selection: Binding(
+                    get: { isRemote ? "http" : "stdio" },
+                    set: { next in
+                        if next == "stdio" {
+                            transport = "stdio"
+                        } else if !isRemote {
+                            transport = "http"
+                        }
+                    }
+                )) {
+                    Text("Remote").tag("http")
                     Text("Local (stdio)").tag("stdio")
                 }
                 .pickerStyle(.segmented)
@@ -128,23 +154,49 @@ struct McpServerEditorSheet: View {
             }
 
             Form {
-                TextField("Name", text: $name, prompt: Text("My Email"))
+                TextField("Name", text: $name, prompt: Text("Notion, Linear, Gmail…"))
 
-                if transport == "http" {
-                    TextField("Endpoint URL", text: $url, prompt: Text("http://127.0.0.1:3000/mcp"))
+                if isRemote {
+                    TextField("Server URL", text: $url, prompt: Text("https://mcp.example.com/mcp"))
                         .font(.system(.body, design: .monospaced))
-                    TextField("Auth header", text: $authHeaderName, prompt: Text("Authorization (optional)"))
-                        .font(.system(.body, design: .monospaced))
-                    SecureField(
-                        "Secret token",
-                        text: $authToken,
-                        prompt: Text(
-                            target.existing?.secretConfigured == true
-                                ? "Saved in Keychain — leave blank to keep"
-                                : "Bearer token or API key (optional)"
+
+                    Picker("Authentication", selection: $authMode) {
+                        Text("Auto (OAuth)").tag("auto")
+                        Text("OAuth 2.1").tag("oauth")
+                        Text("API Key / Token").tag("token")
+                        Text("None").tag("none")
+                    }
+
+                    if authMode == "token" {
+                        TextField("Auth header", text: $authHeaderName, prompt: Text("Authorization (optional)"))
+                            .font(.system(.body, design: .monospaced))
+                        SecureField(
+                            "Secret token",
+                            text: $authToken,
+                            prompt: Text(
+                                target.existing?.secretConfigured == true && target.existing?.oauthStatus?.authenticated != true
+                                    ? "Saved in Keychain — leave blank to keep"
+                                    : "Bearer token or API key"
+                            )
                         )
-                    )
-                    .font(.system(.body, design: .monospaced))
+                        .font(.system(.body, design: .monospaced))
+                    } else if authMode == "auto" || authMode == "oauth" {
+                        Text("Granola auto-discovers OAuth (and SSE fallback) and opens your browser to sign in. Tokens stay encrypted in Keychain.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        DisclosureGroup("Advanced OAuth (optional)", isExpanded: $showAdvancedOAuth) {
+                            TextField("Client ID", text: $oauthClientId, prompt: Text("Optional pre-registered ID"))
+                                .font(.system(.body, design: .monospaced))
+                            SecureField("Client secret", text: $oauthClientSecret, prompt: Text("Optional — leave blank to keep"))
+                                .font(.system(.body, design: .monospaced))
+                            TextField("Scopes", text: $oauthScopes, prompt: Text("Space-separated override"))
+                                .font(.system(.body, design: .monospaced))
+                            TextField("Callback port", text: $oauthCallbackPortText, prompt: Text("Automatic"))
+                                .font(.system(.body, design: .monospaced))
+                        }
+                        .font(.caption)
+                    }
                 } else {
                     TextField("Command", text: $command, prompt: Text("npx"))
                         .font(.system(.body, design: .monospaced))
@@ -164,8 +216,8 @@ struct McpServerEditorSheet: View {
                 }
             }
             .formStyle(.grouped)
-            .scrollDisabled(true)
-            .frame(height: transport == "http" ? 210 : 258)
+            .scrollDisabled(!showAdvancedOAuth)
+            .frame(height: editorFormHeight)
 
             if let error = model.mcpEditorError {
                 Text(error)
@@ -183,15 +235,30 @@ struct McpServerEditorSheet: View {
 
                 Button(model.isSavingMcp ? "Connecting…" : "Save & Connect") {
                     let trimmedToken = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedClientId = oauthClientId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedClientSecret = oauthClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedScopes = oauthScopes.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let parsedPort = Int(oauthCallbackPortText.trimmingCharacters(in: .whitespacesAndNewlines))
                     let payload = McpUpsertPayload(
                         id: target.existing?.id,
                         name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                         transport: transport,
-                        url: transport == "http" ? url.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-                        authHeaderName: transport == "http" && !authHeaderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        url: isRemote ? url.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                        authMode: isRemote ? authMode : nil,
+                        authHeaderName: isRemote && authMode == "token" && !authHeaderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             ? authHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
                             : nil,
-                        authToken: transport == "http" && !trimmedToken.isEmpty ? trimmedToken : nil,
+                        authToken: isRemote && authMode == "token" && !trimmedToken.isEmpty ? trimmedToken : nil,
+                        oauthClientId: isRemote && (authMode == "auto" || authMode == "oauth") && !trimmedClientId.isEmpty
+                            ? trimmedClientId
+                            : nil,
+                        oauthClientSecret: isRemote && (authMode == "auto" || authMode == "oauth") && !trimmedClientSecret.isEmpty
+                            ? trimmedClientSecret
+                            : nil,
+                        oauthScopes: isRemote && (authMode == "auto" || authMode == "oauth") && !trimmedScopes.isEmpty
+                            ? trimmedScopes
+                            : nil,
+                        oauthCallbackPort: isRemote && (authMode == "auto" || authMode == "oauth") ? parsedPort : nil,
                         command: transport == "stdio" ? command.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
                         args: transport == "stdio" ? parseArgs(argsText) : nil,
                         cwd: transport == "stdio" && !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -206,13 +273,20 @@ struct McpServerEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 490)
         .onAppear {
             if let existing = target.existing {
                 name = existing.config.name
                 transport = existing.config.transport
                 url = existing.config.url ?? ""
+                authMode = existing.config.authMode ?? existing.authMode ?? "auto"
                 authHeaderName = existing.config.authHeaderName ?? ""
+                oauthClientId = existing.config.oauthClientId ?? ""
+                oauthScopes = existing.config.oauthScopes ?? ""
+                if let port = existing.config.oauthCallbackPort {
+                    oauthCallbackPortText = String(port)
+                }
+                showAdvancedOAuth = !oauthClientId.isEmpty || !oauthScopes.isEmpty || !oauthCallbackPortText.isEmpty
                 command = existing.config.command ?? ""
                 argsText = (existing.config.args ?? []).joined(separator: " ")
                 cwd = existing.config.cwd ?? ""

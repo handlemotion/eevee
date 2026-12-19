@@ -362,7 +362,7 @@
                 <div class="mcp-form-top">
                   <span id="mcp-form-title" class="mcp-form-title">Add MCP server</span>
                   <div class="segmented" id="seg-mcp-transport" role="radiogroup" aria-label="Transport type">
-                    <button type="button" class="seg-btn active" data-value="http">HTTP</button>
+                    <button type="button" class="seg-btn active" data-value="http">Remote</button>
                     <button type="button" class="seg-btn" data-value="stdio">Local</button>
                   </div>
                 </div>
@@ -382,7 +382,7 @@
 
                 <div id="mcp-fields-http" class="mcp-field-group">
                   <label class="mcp-field">
-                    <span class="field-label">Endpoint URL</span>
+                    <span class="field-label">Server URL</span>
                     <div class="input-row">
                       <input
                         id="mcp-input-url"
@@ -390,12 +390,22 @@
                         type="url"
                         autocomplete="off"
                         spellcheck="false"
-                        placeholder="http://127.0.0.1:3000/mcp"
+                        placeholder="https://mcp.example.com/mcp"
                       />
                     </div>
                   </label>
 
-                  <div class="mcp-field-row">
+                  <label class="mcp-field">
+                    <span class="field-label">Authentication</span>
+                    <select id="mcp-select-auth-mode" class="field-select">
+                      <option value="auto">Auto (OAuth 2.1)</option>
+                      <option value="oauth">OAuth 2.1</option>
+                      <option value="token">API Key / Bearer token</option>
+                      <option value="none">None</option>
+                    </select>
+                  </label>
+
+                  <div id="mcp-auth-token-fields" class="mcp-field-row hidden">
                     <label class="mcp-field mcp-field-header">
                       <span class="field-label">Auth header</span>
                       <div class="input-row">
@@ -410,7 +420,7 @@
                       </div>
                     </label>
                     <label class="mcp-field mcp-field-token">
-                      <span class="field-label">Secret token (optional)</span>
+                      <span class="field-label">Secret token</span>
                       <div class="input-row">
                         <input
                           id="mcp-input-token"
@@ -422,6 +432,68 @@
                         />
                       </div>
                     </label>
+                  </div>
+
+                  <div id="mcp-auth-oauth-fields" class="mcp-field-group">
+                    <div class="row-meta">
+                      Auto-discovers OAuth (and SSE fallback) and opens your browser to sign in. Tokens stay encrypted in Keychain.
+                    </div>
+                    <div class="mcp-field-row">
+                      <label class="mcp-field">
+                        <span class="field-label">OAuth Client ID (optional)</span>
+                        <div class="input-row">
+                          <input
+                            id="mcp-input-oauth-client-id"
+                            class="field-input mono"
+                            type="text"
+                            autocomplete="off"
+                            spellcheck="false"
+                            placeholder="Leave blank for DCR"
+                          />
+                        </div>
+                      </label>
+                      <label class="mcp-field">
+                        <span class="field-label">Client Secret (optional)</span>
+                        <div class="input-row">
+                          <input
+                            id="mcp-input-oauth-client-secret"
+                            class="field-input mono"
+                            type="password"
+                            autocomplete="off"
+                            spellcheck="false"
+                            placeholder="Optional"
+                          />
+                        </div>
+                      </label>
+                    </div>
+                    <div class="mcp-field-row">
+                      <label class="mcp-field">
+                        <span class="field-label">Scopes (optional)</span>
+                        <div class="input-row">
+                          <input
+                            id="mcp-input-oauth-scopes"
+                            class="field-input mono"
+                            type="text"
+                            autocomplete="off"
+                            spellcheck="false"
+                            placeholder="Space-separated override"
+                          />
+                        </div>
+                      </label>
+                      <label class="mcp-field">
+                        <span class="field-label">Callback port (optional)</span>
+                        <div class="input-row">
+                          <input
+                            id="mcp-input-oauth-port"
+                            class="field-input mono"
+                            type="number"
+                            min="1"
+                            max="65535"
+                            placeholder="Auto"
+                          />
+                        </div>
+                      </label>
+                    </div>
                   </div>
                   <div id="mcp-secret-hint" class="row-meta hidden"></div>
                 </div>

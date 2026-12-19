@@ -32,6 +32,7 @@ import {
 } from './live/interactions.js';
 import { McpManager } from './mcp/manager.js';
 import type { McpServerUpsertInput } from './mcp/types.js';
+import { isAllowedOAuthUrl } from './mcp/oauth.js';
 import { DesktopStore, type SecretCipher, type UserSettings } from './secrets.js';
 import {
   NativeSettingsController,
@@ -548,6 +549,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle('granola:mcp-save', async (_event, input: McpServerUpsertInput) => {
     try {
       const status = await mcpManager.upsertServer(input);
+      if (
+        status.state === 'auth_required' &&
+        (input.authMode === 'oauth' || (input.id === undefined && (input.authMode ?? 'auto') === 'auto'))
+      ) {
+        void mcpManager.startOAuth(status.config.id);
+      }
       return { ok: true, status, servers: mcpManager.listStatuses() };
     } catch (error) {
       return {
@@ -568,6 +575,20 @@ function registerIpcHandlers(): void {
     await mcpManager.connectServer(id);
     return mcpManager.listStatuses();
   });
+
+  ipcMain.handle('granola:mcp-oauth-start', async (_event, id: string) => {
+    void mcpManager.startOAuth(id);
+    return mcpManager.listStatuses();
+  });
+
+  ipcMain.handle('granola:mcp-oauth-cancel', (_event, id: string) => {
+    mcpManager.cancelOAuth(id);
+    return mcpManager.listStatuses();
+  });
+
+  ipcMain.handle('granola:mcp-oauth-signout', (_event, id: string) =>
+    mcpManager.signOutOAuth(id),
+  );
 
   ipcMain.handle(
     'granola:mcp-toggle-tool',
@@ -685,6 +706,12 @@ if (!gotSingleInstanceLock) {
     mcpManager = new McpManager({
       userDataDir: app.getPath('userData'),
       cipher,
+      openExternal: async (url) => {
+        if (!isAllowedOAuthUrl(url)) {
+          throw new Error('Blocked unsafe OAuth authorization URL.');
+        }
+        await shell.openExternal(url);
+      },
       onChange: (statuses) => {
         tray?.setMcpSummary(mcpManager.getSummaryCounts());
         sendToRenderer('granola:mcp-changed', statuses);
@@ -718,7 +745,13 @@ if (!gotSingleInstanceLock) {
         },
         onSaveMcpServer: async (input) => {
           try {
-            await mcpManager.upsertServer(input);
+            const status = await mcpManager.upsertServer(input);
+            if (
+              status.state === 'auth_required' &&
+              (input.authMode === 'oauth' || (input.id === undefined && (input.authMode ?? 'auto') === 'auto'))
+            ) {
+              void mcpManager.startOAuth(status.config.id);
+            }
             return { ok: true };
           } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -729,6 +762,15 @@ if (!gotSingleInstanceLock) {
         },
         onRefreshMcpServer: async (id) => {
           await mcpManager.connectServer(id);
+        },
+        onStartMcpOAuth: async (id) => {
+          await mcpManager.startOAuth(id);
+        },
+        onCancelMcpOAuth: (id) => {
+          mcpManager.cancelOAuth(id);
+        },
+        onSignOutMcpOAuth: async (id) => {
+          await mcpManager.signOutOAuth(id);
         },
         onRemoveMcpServer: async (id) => {
           await mcpManager.removeServer(id);

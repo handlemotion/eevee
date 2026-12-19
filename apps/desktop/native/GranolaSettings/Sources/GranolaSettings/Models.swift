@@ -134,11 +134,25 @@ struct McpServerConfigDTO: Codable, Equatable, Sendable {
     var transport: String
     var enabled: Bool
     var url: String?
+    var authMode: String?
     var authHeaderName: String?
+    var oauthClientId: String?
+    var oauthScopes: String?
+    var oauthCallbackPort: Int?
     var command: String?
     var args: [String]?
     var cwd: String?
     var disabledTools: [String]?
+}
+
+struct McpOAuthStatusDTO: Codable, Equatable, Sendable {
+    var authenticated: Bool
+    var hasRefreshToken: Bool
+    var expiresAt: String?
+    var scope: String?
+    var issuer: String?
+    var clientRegistered: Bool
+    var required: Bool?
 }
 
 struct McpServerInfoDTO: Codable, Equatable, Sendable {
@@ -164,6 +178,8 @@ struct McpServerStatusDTO: Codable, Equatable, Identifiable, Sendable {
     var serverInfo: McpServerInfoDTO?
     var tools: [McpToolDTO]
     var lastConnectedAt: String?
+    var authMode: String?
+    var oauthStatus: McpOAuthStatusDTO?
     var secretConfigured: Bool
     var maskedSecret: String?
     var envKeys: [String]
@@ -215,8 +231,13 @@ struct McpUpsertPayload: Encodable, Sendable {
     var name: String
     var transport: String
     var url: String?
+    var authMode: String?
     var authHeaderName: String?
     var authToken: String?
+    var oauthClientId: String?
+    var oauthClientSecret: String?
+    var oauthScopes: String?
+    var oauthCallbackPort: Int?
     var command: String?
     var args: [String]?
     var cwd: String?
@@ -313,6 +334,7 @@ final class SettingsModel {
         }
     }
     var isShowingAboutSheet: Bool = false
+    @ObservationIgnored var onNavigationStateChange: (() -> Void)?
     private let bridge: StdioBridge?
 
     init(bridge: StdioBridge?, previewMode: Bool) {
@@ -344,18 +366,21 @@ final class SettingsModel {
             forwardStack.removeAll()
         }
         selectedPane = pane
+        onNavigationStateChange?()
     }
 
     func goBack() {
         guard let previous = backStack.popLast() else { return }
         forwardStack.append(selectedPane)
         selectedPane = previous
+        onNavigationStateChange?()
     }
 
     func goForward() {
         guard let next = forwardStack.popLast() else { return }
         backStack.append(selectedPane)
         selectedPane = next
+        onNavigationStateChange?()
     }
 
     func apply(snapshot: SettingsSnapshotDTO) {
@@ -446,13 +471,21 @@ final class SettingsModel {
                     transport: payload.transport,
                     enabled: true,
                     url: payload.url,
+                    authMode: payload.authMode,
                     authHeaderName: payload.authHeaderName,
+                    oauthClientId: payload.oauthClientId,
+                    oauthScopes: payload.oauthScopes,
+                    oauthCallbackPort: payload.oauthCallbackPort,
                     command: payload.command,
                     args: payload.args,
                     cwd: payload.cwd
                 ),
-                state: "connected",
+                state: payload.authMode == "oauth" ? "auth_required" : "connected",
                 tools: [],
+                authMode: payload.authMode ?? "auto",
+                oauthStatus: payload.transport == "stdio"
+                    ? nil
+                    : McpOAuthStatusDTO(authenticated: false, hasRefreshToken: false, clientRegistered: !(payload.oauthClientId ?? "").isEmpty),
                 secretConfigured: !(payload.authToken ?? "").isEmpty,
                 maskedSecret: (payload.authToken ?? "").isEmpty ? nil : "tokn••••••prev",
                 envKeys: Array((payload.env ?? [:]).keys).sorted()
@@ -484,6 +517,55 @@ final class SettingsModel {
     func refreshMcpServer(id: String) {
         if isPreviewMode { return }
         bridge?.send(BridgeMessageOut(type: "refreshMcpServer", serverId: id))
+    }
+
+    func startMcpOAuth(id: String) {
+        if isPreviewMode {
+            if let idx = mcpServers.firstIndex(where: { $0.id == id }) {
+                mcpServers[idx].state = "connected"
+                mcpServers[idx].error = nil
+                mcpServers[idx].oauthStatus = McpOAuthStatusDTO(
+                    authenticated: true,
+                    hasRefreshToken: true,
+                    clientRegistered: true
+                )
+                mcpServers[idx].secretConfigured = true
+                mcpServers[idx].maskedSecret = "OAuth · 59m left"
+                recomputeMcpCounts()
+            }
+            return
+        }
+        bridge?.send(BridgeMessageOut(type: "startMcpOAuth", serverId: id))
+    }
+
+    func cancelMcpOAuth(id: String) {
+        if isPreviewMode {
+            if let idx = mcpServers.firstIndex(where: { $0.id == id }) {
+                mcpServers[idx].state = "auth_required"
+            }
+            return
+        }
+        bridge?.send(BridgeMessageOut(type: "cancelMcpOAuth", serverId: id))
+    }
+
+    func signOutMcpOAuth(id: String) {
+        if isPreviewMode {
+            if let idx = mcpServers.firstIndex(where: { $0.id == id }) {
+                mcpServers[idx].state = "auth_required"
+                mcpServers[idx].error = "Signed out. Sign in again to reconnect."
+                mcpServers[idx].oauthStatus = McpOAuthStatusDTO(
+                    authenticated: false,
+                    hasRefreshToken: false,
+                    clientRegistered: true,
+                    required: true
+                )
+                mcpServers[idx].maskedSecret = nil
+                mcpServers[idx].secretConfigured = false
+                recomputeMcpCounts()
+            }
+            return
+        }
+        bridge?.send(BridgeMessageOut(type: "signOutMcpOAuth", serverId: id))
     }
 
     func removeMcpServer(id: String) {
