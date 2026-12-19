@@ -104,7 +104,9 @@ enum SettingsMetrics {
     static let standardRowHeight: CGFloat = 52
     static let controlHeight: CGFloat = 36
     static let controlCornerRadius: CGFloat = 10
-    static let rowHorizontalPadding: CGFloat = 16
+    static let rowControlHeight: CGFloat = 28
+    static let rowControlCornerRadius: CGFloat = 7
+    static let rowHorizontalPadding: CGFloat = 12
     static let cardCornerRadius: CGFloat = 12
     static let cardSpacing: CGFloat = 20
 }
@@ -247,16 +249,20 @@ struct SettingsFlexibleRow<Content: View>: View {
     }
 }
 
-/// Flat grey custom button style (36pt height, no shadow, no border, crisp hover and pointer-down press feedback).
+/// Flat grey custom button style (no shadow, no border, crisp hover and pointer-down press feedback).
+/// Defaults to `rowControlHeight` (28pt) so buttons inside 52pt rows keep even 12pt top/bottom/side margins;
+/// pass `height: SettingsMetrics.controlHeight` (36pt) for standalone sheet actions.
 struct SettingsButtonStyle: ButtonStyle {
     var prominent: Bool = false
     var destructive: Bool = false
+    var height: CGFloat = SettingsMetrics.rowControlHeight
 
     func makeBody(configuration: Configuration) -> some View {
         SettingsButtonBody(
             configuration: configuration,
             prominent: prominent,
-            destructive: destructive
+            destructive: destructive,
+            height: height
         )
     }
 }
@@ -265,10 +271,19 @@ private struct SettingsButtonBody: View {
     let configuration: ButtonStyle.Configuration
     let prominent: Bool
     let destructive: Bool
+    let height: CGFloat
 
     @State private var isHovering = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isCompact: Bool {
+        height <= SettingsMetrics.rowControlHeight
+    }
+
+    private var cornerRadius: CGFloat {
+        isCompact ? SettingsMetrics.rowControlCornerRadius : SettingsMetrics.controlCornerRadius
+    }
 
     private var fillColor: Color {
         if destructive {
@@ -295,15 +310,15 @@ private struct SettingsButtonBody: View {
 
     var body: some View {
         configuration.label
-            .font(.system(size: 13.5, weight: .regular))
+            .font(.system(size: isCompact ? 13 : 13.5, weight: .regular))
             .foregroundStyle(foregroundColor)
-            .padding(.horizontal, 14)
-            .frame(height: SettingsMetrics.controlHeight)
+            .padding(.horizontal, isCompact ? 11 : 14)
+            .frame(height: height)
             .background(
-                RoundedRectangle(cornerRadius: SettingsMetrics.controlCornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(fillColor)
             )
-            .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.controlCornerRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
             .opacity(isEnabled ? 1.0 : 0.6)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
@@ -345,51 +360,58 @@ private struct SettingsRowButtonBody: View {
     }
 }
 
-/// Custom flat grey 36pt action button (no shadow, no border).
+/// Custom flat grey action button (no shadow, no border).
+/// Defaults to `rowControlHeight` (28pt) for settings rows; pass `height: SettingsMetrics.controlHeight` for sheets.
 struct NativeActionButton: View {
     let title: String
     var systemImage: String? = nil
     var prominent: Bool = false
     var destructive: Bool = false
+    var height: CGFloat = SettingsMetrics.rowControlHeight
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             if let systemImage {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: systemImage)
-                        .font(.system(size: 12.5, weight: .regular))
+                        .font(.system(size: 12, weight: .regular))
                     Text(title)
                 }
             } else {
                 Text(title)
             }
         }
-        .buttonStyle(SettingsButtonStyle(prominent: prominent, destructive: destructive))
+        .buttonStyle(SettingsButtonStyle(prominent: prominent, destructive: destructive, height: height))
     }
 }
 
-/// Standard 36pt flat grey text input (no heavy bezel or shadow).
+/// Flat grey text input (no heavy bezel or shadow).
 struct SettingsTextField: View {
     let placeholder: String
     @Binding var text: String
     var monospaced: Bool = false
+    var height: CGFloat = SettingsMetrics.controlHeight
 
     @FocusState private var isFocused: Bool
+
+    private var cornerRadius: CGFloat {
+        height <= SettingsMetrics.rowControlHeight ? SettingsMetrics.rowControlCornerRadius : SettingsMetrics.controlCornerRadius
+    }
 
     var body: some View {
         TextField(placeholder, text: $text)
             .textFieldStyle(.plain)
-            .font(.system(size: 13.5, weight: .regular, design: monospaced ? .monospaced : .default))
+            .font(.system(size: 13, weight: .regular, design: monospaced ? .monospaced : .default))
             .focused($isFocused)
-            .padding(.horizontal, 12)
-            .frame(height: SettingsMetrics.controlHeight)
+            .padding(.horizontal, 10)
+            .frame(height: height)
             .background(
-                RoundedRectangle(cornerRadius: SettingsMetrics.controlCornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(SettingsPalette.inputFill)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: SettingsMetrics.controlCornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(isFocused ? Color.accentColor.opacity(0.55) : .clear, lineWidth: 1)
             )
     }
@@ -447,23 +469,23 @@ struct InlineChoiceMenu<Value: Hashable>: View {
             HStack(spacing: 6) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: 12.5, weight: .regular))
+                        .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(.secondary)
                 }
                 Text(selectionLabel)
-                    .font(.system(size: 13.5, weight: .regular))
+                    .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(.primary.opacity(0.92))
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .regular))
+                    .font(.system(size: 9.5, weight: .regular))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14)
-            .frame(height: SettingsMetrics.controlHeight)
+            .padding(.horizontal, 10)
+            .frame(height: SettingsMetrics.rowControlHeight)
             .background(
-                RoundedRectangle(cornerRadius: SettingsMetrics.controlCornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: SettingsMetrics.rowControlCornerRadius, style: .continuous)
                     .fill(isHovering ? SettingsPalette.buttonFill : .clear)
             )
-            .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.controlCornerRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.rowControlCornerRadius, style: .continuous))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

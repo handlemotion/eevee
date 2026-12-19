@@ -239,7 +239,6 @@ struct VoicePane: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .controlSize(.large)
                     .frame(width: 220)
                     .onChange(of: model.thinkingLevel) {
                         model.updateSetting("thinkingLevel", .string(model.thinkingLevel))
@@ -339,13 +338,13 @@ struct WakeWordPane: View {
                         .font(.system(size: 13.5, weight: .regular))
                     Spacer()
                     Text(model.shortcutLabel)
-                        .font(.system(size: 13, weight: .regular, design: .monospaced))
+                        .font(.system(size: 12.5, weight: .regular, design: .monospaced))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12)
-                        .frame(height: SettingsMetrics.controlHeight)
+                        .padding(.horizontal, 10)
+                        .frame(height: SettingsMetrics.rowControlHeight)
                         .background(
                             SettingsPalette.buttonFill,
-                            in: RoundedRectangle(cornerRadius: SettingsMetrics.controlCornerRadius, style: .continuous)
+                            in: RoundedRectangle(cornerRadius: SettingsMetrics.rowControlCornerRadius, style: .continuous)
                         )
                 }
 
@@ -373,7 +372,6 @@ struct WakeWordPane: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .controlSize(.large)
                     .frame(width: 240)
                 }
 
@@ -724,7 +722,8 @@ struct DevelopersPane: View {
                     SettingsTextField(
                         placeholder: "http://127.0.0.1:8787",
                         text: $model.backendUrl,
-                        monospaced: true
+                        monospaced: true,
+                        height: SettingsMetrics.rowControlHeight
                     )
                     NativeActionButton(title: model.isCheckingSidecar ? "Testing…" : "Test") {
                         model.checkSidecarHealth()

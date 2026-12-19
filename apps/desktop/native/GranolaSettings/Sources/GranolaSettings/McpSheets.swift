@@ -36,7 +36,7 @@ struct ApiKeySheet: View {
                 }
                 Spacer()
                 if model.apiKeyConfigured {
-                    NativeActionButton(title: "Remove", destructive: true) {
+                    NativeActionButton(title: "Remove", destructive: true, height: SettingsMetrics.controlHeight) {
                         model.clearApiKey()
                         model.isShowingApiKeySheet = false
                     }
@@ -45,13 +45,13 @@ struct ApiKeySheet: View {
                     model.apiKeyError = nil
                     model.isShowingApiKeySheet = false
                 }
-                .buttonStyle(SettingsButtonStyle())
+                .buttonStyle(SettingsButtonStyle(height: SettingsMetrics.controlHeight))
                 .keyboardShortcut(.cancelAction)
 
                 Button(model.isSavingApiKey ? "Verifying…" : "Save") {
                     model.saveApiKey(rawKey)
                 }
-                .buttonStyle(SettingsButtonStyle(prominent: true))
+                .buttonStyle(SettingsButtonStyle(prominent: true, height: SettingsMetrics.controlHeight))
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.isSavingApiKey || rawKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -238,7 +238,7 @@ struct McpServerEditorSheet: View {
                     model.mcpEditorError = nil
                     model.mcpEditorTarget = nil
                 }
-                .buttonStyle(SettingsButtonStyle())
+                .buttonStyle(SettingsButtonStyle(height: SettingsMetrics.controlHeight))
                 .keyboardShortcut(.cancelAction)
 
                 Button(model.isSavingMcp ? "Connecting…" : "Save & Connect") {
@@ -276,7 +276,7 @@ struct McpServerEditorSheet: View {
                     )
                     model.saveMcpServer(payload)
                 }
-                .buttonStyle(SettingsButtonStyle(prominent: true))
+                .buttonStyle(SettingsButtonStyle(prominent: true, height: SettingsMetrics.controlHeight))
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.isSavingMcp || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }

@@ -358,7 +358,7 @@ private struct AboutSheet: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)
-            NativeActionButton(title: "Done", prominent: true, action: onClose)
+            NativeActionButton(title: "Done", prominent: true, height: SettingsMetrics.controlHeight, action: onClose)
                 .padding(.top, 4)
         }
         .padding(28)
