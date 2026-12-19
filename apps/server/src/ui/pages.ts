@@ -2,6 +2,17 @@
 // - /login: Email OTP sign-in (adapted from handlemotion/dorks apps/site/src/components/SignIn.tsx)
 // - /: Authenticated single-column settings & delegation console matching Eevee's native macOS Settings UI.
 
+import { ICON_BOAT_APP, ICON_GEMINI, ICON_GOOGLE } from './brand-icons.js';
+import { ICON_CHEVRON_GRABBER_VERTICAL } from './icons.js';
+import {
+  ICON_APPLE,
+  ICON_ELLIPSIS,
+  ICON_MACBOOK_FILLED,
+  ICON_MOON_FILLED,
+  ICON_SUN_FILLED,
+  ICON_WINDOWS,
+} from './provider-icons.js';
+
 const BASE_CSS = `
   :root {
     --bg: #121213;
@@ -130,6 +141,9 @@ const BASE_CSS = `
   .btn:hover:not(:disabled) { background: var(--btn-hover); }
   .btn:active:not(:disabled) { background: var(--btn-pressed); transform: scale(0.97); }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn svg { display: block; flex-shrink: 0; }
+  .btn.with-icon { padding: 0 10px 0 8px; }
+  .btn.with-icon svg { color: var(--muted); }
 
   .btn.primary {
     background: var(--btn-prominent-bg);
@@ -169,44 +183,70 @@ const BASE_CSS = `
   .input:focus, textarea:focus, select:focus { border-color: rgba(10, 132, 255, 0.55); }
   textarea {
     height: auto;
-    min-height: 76px;
+    min-height: 78px;
     padding: 10px 12px;
-    resize: vertical;
+    border-radius: 8px;
+    resize: none;
     line-height: 1.45;
   }
 
-  /* Inline macOS popup select (transparent at rest, subtle button fill on hover) */
+  /* Inline macOS ChoiceMenu (native <select> overlay so OS dropdown never shows a duplicate arrow) */
   .inline-select-wrap {
     position: relative;
     display: inline-flex;
     align-items: center;
-  }
-  .inline-select {
-    appearance: none;
-    -webkit-appearance: none;
-    width: auto;
-    max-width: 240px;
+    gap: 6px;
     height: 28px;
-    padding: 0 24px 0 8px;
-    border: 0;
+    padding: 0 7px 0 10px;
     border-radius: var(--radius-ctrl);
-    background: transparent;
     color: var(--text);
     font-size: 13px;
-    text-align: right;
-    text-align-last: right;
+    line-height: 1;
     cursor: pointer;
-    outline: none;
+    user-select: none;
     transition: background-color 140ms ease-out;
   }
-  .inline-select:hover { background: var(--btn-bg); }
-  .inline-select:focus { border-color: transparent; background: var(--btn-bg); }
-  .inline-select-chevron {
-    position: absolute;
-    right: 7px;
-    pointer-events: none;
-    color: var(--muted);
+  .inline-select-wrap:hover { background: var(--btn-bg); }
+  .inline-select-wrap:has(.inline-select:focus-visible) {
+    background: var(--btn-bg);
+    box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.45);
+  }
+  .inline-select-icon {
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .inline-select-icon svg,
+  .inline-select-chevron svg {
+    display: block;
+  }
+  .inline-select-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 210px;
+  }
+  .inline-select-chevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .inline-select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    cursor: pointer;
+    appearance: none;
+    -webkit-appearance: none;
   }
 
   /* Status capsule pill matching StatusPill */
@@ -325,8 +365,6 @@ const ORB_HTML = `<div class="orb" aria-hidden="true"><div class="orb-orange"></
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><clipPath id="c"><circle cx="32" cy="32" r="31"/></clipPath><linearGradient id="o" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ff4708"/><stop offset="100%" stop-color="#ffad1a"/></linearGradient><linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38c2fa"/><stop offset="100%" stop-color="#c2f7ff"/></linearGradient><linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="45%" stop-color="#000" stop-opacity="0"/><stop offset="80%" stop-color="#ff730f" stop-opacity=".75"/><stop offset="100%" stop-color="#8febff" stop-opacity=".95"/></linearGradient><filter id="f1" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="5.5"/></filter><filter id="f2" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="4.5"/></filter></defs><g clip-path="url(#c)"><circle cx="32" cy="32" r="32" fill="#000"/><ellipse cx="32" cy="40" rx="24" ry="12" fill="url(#o)" filter="url(#f1)"/><ellipse cx="32" cy="48" rx="18" ry="8.5" fill="url(#b)" filter="url(#f2)"/></g><circle cx="32" cy="32" r="30.5" fill="none" stroke="url(#r)" stroke-width="2"/></svg>`;
 const FAVICON_LINK = `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(FAVICON_SVG)}">`;
 
-const CHEVRONS_UP_DOWN_SVG = `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15l5 5 5-5M7 9l5-5 5 5"/></svg>`;
-
 export function loginPage(next: string): string {
   const safeNext = next.startsWith('/') && !next.startsWith('//') ? next : '/';
   return `<!doctype html>
@@ -368,16 +406,6 @@ ${BASE_CSS}
     display: flex;
     flex-direction: column;
     align-items: center;
-  }
-  .email-slot {
-    position: absolute;
-    bottom: calc(100% + 2px);
-    left: 0;
-    right: 0;
-    height: 18px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
   }
   form {
     position: relative;
@@ -422,37 +450,57 @@ ${BASE_CSS}
     font-variant-numeric: tabular-nums;
   }
 
-  /* Shrunk 13px email above the OTP input (clickable to edit email) */
-  .email-chip {
+  /* Quiet metadata row underneath the OTP input (email · resend) */
+  .otp-meta {
+    position: absolute;
+    top: calc(100% + 14px);
+    left: 0;
+    right: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    animation: rise-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .meta-link {
     background: none;
     border: 0;
-    padding: 2px 6px;
+    padding: 3px 4px;
     margin: 0;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 400;
     line-height: 1.35;
     color: var(--muted);
     cursor: pointer;
     border-radius: 6px;
-    transition: color 140ms ease-out;
-    animation: settle-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    transition: color 140ms ease-out, opacity 140ms ease-out;
   }
-  .email-chip:hover { color: var(--ink); }
+  .meta-link:hover:not(:disabled) { color: var(--ink); }
+  .meta-link:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .meta-sep {
+    color: var(--tertiary);
+    font-size: 12.5px;
+    user-select: none;
+  }
 
   .otp-enter {
     animation: rise-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
-  /* Whisper-quiet submit / resend affordance */
+  /* Whisper-quiet submit affordance */
   .hint-btn {
     position: absolute;
-    top: calc(100% + 10px);
+    top: calc(100% + 14px);
     left: 50%;
     transform: translateX(-50%);
     white-space: nowrap;
     background: none;
     border: 0;
-    padding: 4px 8px;
+    padding: 3px 8px;
     font-size: 12.5px;
     font-weight: 400;
     color: var(--muted);
@@ -476,7 +524,7 @@ ${BASE_CSS}
 
   .status-line {
     position: absolute;
-    top: calc(100% + 40px);
+    top: calc(100% + 44px);
     left: 0;
     right: 0;
     min-height: 18px;
@@ -485,16 +533,12 @@ ${BASE_CSS}
   }
   .status-line.muted { color: var(--muted); }
 
-  @keyframes settle-in {
-    from { opacity: 0; transform: translateY(6px) scale(1.12); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
-  }
   @keyframes rise-in {
-    from { opacity: 0; transform: translateY(8px); }
+    from { opacity: 0; transform: translateY(6px); }
     to { opacity: 1; transform: translateY(0); }
   }
   @media (prefers-reduced-motion: reduce) {
-    .email-chip, .otp-enter { animation: none; }
+    .otp-meta, .otp-enter { animation: none; }
   }
 </style>
 </head>
@@ -503,10 +547,6 @@ ${BASE_CSS}
   ${ORB_HTML}
 
   <div class="stage">
-    <div class="email-slot">
-      <button type="button" class="email-chip" id="back-btn" title="Change email" hidden></button>
-    </div>
-
     <form id="email-form" novalidate>
       <input
         id="email"
@@ -534,7 +574,11 @@ ${BASE_CSS}
         autocomplete="one-time-code"
         required
       >
-      <button type="button" class="hint-btn visible" id="resend-btn" disabled>Resend in 00:30</button>
+      <div class="otp-meta">
+        <button type="button" class="meta-link" id="back-btn" title="Change email"></button>
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <button type="button" class="meta-link" id="resend-btn" disabled>Resend in 00:30</button>
+      </div>
     </form>
   </div>
 
@@ -651,7 +695,6 @@ ${BASE_CSS}
       await sendOtp(email);
       currentEmail = email;
       backBtn.textContent = currentEmail;
-      backBtn.hidden = false;
       emailForm.hidden = true;
       otpForm.hidden = false;
       otpInput.value = '';
@@ -681,7 +724,6 @@ ${BASE_CSS}
 
   function returnToEmail() {
     clearInterval(timer);
-    backBtn.hidden = true;
     otpForm.hidden = true;
     emailForm.hidden = false;
     setStatus('');
@@ -757,7 +799,7 @@ ${BASE_CSS}
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 1px;
+    gap: 4px;
   }
   .hero-title {
     margin: 0;
@@ -800,14 +842,17 @@ ${BASE_CSS}
     overflow: hidden;
   }
 
-  /* Standard 52px row & flexible row */
+  /* Standard 52px row & 56px two-line row matching Figma */
   .row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    min-height: 52px;
+    height: 52px;
     padding: 0 12px;
+  }
+  .row.two-line {
+    height: 56px;
   }
   .row-flex {
     display: flex;
@@ -819,7 +864,7 @@ ${BASE_CSS}
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 52px;
+    height: 52px;
     padding: 0 12px;
   }
   .row-left {
@@ -827,11 +872,12 @@ ${BASE_CSS}
     align-items: center;
     gap: 12px;
     min-width: 0;
+    flex: 1;
   }
   .row-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     flex-shrink: 0;
   }
   .row-label {
@@ -839,12 +885,15 @@ ${BASE_CSS}
     font-weight: 400;
     color: var(--text);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .row-stack {
     display: flex;
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+    flex: 1;
   }
   .row-sub {
     font-size: 12px;
@@ -854,45 +903,93 @@ ${BASE_CSS}
     white-space: nowrap;
   }
   .divider {
-    height: 0.75px;
+    height: 1px;
     background: var(--row-divider);
     width: 100%;
   }
 
-  /* Neutral 28x28 rounded-square row icon badge */
+  /* 34x34 rounded-square row icon island */
   .icon-badge {
-    width: 28px;
-    height: 28px;
-    border-radius: 7px;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
     background: var(--icon-bg);
     color: var(--muted);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    overflow: hidden;
+  }
+  .icon-badge svg { display: block; width: 16px; height: 16px; }
+  .icon-badge-img {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    object-fit: cover;
+    display: block;
+    flex-shrink: 0;
   }
 
   /* Status dot */
   .dot {
-    width: 8px;
-    height: 8px;
+    width: 6px;
+    height: 6px;
     border-radius: 999px;
     background: var(--muted);
-    opacity: 0.55;
+    opacity: 0.45;
     flex-shrink: 0;
   }
-  .dot.connected, .dot.online {
+  .dot.connected, .dot.online, .dot.completed {
     background: var(--ok);
     opacity: 1;
   }
-  .dot.signing_in {
+  .dot.signing_in, .dot.running, .dot.provisioning, .dot.queued {
     background: var(--warn);
     opacity: 1;
   }
-  .dot.error {
+  .dot.error, .dot.failed {
     background: var(--err);
     opacity: 1;
   }
+
+  /* Device row inline title + status dot + subtle badge + overflow icon button */
+  .device-title-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .device-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.25;
+    background: var(--icon-bg);
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-ctrl);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease-out, color 140ms ease-out;
+  }
+  .icon-btn:hover { background: var(--btn-bg); color: var(--text); }
+  .icon-btn svg { display: block; }
 
   /* Sub-panel inside a card (OAuth code input, warnings, task logs) */
   .sub-panel {
@@ -908,31 +1005,13 @@ ${BASE_CSS}
     gap: 8px;
   }
 
-  /* Task items inside Tasks card */
-  .task-row {
+  /* Task items inside Tasks card (56px horizontal row matching Figma MCP row) */
+  .task-item {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 12px;
-  }
-  .task-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 10px;
-  }
-  .task-desc {
-    font-size: 13.5px;
-    color: var(--text);
-    line-height: 1.35;
-    word-break: break-word;
-  }
-  .task-meta {
-    font-size: 12px;
-    color: var(--muted);
   }
   pre.logs {
-    margin: 4px 0 0;
+    margin: 0;
     padding: 10px;
     border-radius: 7px;
     background: var(--bg);
@@ -945,7 +1024,10 @@ ${BASE_CSS}
     overflow: auto;
   }
   .empty-row {
-    padding: 16px 12px;
+    min-height: 52px;
+    display: flex;
+    align-items: center;
+    padding: 12px;
     font-size: 12.5px;
     color: var(--muted);
     line-height: 1.45;
@@ -964,25 +1046,24 @@ ${BASE_CSS}
       </div>
     </header>
 
-    <!-- Connections (Google AI Subscription + Boat.dev OAuth) -->
+    <!-- Primary Connections & API Key (matches Figma top 3-row card) -->
     <section class="section">
-      <div class="section-header">
-        <h2 class="section-title">Connections</h2>
-      </div>
       <div class="card">
         <div>
-          <div class="row">
+          <div class="row two-line">
             <div class="row-left">
               <span class="icon-badge" aria-hidden="true">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.6 5.4L20 11l-5.4 2.6L12 19l-2.6-5.4L4 11l5.4-2.6L12 3z"/></svg>
+                ${ICON_GOOGLE}
               </span>
               <div class="row-stack">
-                <span class="row-label">Google AI (agy)</span>
+                <div class="device-title-row">
+                  <span class="row-label">Google AI (agy)</span>
+                  <span class="dot" id="agy-dot" aria-hidden="true"></span>
+                </div>
                 <span class="row-sub" id="agy-sub">Use your Google AI subscription</span>
               </div>
             </div>
             <div class="row-right">
-              <span class="pill" id="agy-badge">…</span>
               <span id="agy-action"></span>
             </div>
           </div>
@@ -992,144 +1073,83 @@ ${BASE_CSS}
         <div class="divider"></div>
 
         <div>
-          <div class="row">
+          <div class="row two-line">
             <div class="row-left">
-              <span class="icon-badge" aria-hidden="true">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20a2.4 2.4 0 0 0 2 1 2.4 2.4 0 0 0 2-1 2.4 2.4 0 0 1 2-1 2.4 2.4 0 0 1 2 1 2.4 2.4 0 0 0 2 1 2.4 2.4 0 0 0 2-1 2.4 2.4 0 0 1 2-1 2.4 2.4 0 0 1 2 1 2.4 2.4 0 0 0 2 1 2.4 2.4 0 0 0 2-1"/><path d="M4 18l-1-5h18l-2 5"/><path d="M12 13V4l5 5H7"/></svg>
-              </span>
+              ${ICON_BOAT_APP}
               <div class="row-stack">
-                <span class="row-label">Boat.dev</span>
+                <div class="device-title-row">
+                  <span class="row-label">Boat.dev</span>
+                  <span class="dot" id="boat-dot" aria-hidden="true"></span>
+                </div>
                 <span class="row-sub">Isolated cloud sandboxes</span>
               </div>
             </div>
             <div class="row-right">
-              <span class="pill" id="boat-badge">…</span>
               <span id="boat-action"></span>
             </div>
           </div>
           <div id="boat-panel" class="sub-panel"></div>
         </div>
-      </div>
-    </section>
 
-    <!-- Delegate a Task -->
-    <section class="section">
-      <div class="section-header">
-        <h2 class="section-title">Delegate a Task</h2>
-      </div>
-      <form id="task-form" class="card">
-        <div class="row-flex">
-          <textarea id="task-desc" rows="3" placeholder="What should Eevee’s worker do?" required></textarea>
-        </div>
         <div class="divider"></div>
-        <div class="row">
-          <span class="row-label">Target</span>
-          <span class="inline-select-wrap">
-            <select id="task-target" class="inline-select">
-              <option value="boat">Boat.dev sandbox</option>
-              <option value="computer">Connected computer</option>
-            </select>
-            <span class="inline-select-chevron">${CHEVRONS_UP_DOWN_SVG}</span>
-          </span>
-        </div>
-        <div class="divider"></div>
-        <div class="row">
-          <span class="row-label">Model</span>
-          <div class="row-right">
-            <span class="inline-select-wrap">
-              <select id="task-model" class="inline-select">
-                <option value="">Default agy model</option>
-              </select>
-              <span class="inline-select-chevron">${CHEVRONS_UP_DOWN_SVG}</span>
-            </span>
-            <button type="submit" class="btn primary" id="task-submit">Run task</button>
-          </div>
-        </div>
-        <div id="task-msg-wrap" hidden>
-          <div class="divider"></div>
-          <div class="row-flex"><div id="task-msg" class="err"></div></div>
-        </div>
-      </form>
-    </section>
 
-    <!-- Tasks -->
-    <section class="section">
-      <div class="section-header">
-        <h2 class="section-title">Tasks</h2>
-        <button type="button" class="btn" id="refresh-btn">Refresh</button>
-      </div>
-      <div class="card" id="tasks-list">
-        <div class="empty-row">Loading tasks…</div>
-      </div>
-    </section>
-
-    <!-- Secrets & Overrides -->
-    <section class="section">
-      <div class="section-header">
-        <h2 class="section-title">Secrets &amp; Overrides</h2>
-      </div>
-      <div class="card">
-        <div id="secrets-status">
-          <div class="empty-row">Loading secrets…</div>
-        </div>
-        <div class="divider"></div>
-        <form id="secret-form">
+        <div>
           <div class="row">
-            <span class="row-label">Key</span>
-            <span class="inline-select-wrap">
-              <select id="secret-name" class="inline-select">
-                <option value="BOAT_SNAPSHOT">BOAT_SNAPSHOT</option>
-                <option value="GEMINI_API_KEY">GEMINI_API_KEY</option>
-              </select>
-              <span class="inline-select-chevron">${CHEVRONS_UP_DOWN_SVG}</span>
-            </span>
+            <div class="row-left">
+              <span class="icon-badge" aria-hidden="true">
+                ${ICON_GEMINI}
+              </span>
+              <div class="device-title-row">
+                <span class="row-label">Gemini API Key</span>
+                <span class="dot" id="gemini-key-dot" aria-hidden="true"></span>
+              </div>
+            </div>
+            <div class="row-right">
+              <button type="button" class="btn" id="gemini-key-toggle">Manage</button>
+            </div>
           </div>
-          <div class="divider"></div>
-          <div class="row-inline">
-            <input id="secret-val" class="input" type="password" placeholder="Paste encrypted secret value…" required>
-            <button type="submit" class="btn primary">Save</button>
-          </div>
-          <div id="secret-msg-wrap" hidden>
+          <form id="gemini-key-form" hidden>
             <div class="divider"></div>
-            <div class="row-flex"><div id="secret-msg"></div></div>
-          </div>
-        </form>
+            <div class="row-inline">
+              <input id="gemini-key-val" class="input" type="password" placeholder="Paste Gemini API key…" required>
+              <button type="submit" class="btn primary" id="gemini-key-save">Save</button>
+              <button type="button" class="btn danger" id="gemini-key-clear" hidden>Remove</button>
+            </div>
+            <div id="gemini-key-msg-wrap" class="sub-panel" hidden>
+              <div id="gemini-key-msg"></div>
+            </div>
+          </form>
+        </div>
       </div>
     </section>
 
-    <!-- Connected Computers -->
+    <!-- Signed-in Devices -->
     <section class="section">
       <div class="section-header">
-        <h2 class="section-title">Connected Computers</h2>
+        <h2 class="section-title">Signed in</h2>
       </div>
       <div class="card" id="computers-list">
         <div class="empty-row">Loading…</div>
       </div>
     </section>
 
-    <!-- Appearance -->
+    <!-- Preferences & Account (merged to avoid single-row orphan cards) -->
     <section class="section">
-      <div class="section-header">
-        <h2 class="section-title">Appearance</h2>
-      </div>
       <div class="card">
         <div class="row">
           <span class="row-label">Theme</span>
           <span class="inline-select-wrap">
-            <select id="theme-select" class="inline-select">
+            <span class="inline-select-icon" id="theme-icon">${ICON_MOON_FILLED}</span>
+            <span class="inline-select-label" id="theme-select-label">Dark</span>
+            <span class="inline-select-chevron">${ICON_CHEVRON_GRABBER_VERTICAL}</span>
+            <select id="theme-select" class="inline-select" aria-label="Theme">
               <option value="system">System</option>
               <option value="dark">Dark</option>
               <option value="light">Light</option>
             </select>
-            <span class="inline-select-chevron">${CHEVRONS_UP_DOWN_SVG}</span>
           </span>
         </div>
-      </div>
-    </section>
-
-    <!-- Account -->
-    <section class="section">
-      <div class="card">
+        <div class="divider"></div>
         <div class="row">
           <span class="row-label">Account</span>
           <button type="button" class="btn danger" id="signout-btn">Sign out</button>
@@ -1140,17 +1160,41 @@ ${BASE_CSS}
 </div>
 
 <script>
+  // Sync ChoiceMenu labels with their underlying native <select>
+  function syncSelectLabel(selectId, labelId) {
+    const sel = document.getElementById(selectId);
+    const lbl = document.getElementById(labelId);
+    if (!sel || !lbl) return;
+    const opt = sel.options[sel.selectedIndex];
+    lbl.textContent = opt ? opt.textContent : '';
+  }
+
   // Theme persistence (matches macOS Appearance -> System / Dark / Light)
+  const THEME_ICONS = {
+    dark: ${JSON.stringify(ICON_MOON_FILLED)},
+    light: ${JSON.stringify(ICON_SUN_FILLED)},
+    system: ${JSON.stringify(ICON_MACBOOK_FILLED)},
+  };
+  const DEVICE_ICONS = {
+    apple: ${JSON.stringify(ICON_APPLE)},
+    windows: ${JSON.stringify(ICON_WINDOWS)},
+    fallback: ${JSON.stringify(ICON_MACBOOK_FILLED)},
+    ellipsis: ${JSON.stringify(ICON_ELLIPSIS)},
+  };
   const themeSelect = document.getElementById('theme-select');
+  const themeIcon = document.getElementById('theme-icon');
   function applyTheme(mode) {
-    if (mode === 'light' || mode === 'dark') {
-      document.documentElement.setAttribute('data-theme', mode);
-      localStorage.setItem('eevee.theme', mode);
+    const resolved = mode === 'light' || mode === 'dark' ? mode : 'system';
+    if (resolved === 'light' || resolved === 'dark') {
+      document.documentElement.setAttribute('data-theme', resolved);
+      localStorage.setItem('eevee.theme', resolved);
     } else {
       document.documentElement.removeAttribute('data-theme');
       localStorage.removeItem('eevee.theme');
     }
-    themeSelect.value = mode === 'light' || mode === 'dark' ? mode : 'system';
+    themeSelect.value = resolved;
+    if (themeIcon) themeIcon.innerHTML = THEME_ICONS[resolved];
+    syncSelectLabel('theme-select', 'theme-select-label');
   }
   applyTheme(localStorage.getItem('eevee.theme') || 'dark');
   themeSelect.addEventListener('change', () => applyTheme(themeSelect.value));
@@ -1175,61 +1219,15 @@ ${BASE_CSS}
     window.location.replace('/login');
   });
 
-  async function loadTasks() {
-    const el = document.getElementById('tasks-list');
-    try {
-      const { tasks } = await api('/v1/tasks');
-      if (!tasks.length) {
-        el.innerHTML = '<div class="empty-row">No tasks yet. Delegate one above.</div>';
-        return;
-      }
-      el.innerHTML = tasks.map((t, idx) => {
-        const out = [t.stdout, t.stderr].filter(Boolean).join('\\n--- stderr ---\\n');
-        const active = ['queued','provisioning','running'].includes(t.status);
-        return (idx > 0 ? '<div class="divider"></div>' : '') +
-          '<div class="task-row">' +
-            '<div class="task-head">' +
-              '<div class="task-desc">' + esc(t.description) + '</div>' +
-              '<span class="pill ' + esc(t.status) + '">' + esc(t.status) + '</span>' +
-            '</div>' +
-            '<div class="task-meta">' +
-              esc(t.target) + (t.sandboxId ? ' · ' + esc(t.sandboxId) : '') + (t.model ? ' · ' + esc(t.model) : '') +
-            '</div>' +
-            (t.error ? '<div class="err">' + esc(t.error) + '</div>' : '') +
-            (out ? '<pre class="logs">' + esc(out) + '</pre>' : '') +
-            (active ? '<div><button type="button" class="btn danger" data-cancel="' + esc(t.id) + '">Cancel</button></div>' : '') +
-          '</div>';
-      }).join('');
-      el.querySelectorAll('[data-cancel]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          btn.disabled = true;
-          await api('/v1/tasks/' + encodeURIComponent(btn.dataset.cancel) + '/cancel', { method: 'POST', body: '{}' });
-          void loadTasks();
-        });
-      });
-    } catch (e) {
-      el.innerHTML = '<div class="empty-row err">' + esc(e.message) + '</div>';
-    }
-  }
-
   async function loadAgy() {
-    const badge = document.getElementById('agy-badge');
+    const dot = document.getElementById('agy-dot');
     const action = document.getElementById('agy-action');
     const sub = document.getElementById('agy-sub');
     const panel = document.getElementById('agy-panel');
-    const modelSel = document.getElementById('task-model');
     try {
       const st = await api('/v1/antigravity/status');
-      const stateLabel = st.connected ? 'Connected' : st.state === 'signing_in' ? 'Signing in' : 'Signed out';
-      badge.textContent = stateLabel;
-      badge.className = 'pill ' + (st.connected ? 'connected' : st.state);
-
-      if (st.models && st.models.length) {
-        const cur = modelSel.value;
-        modelSel.innerHTML = '<option value="">Default agy model</option>' +
-          st.models.map((m) => '<option value="' + esc(m.model) + '">' + esc(m.name) + '</option>').join('');
-        modelSel.value = cur;
-      }
+      dot.className = 'dot ' + (st.connected ? 'connected' : st.state || '');
+      dot.title = st.connected ? 'Connected' : st.state === 'signing_in' ? 'Signing in' : 'Signed out';
 
       if (st.connected) {
         sub.textContent = (st.models?.length || 0) + ' models available';
@@ -1238,7 +1236,6 @@ ${BASE_CSS}
         document.getElementById('agy-disconnect').onclick = async () => {
           await api('/v1/antigravity', { method: 'DELETE' });
           void loadAgy();
-          void loadSecrets();
         };
       } else if (st.state === 'signing_in' && st.url) {
         sub.textContent = 'Complete Google sign-in below';
@@ -1259,7 +1256,6 @@ ${BASE_CSS}
               body: JSON.stringify({ url: document.getElementById('agy-cb').value }),
             });
             void loadAgy();
-            void loadSecrets();
           } catch (e) {
             err.textContent = e.message;
             btn.disabled = false;
@@ -1288,14 +1284,14 @@ ${BASE_CSS}
   }
 
   async function loadBoat() {
-    const badge = document.getElementById('boat-badge');
+    const dot = document.getElementById('boat-dot');
     const action = document.getElementById('boat-action');
     const panel = document.getElementById('boat-panel');
     const boatErr = new URLSearchParams(window.location.search).get('boat_error');
     try {
       const st = await api('/v1/boat/status');
-      badge.textContent = st.connected ? 'Connected' : st.oauthConfigured ? 'Not connected' : 'Setup required';
-      badge.className = 'pill ' + (st.connected ? 'connected' : '');
+      dot.className = 'dot ' + (st.connected ? 'connected' : '');
+      dot.title = st.connected ? 'Connected' : st.oauthConfigured ? 'Not connected' : 'Setup required';
       if (st.connected) {
         action.innerHTML = '<button type="button" class="btn danger" id="boat-disconnect">Disconnect</button>';
         panel.innerHTML = st.lastFailure ? '<div class="err">Last refresh warning: ' + esc(st.lastFailure.reason) + '</div>' : '';
@@ -1328,22 +1324,89 @@ ${BASE_CSS}
     }
   }
 
-  async function loadSecrets() {
-    const el = document.getElementById('secrets-status');
+  const geminiKeyForm = document.getElementById('gemini-key-form');
+  const geminiKeyToggle = document.getElementById('gemini-key-toggle');
+  const geminiKeyDot = document.getElementById('gemini-key-dot');
+  const geminiKeyClear = document.getElementById('gemini-key-clear');
+  const geminiKeyInput = document.getElementById('gemini-key-val');
+  const geminiKeyMsgWrap = document.getElementById('gemini-key-msg-wrap');
+  const geminiKeyMsg = document.getElementById('gemini-key-msg');
+
+  geminiKeyToggle.addEventListener('click', () => {
+    const opening = geminiKeyForm.hidden;
+    geminiKeyForm.hidden = !opening;
+    geminiKeyToggle.textContent = opening ? 'Done' : 'Manage';
+    geminiKeyMsgWrap.hidden = true;
+    if (opening) geminiKeyInput.focus();
+  });
+
+  async function loadGeminiKey() {
     try {
       const { secrets } = await api('/v1/secrets');
-      const setNames = new Set(secrets.map((s) => s.name));
-      const names = ['BOAT_OAUTH', 'BOAT_SNAPSHOT', 'GEMINI_API_KEY', 'ANTIGRAVITY_OAUTH_TOKEN'];
-      el.innerHTML = names.map((n, idx) =>
-        (idx > 0 ? '<div class="divider"></div>' : '') +
-        '<div class="row">' +
-          '<code>' + n + '</code>' +
-          '<span class="pill ' + (setNames.has(n) ? 'saved' : '') + '">' + (setNames.has(n) ? 'Saved' : 'Not set') + '</span>' +
-        '</div>'
-      ).join('');
-    } catch (e) {
-      el.innerHTML = '<div class="empty-row err">' + esc(e.message) + '</div>';
+      const hasKey = secrets.some((s) => s.name === 'GEMINI_API_KEY');
+      geminiKeyDot.className = 'dot ' + (hasKey ? 'connected' : '');
+      geminiKeyDot.title = hasKey ? 'Saved' : 'Not set';
+      geminiKeyClear.hidden = !hasKey;
+    } catch {
+      // Ignore transient errors
     }
+  }
+
+  geminiKeyForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    geminiKeyMsg.textContent = ''; geminiKeyMsgWrap.hidden = true;
+    try {
+      await api('/v1/secrets', {
+        method: 'PUT',
+        body: JSON.stringify({ name: 'GEMINI_API_KEY', value: geminiKeyInput.value }),
+      });
+      geminiKeyInput.value = '';
+      geminiKeyForm.hidden = true;
+      geminiKeyToggle.textContent = 'Manage';
+      void loadGeminiKey();
+    } catch (err) {
+      geminiKeyMsg.className = 'err'; geminiKeyMsg.textContent = err.message;
+      geminiKeyMsgWrap.hidden = false;
+    }
+  });
+
+  geminiKeyClear.addEventListener('click', async () => {
+    geminiKeyMsg.textContent = ''; geminiKeyMsgWrap.hidden = true;
+    try {
+      await api('/v1/secrets/GEMINI_API_KEY', { method: 'DELETE' });
+      geminiKeyForm.hidden = true;
+      geminiKeyToggle.textContent = 'Manage';
+      void loadGeminiKey();
+    } catch (err) {
+      geminiKeyMsg.className = 'err'; geminiKeyMsg.textContent = err.message;
+      geminiKeyMsgWrap.hidden = false;
+    }
+  });
+
+  function deviceProvider(platform) {
+    const p = String(platform || '').toLowerCase();
+    if (p.includes('darwin') || p.includes('mac')) {
+      const arch = p.includes('arm64') ? 'Apple Silicon' : p.includes('x64') ? 'Intel' : '';
+      return { icon: DEVICE_ICONS.apple, label: arch ? 'macOS · ' + arch : 'macOS' };
+    }
+    if (p.includes('win')) {
+      return { icon: DEVICE_ICONS.windows, label: 'Windows' };
+    }
+    if (p.includes('linux')) {
+      return { icon: DEVICE_ICONS.fallback, label: 'Linux' };
+    }
+    return { icon: DEVICE_ICONS.fallback, label: platform || 'Desktop' };
+  }
+
+  function formatLastSeen(ts) {
+    if (!ts) return 'Offline';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return 'Active now';
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return mins + 'm ago';
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return hrs + 'h ago';
+    return Math.floor(hrs / 24) + 'd ago';
   }
 
   async function loadComputers() {
@@ -1351,85 +1414,45 @@ ${BASE_CSS}
     try {
       const { computers } = await api('/v1/computers');
       if (!computers.length) {
-        el.innerHTML = '<div class="empty-row">No computers connected yet. Register your Mac/Linux sidecar via <code>POST /v1/computers/register</code> with your desktop bearer token.</div>';
+        el.innerHTML = '<div class="empty-row">No devices signed in.</div>';
         return;
       }
       el.innerHTML = computers.map((c, idx) => {
         const online = Date.now() - c.lastSeenAt < 60000;
+        const provider = deviceProvider(c.platform);
+        const sub = [provider.label, formatLastSeen(c.lastSeenAt)].filter(Boolean).join(' · ');
         return (idx > 0 ? '<div class="divider"></div>' : '') +
-          '<div class="row">' +
+          '<div class="row two-line">' +
             '<div class="row-left">' +
-              '<span class="dot ' + (online ? 'online' : '') + '"></span>' +
+              '<span class="icon-badge" aria-hidden="true">' + provider.icon + '</span>' +
               '<div class="row-stack">' +
-                '<span class="row-label">' + esc(c.name) + '</span>' +
-                '<span class="row-sub">' + esc(c.platform) + '</span>' +
+                '<div class="device-title-row">' +
+                  '<span class="row-label">' + esc(c.name) + '</span>' +
+                  '<span class="dot ' + (online ? 'online' : '') + '" title="' + (online ? 'Online' : 'Offline') + '" aria-hidden="true"></span>' +
+                '</div>' +
+                '<span class="row-sub">' + esc(sub) + '</span>' +
               '</div>' +
             '</div>' +
-            '<span class="pill ' + (online ? 'online' : '') + '">' + (online ? 'Online' : 'Idle') + '</span>' +
+            '<button type="button" class="icon-btn" title="Copy device ID" data-copy-id="' + esc(c.id) + '" aria-label="Device options">' + DEVICE_ICONS.ellipsis + '</button>' +
           '</div>';
       }).join('');
+      el.querySelectorAll('[data-copy-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.copyId || '';
+          if (navigator.clipboard && id) navigator.clipboard.writeText(id).catch(() => {});
+          btn.title = 'Copied ID';
+          setTimeout(() => { btn.title = 'Copy device ID'; }, 1500);
+        });
+      });
     } catch (e) {
       el.innerHTML = '<div class="empty-row err">' + esc(e.message) + '</div>';
     }
   }
 
-  document.getElementById('task-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const wrap = document.getElementById('task-msg-wrap');
-    const msg = document.getElementById('task-msg');
-    const btn = document.getElementById('task-submit');
-    msg.textContent = ''; wrap.hidden = true;
-    btn.disabled = true; btn.textContent = 'Starting…';
-    try {
-      await api('/v1/tasks', {
-        method: 'POST',
-        body: JSON.stringify({
-          description: document.getElementById('task-desc').value,
-          target: document.getElementById('task-target').value,
-          model: document.getElementById('task-model').value || undefined,
-        }),
-      });
-      document.getElementById('task-desc').value = '';
-      void loadTasks();
-    } catch (err) {
-      msg.textContent = err.message;
-      wrap.hidden = false;
-    } finally {
-      btn.disabled = false; btn.textContent = 'Run task';
-    }
-  });
-
-  document.getElementById('secret-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const wrap = document.getElementById('secret-msg-wrap');
-    const msg = document.getElementById('secret-msg');
-    msg.className = ''; msg.textContent = ''; wrap.hidden = true;
-    try {
-      await api('/v1/secrets', {
-        method: 'PUT',
-        body: JSON.stringify({
-          name: document.getElementById('secret-name').value,
-          value: document.getElementById('secret-val').value,
-        }),
-      });
-      document.getElementById('secret-val').value = '';
-      msg.className = 'ok'; msg.textContent = 'Saved.';
-      wrap.hidden = false;
-      void loadSecrets();
-    } catch (err) {
-      msg.className = 'err'; msg.textContent = err.message;
-      wrap.hidden = false;
-    }
-  });
-
-  document.getElementById('refresh-btn').addEventListener('click', () => void loadTasks());
-
-  void loadTasks();
   void loadBoat();
   void loadAgy();
-  void loadSecrets();
+  void loadGeminiKey();
   void loadComputers();
-  setInterval(() => void loadTasks(), 5000);
 </script>
 </body>
 </html>`;
