@@ -46,7 +46,7 @@ body {
 
 /* Preview harness modes for visual verification in a browser */
 body.preview-dark {
-  background: radial-gradient(circle at 50% 62%, #111322 0%, #07080f 65%, #030307 100%);
+  background: #000000;
 }
 
 body.preview-light {
