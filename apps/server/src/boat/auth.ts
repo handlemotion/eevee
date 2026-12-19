@@ -70,9 +70,6 @@ const b64url = (bytes: Uint8Array) => {
 const random = (n = 32) => b64url(crypto.getRandomValues(new Uint8Array(n)));
 const sha256 = async (s: string) => b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))));
 
-const basic = (env: Env) =>
-  `Basic ${btoa(`${encodeURIComponent(env.BOAT_OAUTH_CLIENT_ID!.trim())}:${encodeURIComponent(env.BOAT_OAUTH_CLIENT_SECRET!.trim())}`)}`;
-
 export async function createBoatAuthorizeUrl(
   env: Env,
   userId: string,
@@ -128,9 +125,12 @@ async function tokenCall(env: Env, body: Record<string, string>): Promise<BoatTo
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
         accept: 'application/json',
-        authorization: basic(env),
       },
-      body: new URLSearchParams(body),
+      body: new URLSearchParams({
+        ...body,
+        client_id: env.BOAT_OAUTH_CLIENT_ID!.trim(),
+        client_secret: env.BOAT_OAUTH_CLIENT_SECRET!.trim(),
+      }),
     });
   } catch (e) {
     const timedOut = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');
@@ -377,7 +377,12 @@ export async function disconnectBoat(env: Env, userId: string): Promise<void> {
   const t = JSON.parse(row.value) as BoatToken;
   await fetch(`${issuer(env)}/revoke`, {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: basic(env) },
-    body: new URLSearchParams({ token: t.refresh, token_type_hint: 'refresh_token' }),
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      token: t.refresh,
+      token_type_hint: 'refresh_token',
+      client_id: env.BOAT_OAUTH_CLIENT_ID!.trim(),
+      client_secret: env.BOAT_OAUTH_CLIENT_SECRET!.trim(),
+    }),
   }).catch(() => {});
 }
