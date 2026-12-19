@@ -208,8 +208,8 @@ test('in-box bridge script includes orphan-process hardening and MCP wiring', ()
     bridgeToken: 'imsg_v1.u1.1.0000',
     model: 'gemini-4-neon-medium',
   });
-  assert.match(launch, /eevee-bridge\.mjs/);
-  assert.match(launch, /eevee-mcp\.mjs/);
+  assert.match(launch, /eevee-bridge\.cjs/);
+  assert.match(launch, /eevee-mcp\.cjs/);
   assert.match(launch, /mcp_config\.json/);
   assert.match(launch, /bridge-token/);
   assert.match(EEVEE_BRIDGE_DRAIN_SCRIPT, /kill -TERM/);

@@ -573,7 +573,9 @@ export class TextSession extends DurableObject<Env> {
     if (channel && st.conversationId && replyText) {
       const inkbox = await this.makeInkboxClient(input.userId, channel.identityId);
       if (inkbox) {
-        await inkbox.sendMessage(st.conversationId, replyText).catch(() => {});
+        await inkbox.sendMessage(st.conversationId, replyText).catch((err) => {
+          console.error('inkbox_send_failed', err instanceof Error ? err.message : String(err));
+        });
       }
     }
 
@@ -714,7 +716,7 @@ export class TextSession extends DurableObject<Env> {
               .catch(() => {});
           }
         }
-        st = this.upsertState(st.userId, { activeTurnId: null, turnDeadlineAt: null });
+        st = this.upsertState(st.userId, { state: 'sleeping', activeTurnId: null, turnDeadlineAt: null });
       } else if ((st.lastTypingAt ?? 0) + TYPING_HEARTBEAT_MS <= now) {
         const channel = await this.loadChannel(st.userId);
         if (channel && st.conversationId) {

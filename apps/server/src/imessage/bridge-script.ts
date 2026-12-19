@@ -2,12 +2,12 @@
  * Generates the self-contained, zero-dependency Node.js scripts installed inside
  * the user's persistent Boat.dev chat sandbox:
  *
- * 1. `~/.eevee/eevee-bridge.mjs` — Hardened single-instance bridge that polls
+ * 1. `~/.eevee/eevee-bridge.cjs` — Hardened single-instance bridge that polls
  *    `apps/server` for coalesced iMessage turns, executes unmodified `agy -p`
  *    in an isolated process group with strict timeouts & signal traps, and
  *    self-exits if idle for 12 minutes so no orphan process ever lingers.
  *
- * 2. `~/.eevee/eevee-mcp.mjs` — Stdio JSON-RPC 2.0 MCP server wired into
+ * 2. `~/.eevee/eevee-mcp.cjs` — Stdio JSON-RPC 2.0 MCP server wired into
  *    `~/.gemini/config/mcp_config.json` exposing Eevee's shared MemoryEngine,
  *    TaskCoordinator (`delegate_task`, `list_tasks`, `cancel_task`), and
  *    ConfirmationStoreObject (`request_confirmation`).
@@ -57,7 +57,7 @@ function isExistingBridgeAlive(pid) {
   }
   try {
     const cmdline = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8');
-    return cmdline.includes('eevee-bridge.mjs');
+    return cmdline.includes('eevee-bridge.cjs');
   } catch {
     return true;
   }
@@ -479,13 +479,13 @@ export function buildChatBridgeLaunchScript(input: ChatSandboxLaunchInput): stri
     'fi',
     'mkdir -p "$HOME/.eevee" "$HOME/.gemini/config"',
     'chmod 700 "$HOME/.eevee" "$HOME/.gemini/config"',
-    `printf '%s' ${shellQuote(b64Bridge)} | base64 -d > "$HOME/.eevee/eevee-bridge.mjs"`,
-    'chmod 700 "$HOME/.eevee/eevee-bridge.mjs"',
-    `printf '%s' ${shellQuote(b64Mcp)} | base64 -d > "$HOME/.eevee/eevee-mcp.mjs"`,
-    'chmod 700 "$HOME/.eevee/eevee-mcp.mjs"',
+    `printf '%s' ${shellQuote(b64Bridge)} | base64 -d > "$HOME/.eevee/eevee-bridge.cjs"`,
+    'chmod 700 "$HOME/.eevee/eevee-bridge.cjs"',
+    `printf '%s' ${shellQuote(b64Mcp)} | base64 -d > "$HOME/.eevee/eevee-mcp.cjs"`,
+    'chmod 700 "$HOME/.eevee/eevee-mcp.cjs"',
     `printf '%s' ${shellQuote(b64Token)} | base64 -d > "$HOME/.eevee/bridge-token"`,
     'chmod 600 "$HOME/.eevee/bridge-token"',
-    `printf '%s' ${shellQuote(b64McpCfg)} | base64 -d | sed "s|__EEVEE_MCP_PATH__|$HOME/.eevee/eevee-mcp.mjs|g; s|__EEVEE_TOKEN_PATH__|$HOME/.eevee/bridge-token|g" > "$HOME/.gemini/config/mcp_config.json"`,
+    `printf '%s' ${shellQuote(b64McpCfg)} | base64 -d | sed "s|__EEVEE_MCP_PATH__|$HOME/.eevee/eevee-mcp.cjs|g; s|__EEVEE_TOKEN_PATH__|$HOME/.eevee/bridge-token|g" > "$HOME/.gemini/config/mcp_config.json"`,
     'chmod 600 "$HOME/.gemini/config/mcp_config.json"',
   ];
 
@@ -505,7 +505,7 @@ export function buildChatBridgeLaunchScript(input: ChatSandboxLaunchInput): stri
 
   const modelExport = input.model?.trim() ? `EEVEE_CHAT_MODEL=${shellQuote(input.model.trim())} ` : '';
   lines.push(
-    `exec env EEVEE_SERVER_URL=${shellQuote(input.serverUrl)} EEVEE_BRIDGE_TOKEN_FILE="$HOME/.eevee/bridge-token" ${modelExport}node "$HOME/.eevee/eevee-bridge.mjs"`,
+    `exec env EEVEE_SERVER_URL=${shellQuote(input.serverUrl)} EEVEE_BRIDGE_TOKEN_FILE="$HOME/.eevee/bridge-token" ${modelExport}node "$HOME/.eevee/eevee-bridge.cjs"`,
   );
 
   return lines.join('\n');
