@@ -944,7 +944,6 @@ export function SettingsPage({
         </SettingsSection>
 
         {/* Remote MCP Connections */}
-        <IMessageSection />
         <ConnectionsSection />
         </div>
 
@@ -1051,6 +1050,7 @@ export function SettingsPage({
         </SettingsSection>
 
         {/* Voice (All-device account settings) */}
+        <IMessageSection />
         <SettingsSection title="Voice">
           <SettingsCard>
             <div className="flex items-center justify-between gap-3 h-[52px] px-3">

@@ -143,6 +143,7 @@ export function App() {
         position="bottom-center"
         gap={8}
         offset={24}
+        toastOptions={{ style: { width: '100%' } }}
         style={{ '--width': 'min(420px, calc(100vw - 32px))' } as React.CSSProperties}
       />
     </>
