@@ -44,17 +44,19 @@ struct SettingsRootView: View {
         @Bindable var model = model
 
         NavigationSplitView {
-            List(selection: Binding(
-                get: { model.selectedPane },
-                set: { next in
-                    if let next { model.selectPane(next) }
-                }
-            )) {
+            List {
                 if !primaryPanes.isEmpty {
                     Section {
                         ForEach(primaryPanes) { pane in
-                            SidebarRow(pane: pane, badgeCount: 0)
-                                .tag(pane)
+                            SidebarButtonRow(
+                                pane: pane,
+                                isSelected: model.selectedPane == pane,
+                                badgeCount: 0
+                            ) {
+                                model.selectPane(pane)
+                            }
+                            .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
+                            .listRowBackground(Color.clear)
                         }
                     }
                 }
@@ -62,17 +64,23 @@ struct SettingsRootView: View {
                 if !agentPanes.isEmpty {
                     Section("Agent") {
                         ForEach(agentPanes) { pane in
-                            SidebarRow(
+                            SidebarButtonRow(
                                 pane: pane,
+                                isSelected: model.selectedPane == pane,
                                 badgeCount: pane == .connections ? model.connectedMcpCount : 0
-                            )
-                            .tag(pane)
+                            ) {
+                                model.selectPane(pane)
+                            }
+                            .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
+                            .listRowBackground(Color.clear)
                         }
                     }
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 214, ideal: 228, max: 260)
+            .scrollIndicators(.hidden)
+            .navigationSplitViewColumnWidth(min: 228, ideal: 238, max: 268)
+            .toolbar(removing: .sidebarToggle)
             .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search")
         } detail: {
             ScrollView(.vertical) {
@@ -94,10 +102,11 @@ struct SettingsRootView: View {
                 }
                 .frame(maxWidth: 620, alignment: .leading)
                 .padding(.horizontal, 28)
-                .padding(.top, 16)
+                .padding(.top, 10)
                 .padding(.bottom, 28)
                 .frame(maxWidth: .infinity)
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .background(SettingsPalette.windowBackground)
             .navigationTitle(model.selectedPane.title)
             .toolbar {
@@ -124,7 +133,7 @@ struct SettingsRootView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 800, minHeight: 560)
+        .frame(minWidth: 860, minHeight: 580)
         .sheet(isPresented: $model.isShowingApiKeySheet) {
             ApiKeySheet(model: model)
         }
@@ -152,27 +161,48 @@ struct SettingsRootView: View {
     }
 }
 
-private struct SidebarRow: View {
+private struct SidebarButtonRow: View {
     let pane: SettingsPane
+    let isSelected: Bool
     let badgeCount: Int
+    let action: () -> Void
+    @State private var isHovering = false
 
     var body: some View {
-        HStack(spacing: 9) {
-            SettingsIconBadge(systemImage: pane.systemImage, colors: pane.badgeGradient, size: 20)
-            Text(pane.title)
-                .font(.system(size: 13))
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            if badgeCount > 0 {
-                Text("\(badgeCount)")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(.quaternary.opacity(0.7), in: Capsule())
+        Button(action: action) {
+            HStack(spacing: 10) {
+                SettingsIconBadge(systemImage: pane.systemImage, colors: pane.badgeGradient, size: 20)
+                Text(pane.title)
+                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(.primary.opacity(isSelected ? 1.0 : 0.88))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(.quaternary.opacity(0.7), in: Capsule())
+                }
             }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? SettingsPalette.sidebarSelection
+                            : isHovering
+                                ? SettingsPalette.floatingHoverFill
+                                : .clear
+                    )
+            )
+            .contentShape(Rectangle())
         }
-        .frame(height: 24)
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
     }
 }
 
@@ -223,18 +253,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func loadAppIcon() {
+        if let iconURL = Bundle.main.url(forResource: "icon", withExtension: "png"),
+           let image = NSImage(contentsOf: iconURL) {
+            NSApp.applicationIconImage = image
+            return
+        }
         let exeURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-        let candidates: [URL] = [
-            // Packaged: Granola.app/Contents/Resources/native/GranolaSettings -> ../icon.icns
-            exeURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("icon.icns"),
-            // Dev: apps/desktop/assets/native/GranolaSettings -> ../icon.png
-            exeURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("icon.png"),
-        ]
-        for url in candidates {
-            if let image = NSImage(contentsOf: url) {
-                NSApp.applicationIconImage = image
-                return
-            }
+        let fallback = exeURL
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("icon.icns")
+        if let image = NSImage(contentsOf: fallback) {
+            NSApp.applicationIconImage = image
         }
     }
 
@@ -253,15 +285,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let host = NSHostingController(rootView: SettingsRootView(model: model))
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 880, height: 640),
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         win.contentViewController = host
-        win.contentMinSize = NSSize(width: 800, height: 560)
+        win.contentMinSize = NSSize(width: 860, height: 580)
         win.toolbarStyle = .unified
         win.titleVisibility = .visible
+        win.titlebarAppearsTransparent = true
         win.titlebarSeparatorStyle = .none
         win.isReleasedWhenClosed = false
         win.delegate = self

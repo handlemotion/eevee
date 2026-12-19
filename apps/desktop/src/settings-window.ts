@@ -47,13 +47,14 @@ interface IncomingMessage {
  */
 export function resolveNativeSettingsBinary(appRootDir: string, resourcesPath: string): string | undefined {
   if (process.platform !== 'darwin') return undefined;
-  const packaged = join(resourcesPath, 'native', 'GranolaSettings');
-  if (existsSync(packaged)) return packaged;
-  const devAsset = join(appRootDir, '..', 'assets', 'native', 'GranolaSettings');
-  if (existsSync(devAsset)) return devAsset;
-  const swiftRelease = join(appRootDir, '..', 'native', 'GranolaSettings', '.build', 'release', 'GranolaSettings');
-  if (existsSync(swiftRelease)) return swiftRelease;
-  return undefined;
+  const candidates = [
+    join(resourcesPath, 'native', 'GranolaSettings.app', 'Contents', 'MacOS', 'GranolaSettings'),
+    join(resourcesPath, 'native', 'GranolaSettings'),
+    join(appRootDir, '..', 'assets', 'native', 'GranolaSettings.app', 'Contents', 'MacOS', 'GranolaSettings'),
+    join(appRootDir, '..', 'assets', 'native', 'GranolaSettings'),
+    join(appRootDir, '..', 'native', 'GranolaSettings', '.build', 'release', 'GranolaSettings'),
+  ];
+  return candidates.find((candidate) => existsSync(candidate));
 }
 
 /**

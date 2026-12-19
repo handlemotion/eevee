@@ -17,7 +17,7 @@
     "dist:mac": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --mac dmg zip",
     "dist:mac:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --mac dir",
     "dist:linux:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --linux dir",
-    "preview:native": "npm run build:native && ./assets/native/GranolaSettings --preview",
+    "preview:native": "npm run build:native && ./assets/native/GranolaSettings.app/Contents/MacOS/GranolaSettings --preview",
     "preview": "npm run build:renderer && node scripts/preview-server.mjs",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",

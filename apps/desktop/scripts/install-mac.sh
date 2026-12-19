@@ -91,8 +91,10 @@ if [[ "${SIGN_IDENTITY}" == "-" ]]; then
 else
   echo "==> Signing /Applications/Granola.app with stable identity: ${SIGN_IDENTITY}..."
 fi
-# Sign nested native helper binary first, then deep-sign the app bundle.
-if [[ -f "/Applications/Granola.app/Contents/Resources/native/GranolaSettings" ]]; then
+# Sign nested native helper bundle first, then deep-sign the app bundle.
+if [[ -d "/Applications/Granola.app/Contents/Resources/native/GranolaSettings.app" ]]; then
+  codesign --force --deep --sign "${SIGN_IDENTITY}" "/Applications/Granola.app/Contents/Resources/native/GranolaSettings.app"
+elif [[ -f "/Applications/Granola.app/Contents/Resources/native/GranolaSettings" ]]; then
   codesign --force --sign "${SIGN_IDENTITY}" "/Applications/Granola.app/Contents/Resources/native/GranolaSettings"
 fi
 codesign --force --deep --sign "${SIGN_IDENTITY}" /Applications/Granola.app

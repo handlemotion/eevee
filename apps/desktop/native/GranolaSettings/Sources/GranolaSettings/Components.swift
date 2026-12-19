@@ -2,6 +2,12 @@ import SwiftUI
 
 /// Subtle theme tokens only for card/inset surfaces; interactive controls use native macOS buttons & glass.
 enum SettingsPalette {
+    static let sidebarSelection = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.14)
+            : NSColor.black.withAlphaComponent(0.085)
+    })
+
     static let windowBackground = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(srgbRed: 0.110, green: 0.110, blue: 0.114, alpha: 1.0) // #1C1C1D
@@ -202,7 +208,7 @@ struct SettingsFlexibleRow<Content: View>: View {
     }
 }
 
-/// Native macOS button — uses real Liquid Glass (`.glass`) on macOS 26+ and `.bordered` on macOS 15.
+/// Native macOS 26+ Liquid Glass button.
 struct NativeActionButton: View {
     let title: String
     var systemImage: String? = nil
@@ -221,34 +227,18 @@ struct NativeActionButton: View {
     }
 
     var body: some View {
-        if #available(macOS 26.0, *) {
-            if prominent {
-                Button(role: destructive ? .destructive : nil, action: action) {
-                    buttonLabel
-                }
-                .buttonStyle(.glassProminent)
-                .controlSize(controlSize)
-            } else {
-                Button(role: destructive ? .destructive : nil, action: action) {
-                    buttonLabel
-                }
-                .buttonStyle(.glass)
-                .controlSize(controlSize)
+        if prominent {
+            Button(role: destructive ? .destructive : nil, action: action) {
+                buttonLabel
             }
+            .buttonStyle(.glassProminent)
+            .controlSize(controlSize)
         } else {
-            if prominent {
-                Button(role: destructive ? .destructive : nil, action: action) {
-                    buttonLabel
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(controlSize)
-            } else {
-                Button(role: destructive ? .destructive : nil, action: action) {
-                    buttonLabel
-                }
-                .buttonStyle(.bordered)
-                .controlSize(controlSize)
+            Button(role: destructive ? .destructive : nil, action: action) {
+                buttonLabel
             }
+            .buttonStyle(.glass)
+            .controlSize(controlSize)
         }
     }
 }
@@ -263,42 +253,46 @@ struct InlineChoiceMenu<Value: Hashable>: View {
     @State private var isHovering = false
 
     var body: some View {
-        Menu {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                Button {
-                    onSelect(option.value)
-                } label: {
-                    if let icon = option.icon {
-                        Label(option.title, systemImage: icon)
-                    } else {
-                        Text(option.title)
+        HStack(spacing: 4) {
+            Menu {
+                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                    Button {
+                        onSelect(option.value)
+                    } label: {
+                        if let icon = option.icon {
+                            Label(option.title, systemImage: icon)
+                        } else {
+                            Text(option.title)
+                        }
                     }
                 }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+            } label: {
+                HStack(spacing: 6) {
+                    if let systemImage {
+                        Image(systemName: systemImage)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(selectionLabel)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.primary)
                 }
-                Text(selectionLabel)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isHovering ? SettingsPalette.floatingHoverFill : .clear)
-            )
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .allowsHitTesting(false)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isHovering ? SettingsPalette.floatingHoverFill : .clear)
+        )
         .onHover { isHovering = $0 }
     }
 }
