@@ -41,6 +41,8 @@ export class TrayController {
   private pending: ConfirmationRequest[] = [];
   private waveTimer: NodeJS.Timeout | undefined;
   private waveFrameIndex = 0;
+  private userAudioLevel = 0;
+  private lastUserSpeechAt = 0;
   private icons:
     | {
         default: NativeImage;
@@ -86,7 +88,20 @@ export class TrayController {
     this.status = status;
     this.detail = detail;
     this.muted = muted;
+    if (status !== 'live' && status !== 'connecting') {
+      this.userAudioLevel = 0;
+      this.lastUserSpeechAt = 0;
+    }
     this.render();
+  }
+
+  /** Updates the menu-bar waveform motion from the user's live microphone level (0..1). */
+  setUserAudioLevel(level: number): void {
+    const clamped = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+    this.userAudioLevel = clamped;
+    if (clamped >= 0.05) {
+      this.lastUserSpeechAt = Date.now();
+    }
   }
 
   setPending(requests: ConfirmationRequest[]): void {
@@ -117,15 +132,44 @@ export class TrayController {
       return;
     }
     this.waveFrameIndex = 0;
+    let tickCount = 0;
     this.tray?.setImage(this.icons.waveFrames[0]!);
     this.waveTimer = setInterval(() => {
       if (this.tray === undefined || this.icons === undefined) return;
-      this.waveFrameIndex = (this.waveFrameIndex + 1) % this.icons.waveFrames.length;
-      const frame = this.icons.waveFrames[this.waveFrameIndex];
-      if (frame !== undefined) {
-        this.tray.setImage(frame);
+      tickCount += 1;
+      const now = Date.now();
+      const userSpeaking = this.userAudioLevel >= 0.05 || now - this.lastUserSpeechAt < 340;
+
+      if (userSpeaking) {
+        // Fast, lively waveform movement while the user is speaking
+        const step = this.userAudioLevel >= 0.35 ? 1 : tickCount % 2 === 0 ? 1 : 0;
+        if (step > 0) {
+          this.waveFrameIndex = (this.waveFrameIndex + 1) % this.icons.waveFrames.length;
+          const frame = this.icons.waveFrames[this.waveFrameIndex];
+          if (frame !== undefined) {
+            this.tray.setImage(frame);
+          }
+        }
+      } else if (this.status === 'connecting') {
+        // Gentle pulse while actively listening/connecting before first speech
+        if (tickCount % 2 === 0) {
+          this.waveFrameIndex = (this.waveFrameIndex + 1) % this.icons.waveFrames.length;
+          const frame = this.icons.waveFrames[this.waveFrameIndex];
+          if (frame !== undefined) {
+            this.tray.setImage(frame);
+          }
+        }
+      } else {
+        // Calm subtle listening ripple every ~360ms when mic is open and quiet
+        if (tickCount % 3 === 0) {
+          this.waveFrameIndex = (this.waveFrameIndex + 1) % 2;
+          const frame = this.waveFrameIndex === 0 ? this.icons.default : this.icons.waveFrames[0];
+          if (frame !== undefined) {
+            this.tray.setImage(frame);
+          }
+        }
       }
-    }, 170);
+    }, 115);
     this.waveTimer.unref();
   }
 

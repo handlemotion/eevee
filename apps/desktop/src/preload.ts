@@ -22,6 +22,7 @@ const bridge: GranolaBridge = {
   triggerTestWake: () => ipcRenderer.send('granola:test-wake'),
   reportState: (state) => ipcRenderer.send('granola:state', state),
   reportAudioLevel: (level) => ipcRenderer.send('granola:audio-level', level),
+  reportMicLevel: (level) => ipcRenderer.send('granola:mic-level', level),
   openExternal: (url) => ipcRenderer.invoke('granola:open-external', url),
   readClipboardText: () => ipcRenderer.invoke('granola:read-clipboard'),
   hideWindow: () => ipcRenderer.send('granola:hide-window'),

@@ -55,6 +55,7 @@ export interface GranolaBridge {
   triggerTestWake(): void;
   reportState(state: RendererStateReport): void;
   reportAudioLevel(level: number): void;
+  reportMicLevel(level: number): void;
   openExternal(url: string): Promise<void>;
   readClipboardText(): Promise<string>;
   hideWindow(): void;
