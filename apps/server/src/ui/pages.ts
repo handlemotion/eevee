@@ -334,56 +334,180 @@ export function loginPage(next: string): string {
 <title>Sign in — Eevee</title>
 <style>
 ${BASE_CSS}
-  body { display: grid; place-items: center; min-height: 100vh; padding: 24px 16px; }
-  main { width: min(360px, 100%); display: flex; flex-direction: column; align-items: center; gap: 20px; text-align: center; }
-  .hero { display: flex; flex-direction: column; align-items: center; gap: 16px; }
-  .hero-titles { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-  h1 { font-size: 17px; font-weight: 400; margin: 0; }
-  p { margin: 0; font-size: 12.5px; color: var(--muted); }
-  .auth-card {
-    width: 100%;
-    background: var(--card-bg);
-    border: 0.75px solid var(--card-border);
-    border-radius: var(--radius-card);
-    padding: 14px;
+  :root { --ink: #ffffff; }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) { --ink: #000000; }
   }
-  form { display: flex; flex-direction: column; gap: 10px; }
-  .input.lg { height: 36px; padding: 0 12px; border-radius: 10px; font-size: 13.5px; }
-  .input.otp { text-align: center; letter-spacing: 0.28em; font-size: 16px; }
-  .btn.full { width: 100%; }
-  .link-row { display: flex; justify-content: space-between; align-items: center; margin-top: 2px; }
-  .link-btn { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 12.5px; padding: 4px; }
-  .link-btn:hover:not(:disabled) { color: var(--text); }
-  .link-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  :root[data-theme="light"] { --ink: #000000; }
+
+  body {
+    display: grid;
+    place-items: center;
+    min-height: 100dvh;
+    padding: 24px 20px 10vh;
+  }
+  main {
+    width: min(380px, 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 24px;
+    text-align: center;
+  }
+  .stage {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  form {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  /* Frameless raw text input — no border, no fill, 17px, grey placeholder, pure black/white typed text */
+  .raw-input {
+    width: 100%;
+    height: auto;
+    padding: 4px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink);
+    caret-color: var(--ink);
+    font-size: 17px;
+    font-weight: 400;
+    line-height: 1.35;
+    text-align: center;
+    outline: none;
+    transition: opacity 160ms ease-out;
+  }
+  .raw-input:focus { border-color: transparent; }
+  .raw-input::placeholder { color: var(--muted); opacity: 0.72; }
+  .raw-input:disabled { opacity: 0.5; }
+  .raw-input:-webkit-autofill,
+  .raw-input:-webkit-autofill:hover,
+  .raw-input:-webkit-autofill:focus {
+    -webkit-text-fill-color: var(--ink);
+    -webkit-box-shadow: 0 0 0 1000px var(--bg) inset;
+    transition: background-color 9999s ease-out;
+  }
+
+  /* OTP raw input: optical centering with tabular numerals */
+  .raw-input.otp {
+    letter-spacing: 0.24em;
+    padding-left: 0.24em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Shrunk 13px email above the OTP input (clickable to edit email) */
+  .email-chip {
+    background: none;
+    border: 0;
+    padding: 2px 6px;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.35;
+    color: var(--muted);
+    cursor: pointer;
+    border-radius: 6px;
+    transition: color 140ms ease-out;
+    animation: settle-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .email-chip:hover { color: var(--ink); }
+
+  .otp-enter {
+    animation: rise-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  /* Whisper-quiet submit / resend affordance */
+  .hint-btn {
+    background: none;
+    border: 0;
+    padding: 4px 8px;
+    font-size: 12.5px;
+    font-weight: 400;
+    color: var(--muted);
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 160ms ease-out, color 140ms ease-out;
+  }
+  .hint-btn.visible {
+    opacity: 0.75;
+    pointer-events: auto;
+  }
+  .hint-btn.visible:hover:not(:disabled) {
+    opacity: 1;
+    color: var(--ink);
+  }
+  .hint-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .status-line {
+    min-height: 18px;
+    font-size: 12.5px;
+    color: var(--err);
+  }
+  .status-line.muted { color: var(--muted); }
+
+  @keyframes settle-in {
+    from { opacity: 0; transform: translateY(6px) scale(1.12); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes rise-in {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .email-chip, .otp-enter { animation: none; }
+  }
 </style>
 </head>
 <body>
 <main>
-  <div class="hero">
-    ${ORB_HTML}
-    <div class="hero-titles">
-      <h1 id="title">Sign in to Eevee</h1>
-      <p id="sub">Enter your email for a 6-digit sign-in code.</p>
-    </div>
-  </div>
+  ${ORB_HTML}
 
-  <div class="auth-card">
-    <form id="email-form">
-      <input id="email" class="input lg" type="email" placeholder="you@example.com" autocomplete="email" autofocus required>
-      <button id="send-btn" class="btn primary lg full" type="submit">Continue</button>
+  <div class="stage">
+    <form id="email-form" novalidate>
+      <input
+        id="email"
+        class="raw-input"
+        type="email"
+        placeholder="you@example.com"
+        autocomplete="email"
+        autocapitalize="off"
+        spellcheck="false"
+        autofocus
+        required
+      >
+      <button id="send-btn" class="hint-btn" type="submit" tabindex="-1">Continue ↵</button>
     </form>
 
-    <form id="otp-form" hidden>
-      <input id="otp" class="input lg otp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="one-time-code" required>
-      <button id="verify-btn" class="btn primary lg full" type="submit" disabled>Verify code</button>
-      <div class="link-row">
-        <button type="button" class="link-btn" id="back-btn">Use another email</button>
-        <button type="button" class="link-btn" id="resend-btn" disabled>Resend in 00:30</button>
-      </div>
+    <form id="otp-form" hidden novalidate>
+      <button type="button" class="email-chip" id="back-btn" title="Change email"></button>
+      <input
+        id="otp"
+        class="raw-input otp otp-enter"
+        type="text"
+        inputmode="numeric"
+        pattern="[0-9]{6}"
+        maxlength="6"
+        placeholder="000000"
+        autocomplete="one-time-code"
+        required
+      >
+      <button type="button" class="hint-btn visible" id="resend-btn" disabled>Resend in 00:30</button>
     </form>
   </div>
 
-  <div id="msg" class="err" role="alert"></div>
+  <div id="msg" class="status-line" role="alert"></div>
 </main>
 <script>
   const savedTheme = localStorage.getItem('eevee.theme');
@@ -396,23 +520,29 @@ ${BASE_CSS}
   const emailInput = document.getElementById('email');
   const otpInput = document.getElementById('otp');
   const sendBtn = document.getElementById('send-btn');
-  const verifyBtn = document.getElementById('verify-btn');
   const resendBtn = document.getElementById('resend-btn');
   const backBtn = document.getElementById('back-btn');
-  const titleEl = document.getElementById('title');
-  const subEl = document.getElementById('sub');
   const msgEl = document.getElementById('msg');
   let currentEmail = '';
   let timer = null;
   let wait = 30;
+  let busy = false;
 
   fetch('/v1/auth/session', { credentials: 'include' }).then((r) => {
     if (r.ok) window.location.replace(NEXT);
   }).catch(() => {});
 
-  function setError(text) { msgEl.textContent = text || ''; }
+  function setStatus(text, isMuted = false) {
+    msgEl.textContent = text || '';
+    msgEl.className = 'status-line' + (isMuted ? ' muted' : '');
+  }
+
   function codeValue() { return otpInput.value.replace(/\\D/g, '').slice(0, 6); }
-  function updateVerifyBtn() { verifyBtn.disabled = codeValue().length < 6; }
+
+  function syncSendHint() {
+    const hasEmail = emailInput.value.trim().length > 0;
+    sendBtn.classList.toggle('visible', hasEmail);
+  }
 
   function startCountdown() {
     clearInterval(timer);
@@ -432,7 +562,7 @@ ${BASE_CSS}
   }
 
   async function sendOtp(email) {
-    setError('');
+    setStatus('');
     const res = await fetch('/api/auth/email-otp/send-verification-otp', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -447,10 +577,10 @@ ${BASE_CSS}
 
   async function verifyOtp() {
     const otp = codeValue();
-    if (otp.length !== 6) return;
-    setError('');
-    verifyBtn.disabled = true;
-    verifyBtn.textContent = 'Verifying…';
+    if (otp.length !== 6 || busy) return;
+    busy = true;
+    otpInput.disabled = true;
+    setStatus('Verifying…', true);
     try {
       const res = await fetch('/api/auth/sign-in/email-otp', {
         method: 'POST',
@@ -464,34 +594,47 @@ ${BASE_CSS}
       }
       window.location.replace(NEXT);
     } catch (e) {
-      setError(e.message || 'Verification failed');
-      verifyBtn.textContent = 'Verify code';
-      updateVerifyBtn();
+      setStatus(e.message || 'Verification failed');
+      otpInput.disabled = false;
+      otpInput.select();
+      otpInput.focus();
+    } finally {
+      busy = false;
     }
   }
+
+  emailInput.addEventListener('input', () => {
+    setStatus('');
+    syncSendHint();
+  });
 
   emailForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const email = emailInput.value.trim();
-    if (!email) return;
+    if (!email || busy) return;
+    busy = true;
+    emailInput.disabled = true;
     sendBtn.disabled = true;
-    sendBtn.textContent = 'Sending code…';
+    sendBtn.textContent = 'Sending…';
     try {
       await sendOtp(email);
       currentEmail = email;
-      titleEl.textContent = 'Enter code';
-      subEl.textContent = currentEmail;
+      backBtn.textContent = currentEmail;
       emailForm.hidden = true;
       otpForm.hidden = false;
       otpInput.value = '';
-      updateVerifyBtn();
+      otpInput.disabled = false;
       otpInput.focus();
       startCountdown();
     } catch (err) {
-      setError(err.message);
+      setStatus(err.message);
+      emailInput.disabled = false;
+      emailInput.focus();
     } finally {
+      busy = false;
+      emailInput.disabled = false;
       sendBtn.disabled = false;
-      sendBtn.textContent = 'Continue';
+      sendBtn.textContent = 'Continue ↵';
     }
   });
 
@@ -500,33 +643,41 @@ ${BASE_CSS}
   otpInput.addEventListener('input', () => {
     const digits = codeValue();
     if (otpInput.value !== digits) otpInput.value = digits;
-    updateVerifyBtn();
+    if (digits.length < 6) setStatus('');
     if (digits.length === 6) void verifyOtp();
   });
 
-  backBtn.addEventListener('click', () => {
+  function returnToEmail() {
     clearInterval(timer);
     otpForm.hidden = true;
     emailForm.hidden = false;
-    titleEl.textContent = 'Sign in to Eevee';
-    subEl.textContent = 'Enter your email for a 6-digit sign-in code.';
-    setError('');
+    setStatus('');
+    syncSendHint();
     emailInput.focus();
+    emailInput.select();
+  }
+
+  backBtn.addEventListener('click', returnToEmail);
+  otpInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') returnToEmail();
   });
 
   resendBtn.addEventListener('click', async () => {
     resendBtn.disabled = true;
+    setStatus('Sending new code…', true);
     try {
       await sendOtp(currentEmail);
+      setStatus('');
       otpInput.value = '';
-      updateVerifyBtn();
       otpInput.focus();
       startCountdown();
     } catch (err) {
-      setError(err.message);
+      setStatus(err.message);
       resendBtn.disabled = false;
     }
   });
+
+  syncSendHint();
 </script>
 </body>
 </html>`;
