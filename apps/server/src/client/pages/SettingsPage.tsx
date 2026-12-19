@@ -296,7 +296,7 @@ export function SettingsPage({
     if (handledDeviceQueryRef.current || !computers) return;
     const deviceId = new URLSearchParams(window.location.search).get('device');
     if (!deviceId) return;
-    const match = computers.find((c) => c.id === deviceId && c.kind === 'computer');
+    const match = computers.find((c) => c.id === deviceId);
     if (match) {
       handledDeviceQueryRef.current = true;
       openDeviceEditor(match);
@@ -371,16 +371,12 @@ export function SettingsPage({
     setDeviceSaving(true);
     setDeviceError('');
     try {
-      const endpoint =
-        device.kind === 'session'
-          ? `/v1/sessions/${encodeURIComponent(device.id)}`
-          : `/v1/computers/${encodeURIComponent(device.id)}`;
-      await api(endpoint, { method: 'DELETE' });
+      await api(`/v1/computers/${encodeURIComponent(device.id)}`, { method: 'DELETE' });
       setComputers((prev) => (prev ? prev.filter((c) => c.id !== device.id) : prev));
       if (editingDevice?.id === device.id) {
         setEditingDevice(null);
       }
-      notify.success(device.kind === 'session' ? 'Session signed out' : 'Device removed', {
+      notify.success('Device removed', {
         description: device.name,
       });
     } catch (err) {
@@ -726,7 +722,6 @@ export function SettingsPage({
                   .filter(Boolean)
                   .join(' · ');
                 const copied = copiedDeviceId === c.id;
-                const isComputer = c.kind === 'computer';
 
                 return (
                   <div key={c.id}>
@@ -758,19 +753,17 @@ export function SettingsPage({
                         <Menu.Portal>
                           <Menu.Positioner sideOffset={6} align="end" className="z-50">
                             <Menu.Popup className="ui-popup min-w-[176px] rounded-[10px] p-1 outline-none">
-                              {isComputer ? (
-                                <Menu.Item
-                                  onClick={() => openDeviceEditor(c)}
-                                  className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
-                                >
-                                  <span className="inline-flex items-center gap-2">
-                                    <span className="text-[var(--muted)]">
-                                      <PencilIcon />
-                                    </span>
-                                    <span>Edit</span>
+                              <Menu.Item
+                                onClick={() => openDeviceEditor(c)}
+                                className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  <span className="text-[var(--muted)]">
+                                    <PencilIcon />
                                   </span>
-                                </Menu.Item>
-                              ) : null}
+                                  <span>Edit</span>
+                                </span>
+                              </Menu.Item>
                               <Menu.Item
                                 onClick={() => handleCopyDeviceId(c.id)}
                                 className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
@@ -789,7 +782,7 @@ export function SettingsPage({
                               >
                                 <span className="inline-flex items-center gap-2">
                                   <TrashIcon />
-                                  <span>{isComputer ? 'Remove device' : 'Sign out'}</span>
+                                  <span>Remove device</span>
                                 </span>
                               </Menu.Item>
                             </Menu.Popup>

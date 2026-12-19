@@ -37,7 +37,7 @@ export interface Computer {
   name: string;
   platform?: string;
   lastSeenAt: number;
-  kind?: 'computer' | 'session';
+  kind?: 'computer';
   settings?: DeviceSettings;
 }
 
