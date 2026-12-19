@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// Visual design tokens matching the reference macOS dark/light System Settings aesthetic.
+/// Subtle theme tokens only for card/inset surfaces; interactive controls use native macOS buttons & glass.
 enum SettingsPalette {
     static let windowBackground = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.106, green: 0.106, blue: 0.110, alpha: 1.0) // #1B1B1C
+            ? NSColor(srgbRed: 0.110, green: 0.110, blue: 0.114, alpha: 1.0) // #1C1C1D
             : NSColor(srgbRed: 0.945, green: 0.945, blue: 0.953, alpha: 1.0) // #F1F1F3
     })
 
@@ -16,77 +16,47 @@ enum SettingsPalette {
 
     static let cardBorder = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.075)
+            ? NSColor.white.withAlphaComponent(0.08)
             : NSColor.black.withAlphaComponent(0.075)
     })
 
     static let rowDivider = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.065)
+            ? NSColor.white.withAlphaComponent(0.07)
             : NSColor.black.withAlphaComponent(0.065)
     })
 
-    static let sidebarSelection = Color(nsColor: NSColor(name: nil) { appearance in
+    static let floatingHoverFill = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.14)
-            : NSColor.black.withAlphaComponent(0.08)
-    })
-
-    static let sidebarHover = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.06)
+            ? NSColor.white.withAlphaComponent(0.055)
             : NSColor.black.withAlphaComponent(0.04)
     })
 
-    static let searchFill = Color(nsColor: NSColor(name: nil) { appearance in
+    static let floatingHoverBorder = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.black.withAlphaComponent(0.28)
+            ? NSColor.white.withAlphaComponent(0.075)
             : NSColor.black.withAlphaComponent(0.06)
-    })
-
-    static let controlFill = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.10)
-            : NSColor.black.withAlphaComponent(0.06)
-    })
-
-    static let controlBorder = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.12)
-            : NSColor.black.withAlphaComponent(0.09)
     })
 
     static let rowIconFill = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.085)
+            ? NSColor.white.withAlphaComponent(0.09)
             : NSColor.black.withAlphaComponent(0.055)
     })
-
-    static let sidebarTint = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.195, green: 0.195, blue: 0.200, alpha: 0.72)
-            : NSColor(srgbRed: 0.92, green: 0.92, blue: 0.935, alpha: 0.72)
-    })
 }
 
-/// Real AppKit `NSVisualEffectView` for genuine macOS behind-window frosted sidebar vibrancy.
-struct SidebarVibrancyBackground: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .sidebar
-        view.blendingMode = .behindWindow
-        view.state = .active
-        return view
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = .sidebar
-        nsView.blendingMode = .behindWindow
-        nsView.state = .active
-    }
+/// Shared row geometry constants so every island row lines up to the pixel.
+enum SettingsMetrics {
+    static let standardRowHeight: CGFloat = 48
+    static let heroRowHeight: CGFloat = 66
+    static let rowHorizontalPadding: CGFloat = 16
+    static let cardCornerRadius: CGFloat = 12
+    static let hoverInset: CGFloat = 4
+    static let hoverCornerRadius: CGFloat = 9
+    static let cardSpacing: CGFloat = 20
 }
 
-/// Colored rounded-square icon badge matching macOS / reference sidebar icons.
+/// Colored rounded-square icon badge matching macOS System Settings sidebar icons.
 struct SettingsIconBadge: View {
     let systemImage: String
     let colors: [Color]
@@ -108,17 +78,17 @@ struct SettingsIconBadge: View {
                 }
 
             Image(systemName: systemImage)
-                .font(.system(size: size * 0.54, weight: .semibold))
+                .font(.system(size: size * 0.52, weight: .semibold))
                 .foregroundStyle(.white)
                 .symbolRenderingMode(.monochrome)
         }
         .frame(width: size, height: size)
-        .shadow(color: .black.opacity(0.20), radius: 1, y: 0.5)
+        .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5)
         .accessibilityHidden(true)
     }
 }
 
-/// Subtle neutral rounded-square icon used inside grouped cards (matching About / Languages / Shortcuts rows).
+/// Subtle neutral rounded-square icon used inside grouped cards.
 struct NeutralRowIcon: View {
     let systemImage: String
 
@@ -139,7 +109,7 @@ struct NeutralRowIcon: View {
     }
 }
 
-/// Inset grouped card with subtle 12pt rounded corners and crisp hairline border.
+/// Inset grouped card with uniform 12pt corners and crisp hairline border.
 struct SettingsCard<Content: View>: View {
     let title: String?
     let trailing: AnyView?
@@ -180,13 +150,14 @@ struct SettingsCard<Content: View>: View {
             VStack(spacing: 0) {
                 content
             }
+            .padding(.vertical, 2)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: SettingsMetrics.cardCornerRadius, style: .continuous)
                     .fill(SettingsPalette.cardBackground)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(SettingsPalette.cardBorder, lineWidth: 1)
+                RoundedRectangle(cornerRadius: SettingsMetrics.cardCornerRadius, style: .continuous)
+                    .strokeBorder(SettingsPalette.cardBorder, lineWidth: 0.75)
             )
         }
     }
@@ -194,62 +165,145 @@ struct SettingsCard<Content: View>: View {
 
 /// Subtle inset horizontal divider between rows inside a `SettingsCard`.
 struct SettingsRowDivider: View {
-    var leadingInset: CGFloat = 16
-
     var body: some View {
         Rectangle()
             .fill(SettingsPalette.rowDivider)
             .frame(height: 0.75)
-            .padding(.leading, leadingInset)
-            .padding(.trailing, 16)
+            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
     }
 }
 
-/// Standard horizontal row inside a `SettingsCard`.
+/// Standard fixed-height row inside a `SettingsCard` so every row matches vertically.
 struct SettingsRow<Content: View>: View {
-    var verticalPadding: CGFloat = 12
+    var height: CGFloat = SettingsMetrics.standardRowHeight
     @ViewBuilder let content: Content
 
     var body: some View {
         HStack(spacing: 12) {
             content
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, verticalPadding)
-        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
     }
 }
 
-/// Subtle capsule button styled like the "Manage" button in the reference hero row.
-struct SubtleActionButton: View {
-    let title: String
-    var destructive: Bool = false
-    let action: () -> Void
+/// Flexible-height row for multi-line content (thumbnails, expanded MCP drawers, empty states).
+struct SettingsFlexibleRow<Content: View>: View {
+    var verticalPadding: CGFloat = 14
+    @ViewBuilder let content: Content
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(destructive ? Color.red : Color.primary)
-                .padding(.horizontal, 12)
-                .frame(height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(destructive ? Color.red.opacity(0.14) : SettingsPalette.controlFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(
-                            destructive ? Color.red.opacity(0.24) : SettingsPalette.controlBorder,
-                            lineWidth: 0.75
-                        )
-                )
+        HStack(spacing: 12) {
+            content
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+        .padding(.vertical, verticalPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// Clickable navigation row inside a `SettingsCard` with trailing chevron or arrow.
+/// Native macOS button — uses real Liquid Glass (`.glass`) on macOS 26+ and `.bordered` on macOS 15.
+struct NativeActionButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var prominent: Bool = false
+    var destructive: Bool = false
+    var controlSize: ControlSize = .regular
+    let action: () -> Void
+
+    @ViewBuilder
+    private var buttonLabel: some View {
+        if let systemImage {
+            Label(title, systemImage: systemImage)
+        } else {
+            Text(title)
+        }
+    }
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            if prominent {
+                Button(role: destructive ? .destructive : nil, action: action) {
+                    buttonLabel
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(controlSize)
+            } else {
+                Button(role: destructive ? .destructive : nil, action: action) {
+                    buttonLabel
+                }
+                .buttonStyle(.glass)
+                .controlSize(controlSize)
+            }
+        } else {
+            if prominent {
+                Button(role: destructive ? .destructive : nil, action: action) {
+                    buttonLabel
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(controlSize)
+            } else {
+                Button(role: destructive ? .destructive : nil, action: action) {
+                    buttonLabel
+                }
+                .buttonStyle(.bordered)
+                .controlSize(controlSize)
+            }
+        }
+    }
+}
+
+/// Borderless native macOS popup menu displaying `label ↕` (matching System ↕ / 100% ↕ in the reference).
+struct InlineChoiceMenu<Value: Hashable>: View {
+    let selectionLabel: String
+    var systemImage: String? = nil
+    let options: [(value: Value, title: String, icon: String?)]
+    let onSelect: (Value) -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Menu {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                Button {
+                    onSelect(option.value)
+                } label: {
+                    if let icon = option.icon {
+                        Label(option.title, systemImage: icon)
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                Text(selectionLabel)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isHovering ? SettingsPalette.floatingHoverFill : .clear)
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isHovering = $0 }
+    }
+}
+
+/// Clickable navigation row with the floating inset pill hover state from the reference.
 struct PaneLinkRow: View {
     let icon: String
     let title: String
@@ -275,14 +329,83 @@ struct PaneLinkRow: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .background(isHovering ? SettingsPalette.sidebarHover : .clear)
+            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding - SettingsMetrics.hoverInset)
+            .frame(maxWidth: .infinity, minHeight: SettingsMetrics.standardRowHeight - 4, maxHeight: SettingsMetrics.standardRowHeight - 4, alignment: .leading)
+            .background {
+                if isHovering {
+                    RoundedRectangle(cornerRadius: SettingsMetrics.hoverCornerRadius, style: .continuous)
+                        .fill(SettingsPalette.floatingHoverFill)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: SettingsMetrics.hoverCornerRadius, style: .continuous)
+                                .strokeBorder(SettingsPalette.floatingHoverBorder, lineWidth: 0.75)
+                        }
+                        .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+                }
+            }
+            .padding(.horizontal, SettingsMetrics.hoverInset)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
+    }
+}
+
+/// Hero row with the same floating inset pill hover state when clickable.
+struct FloatingCardRow<Content: View>: View {
+    var height: CGFloat = SettingsMetrics.heroRowHeight
+    let action: (() -> Void)?
+    @ViewBuilder let content: Content
+    @State private var isHovering = false
+
+    init(
+        height: CGFloat = SettingsMetrics.heroRowHeight,
+        action: (() -> Void)? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.height = height
+        self.action = action
+        self.content = content()
+    }
+
+    var body: some View {
+        let inner = HStack(spacing: 12) {
+            content
+        }
+        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding - SettingsMetrics.hoverInset)
+        .frame(maxWidth: .infinity, minHeight: height - 4, maxHeight: height - 4, alignment: .leading)
+        .background {
+            if action != nil && isHovering {
+                RoundedRectangle(cornerRadius: SettingsMetrics.hoverCornerRadius, style: .continuous)
+                    .fill(SettingsPalette.floatingHoverFill)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: SettingsMetrics.hoverCornerRadius, style: .continuous)
+                            .strokeBorder(SettingsPalette.floatingHoverBorder, lineWidth: 0.75)
+                    }
+                    .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+            }
+        }
+        .padding(.horizontal, SettingsMetrics.hoverInset)
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+
+        if let action {
+            Button(action: action) {
+                inner
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) {
+                    isHovering = hovering
+                }
+            }
+        } else {
+            inner
+        }
     }
 }
 
@@ -324,7 +447,7 @@ struct ConnectionDot: View {
     }
 }
 
-/// Miniature visual thumbnail preview (styled like the "San Francisco" / "New York" cards in the reference).
+/// Miniature visual thumbnail preview for Dark / Light appearance mode.
 struct ThemePreviewThumb: View {
     let title: String
     let isDark: Bool
@@ -338,10 +461,9 @@ struct ThemePreviewThumb: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(isDark ? Color(red: 0.14, green: 0.14, blue: 0.16) : Color(red: 0.90, green: 0.92, blue: 0.95))
-                        .frame(width: 86, height: 54)
+                        .frame(width: 88, height: 54)
 
                     HStack(spacing: 4) {
-                        // Mini sidebar
                         VStack(alignment: .leading, spacing: 3.5) {
                             HStack(spacing: 2) {
                                 Circle().fill(Color.red.opacity(0.9)).frame(width: 4, height: 4)
@@ -357,7 +479,6 @@ struct ThemePreviewThumb: View {
                         .frame(width: 28, height: 46)
                         .background(isDark ? Color.white.opacity(0.06) : Color.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
 
-                        // Mini content
                         VStack(alignment: .leading, spacing: 3.5) {
                             RoundedRectangle(cornerRadius: 2).fill(isDark ? .white.opacity(0.10) : .white.opacity(0.9)).frame(height: 12)
                             RoundedRectangle(cornerRadius: 2).fill(isDark ? .white.opacity(0.08) : .white.opacity(0.8)).frame(height: 9)
@@ -365,7 +486,7 @@ struct ThemePreviewThumb: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.top, 2)
-                        .frame(width: 44, height: 46)
+                        .frame(width: 46, height: 46)
                     }
                     .padding(4)
                 }
@@ -384,7 +505,7 @@ struct ThemePreviewThumb: View {
     }
 }
 
-/// Crisp circular accent swatch matching the reference "Window color" dots row.
+/// Crisp circular accent swatch matching the reference color dots row.
 struct AccentSwatchButton: View {
     let color: Color
     let isSelected: Bool
@@ -397,6 +518,10 @@ struct AccentSwatchButton: View {
                 Circle()
                     .fill(color)
                     .frame(width: 16, height: 16)
+                    .overlay {
+                        Circle()
+                            .strokeBorder(.black.opacity(0.12), lineWidth: 0.5)
+                    }
                 if isSelected {
                     Circle()
                         .strokeBorder(Color.white, lineWidth: 2)

@@ -27,13 +27,20 @@ struct GeneralPane: View {
         return ""
     }
 
+    private var themeIcon: String {
+        switch model.appearanceMode {
+        case .system: "desktopcomputer"
+        case .dark: "moon.fill"
+        case .light: "sun.max.fill"
+        }
+    }
+
     var body: some View {
         @Bindable var model = model
 
-        VStack(spacing: 22) {
-            // Top hero card (mirrors reference top card: avatar + Manage + stacked icon rows)
+        VStack(spacing: SettingsMetrics.cardSpacing) {
             SettingsCard {
-                SettingsRow(verticalPadding: 13) {
+                FloatingCardRow(height: SettingsMetrics.heroRowHeight) {
                     ZStack {
                         Circle()
                             .fill(
@@ -62,7 +69,10 @@ struct GeneralPane: View {
 
                     Spacer()
 
-                    SubtleActionButton(title: model.apiKeyConfigured ? "Manage" : "Connect Key") {
+                    NativeActionButton(
+                        title: model.apiKeyConfigured ? "Manage" : "Connect Key",
+                        controlSize: .regular
+                    ) {
                         model.apiKeyError = nil
                         model.isShowingApiKeySheet = true
                     }
@@ -72,25 +82,25 @@ struct GeneralPane: View {
                         .foregroundStyle(.tertiary)
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 PaneLinkRow(icon: "info.circle", title: "About", detail: "v\(model.appVersion)") {
                     model.isShowingAboutSheet = true
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 PaneLinkRow(icon: "waveform", title: "Models & Voice", detail: model.voice) {
                     model.selectPane(.voice)
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 PaneLinkRow(icon: "keyboard", title: "Keyboard shortcuts", detail: model.shortcutLabel) {
                     model.selectPane(.wakeWord)
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 PaneLinkRow(
                     icon: "puzzlepiece.extension",
@@ -102,9 +112,8 @@ struct GeneralPane: View {
                 }
             }
 
-            // Appearance card (mirrors reference mini window thumbnails + Theme popup)
             SettingsCard("Appearance") {
-                SettingsRow(verticalPadding: 14) {
+                SettingsFlexibleRow(verticalPadding: 14) {
                     Text("Window style")
                         .font(.system(size: 13.5))
                     Spacer()
@@ -128,24 +137,28 @@ struct GeneralPane: View {
                     }
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
                     Text("Theme")
                         .font(.system(size: 13.5))
                     Spacer()
-                    Picker("", selection: $model.appearanceMode) {
-                        ForEach(AppAppearanceMode.allCases) { mode in
-                            Label(mode.label, systemImage: mode == .system ? "desktopcomputer" : mode == .dark ? "moon.fill" : "sun.max.fill")
-                                .tag(mode)
+                    InlineChoiceMenu(
+                        selectionLabel: model.appearanceMode.label,
+                        systemImage: themeIcon,
+                        options: AppAppearanceMode.allCases.map { mode in
+                            (
+                                mode,
+                                mode.label,
+                                mode == .system ? "desktopcomputer" : mode == .dark ? "moon.fill" : "sun.max.fill"
+                            )
                         }
+                    ) { next in
+                        model.appearanceMode = next
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 120)
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
                     Text("Launch at login")
@@ -161,7 +174,6 @@ struct GeneralPane: View {
                 }
             }
 
-            // Accent color & app controls card (mirrors reference Window color swatches + toggle)
             SettingsCard {
                 SettingsRow {
                     Text("Accent color")
@@ -180,13 +192,13 @@ struct GeneralPane: View {
                     }
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
                     Text("Menu bar app")
                         .font(.system(size: 13.5))
                     Spacer()
-                    SubtleActionButton(title: "Quit Granola", destructive: true) {
+                    NativeActionButton(title: "Quit Granola", destructive: true) {
                         model.quitApp()
                     }
                 }
@@ -200,47 +212,49 @@ struct VoicePane: View {
 
     private static let voices = ["Fola", "Aoede", "Charon", "Fenrir", "Kore", "Puck"]
 
+    private var modelLabel: String {
+        model.model == "gemini-live-1" ? "Gemini Live 1 (Turn-based)" : "Gemini Live Duplex 1"
+    }
+
     var body: some View {
         @Bindable var model = model
 
-        VStack(spacing: 22) {
+        VStack(spacing: SettingsMetrics.cardSpacing) {
             SettingsCard("Gemini Live") {
                 SettingsRow {
                     Text("Model")
                         .font(.system(size: 13.5))
                     Spacer()
-                    Picker("", selection: $model.model) {
-                        Text("Gemini Live Duplex 1").tag("gemini-live-duplex-1")
-                        Text("Gemini Live 1 (Turn-based)").tag("gemini-live-1")
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 220)
-                    .onChange(of: model.model) {
-                        model.updateSetting("model", .string(model.model))
+                    InlineChoiceMenu(
+                        selectionLabel: modelLabel,
+                        options: [
+                            ("gemini-live-duplex-1", "Gemini Live Duplex 1", nil),
+                            ("gemini-live-1", "Gemini Live 1 (Turn-based)", nil),
+                        ]
+                    ) { next in
+                        model.model = next
+                        model.updateSetting("model", .string(next))
                     }
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
                     Text("Voice")
                         .font(.system(size: 13.5))
                     Spacer()
-                    Picker("", selection: $model.voice) {
-                        ForEach(Self.voices, id: \.self) { voiceName in
-                            Text(voiceName == "Fola" ? "Fola (Default)" : voiceName).tag(voiceName)
+                    InlineChoiceMenu(
+                        selectionLabel: model.voice == "Fola" ? "Fola (Default)" : model.voice,
+                        options: Self.voices.map { v in
+                            (v, v == "Fola" ? "Fola (Default)" : v, nil)
                         }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 160)
-                    .onChange(of: model.voice) {
-                        model.updateSetting("voice", .string(model.voice))
+                    ) { next in
+                        model.voice = next
+                        model.updateSetting("voice", .string(next))
                     }
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
                     Text("Thinking depth")
@@ -262,13 +276,8 @@ struct VoicePane: View {
 
             SettingsCard("Audio Feedback") {
                 SettingsRow {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Listening & hangup chimes")
-                            .font(.system(size: 13.5))
-                        Text("Play subtle tones when a conversation opens or closes.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("Listening & hangup chimes")
+                        .font(.system(size: 13.5))
                     Spacer()
                     Toggle("", isOn: $model.soundEffects)
                         .labelsHidden()
@@ -310,19 +319,18 @@ struct WakeWordPane: View {
         )
     }
 
+    private var idleLabel: String {
+        "\(model.idleTimeoutMs / 1000) seconds"
+    }
+
     var body: some View {
         @Bindable var model = model
 
-        VStack(spacing: 22) {
+        VStack(spacing: SettingsMetrics.cardSpacing) {
             SettingsCard("Offline Engine") {
                 SettingsRow {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("“\(model.wakePhrase)” wake word")
-                            .font(.system(size: 13.5))
-                        Text("Runs locally with sherpa-onnx (~1% CPU).")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("“\(model.wakePhrase)” wake word")
+                        .font(.system(size: 13.5))
                     Spacer()
                     Toggle("", isOn: $model.wakeWordEnabled)
                         .labelsHidden()
@@ -333,7 +341,7 @@ struct WakeWordPane: View {
                         }
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
                     Text("Model status")
@@ -342,14 +350,14 @@ struct WakeWordPane: View {
                     HStack(spacing: 8) {
                         StatusPill(title: statusBadge.0, tint: statusBadge.1)
                         if model.wakeWordState == "unavailable" {
-                            SubtleActionButton(title: "Download") {
+                            NativeActionButton(title: "Download", controlSize: .small) {
                                 model.ensureWakeModel()
                             }
                         }
                     }
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
                     Text("Keyboard shortcut")
@@ -360,16 +368,16 @@ struct WakeWordPane: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(SettingsPalette.controlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(SettingsPalette.rowIconFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
                     Text("Test wake word")
                         .font(.system(size: 13.5))
                     Spacer()
-                    SubtleActionButton(title: "Trigger Test") {
+                    NativeActionButton(title: "Trigger Test") {
                         model.testWakeWord()
                     }
                 }
@@ -390,23 +398,23 @@ struct WakeWordPane: View {
                     .frame(width: 240)
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
                     Text("Silence timeout")
                         .font(.system(size: 13.5))
                     Spacer()
-                    Picker("", selection: $model.idleTimeoutMs) {
-                        Text("15 seconds").tag(15_000)
-                        Text("25 seconds").tag(25_000)
-                        Text("45 seconds").tag(45_000)
-                        Text("60 seconds").tag(60_000)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 140)
-                    .onChange(of: model.idleTimeoutMs) {
-                        model.updateSetting("idleTimeoutMs", .int(model.idleTimeoutMs))
+                    InlineChoiceMenu(
+                        selectionLabel: idleLabel,
+                        options: [
+                            (15_000, "15 seconds", nil),
+                            (25_000, "25 seconds", nil),
+                            (45_000, "45 seconds", nil),
+                            (60_000, "60 seconds", nil),
+                        ]
+                    ) { next in
+                        model.idleTimeoutMs = next
+                        model.updateSetting("idleTimeoutMs", .int(next))
                     }
                 }
             }
@@ -427,25 +435,23 @@ struct ConnectionsPane: View {
     }
 
     var body: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: SettingsMetrics.cardSpacing) {
             SettingsCard("Gemini API") {
                 SettingsRow {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("API Key")
-                            .font(.system(size: 13.5))
-                        Text(model.apiKeyMasked ?? "Not configured")
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("API Key")
+                        .font(.system(size: 13.5))
+                    Text(model.apiKeyMasked ?? "Not configured")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.secondary)
                     Spacer()
                     HStack(spacing: 8) {
                         StatusPill(title: apiKeyBadge.0, tint: apiKeyBadge.1)
-                        SubtleActionButton(title: model.apiKeyConfigured ? "Change…" : "Add Key…") {
+                        NativeActionButton(title: model.apiKeyConfigured ? "Change…" : "Add Key…") {
                             model.apiKeyError = nil
                             model.isShowingApiKeySheet = true
                         }
                         if model.apiKeyConfigured {
-                            SubtleActionButton(title: "Remove", destructive: true) {
+                            NativeActionButton(title: "Remove", destructive: true) {
                                 model.clearApiKey()
                             }
                         }
@@ -466,19 +472,19 @@ struct ConnectionsPane: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 380)
-                        SubtleActionButton(title: "Add MCP Server…") {
+                        NativeActionButton(title: "Add MCP Server…", prominent: true) {
                             model.mcpEditorError = nil
                             model.mcpEditorTarget = McpEditorTarget(existing: nil)
                         }
-                        .padding(.top, 2)
+                        .padding(.top, 4)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
+                    .padding(.vertical, 26)
                     .padding(.horizontal, 16)
                 } else {
                     ForEach(Array(model.mcpServers.enumerated()), id: \.element.id) { index, server in
                         if index > 0 {
-                            SettingsRowDivider(leadingInset: 16)
+                            SettingsRowDivider()
                         }
                         McpServerCardRow(model: model, server: server)
                     }
@@ -490,7 +496,7 @@ struct ConnectionsPane: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
-                    SubtleActionButton(title: "+ Add") {
+                    NativeActionButton(title: "Add", systemImage: "plus", controlSize: .small) {
                         model.mcpEditorError = nil
                         model.mcpEditorTarget = McpEditorTarget(existing: nil)
                     }
@@ -531,7 +537,7 @@ private struct McpServerCardRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
+            FloatingCardRow(height: 56) {
                 ConnectionDot(state: server.state, enabled: server.config.enabled)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -543,7 +549,7 @@ private struct McpServerCardRow: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(SettingsPalette.controlFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .background(SettingsPalette.rowIconFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
                     Text(statusSubtitle)
                         .font(.system(size: 12))
@@ -558,10 +564,8 @@ private struct McpServerCardRow: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .help("Reconnect and refresh tools")
 
                 Button {
@@ -570,10 +574,8 @@ private struct McpServerCardRow: View {
                 } label: {
                     Image(systemName: "pencil")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .help("Edit connection")
 
                 Toggle(
@@ -598,15 +600,12 @@ private struct McpServerCardRow: View {
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.tertiary)
-                        .frame(width: 22, height: 24)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
 
             if isExpanded {
-                SettingsRowDivider(leadingInset: 36)
+                SettingsRowDivider()
 
                 VStack(alignment: .leading, spacing: 10) {
                     Text(endpointText)
@@ -674,17 +673,13 @@ private struct McpServerCardRow: View {
 
                         Spacer()
 
-                        Button("Remove Server", role: .destructive) {
+                        NativeActionButton(title: "Remove", destructive: true, controlSize: .small) {
                             model.pendingDeleteServer = server
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.red)
                     }
                     .padding(.top, 2)
                 }
                 .padding(.horizontal, 16)
-                .padding(.leading, 20)
                 .padding(.vertical, 12)
             }
         }
@@ -705,20 +700,15 @@ struct PrivacyPane: View {
     }
 
     var body: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: SettingsMetrics.cardSpacing) {
             SettingsCard("System Permissions") {
                 SettingsRow {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Microphone")
-                            .font(.system(size: 13.5))
-                        Text("Used for local wake-word spotting and full-duplex voice conversations.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("Microphone")
+                        .font(.system(size: 13.5))
                     Spacer()
                     HStack(spacing: 10) {
                         StatusPill(title: micBadge.0, tint: micBadge.1)
-                        SubtleActionButton(title: "Open Settings…") {
+                        NativeActionButton(title: "Open Settings…") {
                             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
                                 NSWorkspace.shared.open(url)
                             }
@@ -738,18 +728,13 @@ struct PrivacyPane: View {
                     )
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Voice action safety")
-                            .font(.system(size: 13.5))
-                        Text("Toggle individual MCP tools in Connections to limit what Granola can run.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("Voice action safety")
+                        .font(.system(size: 13.5))
                     Spacer()
-                    SubtleActionButton(title: "Manage") {
+                    NativeActionButton(title: "Manage Tools") {
                         model.selectPane(.connections)
                     }
                 }
@@ -767,16 +752,11 @@ struct DevelopersPane: View {
     var body: some View {
         @Bindable var model = model
 
-        VStack(spacing: 22) {
+        VStack(spacing: SettingsMetrics.cardSpacing) {
             SettingsCard("Local Sidecar (Optional)") {
                 SettingsRow {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Granola backend URL")
-                            .font(.system(size: 13.5))
-                        Text("Optional backend for memory and confirmation-gated tools.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("Granola backend URL")
+                        .font(.system(size: 13.5))
                     Spacer()
                     if let health = model.sidecarHealth {
                         StatusPill(
@@ -786,22 +766,22 @@ struct DevelopersPane: View {
                     }
                 }
 
-                SettingsRowDivider(leadingInset: 16)
+                SettingsRowDivider()
 
                 SettingsRow {
                     TextField("http://127.0.0.1:8787", text: $model.backendUrl)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12.5, design: .monospaced))
-                    SubtleActionButton(title: model.isCheckingSidecar ? "Testing…" : "Test") {
+                    NativeActionButton(title: model.isCheckingSidecar ? "Testing…" : "Test") {
                         model.checkSidecarHealth()
                     }
                 }
 
                 if let health = model.sidecarHealth, !health.reachable, let err = health.error {
-                    SettingsRowDivider(leadingInset: 16)
-                    SettingsRow(verticalPadding: 8) {
+                    SettingsRowDivider()
+                    SettingsRow {
                         Text(err)
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
                 }

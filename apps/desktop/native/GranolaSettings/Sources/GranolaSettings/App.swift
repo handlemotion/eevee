@@ -36,162 +36,87 @@ struct SettingsRootView: View {
     var body: some View {
         @Bindable var model = model
 
-        HStack(spacing: 0) {
-            // Left frosted native vibrancy sidebar (edge-to-edge, traffic lights inset at top-left)
-            ZStack {
-                SidebarVibrancyBackground()
-                SettingsPalette.sidebarTint
-
-                VStack(alignment: .leading, spacing: 0) {
-                    // Space reserved for native red/yellow/green window buttons
-                    Spacer()
-                        .frame(height: 46)
-
-                    // Rounded Search capsule
-                    HStack(spacing: 7) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        TextField("Search", text: $model.searchText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13))
-                        if !model.searchText.isEmpty {
-                            Button {
-                                model.searchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.plain)
+        NavigationSplitView {
+            List(selection: Binding(
+                get: { model.selectedPane },
+                set: { next in
+                    if let next { model.selectPane(next) }
+                }
+            )) {
+                if !primaryPanes.isEmpty {
+                    Section {
+                        ForEach(primaryPanes) { pane in
+                            SidebarRow(pane: pane, badgeCount: 0)
+                                .tag(pane)
                         }
                     }
-                    .padding(.horizontal, 11)
-                    .frame(height: 30)
-                    .background(SettingsPalette.searchFill, in: Capsule())
-                    .overlay(Capsule().strokeBorder(SettingsPalette.cardBorder, lineWidth: 0.75))
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
+                }
 
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(primaryPanes) { pane in
-                                SidebarNavButton(
-                                    pane: pane,
-                                    isSelected: model.selectedPane == pane,
-                                    badgeCount: 0
-                                ) {
-                                    model.selectPane(pane)
-                                }
-                            }
-
-                            if !agentPanes.isEmpty {
-                                Text("Agent")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(.secondary.opacity(0.8))
-                                    .padding(.horizontal, 10)
-                                    .padding(.top, 14)
-                                    .padding(.bottom, 4)
-
-                                ForEach(agentPanes) { pane in
-                                    SidebarNavButton(
-                                        pane: pane,
-                                        isSelected: model.selectedPane == pane,
-                                        badgeCount: pane == .connections ? model.connectedMcpCount : 0
-                                    ) {
-                                        model.selectPane(pane)
-                                    }
-                                }
-                            }
+                if !agentPanes.isEmpty {
+                    Section("Agent") {
+                        ForEach(agentPanes) { pane in
+                            SidebarRow(
+                                pane: pane,
+                                badgeCount: pane == .connections ? model.connectedMcpCount : 0
+                            )
+                            .tag(pane)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.bottom, 16)
                     }
                 }
             }
-            .frame(width: 222)
-            .ignoresSafeArea(.container, edges: .top)
-
-            // Crisp hairline vertical split divider
-            Rectangle()
-                .fill(SettingsPalette.cardBorder)
-                .frame(width: 1)
-                .ignoresSafeArea(.container, edges: .top)
-
-            // Right detail pane
-            VStack(spacing: 0) {
-                // Seamless top header with `< | >` pill & centered title
-                ZStack {
-                    HStack {
-                        HStack(spacing: 0) {
-                            Button {
-                                model.goBack()
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(model.canGoBack ? Color.primary : Color.secondary.opacity(0.45))
-                                    .frame(width: 30, height: 28)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!model.canGoBack)
-                            .help("Back")
-
-                            Rectangle()
-                                .fill(SettingsPalette.controlBorder)
-                                .frame(width: 0.75, height: 14)
-
-                            Button {
-                                model.goForward()
-                            } label: {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(model.canGoForward ? Color.primary : Color.secondary.opacity(0.45))
-                                    .frame(width: 30, height: 28)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!model.canGoForward)
-                            .help("Forward")
-                        }
-                        .background(SettingsPalette.controlFill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(SettingsPalette.controlBorder, lineWidth: 0.75))
-
-                        Spacer()
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 214, ideal: 228, max: 260)
+            .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search")
+        } detail: {
+            ScrollView(.vertical) {
+                Group {
+                    switch model.selectedPane {
+                    case .general:
+                        GeneralPane(model: model)
+                    case .voice:
+                        VoicePane(model: model)
+                    case .wakeWord:
+                        WakeWordPane(model: model)
+                    case .privacy:
+                        PrivacyPane(model: model)
+                    case .connections:
+                        ConnectionsPane(model: model)
+                    case .developers:
+                        DevelopersPane(model: model)
                     }
-
-                    Text(model.selectedPane.title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary.opacity(0.95))
                 }
-                .padding(.horizontal, 16)
-                .frame(height: 52)
-
-                ScrollView(.vertical) {
-                    Group {
-                        switch model.selectedPane {
-                        case .general:
-                            GeneralPane(model: model)
-                        case .voice:
-                            VoicePane(model: model)
-                        case .wakeWord:
-                            WakeWordPane(model: model)
-                        case .privacy:
-                            PrivacyPane(model: model)
-                        case .connections:
-                            ConnectionsPane(model: model)
-                        case .developers:
-                            DevelopersPane(model: model)
-                        }
-                    }
-                    .frame(maxWidth: 620, alignment: .leading)
-                    .padding(.horizontal, 26)
-                    .padding(.top, 10)
-                    .padding(.bottom, 28)
-                    .frame(maxWidth: .infinity)
-                }
+                .frame(maxWidth: 620, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.top, 16)
+                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity)
             }
             .background(SettingsPalette.windowBackground)
-            .ignoresSafeArea(.container, edges: .top)
+            .navigationTitle(model.selectedPane.title)
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    ControlGroup {
+                        Button {
+                            model.goBack()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                        }
+                        .disabled(!model.canGoBack)
+                        .help("Back")
+
+                        Button {
+                            model.goForward()
+                        } label: {
+                            Image(systemName: "chevron.right")
+                        }
+                        .disabled(!model.canGoForward)
+                        .help("Forward")
+                    }
+                    .controlGroupStyle(.navigation)
+                }
+            }
         }
+        .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 800, minHeight: 560)
         .sheet(isPresented: $model.isShowingApiKeySheet) {
             ApiKeySheet(model: model)
@@ -220,48 +145,27 @@ struct SettingsRootView: View {
     }
 }
 
-private struct SidebarNavButton: View {
+private struct SidebarRow: View {
     let pane: SettingsPane
-    let isSelected: Bool
     let badgeCount: Int
-    let action: () -> Void
-    @State private var isHovering = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                SettingsIconBadge(systemImage: pane.systemImage, colors: pane.badgeGradient, size: 20)
-                Text(pane.title)
-                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(.primary.opacity(isSelected ? 1.0 : 0.90))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if badgeCount > 0 {
-                    Text("\(badgeCount)")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(SettingsPalette.controlFill, in: Capsule())
-                }
+        HStack(spacing: 9) {
+            SettingsIconBadge(systemImage: pane.systemImage, colors: pane.badgeGradient, size: 20)
+            Text(pane.title)
+                .font(.system(size: 13))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if badgeCount > 0 {
+                Text("\(badgeCount)")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(.quaternary.opacity(0.7), in: Capsule())
             }
-            .padding(.horizontal, 9)
-            .frame(height: 30)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? SettingsPalette.sidebarSelection
-                            : isHovering
-                                ? SettingsPalette.sidebarHover
-                                : .clear
-                    )
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .frame(height: 24)
     }
 }
 
@@ -287,7 +191,7 @@ private struct AboutSheet: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)
-            SubtleActionButton(title: "Done", action: onClose)
+            NativeActionButton(title: "Done", prominent: true, action: onClose)
                 .padding(.top, 4)
         }
         .padding(28)
@@ -330,14 +234,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = ""
-        win.titleVisibility = .hidden
-        win.titlebarAppearsTransparent = true
-        win.isMovableByWindowBackground = true
-        win.isOpaque = false
-        win.backgroundColor = .clear
         win.contentViewController = host
         win.contentMinSize = NSSize(width: 800, height: 560)
+        win.toolbarStyle = .unified
+        win.titleVisibility = .visible
+        win.titlebarSeparatorStyle = .none
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.center()
