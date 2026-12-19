@@ -33,6 +33,11 @@ import {
 import { McpManager } from './mcp/manager.js';
 import type { McpServerUpsertInput } from './mcp/types.js';
 import { DesktopStore, type SecretCipher, type UserSettings } from './secrets.js';
+import {
+  NativeSettingsController,
+  resolveNativeSettingsBinary,
+  type NativeSettingsSnapshot,
+} from './settings-window.js';
 import { TrayController } from './tray.js';
 import { HeyGranolaWakeWordEngine } from './wakeword/kws-engine.js';
 import { downloadKwsModel, findExistingKwsModel } from './wakeword/model-manager.js';
@@ -67,6 +72,7 @@ let mcpManager: McpManager;
 let backend: BackendClient;
 let tray: TrayController;
 let settingsWindow: BrowserWindow | undefined;
+let nativeSettings: NativeSettingsController | undefined;
 let orbWindow: BrowserWindow | undefined;
 let orbVisible = false;
 let orbPhase: OrbUpdatePayload['phase'] = 'hidden';
@@ -99,6 +105,7 @@ function sendToOrb(payload: OrbUpdatePayload): void {
 function setWakeStatus(next: WakeWordEngineState): void {
   wakeStatus = next;
   sendToRenderer('granola:wake-status', next);
+  nativeSettings?.pushSnapshot();
 }
 
 function positionSettingsWindow(win: BrowserWindow): void {
@@ -110,7 +117,42 @@ function positionSettingsWindow(win: BrowserWindow): void {
   win.setPosition(x, y, false);
 }
 
+function getNativeSettingsSnapshot(): NativeSettingsSnapshot {
+  return {
+    settings: store.getSettings(),
+    apiKey: store.getApiKeyStatus(),
+    wakeWord: wakeStatus,
+    mcpServers: mcpManager.listStatuses(),
+    shortcutLabel: SHORTCUT_LABEL,
+    appVersion: app.getVersion(),
+  };
+}
+
+async function checkBackendHealthStatus(urlOverride?: string): Promise<BackendHealthStatus> {
+  const targetUrl =
+    typeof urlOverride === 'string' && urlOverride.trim() !== ''
+      ? urlOverride.trim()
+      : store.getSettings().backendUrl;
+  try {
+    const probe = new BackendClient(targetUrl);
+    const result = await probe.health();
+    return { reachable: true, url: targetUrl, model: result.model };
+  } catch (error) {
+    return {
+      reachable: false,
+      url: targetUrl,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 function showSettingsWindow(openSettingsView = true, tab?: SettingsTab): void {
+  if (nativeSettings !== undefined) {
+    const targetPane: SettingsTab =
+      tab ?? (!store.getApiKeyStatus().configured ? 'connections' : 'general');
+    nativeSettings.show(targetPane);
+    return;
+  }
   if (settingsWindow === undefined || settingsWindow.isDestroyed()) return;
   if (openSettingsView) {
     sendToRenderer('granola:open-settings', tab);
@@ -208,6 +250,7 @@ function applySettingsPatch(patch: Partial<UserSettings>): UserSettings {
 
   tray.setSettings(updated);
   sendToRenderer('granola:settings-changed', updated);
+  nativeSettings?.pushSnapshot();
   return updated;
 }
 
@@ -429,10 +472,17 @@ function registerIpcHandlers(): void {
       }
     }
     const status = store.saveApiKey(rawKey);
+    sendToRenderer('granola:api-key-changed', status);
+    nativeSettings?.pushSnapshot();
     return { ok: true, status };
   });
 
-  ipcMain.handle('granola:clear-api-key', () => store.clearApiKey());
+  ipcMain.handle('granola:clear-api-key', () => {
+    const status = store.clearApiKey();
+    sendToRenderer('granola:api-key-changed', status);
+    nativeSettings?.pushSnapshot();
+    return status;
+  });
 
   ipcMain.handle('granola:update-settings', (_event, patch: Partial<UserSettings>) => applySettingsPatch(patch));
 
@@ -525,23 +575,9 @@ function registerIpcHandlers(): void {
       mcpManager.toggleTool(payload.serverId, payload.toolName, payload.enabled),
   );
 
-  ipcMain.handle('granola:backend-health', async (_event, urlOverride?: string): Promise<BackendHealthStatus> => {
-    const targetUrl =
-      typeof urlOverride === 'string' && urlOverride.trim() !== ''
-        ? urlOverride.trim()
-        : store.getSettings().backendUrl;
-    try {
-      const probe = new BackendClient(targetUrl);
-      const result = await probe.health();
-      return { reachable: true, url: targetUrl, model: result.model };
-    } catch (error) {
-      return {
-        reachable: false,
-        url: targetUrl,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-  });
+  ipcMain.handle('granola:backend-health', (_event, urlOverride?: string) =>
+    checkBackendHealthStatus(urlOverride),
+  );
 
   ipcMain.on('granola:wake-audio', (_event, rawBytes: Uint8Array) => {
     if (wakeEngine === undefined || !wakeEngine.isReady || wakeEngine.isPaused) return;
@@ -652,8 +688,67 @@ if (!gotSingleInstanceLock) {
       onChange: (statuses) => {
         tray?.setMcpSummary(mcpManager.getSummaryCounts());
         sendToRenderer('granola:mcp-changed', statuses);
+        nativeSettings?.pushSnapshot();
       },
     });
+
+    const nativeBinary = resolveNativeSettingsBinary(here, process.resourcesPath);
+    if (nativeBinary !== undefined) {
+      nativeSettings = new NativeSettingsController(nativeBinary, {
+        getSnapshot: () => getNativeSettingsSnapshot(),
+        onUpdateSettings: (patch) => applySettingsPatch(patch),
+        onSaveApiKey: async (rawKey) => {
+          const trimmed = rawKey.trim();
+          if (trimmed === '') {
+            return { ok: false, error: 'Paste your Gemini API key first.' };
+          }
+          const check = await validateGeminiApiKey(trimmed);
+          if (!check.valid) {
+            return { ok: false, error: check.error ?? 'Could not verify API key.' };
+          }
+          const savedStatus = store.saveApiKey(trimmed);
+          sendToRenderer('granola:api-key-changed', savedStatus);
+          tray.setStatus('listening');
+          return { ok: true };
+        },
+        onClearApiKey: () => {
+          const clearedStatus = store.clearApiKey();
+          sendToRenderer('granola:api-key-changed', clearedStatus);
+          tray.setStatus('setup');
+        },
+        onSaveMcpServer: async (input) => {
+          try {
+            await mcpManager.upsertServer(input);
+            return { ok: true };
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+          }
+        },
+        onToggleMcpServer: async (id, enabled) => {
+          await mcpManager.setServerEnabled(id, enabled);
+        },
+        onRefreshMcpServer: async (id) => {
+          await mcpManager.connectServer(id);
+        },
+        onRemoveMcpServer: async (id) => {
+          await mcpManager.removeServer(id);
+        },
+        onToggleMcpTool: (serverId, toolName, enabled) => {
+          mcpManager.toggleTool(serverId, toolName, enabled);
+        },
+        onTestWake: () => {
+          sendToRenderer('granola:wake-detected', store.getSettings().wakePhrase);
+        },
+        onEnsureWakeModel: async () => {
+          await initWakeWordEngine(true);
+        },
+        onCheckBackendHealth: (url) => checkBackendHealthStatus(url),
+        onQuit: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      });
+    }
 
     tray = new TrayController(resolveTrayAssetsDir(), {
       onToggleTalk: () => {
@@ -735,6 +830,7 @@ if (!gotSingleInstanceLock) {
     if (confirmationPoll !== undefined) clearInterval(confirmationPoll);
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
     wakeEngine?.dispose();
+    nativeSettings?.dispose();
     void mcpManager?.dispose();
     tray?.dispose();
   });

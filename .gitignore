@@ -8,6 +8,8 @@ out/
 release/
 .pack-stage/
 *.tsbuildinfo
+apps/desktop/native/GranolaSettings/.build/
+apps/desktop/assets/native/
 
 # secrets and local config
 .env

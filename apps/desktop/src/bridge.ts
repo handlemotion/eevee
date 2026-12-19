@@ -84,6 +84,7 @@ export interface GranolaBridge {
   onToggleMute(handler: () => void): () => void;
   onOpenSettings(handler: (tab?: SettingsTab) => void): () => void;
   onSettingsChanged(handler: (settings: UserSettings) => void): () => void;
+  onApiKeyChanged(handler: (status: ApiKeyStatus) => void): () => void;
   onMcpChanged(handler: (servers: McpServerStatus[]) => void): () => void;
   onOrbUpdate(handler: (payload: OrbUpdatePayload) => void): () => void;
   onConfirmation(handler: (request: ConfirmationRequest) => void): () => void;

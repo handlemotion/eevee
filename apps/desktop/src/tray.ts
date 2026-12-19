@@ -217,12 +217,13 @@ export class TrayController {
 
   private buildMenu(): Menu {
     const wakePhrase = this.settings?.wakePhrase ?? 'Hey Granola';
+    const wakeEnabled = this.settings?.wakeWordEnabled ?? true;
     const statusLabel = {
       setup: 'Setup required',
       idle: 'Ready',
       listening: `Listening for "${wakePhrase}"`,
       connecting: 'Connecting…',
-      live: this.muted ? 'Live (Muted)' : 'Listening',
+      live: this.muted ? 'Muted' : 'Listening',
       error: this.detail ? `Error: ${this.detail}` : 'Error',
     }[this.status];
 
@@ -244,55 +245,34 @@ export class TrayController {
         label: this.muted ? 'Unmute Microphone' : 'Mute Microphone',
         click: () => this.handlers.onToggleMute(),
       });
-    }
-
-    if (this.settings !== undefined) {
-      const currentSettings = this.settings;
+    } else if (this.settings !== undefined && this.status !== 'setup') {
       items.push({
-        label: `“${wakePhrase}” Wake Word`,
-        type: 'checkbox',
-        checked: currentSettings.wakeWordEnabled,
-        click: (menuItem) => {
-          this.handlers.onUpdateSettings({ wakeWordEnabled: menuItem.checked });
-        },
+        label: wakeEnabled ? 'Pause Wake Word' : 'Resume Wake Word',
+        click: () => this.handlers.onUpdateSettings({ wakeWordEnabled: !wakeEnabled }),
       });
     }
 
     if (this.pending.length > 0) {
-      items.push(
-        { type: 'separator' },
-        {
-          label: `Pending Confirmations (${this.pending.length})`,
-          submenu: this.pending.map((request) => ({
-            label: request.summary,
-            submenu: [
-              { label: 'Approve', click: () => this.handlers.onDecide(request.id, 'approved') },
-              { label: 'Deny', click: () => this.handlers.onDecide(request.id, 'denied') },
-            ],
-          })),
-        },
-      );
+      items.push({
+        label: `Pending Approvals (${this.pending.length})`,
+        submenu: this.pending.map((request) => ({
+          label: request.summary,
+          submenu: [
+            { label: 'Approve', click: () => this.handlers.onDecide(request.id, 'approved') },
+            { label: 'Deny', click: () => this.handlers.onDecide(request.id, 'denied') },
+          ],
+        })),
+      });
     }
-
-    const connectionsLabel =
-      this.mcpSummary.connectedCount > 0
-        ? `Connections (${this.mcpSummary.connectedCount} active)…`
-        : this.mcpSummary.serverCount > 0
-          ? `Connections (${this.mcpSummary.serverCount})…`
-          : 'Connections…';
 
     items.push(
       { type: 'separator' },
       {
-        label: connectionsLabel,
-        click: () => this.handlers.onOpenSettings('connections'),
-      },
-      {
         label: this.status === 'setup' ? 'Connect Gemini API Key…' : 'Settings…',
         accelerator: 'CommandOrControl+,',
-        click: () => this.handlers.onOpenSettings('general'),
+        click: () =>
+          this.handlers.onOpenSettings(this.status === 'setup' ? 'connections' : 'general'),
       },
-      { type: 'separator' },
       {
         label: 'Quit Granola',
         accelerator: 'CommandOrControl+Q',

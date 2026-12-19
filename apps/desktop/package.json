@@ -6,7 +6,8 @@
   "description": "Granola desktop client: macOS menu-bar companion, offline Hey Granola wake word, and Gemini Live Duplex WebRTC voice.",
   "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && npm run build:renderer",
+    "build": "tsc -p tsconfig.json && npm run build:renderer && npm run build:native",
+    "build:native": "node scripts/build-native-settings.mjs",
     "build:renderer": "esbuild src/renderer/main.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/bundle.js && esbuild src/renderer/orb.ts --bundle --platform=browser --format=iife --target=chrome120 --outfile=dist/renderer/orb-bundle.js && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && mkdir -p dist/renderer/chimes && cp src/renderer/index.html src/renderer/styles.css src/renderer/orb.html src/renderer/orb.css dist/renderer/ && cp assets/chimes/*.wav dist/renderer/chimes/",
     "download-models": "node scripts/download-kws-model.mjs",
     "generate-icons": "node scripts/generate-icons.mjs",
@@ -16,6 +17,7 @@
     "dist:mac": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --mac dmg zip",
     "dist:mac:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --mac dir",
     "dist:linux:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --linux dir",
+    "preview:native": "npm run build:native && ./assets/native/GranolaSettings --preview",
     "preview": "npm run build:renderer && node scripts/preview-server.mjs",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",

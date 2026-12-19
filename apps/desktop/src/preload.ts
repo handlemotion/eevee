@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { ConfirmationRequest } from '@granola/shared';
 import type { GranolaBridge, OrbUpdatePayload, SettingsTab, WakeWordEngineState } from './bridge.js';
 import type { McpServerStatus } from './mcp/types.js';
-import type { UserSettings } from './secrets.js';
+import type { ApiKeyStatus, UserSettings } from './secrets.js';
 
 const bridge: GranolaBridge = {
   bootstrap: () => ipcRenderer.invoke('granola:bootstrap'),
@@ -65,6 +65,11 @@ const bridge: GranolaBridge = {
     const listener = (_event: unknown, settings: UserSettings) => handler(settings);
     ipcRenderer.on('granola:settings-changed', listener);
     return () => ipcRenderer.removeListener('granola:settings-changed', listener);
+  },
+  onApiKeyChanged: (handler) => {
+    const listener = (_event: unknown, status: ApiKeyStatus) => handler(status);
+    ipcRenderer.on('granola:api-key-changed', listener);
+    return () => ipcRenderer.removeListener('granola:api-key-changed', listener);
   },
   onMcpChanged: (handler) => {
     const listener = (_event: unknown, servers: McpServerStatus[]) => handler(servers);

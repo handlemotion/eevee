@@ -29,6 +29,8 @@ extraResources:
     to: tray
   - from: assets/chimes
     to: chimes
+  - from: assets/native
+    to: native
   - from: assets/models/kws
     to: models/kws
     filter:

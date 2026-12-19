@@ -395,6 +395,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
     onToggleMute: () => () => undefined,
     onOpenSettings: () => () => undefined,
     onSettingsChanged: () => () => undefined,
+    onApiKeyChanged: () => () => undefined,
     onMcpChanged: () => () => undefined,
     onOrbUpdate: () => () => undefined,
     onConfirmation: () => () => undefined,
@@ -1622,6 +1623,24 @@ async function boot(): Promise<void> {
       setSettingsTab(tab);
     }
     setView(apiKey.configured ? 'settings' : 'setup');
+  });
+
+  bridge.onApiKeyChanged((nextKey) => {
+    apiKey = nextKey;
+    if (session === undefined) {
+      phase = apiKey.configured
+        ? settings.wakeWordEnabled && wakeState.status === 'ready'
+          ? 'listening'
+          : 'idle'
+        : 'setup';
+    }
+    updateSettingsUi();
+    updateStageUi();
+    if (apiKey.configured) {
+      void syncWakeWordStreaming();
+    } else {
+      wakeBridge?.pauseStreaming();
+    }
   });
 
   bridge.onMcpChanged((servers) => {
