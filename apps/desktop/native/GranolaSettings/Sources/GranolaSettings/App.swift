@@ -170,7 +170,7 @@ struct SettingsRootView: View {
 
             // Detail pane scrolling cleanly beneath the unified 52pt titlebar with native macOS 26
             // soft scroll-edge blur/fade automatically applied behind the top safe-area header.
-            ScrollView(.vertical) {
+            ScrollView(.vertical, showsIndicators: false) {
                 Group {
                     switch model.selectedPane {
                     case .general:

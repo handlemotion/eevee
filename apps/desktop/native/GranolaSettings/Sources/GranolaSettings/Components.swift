@@ -443,14 +443,49 @@ struct SettingsSecureField: View {
     }
 }
 
-/// Full-target 36pt native macOS popup menu styled to match our flat grey buttons.
+/// Button style for borderless inline selects: transparent at rest, button fill on hover/press.
+struct InlineSelectButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        InlineSelectButtonBody(configuration: configuration)
+    }
+}
+
+private struct InlineSelectButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+
+    @State private var isHovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var fillColor: Color {
+        if configuration.isPressed { return SettingsPalette.buttonPressedFill }
+        if isHovering { return SettingsPalette.buttonFill }
+        return .clear
+    }
+
+    var body: some View {
+        configuration.label
+            .font(.system(size: 13, weight: .regular))
+            .foregroundStyle(.primary.opacity(0.92))
+            .padding(.horizontal, 10)
+            .frame(height: SettingsMetrics.rowControlHeight)
+            .background(
+                RoundedRectangle(cornerRadius: SettingsMetrics.rowControlCornerRadius, style: .continuous)
+                    .fill(fillColor)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.rowControlCornerRadius, style: .continuous))
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.14), value: isHovering)
+            .onHover { isHovering = $0 }
+    }
+}
+
+/// Full-target inline macOS popup menu: chevrons always visible, transparent at rest, button fill on hover.
 struct InlineChoiceMenu<Value: Hashable>: View {
     let selectionLabel: String
     var systemImage: String? = nil
     let options: [(value: Value, title: String, icon: String?)]
     let onSelect: (Value) -> Void
-
-    @State private var isHovering = false
 
     var body: some View {
         Menu {
@@ -479,19 +514,61 @@ struct InlineChoiceMenu<Value: Hashable>: View {
                     .font(.system(size: 9.5, weight: .regular))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 10)
-            .frame(height: SettingsMetrics.rowControlHeight)
-            .background(
-                RoundedRectangle(cornerRadius: SettingsMetrics.rowControlCornerRadius, style: .continuous)
-                    .fill(isHovering ? SettingsPalette.buttonFill : .clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.rowControlCornerRadius, style: .continuous))
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
         .menuIndicator(.hidden)
+        .buttonStyle(InlineSelectButtonStyle())
         .fixedSize()
-        .animation(.easeOut(duration: 0.14), value: isHovering)
-        .onHover { isHovering = $0 }
+    }
+}
+
+/// Individual keycap badges for keyboard shortcuts (e.g. `⌘⇧G` -> `[⌘] [⇧] [G]`).
+struct KeycapShortcutView: View {
+    let shortcut: String
+
+    private var keys: [String] {
+        let trimmed = shortcut.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if trimmed.contains(" ") || trimmed.contains("+") {
+            return trimmed
+                .split(whereSeparator: { $0 == " " || $0 == "+" })
+                .map(String.init)
+                .filter { !$0.isEmpty }
+        }
+        let modifiers: Set<Character> = ["⌘", "⇧", "⌥", "⌃", "⇪", "🌐"]
+        var result: [String] = []
+        var trailing = ""
+        for ch in trimmed {
+            if modifiers.contains(ch) {
+                if !trailing.isEmpty {
+                    result.append(trailing)
+                    trailing = ""
+                }
+                result.append(String(ch))
+            } else {
+                trailing.append(ch)
+            }
+        }
+        if !trailing.isEmpty {
+            result.append(trailing)
+        }
+        return result
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
+                Text(key)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .padding(.horizontal, key.count > 1 ? 7 : 0)
+                    .frame(minWidth: 24, minHeight: 24, maxHeight: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(SettingsPalette.buttonFill)
+                    )
+            }
+        }
     }
 }
 
@@ -561,43 +638,6 @@ struct ConnectionDot: View {
             .fill(color)
             .frame(width: 8, height: 8)
             .accessibilityHidden(true)
-    }
-}
-
-/// Circular accent swatch with smooth press and hover feedback.
-struct AccentSwatchButton: View {
-    let color: Color
-    let isSelected: Bool
-    let label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                Circle()
-                    .fill(color)
-                    .frame(width: 18, height: 18)
-                if isSelected {
-                    Circle()
-                        .strokeBorder(Color.primary.opacity(0.85), lineWidth: 1.75)
-                        .frame(width: 24, height: 24)
-                }
-            }
-            .frame(width: 26, height: 26)
-            .contentShape(Circle())
-        }
-        .buttonStyle(SwatchPressButtonStyle())
-        .accessibilityLabel(label)
-    }
-}
-
-private struct SwatchPressButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.90 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

@@ -47,7 +47,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
 
     var searchKeywords: String {
         switch self {
-        case .general: "general api key gemini account launch login shortcut theme appearance accent about quit"
+        case .general: "general api key gemini account launch login shortcut theme appearance about quit"
         case .voice: "models voice duplex fola aoede charon fenrir kore puck thinking chimes audio"
         case .wakeWord: "wake word hey granola sensitivity silence timeout test offline"
         case .privacy: "privacy permissions microphone keychain security encryption"
@@ -68,34 +68,6 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
         case .system: "System"
         case .light: "Light"
         case .dark: "Dark"
-        }
-    }
-}
-
-enum AccentPreset: String, CaseIterable, Identifiable {
-    case emerald
-    case white
-    case coral
-    case orange
-    case amber
-    case blue
-    case purple
-    case pink
-
-    var id: String { rawValue }
-
-    var label: String { rawValue.capitalized }
-
-    var color: Color {
-        switch self {
-        case .emerald: Color(red: 0.12, green: 0.78, blue: 0.48)
-        case .white: Color.white
-        case .coral: Color(red: 0.96, green: 0.31, blue: 0.38)
-        case .orange: Color(red: 0.98, green: 0.51, blue: 0.12)
-        case .amber: Color(red: 0.98, green: 0.69, blue: 0.14)
-        case .blue: Color(red: 0.18, green: 0.52, blue: 0.98)
-        case .purple: Color(red: 0.54, green: 0.38, blue: 0.96)
-        case .pink: Color(red: 0.92, green: 0.28, blue: 0.72)
         }
     }
 }
@@ -324,13 +296,6 @@ final class SettingsModel {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: "granola.appearance")
             applyAppearance()
-        }
-    }
-    var accentPreset: AccentPreset = AccentPreset(
-        rawValue: UserDefaults.standard.string(forKey: "granola.accent") ?? "emerald"
-    ) ?? .emerald {
-        didSet {
-            UserDefaults.standard.set(accentPreset.rawValue, forKey: "granola.accent")
         }
     }
     var isShowingAboutSheet: Bool = false

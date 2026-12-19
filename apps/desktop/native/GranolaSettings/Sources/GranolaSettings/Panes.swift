@@ -93,9 +93,22 @@ struct GeneralPane: View {
 
                 SettingsRowDivider()
 
-                PaneLinkRow(icon: "keyboard", title: "Keyboard shortcuts", detail: model.shortcutLabel) {
+                Button {
                     model.selectPane(.wakeWord)
+                } label: {
+                    HStack(spacing: 12) {
+                        NeutralRowIcon(systemImage: "keyboard")
+                        Text("Keyboard shortcuts")
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        KeycapShortcutView(shortcut: model.shortcutLabel)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11.5, weight: .regular))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
+                .buttonStyle(SettingsRowButtonStyle())
 
                 SettingsRowDivider()
 
@@ -126,25 +139,6 @@ struct GeneralPane: View {
                         }
                     ) { next in
                         model.appearanceMode = next
-                    }
-                }
-
-                SettingsRowDivider()
-
-                SettingsRow {
-                    Text("Accent color")
-                        .font(.system(size: 13.5, weight: .regular))
-                    Spacer()
-                    HStack(spacing: 6) {
-                        ForEach(AccentPreset.allCases) { preset in
-                            AccentSwatchButton(
-                                color: preset.color,
-                                isSelected: model.accentPreset == preset,
-                                label: preset.label
-                            ) {
-                                model.accentPreset = preset
-                            }
-                        }
                     }
                 }
 
@@ -337,15 +331,7 @@ struct WakeWordPane: View {
                     Text("Keyboard shortcut")
                         .font(.system(size: 13.5, weight: .regular))
                     Spacer()
-                    Text(model.shortcutLabel)
-                        .font(.system(size: 12.5, weight: .regular, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .frame(height: SettingsMetrics.rowControlHeight)
-                        .background(
-                            SettingsPalette.buttonFill,
-                            in: RoundedRectangle(cornerRadius: SettingsMetrics.rowControlCornerRadius, style: .continuous)
-                        )
+                    KeycapShortcutView(shortcut: model.shortcutLabel)
                 }
 
                 SettingsRowDivider()
