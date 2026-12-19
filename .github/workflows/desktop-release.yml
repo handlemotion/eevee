@@ -64,16 +64,28 @@ jobs:
       - name: Build and package macOS (DMG + ZIP + latest-mac.yml)
         env:
           GH_TOKEN: ${{ github.token }}
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MAC_CSC_LINK != '' }}
-        run: pnpm dist:mac
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          MAC_APPLE_ID: ${{ secrets.APPLE_ID }}
+          MAC_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          MAC_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MAC_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          MAC_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          MAC_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if [ -n "$MAC_CSC_LINK" ]; then
+            export CSC_LINK="$MAC_CSC_LINK"
+            [ -n "$MAC_CSC_KEY_PASSWORD" ] && export CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+            [ -n "$MAC_APPLE_ID" ] && export APPLE_ID="$MAC_APPLE_ID"
+            [ -n "$MAC_APPLE_APP_SPECIFIC_PASSWORD" ] && export APPLE_APP_SPECIFIC_PASSWORD="$MAC_APPLE_APP_SPECIFIC_PASSWORD"
+            [ -n "$MAC_APPLE_TEAM_ID" ] && export APPLE_TEAM_ID="$MAC_APPLE_TEAM_ID"
+            [ -n "$MAC_APPLE_API_KEY" ] && export APPLE_API_KEY="$MAC_APPLE_API_KEY"
+            [ -n "$MAC_APPLE_API_KEY_ID" ] && export APPLE_API_KEY_ID="$MAC_APPLE_API_KEY_ID"
+            [ -n "$MAC_APPLE_API_ISSUER" ] && export APPLE_API_ISSUER="$MAC_APPLE_API_ISSUER"
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          pnpm dist:mac
 
       - name: Upload macOS release assets
         env:
@@ -133,10 +145,16 @@ jobs:
       - name: Build and package Windows (NSIS Setup .exe + latest.yml)
         env:
           GH_TOKEN: ${{ github.token }}
-          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.WIN_CSC_LINK != '' }}
-        run: pnpm dist:win
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if [ -n "$WIN_CSC_LINK" ]; then
+            export CSC_LINK="$WIN_CSC_LINK"
+            [ -n "$WIN_CSC_KEY_PASSWORD" ] && export CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD"
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          pnpm dist:win
 
       - name: Upload Windows release assets
         env:

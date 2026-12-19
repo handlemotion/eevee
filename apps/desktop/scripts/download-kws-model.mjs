@@ -50,7 +50,10 @@ async function main() {
     await pipeline(Readable.fromWeb(response.body), createWriteStream(tmpArchive));
 
     mkdirSync(tmpExtract, { recursive: true });
-    execFileSync('tar', ['-xjf', tmpArchive, '-C', tmpExtract, '--strip-components=1'], {
+    // Pass relative paths with cwd=targetDir so GNU tar on Windows doesn't
+    // misinterpret drive letters like `D:\...` as remote hostnames.
+    execFileSync('tar', ['-xjf', '.kws-model.tar.bz2', '-C', '.extract-tmp', '--strip-components=1'], {
+      cwd: targetDir,
       stdio: 'inherit',
     });
 

@@ -123,7 +123,11 @@ export async function downloadKwsModel(
     await pipeline(nodeStream, createWriteStream(tmpArchive));
 
     mkdirSync(tmpExtract, { recursive: true });
-    await execFileAsync('tar', ['-xjf', tmpArchive, '-C', tmpExtract, '--strip-components=1']);
+    // Pass relative paths with cwd=targetDir so GNU tar on Windows doesn't
+    // misinterpret drive letters like `C:\...` as remote hostnames.
+    await execFileAsync('tar', ['-xjf', '.kws-model.tar.bz2', '-C', '.extract-tmp', '--strip-components=1'], {
+      cwd: targetDir,
+    });
 
     for (const file of Object.values(KWS_FILES)) {
       const src = join(tmpExtract, file);
