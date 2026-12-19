@@ -46,6 +46,8 @@ export default defineConfig({
       CONFIRMATION_TTL_SECONDS: bindings.text('120'),
       BETTER_AUTH_SECRET: bindings.secret(),
       SECRETS_KEK: bindings.secret(),
+      BOAT_OAUTH_CLIENT_ID: bindings.secret(),
+      BOAT_OAUTH_CLIENT_SECRET: bindings.secret(),
     },
   },
 });

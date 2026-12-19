@@ -250,14 +250,66 @@ app.post('/v1/tasks/:id/cancel', async (c) => {
 
 // --- Connected Computers (local Mac/Linux sidecar workers) ---
 
+function describeSessionDevice(userAgent: string | null): { name: string; platform: string } {
+  const ua = userAgent ?? '';
+  let platform = 'unknown';
+  let osLabel = 'Device';
+  if (/Macintosh|Mac OS X|Darwin/i.test(ua)) {
+    platform = 'darwin';
+    osLabel = 'Mac';
+  } else if (/Windows/i.test(ua)) {
+    platform = 'win32';
+    osLabel = 'Windows';
+  } else if (/iPhone|iPad/i.test(ua)) {
+    platform = 'darwin';
+    osLabel = /iPad/i.test(ua) ? 'iPad' : 'iPhone';
+  } else if (/Linux/i.test(ua)) {
+    platform = 'linux';
+    osLabel = 'Linux';
+  }
+
+  if (/Eevee|Granola|Electron/i.test(ua)) {
+    return { name: `${osLabel} · Eevee`, platform };
+  }
+  if (/Edg\//i.test(ua)) return { name: `${osLabel} · Edge`, platform };
+  if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) return { name: `${osLabel} · Chrome`, platform };
+  if (/Firefox\//i.test(ua)) return { name: `${osLabel} · Firefox`, platform };
+  if (/Safari\//i.test(ua)) return { name: `${osLabel} · Safari`, platform };
+  return { name: osLabel, platform };
+}
+
 app.get('/v1/computers', async (c) => {
   const user = c.get('user');
-  const { results } = await c.env.DB.prepare(
-    'select id, name, platform, capabilities, last_seen_at as lastSeenAt, created_at as createdAt from computers where user_id = ? order by last_seen_at desc',
-  )
-    .bind(user.id)
-    .all();
-  return c.json({ computers: results });
+  const [compRes, sessRes] = await Promise.all([
+    c.env.DB.prepare(
+      'select id, name, platform, capabilities, last_seen_at as lastSeenAt, created_at as createdAt from computers where user_id = ? order by last_seen_at desc',
+    )
+      .bind(user.id)
+      .all<{ id: string; name: string; platform: string; capabilities: string; lastSeenAt: number; createdAt: number }>(),
+    c.env.DB.prepare(
+      'select "id", "userAgent", "updatedAt", "createdAt", "expiresAt" from "session" where "userId" = ? order by "updatedAt" desc limit 10',
+    )
+      .bind(user.id)
+      .all<{ id: string; userAgent: string | null; updatedAt: string; createdAt: string; expiresAt: string }>(),
+  ]);
+
+  const now = Date.now();
+  const devices: Array<{ id: string; name: string; platform: string; lastSeenAt: number; createdAt: number; kind?: string }> =
+    compRes.results.map((r) => ({ ...r, kind: 'computer' }));
+
+  const seenNames = new Set(devices.map((d) => d.name));
+  for (const s of sessRes.results) {
+    const exp = Date.parse(s.expiresAt);
+    if (Number.isFinite(exp) && exp < now) continue;
+    const { name, platform } = describeSessionDevice(s.userAgent);
+    if (seenNames.has(name)) continue;
+    seenNames.add(name);
+    const updated = Date.parse(s.updatedAt) || now;
+    const created = Date.parse(s.createdAt) || updated;
+    devices.push({ id: s.id, name, platform, lastSeenAt: updated, createdAt: created, kind: 'session' });
+  }
+
+  return c.json({ computers: devices });
 });
 
 app.post('/v1/computers/register', async (c) => {

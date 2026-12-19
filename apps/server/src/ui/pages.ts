@@ -1032,6 +1032,65 @@ ${BASE_CSS}
     color: var(--muted);
     line-height: 1.45;
   }
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 38px 20px;
+    text-align: center;
+  }
+  .empty-state-label {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  /* Dormant / powered-off smaller Eevee orb for empty states */
+  .orb-dormant {
+    position: relative;
+    width: 44px;
+    height: 44px;
+    border-radius: 999px;
+    background: #141416;
+    overflow: hidden;
+    flex-shrink: 0;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+  }
+  .orb-dormant-glow {
+    position: absolute;
+    left: 6px;
+    top: 22px;
+    width: 32px;
+    height: 18px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(160, 160, 168, 0.28) 0%, rgba(210, 210, 218, 0.42) 100%);
+    filter: blur(6px);
+  }
+  .orb-dormant-rim {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    box-shadow: inset 0 -2px 5px rgba(255, 255, 255, 0.16);
+    pointer-events: none;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) .orb-dormant {
+      background: radial-gradient(circle at 36% 30%, #ececef 10%, #d8d8de 92%);
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+    }
+    :root:not([data-theme="dark"]) .orb-dormant-glow {
+      background: linear-gradient(180deg, rgba(120, 120, 130, 0.18) 0%, rgba(150, 150, 160, 0.30) 100%);
+    }
+  }
+  :root[data-theme="light"] .orb-dormant {
+    background: radial-gradient(circle at 36% 30%, #ececef 10%, #d8d8de 92%);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  }
+  :root[data-theme="light"] .orb-dormant-glow {
+    background: linear-gradient(180deg, rgba(120, 120, 130, 0.18) 0%, rgba(150, 150, 160, 0.30) 100%);
+  }
 </style>
 </head>
 <body>
@@ -1133,8 +1192,11 @@ ${BASE_CSS}
       </div>
     </section>
 
-    <!-- Preferences & Account (merged to avoid single-row orphan cards) -->
+    <!-- General (Theme & Account merged to avoid single-row orphan cards) -->
     <section class="section">
+      <div class="section-header">
+        <h2 class="section-title">General</h2>
+      </div>
       <div class="card">
         <div class="row">
           <span class="row-label">Theme</span>
@@ -1264,16 +1326,15 @@ ${BASE_CSS}
       } else {
         sub.textContent = 'Use your Google AI subscription';
         action.innerHTML = '<button type="button" class="btn" id="agy-start">Sign in</button>';
-        panel.innerHTML = (st.error ? '<div class="err">' + esc(st.error) + '</div>' : '') + '<div id="agy-err" class="err"></div>';
+        panel.innerHTML = st.error ? '<div class="err">' + esc(st.error) + '</div>' : '';
         document.getElementById('agy-start').onclick = async () => {
           const btn = document.getElementById('agy-start');
-          const err = document.getElementById('agy-err');
-          btn.disabled = true; btn.textContent = 'Starting…'; err.textContent = '';
+          btn.disabled = true; btn.textContent = 'Starting…'; panel.innerHTML = '';
           try {
             await api('/v1/antigravity/sign-in', { method: 'POST', body: '{}' });
             void loadAgy();
           } catch (e) {
-            err.textContent = e.message;
+            panel.innerHTML = '<div class="err">' + esc(e.message) + '</div>';
             btn.disabled = false; btn.textContent = 'Sign in';
           }
         };
@@ -1301,20 +1362,19 @@ ${BASE_CSS}
         };
       } else {
         action.innerHTML = '<button type="button" class="btn" id="boat-connect"' + (!st.oauthConfigured ? ' disabled' : '') + '>Connect</button>';
-        panel.innerHTML =
-          (boatErr ? '<div class="err">Boat sign-in error: ' + esc(boatErr) + '</div>' : '') +
-          (st.revoked ? '<div class="err">' + esc(st.revoked.reason) + '</div>' : '') +
-          (!st.oauthConfigured ? '<div class="muted" style="font-size:12px">Set BOAT_OAUTH_CLIENT_ID &amp; BOAT_OAUTH_CLIENT_SECRET on the Worker to enable Connect.</div>' : '') +
-          '<div id="boat-err" class="err"></div>';
+        const errs = [
+          boatErr ? '<div class="err">Boat sign-in error: ' + esc(boatErr) + '</div>' : '',
+          st.revoked ? '<div class="err">' + esc(st.revoked.reason) + '</div>' : '',
+        ].filter(Boolean);
+        panel.innerHTML = errs.join('');
         document.getElementById('boat-connect').onclick = async () => {
           const btn = document.getElementById('boat-connect');
-          const err = document.getElementById('boat-err');
-          btn.disabled = true; err.textContent = '';
+          btn.disabled = true; panel.innerHTML = '';
           try {
             const { url } = await api('/v1/boat/connect', { method: 'POST', body: JSON.stringify({ returnTo: '/' }) });
             window.location.href = url;
           } catch (e) {
-            err.textContent = e.message;
+            panel.innerHTML = '<div class="err">' + esc(e.message) + '</div>';
             btn.disabled = false;
           }
         };
@@ -1414,7 +1474,11 @@ ${BASE_CSS}
     try {
       const { computers } = await api('/v1/computers');
       if (!computers.length) {
-        el.innerHTML = '<div class="empty-row">No devices signed in.</div>';
+        el.innerHTML =
+          '<div class="empty-state">' +
+            '<div class="orb-dormant" aria-hidden="true"><div class="orb-dormant-glow"></div><div class="orb-dormant-rim"></div></div>' +
+            '<p class="empty-state-label">No devices signed in</p>' +
+          '</div>';
         return;
       }
       el.innerHTML = computers.map((c, idx) => {
