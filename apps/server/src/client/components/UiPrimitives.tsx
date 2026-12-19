@@ -36,9 +36,11 @@ export function Button({
 
 export function SettingsSection({
   title,
+  action,
   children,
 }: {
   title?: string;
+  action?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -46,6 +48,7 @@ export function SettingsSection({
       {title ? (
         <div className="flex items-center justify-between gap-2 px-1">
           <h2 className="m-0 text-[13px] font-normal text-[var(--muted)]">{title}</h2>
+          {action ?? null}
         </div>
       ) : null}
       {children}

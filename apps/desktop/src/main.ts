@@ -678,11 +678,11 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('granola:create-live-session', async () => {
     const settings = store.getSettings();
-    const memoryContext = await fetchOptionalMemoryContext();
     const mcpToolset = mcpManager.getGeminiFunctionTools();
     const tools = [...DEFAULT_LIVE_TOOLS, ...mcpToolset.declarations];
 
     // Primary path: mint the ephemeral voice grant from the cloud server so no Gemini API key is needed locally.
+    // The cloud server automatically loads cross-device memory and registers memory tools.
     if (store.getCloudSession() !== undefined) {
       return backend.createLiveInteraction({
         model: settings.model,
@@ -694,10 +694,10 @@ function registerIpcHandlers(): void {
           mcpToolset.contextHint,
         ),
         tools,
-        ...(memoryContext !== undefined ? { memoryContext } : {}),
       });
     }
 
+    const memoryContext = await fetchOptionalMemoryContext();
     const { key } = store.getApiKey();
     if (key === undefined) {
       throw new Error('Sign in to Granola Cloud (or add a Gemini API key in Settings) before starting a conversation.');
@@ -714,6 +714,26 @@ function registerIpcHandlers(): void {
       ...(memoryContext !== undefined ? { memoryContext } : {}),
     });
   });
+
+  ipcMain.handle(
+    'granola:ingest-session-memory',
+    async (
+      _event,
+      payload: { sessionId?: string; turns: Array<{ source: 'user' | 'model'; text: string; at?: number }> },
+    ) => {
+      if (store.getCloudSession() === undefined) return;
+      if (!Array.isArray(payload?.turns) || payload.turns.length < 2) return;
+      try {
+        await backend.ingestSessionMemory({
+          ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
+          deviceId: store.getOrCreateDeviceId(),
+          turns: payload.turns,
+        });
+      } catch {
+        // Best-effort background memory reflection; never interrupt UX.
+      }
+    },
+  );
 
   ipcMain.handle('granola:revoke-live-token', async (_event, payload: { interactionId: string; authToken: string }) => {
     if (store.getCloudSession() !== undefined) {

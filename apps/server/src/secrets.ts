@@ -10,6 +10,9 @@ export const ALLOWED_USER_SECRETS = [
   'ANTIGRAVITY_OAUTH_TOKEN',
   'BOAT_OAUTH',
   'BOAT_SNAPSHOT',
+  'ONEPASSWORD_OAUTH',
+  'ONEPASSWORD_INTEGRATION_KEY',
+  'OP_SERVICE_ACCOUNT_TOKEN',
   'GEMINI_API_KEY',
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
@@ -55,7 +58,25 @@ function ringFor(env: Env, userId: string): Promise<Keyring> {
   return ring;
 }
 
+export async function sealUserData(env: Env, userId: string, purpose: string, plaintext: string): Promise<string> {
+  const { value } = await encrypt(await ringFor(env, userId), plaintext, purpose);
+  return value;
+}
+
+export async function openUserData(env: Env, userId: string, purpose: string, ciphertext: string): Promise<string> {
+  return decrypt(await ringFor(env, userId), ciphertext, purpose);
+}
+
 const aad = (userId: string, name: string) => `user-secret|${userId}|${name}`;
+
+export async function encryptForUser(env: Env, userId: string, contextAad: string, value: string): Promise<string> {
+  const { value: enc } = await encrypt(await ringFor(env, userId), value, contextAad);
+  return enc;
+}
+
+export async function decryptForUser(env: Env, userId: string, contextAad: string, enc: string): Promise<string> {
+  return decrypt(await ringFor(env, userId), enc, contextAad);
+}
 
 export async function setSecret(env: Env, userId: string, name: string, value: string): Promise<void> {
   if (!SECRET_NAME.test(name)) throw new Error(`Invalid secret name: ${name}`);

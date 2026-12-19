@@ -1,3 +1,10 @@
+import { IconCreditCard1 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCreditCard1';
+import { IconKey2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconKey2';
+import { IconLock } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconLock';
+import { IconNoteText } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconNoteText';
+import { IconPlugin1 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconPlugin1';
+import { IconPlusMedium } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconPlusMedium';
+import { IconSettingsSliderHor } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconSettingsSliderHor';
 import { ICON_BOAT_APP, ICON_GEMINI, ICON_GOOGLE } from '../ui/brand-icons.js';
 import { ICON_CHEVRON_GRABBER_VERTICAL } from '../ui/icons.js';
 import {
@@ -29,6 +36,26 @@ export function GoogleIcon() {
 
 export function GeminiIcon() {
   return <RawSvg html={ICON_GEMINI} />;
+}
+
+export function OnePasswordIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="10.5" fill="#1A8CFF" />
+      <circle cx="12" cy="12" r="7.2" fill="#FFFFFF" />
+      <circle cx="12" cy="12" r="5.1" fill="#1A8CFF" />
+      <path
+        d="M10.75 7.4a1.25 1.25 0 0 1 2.5 0v2.15l-.7.7.7.7v5.65a1.25 1.25 0 0 1-2.5 0v-3.8l.7-.7-.7-.7V7.4Z"
+        fill="#FFFFFF"
+      />
+    </svg>
+  );
 }
 
 export function BoatAppIcon() {
@@ -169,6 +196,55 @@ export function TrashIcon({ className }: { className?: string }) {
     >
       <path
         d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function SlidersIcon({ className }: { className?: string }) {
+  return <IconSettingsSliderHor size={14} aria-hidden="true" className={className} />;
+}
+
+export function VaultIcon({ className }: { className?: string }) {
+  return <IconLock size={14} aria-hidden="true" className={className} />;
+}
+
+export function KeyIcon({ className }: { className?: string }) {
+  return <IconKey2 size={15} aria-hidden="true" className={className} />;
+}
+
+export function CreditCardIcon({ className }: { className?: string }) {
+  return <IconCreditCard1 size={15} aria-hidden="true" className={className} />;
+}
+
+export function NoteTextIcon({ className }: { className?: string }) {
+  return <IconNoteText size={15} aria-hidden="true" className={className} />;
+}
+
+export function PlugIcon({ className }: { className?: string }) {
+  return <IconPlugin1 size={14} aria-hidden="true" className={className} />;
+}
+
+export function PlusIcon({ className }: { className?: string }) {
+  return <IconPlusMedium size={14} aria-hidden="true" className={className} />;
+}
+
+export function RefreshIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <path
+        d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"
         stroke="currentColor"
         strokeWidth="2"
         strokeLinecap="round"

@@ -19,6 +19,15 @@ export interface BoatStatus {
   revoked?: { reason: string } | null;
 }
 
+export interface OnePasswordStatus {
+  connected: boolean;
+  oauthConfigured: boolean;
+  mode: 'agentic_autofill' | 'service_account' | null;
+  hasIntegrationKey?: boolean;
+  lastFailure?: { at: number; reason: string } | null;
+  revoked?: { at: number; reason: string } | null;
+}
+
 export interface DeviceSettings {
   wakeWordEnabled: boolean;
   wakeSensitivity: number;
@@ -43,6 +52,83 @@ export interface Computer {
 
 export interface SecretItem {
   name: string;
+}
+
+export type MemoryItemKind = 'fact' | 'habit' | 'episode' | 'preference' | 'thread';
+
+export interface MemoryProfile {
+  userId: string;
+  enabled: boolean;
+  summary: string;
+  revision: number;
+  lastConsolidatedAt: number | null;
+  updatedAt: number;
+}
+
+export interface MemoryItem {
+  id: string;
+  userId: string;
+  kind: MemoryItemKind;
+  text: string;
+  salience: number;
+  mentionCount: number;
+  status: 'active' | 'superseded' | 'archived';
+  supersededBy: string | null;
+  source: 'auto' | 'explicit' | 'user_edit';
+  sourceDeviceId: string | null;
+  lastReinforcedAt: number;
+  expiresAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type McpAuthMode = 'auto' | 'oauth' | 'token' | 'none';
+export type McpConnectionState =
+  | 'disconnected'
+  | 'connected'
+  | 'auth_required'
+  | 'authorizing'
+  | 'error';
+
+export interface McpDiscoveredTool {
+  name: string;
+  qualifiedName: string;
+  description: string;
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  enabled: boolean;
+}
+
+export interface McpOAuthStatus {
+  authenticated: boolean;
+  hasRefreshToken: boolean;
+  expiresAt?: string;
+  scope?: string;
+  issuer?: string;
+  clientRegistered: boolean;
+  required?: boolean;
+}
+
+export interface McpConnection {
+  id: string;
+  name: string;
+  url: string;
+  transport: 'http' | 'sse';
+  authMode: McpAuthMode;
+  authHeaderName?: string;
+  oauthClientId?: string;
+  oauthScopes?: string;
+  enabled: boolean;
+  state: McpConnectionState;
+  error?: string;
+  serverInfo?: { name?: string; version?: string };
+  tools: McpDiscoveredTool[];
+  disabledTools: string[];
+  oauthStatus: McpOAuthStatus;
+  secretConfigured: boolean;
+  lastConnectedAt?: number;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export async function api<T = Record<string, unknown>>(path: string, init: RequestInit = {}): Promise<T> {

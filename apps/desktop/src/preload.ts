@@ -13,6 +13,7 @@ const bridge: GranolaBridge = {
   createLiveSession: () => ipcRenderer.invoke('granola:create-live-session'),
   revokeLiveToken: (interactionId, authToken) =>
     ipcRenderer.invoke('granola:revoke-live-token', { interactionId, authToken }),
+  ingestSessionMemory: (input) => ipcRenderer.invoke('granola:ingest-session-memory', input),
   callBackendTool: (input) => ipcRenderer.invoke('granola:call-backend-tool', input),
   listMcpServers: () => ipcRenderer.invoke('granola:mcp-list'),
   saveMcpServer: (input) => ipcRenderer.invoke('granola:mcp-save', input),

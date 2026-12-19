@@ -21,9 +21,15 @@ export interface Env {
   BOAT_OAUTH_CLIENT_ID?: string;
   BOAT_OAUTH_CLIENT_SECRET?: string;
   BOAT_OAUTH_URL?: string;
+  ONEPASSWORD_OAUTH_CLIENT_ID?: string;
+  ONEPASSWORD_OAUTH_CLIENT_SECRET?: string;
+  ONEPASSWORD_WEB_ORIGIN?: string;
+  ONEPASSWORD_API_ORIGIN?: string;
+  ONEPASSWORD_EXTENSION_ID?: string;
   EMAIL_FROM?: string;
   ALLOWED_ORIGIN?: string;
   LIVE_MODEL?: string;
+  MEMORY_MODEL?: string;
   TOKEN_TTL_SECONDS?: string;
   SESSION_IDLE_TIMEOUT_SECONDS?: string;
   EMBEDDING_DIMENSIONS?: string;

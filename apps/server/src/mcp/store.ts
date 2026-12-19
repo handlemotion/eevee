@@ -1,0 +1,1011 @@
+// D1-backed cloud store and lifecycle manager for remote MCP connections.
+// Powers:
+//  1. Web Settings -> Connections (CRUD, OAuth 2.1 redirect flow, tool discovery, per-tool toggles)
+//  2. Eevee Live Voice (tool declarations, system prompt hint, and live tool execution)
+//  3. Delegated Tasks (fresh OAuth-backed mcp_config.json for Boat.dev sandboxes & connected computers)
+
+import type { Env } from '../env.js';
+import { decryptForUser, encryptForUser } from '../secrets.js';
+import {
+  buildAuthHeaders,
+  buildMcpServerSlug,
+  buildQualifiedToolName,
+  RemoteMcpClient,
+  sanitizeSchemaForGemini,
+} from './client.js';
+import {
+  discoverOAuthMetadata,
+  exchangeAuthorizationCode,
+  generateOAuthState,
+  generatePkcePair,
+  isAllowedRemoteUrl,
+  isLoopbackHostname,
+  isTokenExpiring,
+  McpAuthError,
+  pickTokenEndpointAuthMethod,
+  refreshOAuthTokens,
+  registerOAuthClient,
+  revokeOAuthToken,
+  type WwwAuthenticateChallenge,
+} from './oauth.js';
+import type {
+  CloudMcpAuthMode,
+  CloudMcpConnectionSecret,
+  CloudMcpConnectionState,
+  CloudMcpConnectionView,
+  CloudMcpDiscoveredTool,
+  CloudMcpOAuthClientCredentials,
+  CloudMcpOAuthSecret,
+  CloudMcpRawTool,
+  CloudMcpToolExecutionResult,
+  CloudMcpTransport,
+  CloudMcpUpsertInput,
+  TaskMcpConfig,
+} from './types.js';
+
+export const MCP_OAUTH_CALLBACK_PATH = '/v1/mcp/oauth/callback';
+const OAUTH_STATE_TTL_MS = 15 * 60_000;
+const RESERVED_LIVE_TOOL_NAMES = ['end_call', 'delegate_task'];
+
+export class McpConnectionError extends Error {
+  constructor(
+    readonly status: 400 | 401 | 404 | 409 | 502 | 503,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'McpConnectionError';
+  }
+}
+
+interface McpConnectionRow {
+  id: string;
+  user_id: string;
+  name: string;
+  url: string;
+  transport: CloudMcpTransport;
+  auth_mode: CloudMcpAuthMode;
+  auth_header_name: string | null;
+  oauth_client_id: string | null;
+  oauth_scopes: string | null;
+  enabled: number;
+  state: CloudMcpConnectionState;
+  error: string | null;
+  server_info_json: string | null;
+  tools_json: string;
+  disabled_tools_json: string;
+  challenge_json: string | null;
+  secret_enc: string | null;
+  last_connected_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface OAuthStatePayload {
+  verifier: string;
+  redirectUri: string;
+  tokenEndpoint: string;
+  authorizationEndpoint: string;
+  registrationEndpoint?: string;
+  revocationEndpoint?: string;
+  resource?: string;
+  issuer?: string;
+  client: CloudMcpOAuthClientCredentials;
+}
+
+export interface CloudMcpLiveToolDeclaration {
+  type: 'function';
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface CloudMcpLiveToolset {
+  declarations: CloudMcpLiveToolDeclaration[];
+  contextHint: string;
+  connectedServerCount: number;
+  enabledToolCount: number;
+}
+
+const secretAad = (userId: string, connectionId: string) => `mcp-secret|${userId}|${connectionId}`;
+const oauthStateAad = (userId: string, state: string) => `mcp-oauth-state|${userId}|${state}`;
+
+function allowLoopback(env: Env): boolean {
+  return env.DEV === '1';
+}
+
+export function mcpOAuthCallbackUri(env: Env, requestUrl: string): string {
+  const reqOrigin = new URL(requestUrl).origin;
+  if (env.DEV === '1' && isLoopbackHostname(new URL(requestUrl).hostname)) {
+    return `${reqOrigin}${MCP_OAUTH_CALLBACK_PATH}`;
+  }
+  return `${new URL(env.BETTER_AUTH_URL || requestUrl).origin}${MCP_OAUTH_CALLBACK_PATH}`;
+}
+
+function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function normalizeTransport(raw: unknown): CloudMcpTransport {
+  return raw === 'sse' ? 'sse' : 'http';
+}
+
+function normalizeAuthMode(raw: unknown): CloudMcpAuthMode {
+  if (raw === 'oauth' || raw === 'token' || raw === 'none') return raw;
+  return 'auto';
+}
+
+async function readSecret(env: Env, row: McpConnectionRow): Promise<CloudMcpConnectionSecret> {
+  if (!row.secret_enc) return {};
+  try {
+    const plain = await decryptForUser(env, row.user_id, secretAad(row.user_id, row.id), row.secret_enc);
+    return parseJsonSafe<CloudMcpConnectionSecret>(plain, {});
+  } catch {
+    return {};
+  }
+}
+
+async function encryptSecret(
+  env: Env,
+  userId: string,
+  connectionId: string,
+  secret: CloudMcpConnectionSecret,
+): Promise<string | null> {
+  const hasToken = typeof secret.authToken === 'string' && secret.authToken.trim() !== '';
+  const hasClientSecret =
+    typeof secret.oauthClientSecret === 'string' && secret.oauthClientSecret.trim() !== '';
+  const hasOAuth =
+    secret.oauth !== undefined && (secret.oauth.tokens !== undefined || secret.oauth.client !== undefined);
+
+  if (!hasToken && !hasClientSecret && !hasOAuth) {
+    return null;
+  }
+
+  const clean: CloudMcpConnectionSecret = {
+    ...(hasToken ? { authToken: secret.authToken!.trim() } : {}),
+    ...(hasClientSecret ? { oauthClientSecret: secret.oauthClientSecret!.trim() } : {}),
+    ...(hasOAuth ? { oauth: secret.oauth } : {}),
+  };
+
+  return encryptForUser(env, userId, secretAad(userId, connectionId), JSON.stringify(clean));
+}
+
+function buildDiscoveredTools(
+  row: McpConnectionRow,
+  usedNames: Set<string>,
+): CloudMcpDiscoveredTool[] {
+  const rawTools = parseJsonSafe<CloudMcpRawTool[]>(row.tools_json, []);
+  const disabled = new Set(parseJsonSafe<string[]>(row.disabled_tools_json, []));
+  const discovered: CloudMcpDiscoveredTool[] = [];
+
+  for (const rawTool of rawTools) {
+    if (!rawTool || typeof rawTool.name !== 'string' || rawTool.name.trim() === '') continue;
+    const qualifiedName = buildQualifiedToolName(row.name, rawTool.name, usedNames);
+    const enabled = row.enabled === 1 && !disabled.has(rawTool.name);
+    discovered.push({
+      name: rawTool.name,
+      qualifiedName,
+      description: (rawTool.description ?? '').trim() || `Tool "${rawTool.name}" from ${row.name}`,
+      inputSchema: sanitizeSchemaForGemini(rawTool.inputSchema),
+      readOnlyHint: rawTool.annotations?.readOnlyHint === true,
+      destructiveHint: rawTool.annotations?.destructiveHint === true,
+      enabled,
+    });
+  }
+  return discovered;
+}
+
+async function rowToView(
+  env: Env,
+  row: McpConnectionRow,
+  usedNames: Set<string>,
+): Promise<CloudMcpConnectionView> {
+  const secret = await readSecret(env, row);
+  const hasToken = typeof secret.authToken === 'string' && secret.authToken.trim() !== '';
+  const oauthTokens = secret.oauth?.tokens;
+  const hasOAuthToken = typeof oauthTokens?.accessToken === 'string' && oauthTokens.accessToken.trim() !== '';
+  const hasClientSecret = typeof secret.oauthClientSecret === 'string' && secret.oauthClientSecret.trim() !== '';
+  const disabledTools = parseJsonSafe<string[]>(row.disabled_tools_json, []);
+  const serverInfo = parseJsonSafe<{ name?: string; version?: string } | undefined>(row.server_info_json, undefined);
+
+  return {
+    id: row.id,
+    name: row.name,
+    url: row.url,
+    transport: row.transport,
+    authMode: row.auth_mode,
+    ...(row.auth_header_name ? { authHeaderName: row.auth_header_name } : {}),
+    ...(row.oauth_client_id ? { oauthClientId: row.oauth_client_id } : {}),
+    ...(row.oauth_scopes ? { oauthScopes: row.oauth_scopes } : {}),
+    enabled: row.enabled === 1,
+    state: row.state,
+    ...(row.error ? { error: row.error } : {}),
+    ...(serverInfo ? { serverInfo } : {}),
+    tools: buildDiscoveredTools(row, usedNames),
+    disabledTools,
+    oauthStatus: {
+      authenticated: hasOAuthToken,
+      hasRefreshToken: Boolean(oauthTokens?.refreshToken),
+      ...(oauthTokens?.expiresAt !== undefined ? { expiresAt: new Date(oauthTokens.expiresAt).toISOString() } : {}),
+      ...(oauthTokens?.scope ? { scope: oauthTokens.scope } : {}),
+      ...(secret.oauth?.issuer ? { issuer: secret.oauth.issuer } : {}),
+      clientRegistered: Boolean(row.oauth_client_id || secret.oauth?.client?.clientId),
+      ...(row.state === 'auth_required' ? { required: true } : {}),
+    },
+    secretConfigured: hasToken || hasOAuthToken || hasClientSecret,
+    ...(row.last_connected_at !== null ? { lastConnectedAt: row.last_connected_at } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function loadUserRows(env: Env, userId: string): Promise<McpConnectionRow[]> {
+  const { results } = await env.DB.prepare(
+    'select * from mcp_connections where user_id = ? order by created_at asc, id asc',
+  )
+    .bind(userId)
+    .all<McpConnectionRow>();
+  return results;
+}
+
+async function loadRow(env: Env, userId: string, id: string): Promise<McpConnectionRow | null> {
+  return env.DB.prepare('select * from mcp_connections where id = ? and user_id = ?')
+    .bind(id, userId)
+    .first<McpConnectionRow>();
+}
+
+function getOAuthClientForRefresh(
+  row: McpConnectionRow,
+  secret: CloudMcpConnectionSecret,
+): CloudMcpOAuthClientCredentials | undefined {
+  if (secret.oauth?.client?.clientId) {
+    return {
+      ...secret.oauth.client,
+      ...(secret.oauthClientSecret ? { clientSecret: secret.oauthClientSecret } : {}),
+    };
+  }
+  if (row.oauth_client_id) {
+    return {
+      clientId: row.oauth_client_id,
+      ...(secret.oauthClientSecret ? { clientSecret: secret.oauthClientSecret } : {}),
+      tokenEndpointAuthMethod: secret.oauthClientSecret ? 'client_secret_post' : 'none',
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Resolves fresh auth headers for a remote MCP connection, refreshing OAuth tokens
+ * when expiring or when `forceRefresh` is true. Persists rotated tokens back to D1.
+ */
+export async function resolveConnectionAuthHeaders(
+  env: Env,
+  row: McpConnectionRow,
+  forceRefresh = false,
+  fetchImpl?: typeof fetch,
+): Promise<Record<string, string>> {
+  if (row.auth_mode === 'none') return {};
+
+  const secret = await readSecret(env, row);
+
+  if (row.auth_mode === 'token' || (row.auth_mode === 'auto' && secret.authToken?.trim())) {
+    return buildAuthHeaders(row.auth_header_name ?? undefined, secret.authToken);
+  }
+
+  const oauth = secret.oauth;
+  const tokens = oauth?.tokens;
+  if (!oauth || !tokens?.accessToken) return {};
+
+  if (!forceRefresh && !isTokenExpiring(tokens)) {
+    return { Authorization: `Bearer ${tokens.accessToken}` };
+  }
+
+  const refreshToken = tokens.refreshToken;
+  const tokenEndpoint = oauth.tokenEndpoint;
+  const client = getOAuthClientForRefresh(row, secret);
+  if (!refreshToken || !tokenEndpoint || !client) {
+    return forceRefresh ? {} : { Authorization: `Bearer ${tokens.accessToken}` };
+  }
+
+  try {
+    const refreshed = await refreshOAuthTokens({
+      tokenEndpoint,
+      refreshToken,
+      client,
+      resource: oauth.resource,
+      fetchImpl,
+      allowLoopbackHttp: allowLoopback(env),
+    });
+    const nextSecret: CloudMcpConnectionSecret = {
+      ...secret,
+      oauth: {
+        ...oauth,
+        tokens: refreshed,
+      },
+    };
+    const nextEnc = await encryptSecret(env, row.user_id, row.id, nextSecret);
+    await env.DB.prepare('update mcp_connections set secret_enc = ?, updated_at = ? where id = ? and user_id = ?')
+      .bind(nextEnc, Date.now(), row.id, row.user_id)
+      .run();
+    row.secret_enc = nextEnc;
+    return { Authorization: `Bearer ${refreshed.accessToken}` };
+  } catch (error) {
+    if (error instanceof McpAuthError) {
+      const nextSecret: CloudMcpConnectionSecret = {
+        ...secret,
+        oauth: {
+          ...oauth,
+        },
+      };
+      delete nextSecret.oauth!.tokens;
+      const nextEnc = await encryptSecret(env, row.user_id, row.id, nextSecret);
+      await env.DB.prepare(
+        "update mcp_connections set secret_enc = ?, state = 'auth_required', error = ?, updated_at = ? where id = ? and user_id = ?",
+      )
+        .bind(nextEnc, error.message, Date.now(), row.id, row.user_id)
+        .run();
+      row.secret_enc = nextEnc;
+      return {};
+    }
+    return forceRefresh ? {} : { Authorization: `Bearer ${tokens.accessToken}` };
+  }
+}
+
+export async function listMcpConnections(env: Env, userId: string): Promise<CloudMcpConnectionView[]> {
+  const rows = await loadUserRows(env, userId);
+  const usedNames = new Set<string>(RESERVED_LIVE_TOOL_NAMES);
+  const views: CloudMcpConnectionView[] = [];
+  for (const row of rows) {
+    views.push(await rowToView(env, row, usedNames));
+  }
+  return views;
+}
+
+export async function refreshMcpConnection(
+  env: Env,
+  userId: string,
+  id: string,
+  fetchImpl?: typeof fetch,
+): Promise<CloudMcpConnectionView> {
+  const row = await loadRow(env, userId, id);
+  if (!row) {
+    throw new McpConnectionError(404, 'not_found', 'MCP connection not found.');
+  }
+  if (row.enabled !== 1) {
+    const usedNames = new Set<string>(RESERVED_LIVE_TOOL_NAMES);
+    return rowToView(env, row, usedNames);
+  }
+
+  const client = new RemoteMcpClient({
+    url: row.url,
+    transport: row.transport,
+    getAuthHeaders: (forceRefresh) => resolveConnectionAuthHeaders(env, row, forceRefresh, fetchImpl),
+    fetchImpl,
+  });
+
+  const now = Date.now();
+  try {
+    const handshake = await client.connectAndListTools();
+    await env.DB.prepare(
+      "update mcp_connections set state = 'connected', error = null, transport = ?, server_info_json = ?, tools_json = ?, challenge_json = null, last_connected_at = ?, updated_at = ? where id = ? and user_id = ?",
+    )
+      .bind(
+        handshake.resolvedTransport,
+        JSON.stringify(handshake.serverInfo),
+        JSON.stringify(handshake.tools),
+        now,
+        now,
+        row.id,
+        userId,
+      )
+      .run();
+  } catch (error) {
+    if (error instanceof McpAuthError) {
+      await env.DB.prepare(
+        "update mcp_connections set state = 'auth_required', error = ?, challenge_json = ?, updated_at = ? where id = ? and user_id = ?",
+      )
+        .bind(
+          error.message.slice(0, 400),
+          error.challenge ? JSON.stringify(error.challenge) : null,
+          now,
+          row.id,
+          userId,
+        )
+        .run();
+    } else {
+      const message = error instanceof Error ? error.message : String(error);
+      await env.DB.prepare(
+        "update mcp_connections set state = 'error', error = ?, updated_at = ? where id = ? and user_id = ?",
+      )
+        .bind(message.slice(0, 400), now, row.id, userId)
+        .run();
+    }
+  }
+
+  const views = await listMcpConnections(env, userId);
+  const updated = views.find((v) => v.id === id);
+  if (!updated) throw new McpConnectionError(404, 'not_found', 'MCP connection not found.');
+  return updated;
+}
+
+export async function upsertMcpConnection(
+  env: Env,
+  userId: string,
+  input: CloudMcpUpsertInput,
+  fetchImpl?: typeof fetch,
+): Promise<CloudMcpConnectionView> {
+  const name = typeof input.name === 'string' ? input.name.trim().slice(0, 80) : '';
+  if (!name) {
+    throw new McpConnectionError(400, 'invalid_request', 'Give this MCP connection a name (for example "Linear").');
+  }
+
+  const url = typeof input.url === 'string' ? input.url.trim() : '';
+  if (!isAllowedRemoteUrl(url, allowLoopback(env))) {
+    throw new McpConnectionError(400, 'invalid_request', 'Server URL must start with https://');
+  }
+
+  const existing = input.id?.trim() ? await loadRow(env, userId, input.id.trim()) : null;
+  const id = existing ? existing.id : crypto.randomUUID();
+  const transport = normalizeTransport(input.transport ?? existing?.transport);
+  const authMode = normalizeAuthMode(input.authMode ?? existing?.auth_mode);
+  const authHeaderName =
+    input.authHeaderName !== undefined
+      ? input.authHeaderName.trim() || null
+      : existing?.auth_header_name ?? null;
+  const oauthClientId =
+    input.oauthClientId !== undefined
+      ? input.oauthClientId.trim() || null
+      : existing?.oauth_client_id ?? null;
+  const oauthScopes =
+    input.oauthScopes !== undefined
+      ? input.oauthScopes.trim() || null
+      : existing?.oauth_scopes ?? null;
+  const enabled = input.enabled !== undefined ? (input.enabled ? 1 : 0) : (existing?.enabled ?? 1);
+  const disabledTools =
+    input.disabledTools !== undefined
+      ? [...new Set(input.disabledTools.filter((t): t is string => typeof t === 'string' && t.trim() !== ''))]
+      : parseJsonSafe<string[]>(existing?.disabled_tools_json, []);
+
+  const existingSecret = existing ? await readSecret(env, existing) : {};
+  const nextSecret: CloudMcpConnectionSecret = { ...existingSecret };
+
+  if (input.authToken !== undefined) {
+    if (input.authToken.trim() === '') delete nextSecret.authToken;
+    else nextSecret.authToken = input.authToken.trim();
+  }
+  if (input.oauthClientSecret !== undefined) {
+    if (input.oauthClientSecret.trim() === '') delete nextSecret.oauthClientSecret;
+    else nextSecret.oauthClientSecret = input.oauthClientSecret.trim();
+  }
+  if (existing && (existing.url !== url || existing.oauth_client_id !== oauthClientId)) {
+    delete nextSecret.oauth;
+  }
+  if (authMode === 'oauth' || authMode === 'none') {
+    delete nextSecret.authToken;
+  }
+
+  const secretEnc = await encryptSecret(env, userId, id, nextSecret);
+  const now = Date.now();
+
+  if (existing) {
+    await env.DB.prepare(
+      'update mcp_connections set name = ?, url = ?, transport = ?, auth_mode = ?, auth_header_name = ?, oauth_client_id = ?, oauth_scopes = ?, enabled = ?, disabled_tools_json = ?, secret_enc = ?, state = ?, error = null, updated_at = ? where id = ? and user_id = ?',
+    )
+      .bind(
+        name,
+        url,
+        transport,
+        authMode,
+        authHeaderName,
+        oauthClientId,
+        oauthScopes,
+        enabled,
+        JSON.stringify(disabledTools),
+        secretEnc,
+        enabled === 1 ? existing.state : 'disconnected',
+        now,
+        id,
+        userId,
+      )
+      .run();
+  } else {
+    await env.DB.prepare(
+      'insert into mcp_connections (id, user_id, name, url, transport, auth_mode, auth_header_name, oauth_client_id, oauth_scopes, enabled, state, disabled_tools_json, secret_enc, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    )
+      .bind(
+        id,
+        userId,
+        name,
+        url,
+        transport,
+        authMode,
+        authHeaderName,
+        oauthClientId,
+        oauthScopes,
+        enabled,
+        'disconnected',
+        JSON.stringify(disabledTools),
+        secretEnc,
+        now,
+        now,
+      )
+      .run();
+  }
+
+  if (enabled === 1) {
+    return refreshMcpConnection(env, userId, id, fetchImpl);
+  }
+  const views = await listMcpConnections(env, userId);
+  return views.find((v) => v.id === id)!;
+}
+
+export async function patchMcpConnection(
+  env: Env,
+  userId: string,
+  id: string,
+  patch: {
+    name?: string;
+    enabled?: boolean;
+    disabledTools?: string[];
+  },
+  fetchImpl?: typeof fetch,
+): Promise<CloudMcpConnectionView> {
+  const existing = await loadRow(env, userId, id);
+  if (!existing) {
+    throw new McpConnectionError(404, 'not_found', 'MCP connection not found.');
+  }
+
+  const nextName = typeof patch.name === 'string' && patch.name.trim() ? patch.name.trim().slice(0, 80) : existing.name;
+  const nextEnabled = typeof patch.enabled === 'boolean' ? (patch.enabled ? 1 : 0) : existing.enabled;
+  const nextDisabled = Array.isArray(patch.disabledTools)
+    ? [...new Set(patch.disabledTools.filter((t): t is string => typeof t === 'string' && t.trim() !== ''))]
+    : parseJsonSafe<string[]>(existing.disabled_tools_json, []);
+  const now = Date.now();
+
+  const nextState: CloudMcpConnectionState = nextEnabled === 0 ? 'disconnected' : existing.state;
+  const nextError = nextEnabled === 0 ? null : existing.error;
+
+  await env.DB.prepare(
+    'update mcp_connections set name = ?, enabled = ?, disabled_tools_json = ?, state = ?, error = ?, updated_at = ? where id = ? and user_id = ?',
+  )
+    .bind(nextName, nextEnabled, JSON.stringify(nextDisabled), nextState, nextError, now, id, userId)
+    .run();
+
+  if (existing.enabled === 0 && nextEnabled === 1) {
+    return refreshMcpConnection(env, userId, id, fetchImpl);
+  }
+
+  const views = await listMcpConnections(env, userId);
+  return views.find((v) => v.id === id)!;
+}
+
+export async function deleteMcpConnection(
+  env: Env,
+  userId: string,
+  id: string,
+  fetchImpl?: typeof fetch,
+): Promise<boolean> {
+  const row = await loadRow(env, userId, id);
+  if (!row) return false;
+
+  const secret = await readSecret(env, row);
+  const oauth = secret.oauth;
+  const client = getOAuthClientForRefresh(row, secret);
+  if (oauth?.revocationEndpoint && oauth.tokens && client) {
+    const tokenToRevoke = oauth.tokens.refreshToken ?? oauth.tokens.accessToken;
+    await revokeOAuthToken({
+      revocationEndpoint: oauth.revocationEndpoint,
+      token: tokenToRevoke,
+      tokenTypeHint: oauth.tokens.refreshToken ? 'refresh_token' : 'access_token',
+      client,
+      fetchImpl,
+      allowLoopbackHttp: allowLoopback(env),
+    });
+  }
+
+  const res = await env.DB.prepare('delete from mcp_connections where id = ? and user_id = ?')
+    .bind(id, userId)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function signOutMcpOAuth(
+  env: Env,
+  userId: string,
+  id: string,
+  fetchImpl?: typeof fetch,
+): Promise<CloudMcpConnectionView> {
+  const row = await loadRow(env, userId, id);
+  if (!row) {
+    throw new McpConnectionError(404, 'not_found', 'MCP connection not found.');
+  }
+
+  const secret = await readSecret(env, row);
+  const oauth = secret.oauth;
+  const client = getOAuthClientForRefresh(row, secret);
+  if (oauth?.revocationEndpoint && oauth.tokens && client) {
+    const tokenToRevoke = oauth.tokens.refreshToken ?? oauth.tokens.accessToken;
+    await revokeOAuthToken({
+      revocationEndpoint: oauth.revocationEndpoint,
+      token: tokenToRevoke,
+      tokenTypeHint: oauth.tokens.refreshToken ? 'refresh_token' : 'access_token',
+      client,
+      fetchImpl,
+      allowLoopbackHttp: allowLoopback(env),
+    });
+  }
+
+  if (secret.oauth) {
+    delete secret.oauth.tokens;
+  }
+  const secretEnc = await encryptSecret(env, userId, id, secret);
+  const nextState: CloudMcpConnectionState = row.enabled === 1 ? 'auth_required' : 'disconnected';
+  const nextError = row.enabled === 1 ? 'Signed out. Sign in again to reconnect.' : null;
+
+  await env.DB.prepare(
+    "update mcp_connections set secret_enc = ?, tools_json = '[]', state = ?, error = ?, updated_at = ? where id = ? and user_id = ?",
+  )
+    .bind(secretEnc, nextState, nextError, Date.now(), id, userId)
+    .run();
+
+  const views = await listMcpConnections(env, userId);
+  return views.find((v) => v.id === id)!;
+}
+
+/**
+ * Initiates a web OAuth 2.1 authorization redirect flow for a remote MCP connection.
+ * Performs metadata discovery, Dynamic Client Registration (when needed), and stores
+ * encrypted PKCE state in D1.
+ */
+export async function startMcpOAuth(
+  env: Env,
+  userId: string,
+  id: string,
+  requestUrl: string,
+  returnTo = '/',
+  fetchImpl?: typeof fetch,
+): Promise<{ url: string; expiresAt: number }> {
+  const row = await loadRow(env, userId, id);
+  if (!row) {
+    throw new McpConnectionError(404, 'not_found', 'MCP connection not found.');
+  }
+
+  const secret = await readSecret(env, row);
+  const challenge = parseJsonSafe<WwwAuthenticateChallenge | undefined>(row.challenge_json, undefined);
+  const redirectUri = mcpOAuthCallbackUri(env, requestUrl);
+
+  const discovered = await discoverOAuthMetadata(row.url, {
+    challenge,
+    fetchImpl,
+    allowLoopbackHttp: allowLoopback(env),
+  });
+
+  const scope =
+    row.oauth_scopes?.trim() ||
+    challenge?.scope?.trim() ||
+    (discovered.scopesSupported && discovered.scopesSupported.length > 0
+      ? discovered.scopesSupported.join(' ')
+      : undefined);
+
+  let client: CloudMcpOAuthClientCredentials;
+  if (row.oauth_client_id?.trim()) {
+    client = {
+      clientId: row.oauth_client_id.trim(),
+      ...(secret.oauthClientSecret?.trim() ? { clientSecret: secret.oauthClientSecret.trim() } : {}),
+      redirectUri,
+      authServerUrl: discovered.authServerUrl,
+      tokenEndpointAuthMethod: pickTokenEndpointAuthMethod(
+        discovered.authServer.token_endpoint_auth_methods_supported,
+        Boolean(secret.oauthClientSecret?.trim()),
+      ),
+    };
+  } else if (
+    secret.oauth?.client?.clientId &&
+    secret.oauth.client.authServerUrl === discovered.authServerUrl &&
+    secret.oauth.client.redirectUri === redirectUri
+  ) {
+    client = secret.oauth.client;
+  } else if (discovered.authServer.registration_endpoint) {
+    client = await registerOAuthClient({
+      registrationEndpoint: discovered.authServer.registration_endpoint,
+      redirectUri,
+      clientName: 'Eevee',
+      scopes: scope,
+      fetchImpl,
+      allowLoopbackHttp: allowLoopback(env),
+    });
+    client.authServerUrl = discovered.authServerUrl;
+  } else {
+    throw new McpConnectionError(
+      400,
+      'oauth_client_required',
+      'This MCP server does not support Dynamic Client Registration. Add an OAuth Client ID in Advanced options.',
+    );
+  }
+
+  const state = generateOAuthState();
+  const pkce = await generatePkcePair();
+  const now = Date.now();
+  const expiresAt = now + OAUTH_STATE_TTL_MS;
+
+  const payload: OAuthStatePayload = {
+    verifier: pkce.verifier,
+    redirectUri,
+    tokenEndpoint: discovered.authServer.token_endpoint,
+    authorizationEndpoint: discovered.authServer.authorization_endpoint,
+    ...(discovered.authServer.registration_endpoint
+      ? { registrationEndpoint: discovered.authServer.registration_endpoint }
+      : {}),
+    ...(discovered.authServer.revocation_endpoint
+      ? { revocationEndpoint: discovered.authServer.revocation_endpoint }
+      : {}),
+    ...(discovered.resource ? { resource: discovered.resource } : {}),
+    ...(discovered.authServer.issuer ? { issuer: discovered.authServer.issuer } : {}),
+    client,
+  };
+
+  const payloadEnc = await encryptForUser(env, userId, oauthStateAad(userId, state), JSON.stringify(payload));
+  const safeReturnTo = returnTo.startsWith('/') ? returnTo : '/';
+
+  await env.DB.batch([
+    env.DB.prepare('delete from mcp_oauth_states where expires_at < ?').bind(now),
+    env.DB.prepare(
+      'insert into mcp_oauth_states (state, user_id, connection_id, payload_enc, return_to, expires_at) values (?, ?, ?, ?, ?, ?)',
+    ).bind(state, userId, id, payloadEnc, safeReturnTo, expiresAt),
+    env.DB.prepare("update mcp_connections set state = 'authorizing', error = null, updated_at = ? where id = ? and user_id = ?").bind(
+      now,
+      id,
+      userId,
+    ),
+  ]);
+
+  const authUrl = new URL(discovered.authServer.authorization_endpoint);
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', client.clientId);
+  authUrl.searchParams.set('redirect_uri', redirectUri);
+  authUrl.searchParams.set('code_challenge', pkce.challenge);
+  authUrl.searchParams.set('code_challenge_method', pkce.method);
+  authUrl.searchParams.set('state', state);
+  if (scope) authUrl.searchParams.set('scope', scope);
+  if (discovered.resource) authUrl.searchParams.set('resource', discovered.resource);
+
+  return { url: authUrl.toString(), expiresAt };
+}
+
+export async function completeMcpOAuth(
+  env: Env,
+  state: string,
+  code: string,
+  fetchImpl?: typeof fetch,
+): Promise<{ returnTo: string; connectionId: string; name: string; state: CloudMcpConnectionState; error?: string }> {
+  const saved = await env.DB.prepare(
+    'delete from mcp_oauth_states where state = ? returning user_id, connection_id, payload_enc, return_to, expires_at',
+  )
+    .bind(state)
+    .first<{
+      user_id: string;
+      connection_id: string;
+      payload_enc: string;
+      return_to: string | null;
+      expires_at: number;
+    }>();
+
+  if (!saved || saved.expires_at < Date.now()) {
+    throw new McpConnectionError(400, 'expired_state', 'OAuth sign-in state expired. Try connecting again.');
+  }
+
+  const row = await loadRow(env, saved.user_id, saved.connection_id);
+  if (!row) {
+    throw new McpConnectionError(404, 'not_found', 'MCP connection was removed before sign-in completed.');
+  }
+
+  const payloadJson = await decryptForUser(env, saved.user_id, oauthStateAad(saved.user_id, state), saved.payload_enc);
+  const payload = JSON.parse(payloadJson) as OAuthStatePayload;
+
+  const tokens = await exchangeAuthorizationCode({
+    tokenEndpoint: payload.tokenEndpoint,
+    code,
+    redirectUri: payload.redirectUri,
+    codeVerifier: payload.verifier,
+    client: payload.client,
+    resource: payload.resource,
+    fetchImpl,
+    allowLoopbackHttp: allowLoopback(env),
+  });
+
+  const existingSecret = await readSecret(env, row);
+  const oauthSecret: CloudMcpOAuthSecret = {
+    tokens,
+    client: payload.client,
+    tokenEndpoint: payload.tokenEndpoint,
+    authorizationEndpoint: payload.authorizationEndpoint,
+    ...(payload.registrationEndpoint ? { registrationEndpoint: payload.registrationEndpoint } : {}),
+    ...(payload.revocationEndpoint ? { revocationEndpoint: payload.revocationEndpoint } : {}),
+    ...(payload.resource ? { resource: payload.resource } : {}),
+    ...(payload.issuer ? { issuer: payload.issuer } : {}),
+  };
+
+  const nextSecret: CloudMcpConnectionSecret = {
+    ...existingSecret,
+    oauth: oauthSecret,
+  };
+  if (row.auth_mode === 'auto' || row.auth_mode === 'oauth') {
+    delete nextSecret.authToken;
+  }
+
+  const secretEnc = await encryptSecret(env, saved.user_id, row.id, nextSecret);
+  await env.DB.prepare(
+    'update mcp_connections set secret_enc = ?, challenge_json = null, error = null, updated_at = ? where id = ? and user_id = ?',
+  )
+    .bind(secretEnc, Date.now(), row.id, saved.user_id)
+    .run();
+
+  const refreshed = await refreshMcpConnection(env, saved.user_id, row.id, fetchImpl);
+  return {
+    returnTo: saved.return_to || '/',
+    connectionId: refreshed.id,
+    name: refreshed.name,
+    state: refreshed.state,
+    ...(refreshed.error ? { error: refreshed.error } : {}),
+  };
+}
+
+/**
+ * Builds the Gemini Live tool declarations and concise capability prompt for Eevee
+ * from the user's enabled, connected cloud MCP servers.
+ */
+export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<CloudMcpLiveToolset> {
+  const rows = await loadUserRows(env, userId);
+  const usedNames = new Set<string>(RESERVED_LIVE_TOOL_NAMES);
+  const declarations: CloudMcpLiveToolDeclaration[] = [];
+  const serverLines: string[] = [];
+  let connectedServerCount = 0;
+
+  for (const row of rows) {
+    const discovered = buildDiscoveredTools(row, usedNames);
+    if (row.enabled !== 1 || row.state !== 'connected') continue;
+
+    const enabledTools = discovered.filter((t) => t.enabled);
+    if (enabledTools.length === 0) continue;
+
+    connectedServerCount += 1;
+    const toolNames: string[] = [];
+    for (const tool of enabledTools) {
+      declarations.push({
+        type: 'function',
+        name: tool.qualifiedName,
+        description: `[${row.name}] ${tool.description}`.slice(0, 1000),
+        parameters: tool.inputSchema,
+      });
+      toolNames.push(`${tool.qualifiedName} (${tool.readOnlyHint ? 'read-only' : 'action'})`);
+    }
+    serverLines.push(`${row.name}: ${toolNames.join(', ')}`);
+  }
+
+  const contextHint =
+    serverLines.length === 0
+      ? ''
+      : `You have live connected MCP tools: ${serverLines.join('; ')}. ` +
+        'Use these MCP tools directly to answer questions or perform quick single-step actions. ' +
+        'Summarize tool results naturally in 1 to 2 short spoken sentences (never read raw IDs or JSON). ' +
+        'For irreversible actions (such as sending, deleting, or purchasing), briefly confirm the target and action aloud before calling the tool. ' +
+        'For complex, multi-step, or long-running workflows across these services, call delegate_task — background tasks also have access to all connected MCP servers.';
+
+  return {
+    declarations,
+    contextHint,
+    connectedServerCount,
+    enabledToolCount: declarations.length,
+  };
+}
+
+/**
+ * Executes a single qualified MCP tool call (`mcp_<server>_<tool>`) on behalf of Eevee.
+ */
+export async function callCloudMcpTool(
+  env: Env,
+  userId: string,
+  qualifiedName: string,
+  args: Record<string, unknown>,
+  fetchImpl?: typeof fetch,
+): Promise<CloudMcpToolExecutionResult | null> {
+  const rows = await loadUserRows(env, userId);
+  const usedNames = new Set<string>(RESERVED_LIVE_TOOL_NAMES);
+
+  let matchedRow: McpConnectionRow | undefined;
+  let matchedToolName: string | undefined;
+
+  for (const row of rows) {
+    const discovered = buildDiscoveredTools(row, usedNames);
+    const match = discovered.find((t) => t.qualifiedName === qualifiedName);
+    if (match) {
+      if (row.enabled !== 1 || row.state !== 'connected' || !match.enabled) {
+        return {
+          isError: true,
+          result: { error: `Connected MCP tool "${qualifiedName}" is currently disabled or disconnected.` },
+        };
+      }
+      matchedRow = row;
+      matchedToolName = match.name;
+      break;
+    }
+  }
+
+  if (!matchedRow || !matchedToolName) {
+    return null;
+  }
+
+  const client = new RemoteMcpClient({
+    url: matchedRow.url,
+    transport: matchedRow.transport,
+    getAuthHeaders: (forceRefresh) => resolveConnectionAuthHeaders(env, matchedRow!, forceRefresh, fetchImpl),
+    fetchImpl,
+  });
+
+  try {
+    return await client.callToolOnce(matchedToolName, args);
+  } catch (error) {
+    if (error instanceof McpAuthError) {
+      await env.DB.prepare(
+        "update mcp_connections set state = 'auth_required', error = ?, challenge_json = ?, updated_at = ? where id = ? and user_id = ?",
+      )
+        .bind(
+          error.message.slice(0, 400),
+          error.challenge ? JSON.stringify(error.challenge) : null,
+          Date.now(),
+          matchedRow.id,
+          userId,
+        )
+        .run();
+      return {
+        isError: true,
+        result: {
+          error: `MCP server "${matchedRow.name}" needs you to sign in again in Settings -> Connections.`,
+        },
+      };
+    }
+    return {
+      isError: true,
+      result: { error: error instanceof Error ? error.message : String(error) },
+    };
+  }
+}
+
+/**
+ * Builds an Antigravity `mcp_config.json` payload for delegated Tasks (Boat.dev sandboxes
+ * and connected computers), refreshing any expiring OAuth tokens beforehand.
+ */
+export async function buildTaskMcpConfig(
+  env: Env,
+  userId: string,
+  fetchImpl?: typeof fetch,
+): Promise<{ config: TaskMcpConfig; serverNames: string[] }> {
+  const rows = await loadUserRows(env, userId);
+  const usedSlugs = new Set<string>();
+  const mcpServers: TaskMcpConfig['mcpServers'] = {};
+  const serverNames: string[] = [];
+
+  for (const row of rows) {
+    if (row.enabled !== 1 || row.state !== 'connected') continue;
+    const headers = await resolveConnectionAuthHeaders(env, row, false, fetchImpl);
+    // If auth was required/oauth and refresh cleared tokens (state became auth_required), skip cleanly.
+    if (row.auth_mode === 'oauth' && Object.keys(headers).length === 0) continue;
+
+    const slug = buildMcpServerSlug(row.name, usedSlugs);
+    mcpServers[slug] = {
+      url: row.url,
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    };
+    serverNames.push(row.name);
+  }
+
+  return {
+    config: { mcpServers },
+    serverNames,
+  };
+}

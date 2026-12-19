@@ -4,6 +4,20 @@ import { checkCallback, parseAgyModels } from '../src/antigravity/agy.js';
 import { isAllowedRedirectUri } from '../src/auth/device.js';
 import { decrypt, encrypt, keyringFromKey } from '../src/crypto.js';
 import {
+  buildOnePasswordTaskPrompt,
+  normalizeApiOrigin,
+  ONEPASSWORD_DEFAULT_API_ORIGIN,
+  validateServiceAccountToken,
+} from '../src/onepassword/helpers.js';
+import {
+  buildVaultPromptSection,
+  freeVaultName,
+  VAULT_TEMPLATES,
+  vaultNameFrom,
+  vaultRef,
+  vaultRefs,
+} from '../src/vault/types.js';
+import {
   DEFAULT_ACCOUNT_SETTINGS,
   DEFAULT_DEVICE_SETTINGS,
   normalizeAccountSettings,
@@ -111,4 +125,70 @@ test('normalizeDeviceSettings validates and clamps per-device overrides', () => 
   );
   assert.deepEqual(parseSettingsJson('not json'), {});
   assert.deepEqual(parseSettingsJson('{"soundEffects":false}'), { soundEffects: false });
+});
+
+test('1Password helpers validate service account tokens, API origins, and task prompts', () => {
+  const validToken = 'ops_eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9_valid_token';
+  assert.equal(validateServiceAccountToken(`  ${validToken}  `), validToken);
+  assert.throws(() => validateServiceAccountToken(''), /Enter a 1Password Service Account token/);
+  assert.throws(() => validateServiceAccountToken('not-an-ops-token'), /start with ops_/);
+  assert.throws(() => validateServiceAccountToken('ops_short'), /start with ops_/);
+
+  assert.equal(
+    normalizeApiOrigin('https://api.1password.com', ONEPASSWORD_DEFAULT_API_ORIGIN),
+    'https://api.1password.com',
+  );
+  assert.equal(
+    normalizeApiOrigin('https://api.1password.eu/v1', ONEPASSWORD_DEFAULT_API_ORIGIN),
+    'https://api.1password.eu',
+  );
+  assert.equal(
+    normalizeApiOrigin('https://evil.example.com', ONEPASSWORD_DEFAULT_API_ORIGIN),
+    ONEPASSWORD_DEFAULT_API_ORIGIN,
+  );
+  assert.equal(
+    normalizeApiOrigin('http://api.1password.com', ONEPASSWORD_DEFAULT_API_ORIGIN),
+    ONEPASSWORD_DEFAULT_API_ORIGIN,
+  );
+
+  assert.equal(buildOnePasswordTaskPrompt('Book a flight', undefined), 'Book a flight');
+  const saPrompt = buildOnePasswordTaskPrompt('Book a flight', {
+    mode: 'service_account',
+    serviceAccountToken: validToken,
+  });
+  assert.match(saPrompt, /OP_SERVICE_ACCOUNT_TOKEN/);
+  assert.match(saPrompt, /op item list/);
+  assert.doesNotMatch(saPrompt, new RegExp(validToken));
+
+  const aaPrompt = buildOnePasswordTaskPrompt('Book a flight', {
+    mode: 'agentic_autofill',
+    accessToken: 'op_o_u_secret',
+    integrationKey: 'ops_key_secret',
+    apiOrigin: ONEPASSWORD_DEFAULT_API_ORIGIN,
+  });
+  assert.match(aaPrompt, /ONEPASSWORD_ACCESS_TOKEN/);
+  assert.match(aaPrompt, /fillCredential/);
+  assert.doesNotMatch(aaPrompt, /op_o_u_secret/);
+  assert.doesNotMatch(aaPrompt, /ops_key_secret/);
+});
+
+test('Vault helpers derive names, refs, and metadata-only task prompt sections', () => {
+  assert.equal(vaultNameFrom('Stripe (live) login'), 'stripe_live_login');
+  assert.equal(vaultNameFrom('123 Bank'), 'item_123_bank');
+  assert.equal(freeVaultName('stripe', new Set(['stripe', 'stripe_2'])), 'stripe_3');
+  assert.equal(vaultRef('openai', 'value', 'secret'), 'openai');
+  assert.equal(vaultRef('stripe', 'password', 'login'), 'stripe_password');
+  assert.deepEqual(
+    vaultRefs({ name: 'visa', kind: 'card', fields: VAULT_TEMPLATES.card }),
+    ['visa_holder', 'visa_number', 'visa_expiry', 'visa_cvc'],
+  );
+
+  assert.equal(buildVaultPromptSection([]), '');
+  const prompt = buildVaultPromptSection([
+    { name: 'stripe_login', title: 'Stripe', kind: 'login', url: 'https://dashboard.stripe.com/login' },
+    { name: 'personal_visa', title: 'Personal Visa', kind: 'card', url: null },
+  ]);
+  assert.match(prompt, /eevee-vault/);
+  assert.match(prompt, /stripe_login \(login: Stripe · dashboard\.stripe\.com\)/);
+  assert.match(prompt, /personal_visa \(card: Personal Visa\)/);
 });

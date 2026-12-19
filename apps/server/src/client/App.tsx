@@ -1,8 +1,57 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Toaster } from 'sonner';
-import { type SessionUser } from './api.js';
+import { api, type SessionUser } from './api.js';
+import { notify } from './components/Toast.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
+
+function OnePasswordCallback({ onDone }: { onDone: (to: string) => void }) {
+  const ranRef = useRef(false);
+
+  useEffect(() => {
+    if (ranRef.current) return;
+    ranRef.current = true;
+
+    const search = new URLSearchParams(window.location.search);
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const error = search.get('error');
+    const errorDesc = search.get('error_description');
+    const code = search.get('code') ?? '';
+    const state = search.get('state') ?? '';
+    const baseUrl = search.get('base_url') ?? undefined;
+    const integrationKey = hash.get('integration_key') ?? undefined;
+
+    if (error) {
+      window.history.replaceState(null, '', window.location.pathname);
+      onDone(`/?onepassword_error=${encodeURIComponent(errorDesc || error)}`);
+      return;
+    }
+
+    void api<{ ok: boolean; returnTo?: string }>('/v1/onepassword/callback', {
+      method: 'POST',
+      body: JSON.stringify({ code, state, integrationKey, baseUrl }),
+    })
+      .then((res) => {
+        // Clear the #integration_key fragment immediately once persisted on the backend.
+        window.history.replaceState(null, '', window.location.pathname);
+        notify.success('1Password connected', {
+          description: '1Password for Agents is ready for tasks.',
+        });
+        onDone(res.returnTo && res.returnTo.startsWith('/') ? res.returnTo : '/');
+      })
+      .catch((err) => {
+        window.history.replaceState(null, '', window.location.pathname);
+        const msg = err instanceof Error ? err.message : '1Password sign-in failed';
+        onDone(`/?onepassword_error=${encodeURIComponent(msg)}`);
+      });
+  }, [onDone]);
+
+  return (
+    <div className="min-h-dvh bg-[var(--bg)] flex items-center justify-center text-[13px] text-[var(--muted)]">
+      Connecting 1Password…
+    </div>
+  );
+}
 
 function getSafeNext(): string {
   const next = new URLSearchParams(window.location.search).get('next') ?? '/';
@@ -59,6 +108,7 @@ export function App() {
   }, [checkSession, navigate]);
 
   const isLoginRoute = pathname === '/login' || pathname === '/signin';
+  const isOnePasswordCallback = pathname === '/connections/1password/callback';
 
   let content: React.ReactNode;
   if (isLoginRoute) {
@@ -72,6 +122,8 @@ export function App() {
     );
   } else if (!checked || !user) {
     content = <div className="min-h-dvh bg-[var(--bg)]" />;
+  } else if (isOnePasswordCallback) {
+    content = <OnePasswordCallback onDone={(to) => navigate(to)} />;
   } else {
     content = (
       <SettingsPage

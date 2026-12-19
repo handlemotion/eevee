@@ -1,0 +1,314 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  computeDecayScore,
+  MemoryEngine,
+  parseConsolidationResponse,
+  sanitizeFtsQuery,
+} from '../src/memory/engine.js';
+import { executeMemoryTool } from '../src/memory/tools.js';
+
+const migrationSql = readFileSync(
+  fileURLToPath(new URL('../migrations/0009_memory_engine.sql', import.meta.url)),
+  'utf8',
+);
+
+/** Minimal in-memory D1 shim backed by Node's built-in SQLite (with FTS5). */
+function createTestD1(): D1Database & { close(): void } {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(migrationSql);
+
+  const makeStmt = (sql: string, params: unknown[] = []): D1PreparedStatement => {
+    const stmt: Partial<D1PreparedStatement> = {
+      bind(...values: unknown[]) {
+        return makeStmt(sql, values);
+      },
+      async first<T = Record<string, unknown>>(col?: string): Promise<T | null> {
+        const prepared = sqlite.prepare(sql);
+        const row = prepared.get(...(params as Array<string | number | null>)) as
+          | Record<string, unknown>
+          | undefined;
+        if (!row) return null;
+        if (col) return (row[col] as T) ?? null;
+        return row as T;
+      },
+      async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
+        const prepared = sqlite.prepare(sql);
+        const rows = prepared.all(...(params as Array<string | number | null>)) as T[];
+        return {
+          results: rows,
+          success: true,
+          meta: {
+            duration: 0,
+            size_after: 0,
+            rows_read: rows.length,
+            rows_written: 0,
+            last_row_id: 0,
+            changed_db: false,
+            changes: 0,
+          },
+        };
+      },
+      async run<T = Record<string, unknown>>(): Promise<D1Result<T>> {
+        const prepared = sqlite.prepare(sql);
+        const info = prepared.run(...(params as Array<string | number | null>));
+        return {
+          results: [] as T[],
+          success: true,
+          meta: {
+            duration: 0,
+            size_after: 0,
+            rows_read: 0,
+            rows_written: Number(info.changes ?? 0),
+            last_row_id: Number(info.lastInsertRowid ?? 0),
+            changed_db: Number(info.changes ?? 0) > 0,
+            changes: Number(info.changes ?? 0),
+          },
+        };
+      },
+    };
+    return stmt as D1PreparedStatement;
+  };
+
+  return {
+    prepare(sql: string) {
+      return makeStmt(sql);
+    },
+    close() {
+      sqlite.close();
+    },
+  } as unknown as D1Database & { close(): void };
+}
+
+test('0009_memory_engine migration creates tables, FTS5 index, and triggers', async () => {
+  const db = createTestD1();
+  const tables = await db
+    .prepare(
+      "select name from sqlite_master where name in ('memory_profiles', 'memory_items', 'memory_items_fts') order by name",
+    )
+    .all<{ name: string }>();
+  assert.deepEqual(
+    (tables.results ?? []).map((r) => r.name),
+    ['memory_items', 'memory_items_fts', 'memory_profiles'],
+  );
+  const triggers = await db
+    .prepare("select name from sqlite_master where type = 'trigger' order by name")
+    .all<{ name: string }>();
+  assert.equal((triggers.results ?? []).length, 3);
+  db.close();
+});
+
+test('MemoryEngine saves, deduplicates by reinforcing, searches via FTS5, and isolates users', async () => {
+  const db = createTestD1();
+  let clock = 1_700_000_000_000;
+  const userA = new MemoryEngine(db, 'user-a', { now: () => clock });
+  const userB = new MemoryEngine(db, 'user-b', { now: () => clock });
+
+  const first = await userA.saveItem({
+    kind: 'preference',
+    text: 'Prefers oat milk flat whites in the morning',
+    source: 'explicit',
+    sourceDeviceId: 'macbook-pro',
+  });
+  assert.equal(first.mentionCount, 1);
+
+  clock += 60_000;
+  const dup = await userA.saveItem({
+    kind: 'preference',
+    text: 'prefers oat milk flat whites in the morning!',
+    source: 'auto',
+  });
+  assert.equal(dup.id, first.id, 'normalized duplicate should reinforce instead of creating a second row');
+  assert.equal(dup.mentionCount, 2);
+
+  await userB.saveItem({ kind: 'fact', text: 'Lives in Seattle and drinks oat milk' });
+
+  const hitsA = await userA.searchItems({ text: 'oat milk' });
+  assert.equal(hitsA.length, 1);
+  assert.equal(hitsA[0]?.item.id, first.id);
+
+  const hitsB = await userB.searchItems({ text: 'oat milk' });
+  assert.equal(hitsB.length, 1);
+  assert.match(hitsB[0]?.item.text ?? '', /Seattle/);
+  db.close();
+});
+
+test('Episodic TTL expiry and decay scoring naturally fade old events', async () => {
+  const db = createTestD1();
+  const DAY = 24 * 60 * 60 * 1000;
+  let clock = 1_700_000_000_000;
+  const engine = new MemoryEngine(db, 'user-1', { now: () => clock });
+
+  const episode = await engine.saveItem({
+    kind: 'episode',
+    text: 'Stressed about Friday production deploy',
+    salience: 0.7,
+    ttlDays: 7,
+  });
+  const fact = await engine.saveItem({
+    kind: 'fact',
+    text: 'Works on the Eevee voice assistant',
+    salience: 0.7,
+  });
+
+  // 3 days later: both active, fact decays slower than episode
+  clock += 3 * DAY;
+  assert.ok(computeDecayScore(fact, clock) > computeDecayScore(episode, clock));
+  assert.equal((await engine.listActiveItems()).length, 2);
+
+  // 8 days later: episode expired, fact remains active
+  clock += 5 * DAY;
+  const remaining = await engine.listActiveItems();
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0]?.id, fact.id);
+  assert.equal((await engine.searchItems({ text: 'deploy' })).length, 0);
+  db.close();
+});
+
+test('buildSessionMemoryContext combines Core Profile and recent items and respects enabled=false', async () => {
+  const db = createTestD1();
+  const engine = new MemoryEngine(db, 'user-1');
+
+  assert.equal(await engine.buildSessionMemoryContext(), '');
+
+  await engine.updateProfile({
+    summary: '- Based in Austin\n- Usually prefers concise spoken replies',
+  });
+  await engine.saveItem({ kind: 'thread', text: 'Shipping cross-device memory for Eevee' });
+  // Verbatim match already in profile should not be repeated in Recent notes.
+  await engine.saveItem({ kind: 'fact', text: 'Based in Austin' });
+
+  const ctx = await engine.buildSessionMemoryContext();
+  assert.match(ctx, /<eevee_memory>/);
+  assert.match(ctx, /Background awareness:/);
+  assert.match(ctx, /Based in Austin/);
+  assert.match(ctx, /\[thread\] Shipping cross-device memory for Eevee/);
+  assert.equal(ctx.includes('[fact] Based in Austin'), false);
+
+  await engine.updateProfile({ enabled: false });
+  assert.equal(await engine.buildSessionMemoryContext(), '');
+  db.close();
+});
+
+test('ingestSession applies conservative ADD/REINFORCE/UPDATE/ARCHIVE mutations and caps at 3', async () => {
+  const db = createTestD1();
+  const engine = new MemoryEngine(db, 'user-1');
+
+  const existingHabit = await engine.saveItem({
+    kind: 'habit',
+    text: 'Runs every morning before work',
+    salience: 0.5,
+  });
+  const oldThread = await engine.saveItem({
+    kind: 'thread',
+    text: 'Planning a trip to Chicago',
+    salience: 0.6,
+  });
+  const oldFact = await engine.saveItem({
+    kind: 'fact',
+    text: 'Uses Neovim as primary editor',
+    salience: 0.6,
+  });
+
+  // Short transcript is skipped without calling Gemini.
+  let fetchCalls = 0;
+  const skipped = await engine.ingestSession({
+    turns: [{ source: 'user', text: 'hi' }],
+    apiKey: 'test-key',
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      throw new Error('should not be called');
+    },
+  });
+  assert.equal(skipped.skipped, true);
+  assert.equal(fetchCalls, 0);
+
+  // Full session returns 4 operations; engine must cap at 3 and update profile lightly.
+  const mockFetch: typeof fetch = async () => {
+    fetchCalls += 1;
+    const plan = {
+      operations: [
+        { op: 'REINFORCE', id: existingHabit.id, salienceDelta: 0.1 },
+        { op: 'UPDATE', id: oldFact.id, text: 'Switched to Cursor as primary editor', kind: 'fact' },
+        { op: 'ARCHIVE', id: oldThread.id, reason: 'trip completed' },
+        { op: 'ADD', kind: 'episode', text: 'This fourth op should be ignored by the cap of 3' },
+      ],
+      profileSummary: '- Morning runner\n- Uses Cursor for coding',
+    };
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: JSON.stringify(plan) }] } }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const result = await engine.ingestSession({
+    turns: [
+      { source: 'user', text: 'Just got back from my morning run and I switched from Neovim to Cursor today.' },
+      { source: 'model', text: 'Nice run! How are you liking Cursor so far?' },
+      { source: 'user', text: 'Really enjoying it, and my Chicago trip wrapped up great.' },
+    ],
+    deviceId: 'mac-mini',
+    apiKey: 'test-key',
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(fetchCalls, 1);
+  assert.equal(result.skipped, false);
+  assert.equal(result.applied, 3);
+  assert.equal(result.profileUpdated, true);
+
+  const active = await engine.listActiveItems();
+  assert.equal(active.length, 2, 'reinforced habit + superseded fact active; archived thread + capped 4th op absent');
+  assert.ok(active.some((m) => m.id === existingHabit.id && m.mentionCount === 2));
+  assert.ok(active.some((m) => m.text === 'Switched to Cursor as primary editor'));
+
+  const profile = await engine.getProfile();
+  assert.equal(profile.summary, '- Morning runner\n- Uses Cursor for coding');
+  assert.equal(profile.revision, 1);
+  assert.ok(profile.lastConsolidatedAt !== null);
+  db.close();
+});
+
+test('Live memory tools (remember, recall_memory, forget_memory) work end-to-end', async () => {
+  const db = createTestD1();
+  const engine = new MemoryEngine(db, 'user-1');
+
+  const saved = await executeMemoryTool(engine, 'remember', {
+    text: 'Allergic to peanuts',
+    kind: 'fact',
+  });
+  assert.equal(saved.isError, false);
+
+  const recalled = await executeMemoryTool(engine, 'recall_memory', { query: 'peanuts' });
+  assert.equal(recalled.isError, false);
+  const memories = (recalled.result as { memories: Array<{ text: string }> }).memories;
+  assert.equal(memories.length, 1);
+  assert.equal(memories[0]?.text, 'Allergic to peanuts');
+
+  const forgotten = await executeMemoryTool(engine, 'forget_memory', { query: 'peanuts' });
+  assert.equal(forgotten.isError, false);
+  assert.equal((forgotten.result as { forgottenCount: number }).forgottenCount, 1);
+
+  const afterForget = await executeMemoryTool(engine, 'recall_memory', { query: 'peanuts' });
+  assert.equal((afterForget.result as { memories: unknown[] }).memories.length, 0);
+  db.close();
+});
+
+test('parseConsolidationResponse and sanitizeFtsQuery handle noisy inputs safely', () => {
+  assert.equal(sanitizeFtsQuery('  "hello" OR * world! '), '"hello"* OR "OR"* OR "world"*');
+  assert.equal(sanitizeFtsQuery('   ...   '), '');
+
+  const parsed = parseConsolidationResponse('```json\n{"operations":[{"op":"ADD","kind":"habit","text":"Drinks green tea at 3pm"}],"profileSummary":null}\n```');
+  assert.equal(parsed.operations.length, 1);
+  assert.equal(parsed.profileSummary, null);
+
+  assert.deepEqual(parseConsolidationResponse('not valid json'), {
+    operations: [],
+    profileSummary: null,
+  });
+});

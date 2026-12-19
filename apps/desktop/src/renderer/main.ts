@@ -342,6 +342,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
       thinkingLevel: settings.thinkingLevel,
     }),
     revokeLiveToken: async () => undefined,
+    ingestSessionMemory: async () => undefined,
     callBackendTool: async () => ({ isError: false, result: { ok: true } }),
     listMcpServers: async () => mcpServers,
     saveMcpServer: async (input) => {
@@ -1262,8 +1263,16 @@ async function boot(): Promise<void> {
     });
     startupBuffer = buffer;
 
+    const sessionTurns: Array<{ source: 'user' | 'model'; text: string; at: number }> = [];
+    let sessionIdForMemory: string | undefined;
+    let memoryIngested = false;
+
     const next: LiveSession = new LiveSession({
-      createGrant: () => bridge.createLiveSession(),
+      createGrant: async () => {
+        const grant = await bridge.createLiveSession();
+        sessionIdForMemory = grant.interactionId;
+        return grant;
+      },
       revokeGrant: ({ interactionId, authToken }) => bridge.revokeLiveToken(interactionId, authToken),
       onToolCall: (call) =>
         bridge.callBackendTool({
@@ -1329,6 +1338,13 @@ async function boot(): Promise<void> {
             if (detail !== undefined && detail !== 'sign_off' && detail !== 'silence' && detail !== 'user_request') {
               showMainError(detail);
             }
+            if (!memoryIngested && sessionTurns.length >= 2) {
+              memoryIngested = true;
+              void bridge.ingestSessionMemory({
+                ...(sessionIdForMemory ? { sessionId: sessionIdForMemory } : {}),
+                turns: sessionTurns.slice(),
+              });
+            }
             phase = settings.wakeWordEnabled && wakeState.status === 'ready' ? 'listening' : 'idle';
             renderVisualizer(0, phase, false);
             updateStageUi();
@@ -1346,6 +1362,10 @@ async function boot(): Promise<void> {
         onTranscript: (source, text) => {
           if (source === 'model') {
             remoteAudioMonitor?.noteModelSpeech();
+          }
+          const trimmed = text.trim();
+          if (trimmed !== '') {
+            sessionTurns.push({ source, text: trimmed, at: Date.now() });
           }
           addLog(`${source === 'user' ? 'You' : 'Granola'}: ${text}`);
         },

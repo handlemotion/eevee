@@ -57,6 +57,10 @@ export interface GranolaBridge {
   updateSettings(patch: Partial<UserSettings>): Promise<UserSettings>;
   createLiveSession(): Promise<LiveInteractionGrant>;
   revokeLiveToken(interactionId: string, authToken: string): Promise<void>;
+  ingestSessionMemory(input: {
+    sessionId?: string;
+    turns: Array<{ source: 'user' | 'model'; text: string; at?: number }>;
+  }): Promise<void>;
   callBackendTool(input: {
     callId: string;
     name: string;

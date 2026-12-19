@@ -3,11 +3,36 @@
 // sign in to Granola and start talking immediately without pasting a local API key.
 
 import type { Env } from '../env.js';
+import { getCloudMcpLiveToolset } from '../mcp/store.js';
+import { MemoryEngine } from '../memory/engine.js';
+import { MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
 import { getSecret } from '../secrets.js';
 import { TokenNotConfiguredError } from '../token.js';
 
 const LIVE_INTERACTIONS_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const DEFAULT_TTL_SECONDS = 900;
+
+export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
+  type: 'function',
+  name: 'delegate_task',
+  description:
+    'Delegates a complex, multi-step, or long-running workflow to a background agent task. Background tasks run autonomously with access to all connected MCP servers. Use direct MCP tools for quick questions or single-step actions, and use delegate_task for complex multi-step flows.',
+  parameters: {
+    type: 'object',
+    properties: {
+      task: {
+        type: 'string',
+        description: 'Clear, self-contained description of what the background task should accomplish.',
+      },
+      urgency: {
+        type: 'string',
+        enum: ['routine', 'urgent', 'context_only'],
+        description: 'Optional urgency level (defaults to routine).',
+      },
+    },
+    required: ['task'],
+  },
+};
 
 export interface CloudLiveInteractionInput {
   model?: string;
@@ -29,7 +54,7 @@ export interface CloudLiveInteractionGrant {
   thinkingLevel: string;
 }
 
-async function resolveVoiceKey(env: Env, userId: string): Promise<string> {
+export async function resolveVoiceKey(env: Env, userId: string): Promise<string> {
   const userKey = await getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined);
   const key = (userKey?.trim() || env.GEMINI_API_KEY?.trim() || '');
   if (!key) throw new TokenNotConfiguredError();
@@ -55,19 +80,90 @@ export async function createCloudLiveInteraction(
   const ttlSeconds = Math.min(Math.max(input.tokenTtlSeconds ?? DEFAULT_TTL_SECONDS, 60), 1800);
   const expireTimeIso = new Date(Date.now() + ttlSeconds * 1000).toISOString();
 
+  const memoryEngine = new MemoryEngine(env.DB, userId);
+
+  const [mcpToolset, memorySeed] = await Promise.all([
+    getCloudMcpLiveToolset(env, userId).catch(() => ({
+      declarations: [],
+      contextHint: '',
+      connectedServerCount: 0,
+      enabledToolCount: 0,
+    })),
+    Promise.race([
+      (async () => {
+        const profile = await memoryEngine.getProfile();
+        if (!profile.enabled) return { enabled: false, context: '' };
+        const context = await memoryEngine.buildSessionMemoryContext();
+        return { enabled: true, context };
+      })().catch(() => ({ enabled: false, context: '' })),
+      new Promise<{ enabled: boolean; context: string }>((resolve) =>
+        setTimeout(() => resolve({ enabled: true, context: '' }), 450),
+      ),
+    ]),
+  ]);
+
+  const mergedTools: Array<Record<string, unknown>> = [];
+  const seenNames = new Set<string>();
+  for (const tool of Array.isArray(input.tools) ? input.tools : []) {
+    if (tool && typeof tool === 'object') {
+      const name = typeof tool.name === 'string' ? tool.name : undefined;
+      if (name) seenNames.add(name);
+      mergedTools.push(tool);
+    }
+  }
+  if (!seenNames.has('delegate_task')) {
+    mergedTools.push(DELEGATE_TASK_TOOL);
+    seenNames.add('delegate_task');
+  }
+  if (memorySeed.enabled) {
+    for (const memTool of MEMORY_LIVE_TOOLS) {
+      const name = typeof memTool.name === 'string' ? memTool.name : undefined;
+      if (name && !seenNames.has(name)) {
+        mergedTools.push(memTool);
+        seenNames.add(name);
+      }
+    }
+  }
+  for (const decl of mcpToolset.declarations) {
+    if (!seenNames.has(decl.name)) {
+      mergedTools.push(decl as unknown as Record<string, unknown>);
+      seenNames.add(decl.name);
+    }
+  }
+
+  const instructionParts: string[] = [];
+  if (input.systemInstruction?.trim()) {
+    instructionParts.push(input.systemInstruction.trim());
+  }
+  if (memorySeed.enabled) {
+    instructionParts.push(SOFT_MEMORY_GUIDANCE_INSTRUCTION);
+  }
+  if (mcpToolset.contextHint) {
+    instructionParts.push(mcpToolset.contextHint);
+  } else {
+    instructionParts.push(
+      'For complex, multi-step, or long-running work, call delegate_task to hand it off to a background task.',
+    );
+  }
+  const effectiveSystemInstruction = instructionParts.join(' ');
+
   const createBody: Record<string, unknown> = {
     model,
     store: false,
-    ...(input.systemInstruction ? { system_instruction: input.systemInstruction } : {}),
-    ...(Array.isArray(input.tools) && input.tools.length > 0 ? { tools: input.tools } : {}),
+    ...(effectiveSystemInstruction ? { system_instruction: effectiveSystemInstruction } : {}),
+    ...(mergedTools.length > 0 ? { tools: mergedTools } : {}),
     generation_config: {
       thinking_level: thinkingLevel,
       speech_config: [{ voice, language: input.language ?? 'en-US' }],
     },
   };
 
-  if (input.memoryContext?.trim()) {
-    createBody.input = input.memoryContext;
+  const combinedMemoryContext = [memorySeed.context.trim(), input.memoryContext?.trim() ?? '']
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (combinedMemoryContext) {
+    createBody.input = combinedMemoryContext;
     createBody.input_mode = 'silent';
   }
 

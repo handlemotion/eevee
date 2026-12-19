@@ -1,7 +1,5 @@
 import {
-  HashEmbedder,
   type ConfirmationDecision,
-  type MemoryKind,
   type NewConfirmationRequest,
 } from '@granola/shared';
 import { Hono } from 'hono';
@@ -23,15 +21,48 @@ import {
   getBoatAuthStatus,
   takeBoatState,
 } from './boat/auth.js';
-import { intVar, type Env } from './env.js';
+import { type Env } from './env.js';
 import {
   createCloudLiveInteraction,
   getCloudVoiceStatus,
+  resolveVoiceKey,
   revokeCloudLiveToken,
   type CloudLiveInteractionInput,
 } from './live/interactions.js';
-import { D1MemoryStore } from './memory/d1.js';
-import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, listSecretNames, setSecret } from './secrets.js';
+import {
+  McpConnectionError,
+  buildTaskMcpConfig,
+  callCloudMcpTool,
+  completeMcpOAuth,
+  deleteMcpConnection,
+  listMcpConnections,
+  patchMcpConnection,
+  refreshMcpConnection,
+  signOutMcpOAuth,
+  startMcpOAuth,
+  upsertMcpConnection,
+} from './mcp/store.js';
+import type { CloudMcpUpsertInput } from './mcp/types.js';
+import {
+  completeOnePasswordCallback,
+  connectOnePasswordServiceAccount,
+  createOnePasswordAuthorizeUrl,
+  disconnectOnePassword,
+  getOnePasswordStatus,
+  OnePasswordAuthError,
+  onePasswordOAuthConfigured,
+} from './onepassword/auth.js';
+import { isMemoryItemKind, MemoryEngine, normalizeMemoryKind } from './memory/engine.js';
+import { executeMemoryTool, isMemoryToolName } from './memory/tools.js';
+import type { SessionTranscriptTurn } from './memory/types.js';
+import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, listSecretNames, SecretsUnavailable, setSecret } from './secrets.js';
+import {
+  createVaultItem,
+  deleteVaultItem,
+  listVault,
+  updateVaultItem,
+  VaultError,
+} from './vault/store.js';
 import {
   normalizeAccountSettings,
   normalizeDeviceSettings,
@@ -74,7 +105,19 @@ app.onError((err, c) => {
   if (err instanceof BoatAuthError) {
     return c.json({ error: err.code, message: err.message }, err.status);
   }
+  if (err instanceof OnePasswordAuthError) {
+    return c.json({ error: err.code, message: err.message }, err.status);
+  }
+  if (err instanceof VaultError) {
+    return c.json({ error: err.code, message: err.message }, err.status);
+  }
+  if (err instanceof SecretsUnavailable) {
+    return c.json({ error: 'secrets_unavailable', message: 'The vault is not configured on this server.' }, 503);
+  }
   if (err instanceof DeviceFlowError) {
+    return c.json({ error: err.code, message: err.message }, err.status);
+  }
+  if (err instanceof McpConnectionError) {
     return c.json({ error: err.code, message: err.message }, err.status);
   }
   console.error('unhandled error', err);
@@ -87,12 +130,13 @@ app.get('/health', (c) => {
   return c.json({
     status: 'ok',
     service: 'eevee',
-    features: ['auth-otp', 'tasks-do', 'boat-oauth', 'computers', 'antigravity-agy', 'memory', 'confirmations', 'live-voice'],
+    features: ['auth-otp', 'tasks-do', 'boat-oauth', 'onepassword', 'vault', 'mcp-connections', 'computers', 'antigravity-agy', 'memory', 'confirmations', 'live-voice'],
     model: c.env.LIVE_MODEL ?? 'gemini-live-duplex-1',
     authConfigured: Boolean(c.env.BETTER_AUTH_SECRET?.trim()),
     secretsConfigured: Boolean(c.env.SECRETS_KEK?.trim()),
     geminiKeyConfigured: Boolean(c.env.GEMINI_API_KEY?.trim()),
     boatOAuthConfigured: Boolean(c.env.BOAT_OAUTH_CLIENT_ID?.trim() && c.env.BOAT_OAUTH_CLIENT_SECRET?.trim()),
+    onePasswordOAuthConfigured: onePasswordOAuthConfigured(c.env),
     emailFrom: c.env.EMAIL_FROM ?? 'sign-in@eevee.work',
   });
 });
@@ -168,6 +212,10 @@ app.use('/v1/antigravity', requireUser);
 app.use('/v1/boat/status', requireUser);
 app.use('/v1/boat/connect', requireUser);
 app.use('/v1/boat', requireUser);
+app.use('/v1/onepassword/*', requireUser);
+app.use('/v1/onepassword', requireUser);
+app.use('/v1/vault/*', requireUser);
+app.use('/v1/vault', requireUser);
 app.use('/v1/secrets/*', requireUser);
 app.use('/v1/secrets', requireUser);
 app.use('/v1/settings/*', requireUser);
@@ -176,10 +224,14 @@ app.use('/v1/computers/*', requireUser);
 app.use('/v1/computers', requireUser);
 app.use('/v1/sessions/*', requireUser);
 app.use('/v1/memory/*', requireUser);
+app.use('/v1/memory', requireUser);
 app.use('/v1/confirmations/*', requireUser);
 app.use('/v1/confirmations', requireUser);
 app.use('/v1/idempotency/*', requireUser);
 app.use('/v1/live/*', requireUser);
+app.use('/v1/mcp/connections/*', requireUser);
+app.use('/v1/mcp/connections', requireUser);
+app.use('/v1/tools/*', requireUser);
 
 // --- Tasks (delegated through per-user TaskCoordinator Durable Object) ---
 
@@ -466,7 +518,12 @@ app.get('/v1/computers/:id/poll', async (c) => {
     .run();
   if ((claim.meta.changes ?? 0) !== 1) return c.json({ task: null });
 
-  return c.json({ task: candidate });
+  const taskMcp = await buildTaskMcpConfig(c.env, user.id).catch(() => ({
+    config: { mcpServers: {} },
+    serverNames: [],
+  }));
+
+  return c.json({ task: candidate, mcpConfig: taskMcp.config });
 });
 
 app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
@@ -551,6 +608,330 @@ app.delete('/v1/boat', async (c) => {
   return c.json({ ok: true });
 });
 
+// --- Remote MCP Connections (shared by Eevee voice & delegated Tasks) ---
+
+app.get('/v1/mcp/connections', async (c) => {
+  const user = c.get('user');
+  return c.json({ connections: await listMcpConnections(c.env, user.id) });
+});
+
+app.post('/v1/mcp/connections', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<CloudMcpUpsertInput & Record<string, unknown>>(c);
+  const connection = await upsertMcpConnection(c.env, user.id, {
+    ...(typeof body.id === 'string' ? { id: body.id } : {}),
+    name: typeof body.name === 'string' ? body.name : '',
+    url: typeof body.url === 'string' ? body.url : '',
+    ...(body.transport === 'http' || body.transport === 'sse' ? { transport: body.transport } : {}),
+    ...(body.authMode === 'auto' || body.authMode === 'oauth' || body.authMode === 'token' || body.authMode === 'none'
+      ? { authMode: body.authMode }
+      : {}),
+    ...(typeof body.authHeaderName === 'string' ? { authHeaderName: body.authHeaderName } : {}),
+    ...(typeof body.oauthClientId === 'string' ? { oauthClientId: body.oauthClientId } : {}),
+    ...(typeof body.oauthClientSecret === 'string' ? { oauthClientSecret: body.oauthClientSecret } : {}),
+    ...(typeof body.oauthScopes === 'string' ? { oauthScopes: body.oauthScopes } : {}),
+    ...(typeof body.authToken === 'string' ? { authToken: body.authToken } : {}),
+    ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+    ...(Array.isArray(body.disabledTools) ? { disabledTools: body.disabledTools as string[] } : {}),
+  });
+  return c.json({ connection });
+});
+
+app.patch('/v1/mcp/connections/:id', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ name?: string; enabled?: boolean; disabledTools?: string[] }>(c);
+  const connection = await patchMcpConnection(c.env, user.id, c.req.param('id'), {
+    ...(typeof body.name === 'string' ? { name: body.name } : {}),
+    ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+    ...(Array.isArray(body.disabledTools) ? { disabledTools: body.disabledTools } : {}),
+  });
+  return c.json({ connection });
+});
+
+app.delete('/v1/mcp/connections/:id', async (c) => {
+  const user = c.get('user');
+  const deleted = await deleteMcpConnection(c.env, user.id, c.req.param('id'));
+  return c.json({ ok: true, deleted });
+});
+
+app.post('/v1/mcp/connections/:id/refresh', async (c) => {
+  const user = c.get('user');
+  const connection = await refreshMcpConnection(c.env, user.id, c.req.param('id'));
+  return c.json({ connection });
+});
+
+app.post('/v1/mcp/connections/:id/oauth/start', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ returnTo?: string }>(c);
+  const returnTo = typeof body.returnTo === 'string' && body.returnTo.startsWith('/') ? body.returnTo : '/';
+  return c.json(await startMcpOAuth(c.env, user.id, c.req.param('id'), c.req.url, returnTo));
+});
+
+app.post('/v1/mcp/connections/:id/oauth/signout', async (c) => {
+  const user = c.get('user');
+  const connection = await signOutMcpOAuth(c.env, user.id, c.req.param('id'));
+  return c.json({ connection });
+});
+
+app.get('/v1/mcp/oauth/callback', async (c) => {
+  const error = c.req.query('error');
+  if (error) {
+    const desc = c.req.query('error_description') || error;
+    return c.redirect(`/?mcp_error=${encodeURIComponent(desc)}`);
+  }
+  const code = c.req.query('code') ?? '';
+  const state = c.req.query('state') ?? '';
+  if (!code || !state) return c.redirect('/?mcp_error=missing_code');
+  try {
+    const result = await completeMcpOAuth(c.env, state, code);
+    const target = new URL(result.returnTo || '/', c.req.url);
+    if (result.state === 'connected') {
+      target.searchParams.set('mcp_connected', result.name);
+    } else if (result.error) {
+      target.searchParams.set('mcp_error', `${result.name}: ${result.error}`);
+    }
+    return c.redirect(`${target.pathname}${target.search}`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'OAuth callback failed';
+    return c.redirect(`/?mcp_error=${encodeURIComponent(msg)}`);
+  }
+});
+
+// --- Live Tool Execution (Eevee voice -> Cloud MCP tools & delegate_task) ---
+
+app.post('/v1/tools/call', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    callId?: string;
+    toolName?: string;
+    input?: Record<string, unknown>;
+    sessionId?: string;
+  }>(c);
+  const callId = typeof body.callId === 'string' ? body.callId : crypto.randomUUID();
+  const toolName = typeof body.toolName === 'string' ? body.toolName.trim() : '';
+  const toolInput =
+    typeof body.input === 'object' && body.input !== null && !Array.isArray(body.input)
+      ? body.input
+      : {};
+  const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : 'voice';
+
+  if (!toolName) {
+    return c.json({
+      callId,
+      toolName: 'unknown',
+      status: 'error',
+      error: { code: 'invalid_request', message: 'toolName is required' },
+      scheduling: 'WHEN_IDLE',
+    });
+  }
+
+  if (toolName === 'delegate_task') {
+    const description =
+      typeof toolInput.task === 'string' && toolInput.task.trim()
+        ? toolInput.task.trim()
+        : typeof toolInput.description === 'string' && toolInput.description.trim()
+          ? toolInput.description.trim()
+          : '';
+    if (!description) {
+      return c.json({
+        callId,
+        toolName,
+        status: 'error',
+        error: { code: 'invalid_request', message: 'delegate_task requires a non-empty task description.' },
+        scheduling: 'WHEN_IDLE',
+      });
+    }
+    const urgency =
+      toolInput.urgency === 'urgent' || toolInput.urgency === 'context_only' ? toolInput.urgency : 'routine';
+    const boatStatus = await getBoatAuthStatus(c.env, user.id).catch(() => ({ connected: false }));
+    let target: 'boat' | 'computer' = 'boat';
+    if (!boatStatus.connected) {
+      const comp = await c.env.DB.prepare('select id from computers where user_id = ? order by last_seen_at desc limit 1')
+        .bind(user.id)
+        .first<{ id: string }>();
+      if (comp) target = 'computer';
+    }
+
+    const res = await taskStub(c.env, user.id).fetch('https://task-coordinator/tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        userId: user.id,
+        description,
+        target,
+        sessionId,
+        urgency,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return c.json({
+        callId,
+        toolName,
+        status: 'error',
+        error: {
+          code: typeof data.error === 'string' ? data.error : 'task_failed',
+          message: typeof data.message === 'string' ? data.message : 'Could not start background task.',
+        },
+        scheduling: 'WHEN_IDLE',
+      });
+    }
+    return c.json({
+      callId,
+      toolName,
+      status: 'ok',
+      output: data,
+      scheduling: urgency === 'urgent' ? 'INTERRUPT' : 'WHEN_IDLE',
+    });
+  }
+
+  if (isMemoryToolName(toolName)) {
+    const engine = new MemoryEngine(c.env.DB, user.id);
+    const outcome = await executeMemoryTool(engine, toolName, toolInput);
+    if (outcome.isError) {
+      const errMsg =
+        typeof outcome.result === 'object' &&
+        outcome.result !== null &&
+        'error' in outcome.result &&
+        typeof (outcome.result as { error?: unknown }).error === 'string'
+          ? (outcome.result as { error: string }).error
+          : 'Memory tool failed';
+      return c.json({
+        callId,
+        toolName,
+        status: 'error',
+        error: { code: 'memory_tool_error', message: errMsg },
+        output: outcome.result,
+        scheduling: 'WHEN_IDLE',
+      });
+    }
+    return c.json({
+      callId,
+      toolName,
+      status: 'ok',
+      output: outcome.result,
+      scheduling: 'WHEN_IDLE',
+    });
+  }
+
+  const mcpResult = await callCloudMcpTool(c.env, user.id, toolName, toolInput);
+  if (mcpResult !== null) {
+    if (mcpResult.isError) {
+      const errMsg =
+        typeof mcpResult.result === 'object' &&
+        mcpResult.result !== null &&
+        'error' in mcpResult.result &&
+        typeof (mcpResult.result as { error?: unknown }).error === 'string'
+          ? (mcpResult.result as { error: string }).error
+          : 'MCP tool call failed';
+      return c.json({
+        callId,
+        toolName,
+        status: 'error',
+        error: { code: 'mcp_tool_error', message: errMsg },
+        output: mcpResult.result,
+        scheduling: 'WHEN_IDLE',
+      });
+    }
+    return c.json({
+      callId,
+      toolName,
+      status: 'ok',
+      output: mcpResult.result,
+      scheduling: 'WHEN_IDLE',
+    });
+  }
+
+  return c.json({
+    callId,
+    toolName,
+    status: 'error',
+    error: { code: 'unknown_tool', message: `Tool "${toolName}" is not available.` },
+    scheduling: 'WHEN_IDLE',
+  });
+});
+
+// --- 1Password (1Password for Agents OAuth + Service Account) ---
+
+app.get('/v1/onepassword/status', async (c) => {
+  const user = c.get('user');
+  return c.json(await getOnePasswordStatus(c.env, user.id));
+});
+
+app.post('/v1/onepassword/connect', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ returnTo: string }>(c);
+  const returnTo = typeof body.returnTo === 'string' && body.returnTo.startsWith('/') ? body.returnTo : '/';
+  return c.json(await createOnePasswordAuthorizeUrl(c.env, user.id, c.req.url, returnTo));
+});
+
+app.post('/v1/onepassword/callback', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    code: string;
+    state: string;
+    integrationKey?: string;
+    baseUrl?: string;
+  }>(c);
+  const result = await completeOnePasswordCallback(c.env, user.id, {
+    code: body.code ?? '',
+    state: body.state ?? '',
+    integrationKey: body.integrationKey,
+    baseUrl: body.baseUrl,
+    requestUrl: c.req.url,
+  });
+  return c.json({ ok: true, returnTo: result.returnTo });
+});
+
+app.put('/v1/onepassword/service-account', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ token: string }>(c);
+  await connectOnePasswordServiceAccount(c.env, user.id, body.token ?? '');
+  return c.json({ ok: true, status: await getOnePasswordStatus(c.env, user.id) });
+});
+
+app.delete('/v1/onepassword', async (c) => {
+  const user = c.get('user');
+  await disconnectOnePassword(c.env, user.id);
+  return c.json({ ok: true });
+});
+
+// --- Eevee Vault (logins, cards, secrets, notes — write-only encrypted storage) ---
+
+app.use('/v1/vault', async (c, next) => {
+  await next();
+  c.header('Cache-Control', 'no-store');
+});
+app.use('/v1/vault/*', async (c, next) => {
+  await next();
+  c.header('Cache-Control', 'no-store');
+});
+
+app.get('/v1/vault', async (c) => {
+  const user = c.get('user');
+  return c.json({ items: await listVault(c.env, user.id) });
+});
+
+app.post('/v1/vault', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<Record<string, unknown>>(c);
+  const item = await createVaultItem(c.env, user.id, body);
+  return c.json({ item }, 201);
+});
+
+app.patch('/v1/vault/:id', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<Record<string, unknown>>(c);
+  const item = await updateVaultItem(c.env, user.id, c.req.param('id'), body);
+  return c.json({ item });
+});
+
+app.delete('/v1/vault/:id', async (c) => {
+  const user = c.get('user');
+  await deleteVaultItem(c.env, user.id, c.req.param('id'));
+  return c.json({ ok: true });
+});
+
 // --- Per-User Encrypted Secrets ---
 
 app.get('/v1/secrets', async (c) => {
@@ -603,48 +984,122 @@ app.post('/v1/live/interactions/:id/revoke', async (c) => {
   return c.json({ ok: true });
 });
 
-// --- Per-User Memory (D1 + FTS5) ---
+// --- Per-User Cross-Device Memory Engine (D1 + FTS5 + Async Reflection) ---
 
-function memoryFor(env: Env, userId: string): D1MemoryStore {
-  return new D1MemoryStore(env.DB, userId, new HashEmbedder(intVar(env.EMBEDDING_DIMENSIONS, 768)));
+function memoryFor(env: Env, userId: string): MemoryEngine {
+  return new MemoryEngine(env.DB, userId);
 }
+
+app.get('/v1/memory', async (c) => {
+  const user = c.get('user');
+  const engine = memoryFor(c.env, user.id);
+  const rawKind = c.req.query('kind');
+  const kind = rawKind && isMemoryItemKind(rawKind) ? rawKind : undefined;
+  const limit = Number(c.req.query('limit') ?? 60);
+  const [profile, items] = await Promise.all([
+    engine.getProfile(),
+    engine.listActiveItems({ ...(kind ? { kind } : {}), ...(Number.isFinite(limit) ? { limit } : {}) }),
+  ]);
+  return c.json({ profile, items });
+});
+
+app.get('/v1/memory/profile', async (c) => {
+  const user = c.get('user');
+  return c.json({ profile: await memoryFor(c.env, user.id).getProfile() });
+});
+
+app.patch('/v1/memory/profile', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ enabled?: boolean; summary?: string }>(c);
+  const profile = await memoryFor(c.env, user.id).updateProfile({
+    ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+    ...(typeof body.summary === 'string' ? { summary: body.summary } : {}),
+  });
+  return c.json({ profile });
+});
+
+app.post('/v1/memory/ingest', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    sessionId?: string;
+    deviceId?: string;
+    turns?: SessionTranscriptTurn[];
+  }>(c);
+
+  const turns = Array.isArray(body.turns) ? body.turns : [];
+  if (turns.length < 2) {
+    return c.json({ accepted: false, reason: 'transcript_too_short' }, 202);
+  }
+
+  const engine = memoryFor(c.env, user.id);
+  const run = async () => {
+    try {
+      const apiKey = await resolveVoiceKey(c.env, user.id);
+      await engine.ingestSession({
+        turns,
+        ...(typeof body.deviceId === 'string' && body.deviceId.trim() ? { deviceId: body.deviceId.trim() } : {}),
+        apiKey,
+        ...(c.env.MEMORY_MODEL?.trim() ? { model: c.env.MEMORY_MODEL.trim() } : {}),
+      });
+    } catch (err) {
+      console.error('memory ingest failed', err);
+    }
+  };
+
+  try {
+    c.executionCtx.waitUntil(run());
+  } catch {
+    // Non-Worker test environment without executionCtx.
+    await run();
+  }
+
+  return c.json({ accepted: true }, 202);
+});
 
 app.post('/v1/memory/save', async (c) => {
   const user = c.get('user');
-  const body = await readBody<{ text: string; kind: MemoryKind; metadata: Record<string, unknown> }>(c);
-  if (typeof body.text !== 'string' || typeof body.kind !== 'string') {
-    return c.json({ error: 'invalid_request', message: 'text and kind are required' }, 400);
+  const body = await readBody<{ text?: string; kind?: string; salience?: number; ttlDays?: number | null; deviceId?: string }>(c);
+  if (typeof body.text !== 'string' || !body.text.trim()) {
+    return c.json({ error: 'invalid_request', message: 'text is required' }, 400);
   }
-  const record = await memoryFor(c.env, user.id).save({
+  const item = await memoryFor(c.env, user.id).saveItem({
     text: body.text,
-    kind: body.kind,
-    ...(body.metadata ? { metadata: body.metadata } : {}),
+    kind: normalizeMemoryKind(body.kind),
+    ...(typeof body.salience === 'number' ? { salience: body.salience } : {}),
+    ...(body.ttlDays === null || typeof body.ttlDays === 'number' ? { ttlDays: body.ttlDays } : {}),
+    source: 'user_edit',
+    sourceDeviceId: typeof body.deviceId === 'string' ? body.deviceId : null,
   });
-  return c.json({ record });
+  return c.json({ item, record: item }, 201);
 });
 
 app.post('/v1/memory/search', async (c) => {
   const user = c.get('user');
-  const body = await readBody<{ query: string; kind: MemoryKind; limit: number }>(c);
+  const body = await readBody<{ query?: string; kind?: string; limit?: number }>(c);
   if (typeof body.query !== 'string') {
     return c.json({ error: 'invalid_request', message: 'query is required' }, 400);
   }
-  const hits = await memoryFor(c.env, user.id).search({
+  const hits = await memoryFor(c.env, user.id).searchItems({
     text: body.query,
-    ...(body.kind ? { kind: body.kind } : {}),
+    ...(typeof body.kind === 'string' ? { kind: normalizeMemoryKind(body.kind) } : {}),
     ...(body.limit !== undefined ? { limit: body.limit } : {}),
   });
-  return c.json({ hits: hits.map((h) => ({ ...h.record, score: Number(h.score.toFixed(3)) })) });
+  return c.json({ hits: hits.map((h) => ({ ...h.item, score: Number(h.score.toFixed(3)) })) });
 });
 
 app.post('/v1/memory/context', async (c) => {
   const user = c.get('user');
-  const body = await readBody<{ query: string; limit: number }>(c);
-  const context = await memoryFor(c.env, user.id).buildSessionContext(
-    body.query ?? 'recent preferences and active tasks',
-    body.limit ?? 8,
-  );
+  const body = await readBody<{ limit?: number }>(c);
+  const context = await memoryFor(c.env, user.id).buildSessionMemoryContext({
+    ...(typeof body.limit === 'number' ? { maxRecentItems: body.limit } : {}),
+  });
   return c.json({ inputMode: 'silent', context });
+});
+
+app.delete('/v1/memory/:id', async (c) => {
+  const user = c.get('user');
+  const deleted = await memoryFor(c.env, user.id).deleteItem(c.req.param('id'));
+  return c.json({ ok: true, deleted });
 });
 
 // --- Confirmations & Idempotency (Durable Object) ---

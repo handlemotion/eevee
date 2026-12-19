@@ -18,7 +18,45 @@ import { ANTIGRAVITY_TOKEN } from '../antigravity/sign-in.js';
 import { userBoatKey } from '../boat/auth.js';
 import { BoatClient, shellQuote } from '../boat/client.js';
 import type { Env } from '../env.js';
+import { userOnePasswordCredentials } from '../onepassword/auth.js';
+import { buildOnePasswordTaskPrompt } from '../onepassword/helpers.js';
+import { buildTaskMcpConfig } from '../mcp/store.js';
 import { getSecret } from '../secrets.js';
+import { openVaultForTask } from '../vault/store.js';
+import { buildVaultPromptSection } from '../vault/types.js';
+
+const EEVEE_VAULT_CLI = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const file = path.join(process.env.HOME || '/root', '.eevee', 'vault.json');
+let data = { items: [] };
+try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+const [cmd, name, field] = process.argv.slice(2);
+if (cmd === 'list') {
+  console.log(JSON.stringify(data.items.map((i) => ({ name: i.name, title: i.title, kind: i.kind, url: i.url, fields: Object.keys(i.values || {}) })), null, 2));
+  process.exit(0);
+}
+const item = data.items.find((i) => i.name === name);
+if (!item) { console.error('Vault item not found: ' + (name || '')); process.exit(1); }
+if (cmd === 'get') {
+  console.log(JSON.stringify({ name: item.name, title: item.title, kind: item.kind, url: item.url, values: item.values }, null, 2));
+  process.exit(0);
+}
+if (cmd === 'field' && field) {
+  if (!(field in (item.values || {}))) { console.error('Field not found: ' + field); process.exit(1); }
+  process.stdout.write(String(item.values[field]));
+  process.exit(0);
+}
+console.error('Usage: eevee-vault list | get <name> | field <name> <field>');
+process.exit(2);
+`;
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
 
 const MAX_LIVE_TASKS = 3;
 const MAX_STARTS_PER_HOUR = 60;
@@ -162,11 +200,14 @@ export class TaskCoordinator extends DurableObject<Env> {
     }
 
     // Target === 'boat': launch 1 isolated Boat.dev sandbox for this task.
-    const [boatKey, snapshot, agyToken, userGeminiKey] = await Promise.all([
+    const [boatKey, snapshot, agyToken, userGeminiKey, opCreds, taskMcp, vaultItems] = await Promise.all([
       userBoatKey(this.env, input.userId),
       getSecret(this.env, input.userId, 'BOAT_SNAPSHOT'),
       getSecret(this.env, input.userId, ANTIGRAVITY_TOKEN),
       getSecret(this.env, input.userId, 'GEMINI_API_KEY'),
+      userOnePasswordCredentials(this.env, input.userId).catch(() => undefined),
+      buildTaskMcpConfig(this.env, input.userId).catch(() => ({ config: { mcpServers: {} }, serverNames: [] })),
+      openVaultForTask(this.env, input.userId).catch(() => []),
     ]);
 
     if (!boatKey) {
@@ -190,6 +231,16 @@ export class TaskCoordinator extends DurableObject<Env> {
       const sandboxEnv: Record<string, string> = {};
       if (!agyToken && userGeminiKey) {
         sandboxEnv.GEMINI_API_KEY = userGeminiKey;
+      }
+      if (opCreds?.mode === 'service_account') {
+        sandboxEnv.OP_SERVICE_ACCOUNT_TOKEN = opCreds.serviceAccountToken;
+      } else if (opCreds?.mode === 'agentic_autofill') {
+        sandboxEnv.ONEPASSWORD_ACCESS_TOKEN = opCreds.accessToken;
+        sandboxEnv.ONEPASSWORD_INTEGRATION_KEY = opCreds.integrationKey;
+        sandboxEnv.ONEPASSWORD_API_ORIGIN = opCreds.apiOrigin;
+        if (this.env.ONEPASSWORD_EXTENSION_ID?.trim()) {
+          sandboxEnv.ONEPASSWORD_EXTENSION_ID = this.env.ONEPASSWORD_EXTENSION_ID.trim();
+        }
       }
 
       const sb = await boat.createSandbox({
@@ -216,7 +267,7 @@ export class TaskCoordinator extends DurableObject<Env> {
         'fi',
       ];
       if (agyToken) {
-        const b64Token = btoa(agyToken);
+        const b64Token = utf8ToBase64(agyToken);
         setupLines.push(
           'mkdir -p "$HOME/.gemini/antigravity-cli"',
           'chmod 700 "$HOME/.gemini/antigravity-cli"',
@@ -225,10 +276,49 @@ export class TaskCoordinator extends DurableObject<Env> {
         );
       }
 
+      if (Object.keys(taskMcp.config.mcpServers).length > 0) {
+        const b64Mcp = utf8ToBase64(JSON.stringify(taskMcp.config, null, 2));
+        setupLines.push(
+          'mkdir -p "$HOME/.gemini/config"',
+          'chmod 700 "$HOME/.gemini/config"',
+          `printf '%s' ${shellQuote(b64Mcp)} | base64 -d > "$HOME/.gemini/config/mcp_config.json"`,
+          'chmod 600 "$HOME/.gemini/config/mcp_config.json"',
+        );
+      }
+      if (opCreds?.mode === 'service_account') {
+        setupLines.push(
+          'if ! command -v op >/dev/null 2>&1; then',
+          '  mkdir -p "$HOME/.local/bin"',
+          '  _op_tmp="$(mktemp -d)"',
+          '  curl -fsSL -o "$_op_tmp/op.zip" "https://cache.agilebits.com/dist/1P/op2/pkg/v2.31.1/op_linux_amd64_v2.31.1.zip"',
+          '  python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extract(\'op\', sys.argv[2])" "$_op_tmp/op.zip" "$_op_tmp"',
+          '  install -m 0755 "$_op_tmp/op" "$HOME/.local/bin/op"',
+          '  rm -rf "$_op_tmp"',
+          '  export PATH="$HOME/.local/bin:$PATH"',
+          'fi',
+        );
+      }
+      if (vaultItems.length > 0) {
+        const b64Vault = utf8ToBase64(JSON.stringify({ items: vaultItems }));
+        const b64Cli = utf8ToBase64(EEVEE_VAULT_CLI);
+        setupLines.push(
+          'mkdir -p "$HOME/.eevee" "$HOME/.local/bin"',
+          'chmod 700 "$HOME/.eevee"',
+          `printf '%s' ${shellQuote(b64Vault)} | base64 -d > "$HOME/.eevee/vault.json"`,
+          'chmod 600 "$HOME/.eevee/vault.json"',
+          `printf '%s' ${shellQuote(b64Cli)} | base64 -d > "$HOME/.local/bin/eevee-vault"`,
+          'chmod 700 "$HOME/.local/bin/eevee-vault"',
+          'export PATH="$HOME/.local/bin:$PATH"',
+        );
+      }
+
+      const vaultSection = buildVaultPromptSection(vaultItems);
+      const basePrompt = buildOnePasswordTaskPrompt(input.description.trim(), opCreds);
+      const taskPrompt = vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt;
       const modelFlag = model ? ` --model ${shellQuote(model)}` : '';
       const taskCmd = [
         ...setupLines,
-        `DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/no-keyring" agy -p ${shellQuote(input.description.trim())}${modelFlag}`,
+        `DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/no-keyring" agy -p ${shellQuote(taskPrompt)}${modelFlag}`,
       ].join('\n');
 
       const started = await boat.execDetached(sandboxId, taskCmd);
@@ -260,6 +350,9 @@ export class TaskCoordinator extends DurableObject<Env> {
           sandboxId,
           commandId: started.commandId,
           authMode: agyToken ? 'subscription' : userGeminiKey ? 'api-key' : 'unauthenticated',
+          onePasswordMode: opCreds?.mode ?? null,
+          vaultItemCount: vaultItems.length,
+          mcpServers: taskMcp.serverNames,
           scheduling: urgency === 'urgent' ? 'INTERRUPT' : 'WHEN_IDLE',
         },
       };

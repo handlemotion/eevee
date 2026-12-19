@@ -1,0 +1,783 @@
+import {
+  MEMORY_ITEM_KINDS,
+  type ConsolidationPlan,
+  type IngestSessionResult,
+  type MemoryItem,
+  type MemoryItemHit,
+  type MemoryItemKind,
+  type MemoryItemSource,
+  type MemoryItemStatus,
+  type MemoryMutationOp,
+  type MemoryProfile,
+  type SaveMemoryItemInput,
+  type SessionTranscriptTurn,
+} from './types.js';
+
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const DEFAULT_CONSOLIDATION_MODEL = 'gemini-2.5-flash';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_ITEM_TEXT_CHARS = 320;
+const MAX_PROFILE_CHARS = 1400;
+const MAX_MUTATIONS_PER_SESSION = 3;
+const MAX_TRANSCRIPT_TURNS = 40;
+const MAX_TRANSCRIPT_CHARS = 6000;
+
+const HALF_LIFE_DAYS: Record<MemoryItemKind, number> = {
+  episode: 7,
+  thread: 21,
+  habit: 60,
+  preference: 90,
+  fact: 120,
+};
+
+interface ProfileRow {
+  user_id: string;
+  enabled: number;
+  summary: string;
+  revision: number;
+  last_consolidated_at: number | null;
+  updated_at: number;
+}
+
+interface ItemRow {
+  id: string;
+  user_id: string;
+  kind: MemoryItemKind;
+  text: string;
+  salience: number;
+  mention_count: number;
+  status: MemoryItemStatus;
+  superseded_by: string | null;
+  source: MemoryItemSource;
+  source_device_id: string | null;
+  last_reinforced_at: number;
+  expires_at: number | null;
+  created_at: number;
+  updated_at: number;
+  rank?: number;
+}
+
+export function isMemoryItemKind(value: unknown): value is MemoryItemKind {
+  return typeof value === 'string' && (MEMORY_ITEM_KINDS as readonly string[]).includes(value);
+}
+
+/**
+ * Maps legacy `MemoryKind` values (`active_task`, `conversation_summary`) onto
+ * the five cognitive memory kinds so older callers keep working seamlessly.
+ */
+export function normalizeMemoryKind(value: unknown): MemoryItemKind {
+  if (isMemoryItemKind(value)) return value;
+  if (value === 'active_task') return 'thread';
+  if (value === 'conversation_summary') return 'episode';
+  return 'fact';
+}
+
+export function defaultTtlDaysForKind(kind: MemoryItemKind): number | null {
+  if (kind === 'episode') return 14;
+  if (kind === 'thread') return 30;
+  return null;
+}
+
+export function clampSalience(value: number | undefined, fallback = 0.5): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0.1, Math.min(1, Math.round(value * 100) / 100));
+}
+
+export function cleanMemoryText(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().slice(0, MAX_ITEM_TEXT_CHARS);
+}
+
+export function cleanProfileSummary(raw: string): string {
+  return raw
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, MAX_PROFILE_CHARS);
+}
+
+export function normalizeForDedup(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function sanitizeFtsQuery(raw: string): string {
+  const terms = raw
+    .trim()
+    .split(/\s+/)
+    .map((term) => term.replace(/[^a-zA-Z0-9_-]/g, ''))
+    .filter((term) => term.length >= 2)
+    .slice(0, 12);
+  if (terms.length === 0) return '';
+  return terms.map((term) => `"${term}"*`).join(' OR ');
+}
+
+/**
+ * Computes a decay-weighted relevance score in (0, 1.4] combining:
+ * - item salience (0.1..1.0)
+ * - exponential recency decay with a kind-appropriate half-life
+ * - gentle logarithmic reinforcement boost from repeated mentions
+ */
+export function computeDecayScore(
+  item: Pick<MemoryItem, 'kind' | 'salience' | 'mentionCount' | 'lastReinforcedAt'>,
+  nowMs: number,
+): number {
+  const ageDays = Math.max(0, (nowMs - item.lastReinforcedAt) / DAY_MS);
+  const halfLife = HALF_LIFE_DAYS[item.kind] ?? 60;
+  const recency = Math.exp((-Math.LN2 * ageDays) / halfLife);
+  const reinforcementBoost = Math.min(1.35, 1 + Math.log2(Math.max(1, item.mentionCount)) * 0.12);
+  return item.salience * (0.35 + 0.65 * recency) * reinforcementBoost;
+}
+
+function rowToProfile(row: ProfileRow): MemoryProfile {
+  return {
+    userId: row.user_id,
+    enabled: row.enabled !== 0,
+    summary: row.summary ?? '',
+    revision: row.revision ?? 0,
+    lastConsolidatedAt: row.last_consolidated_at ?? null,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToItem(row: ItemRow): MemoryItem {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    kind: row.kind,
+    text: row.text,
+    salience: row.salience,
+    mentionCount: row.mention_count,
+    status: row.status,
+    supersededBy: row.superseded_by ?? null,
+    source: row.source,
+    sourceDeviceId: row.source_device_id ?? null,
+    lastReinforcedAt: row.last_reinforced_at,
+    expiresAt: row.expires_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function parseConsolidationResponse(rawText: string): ConsolidationPlan {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { operations: [], profileSummary: null };
+
+  // Strip optional markdown code fences if the model wrapped its JSON.
+  const unwrapped = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(unwrapped);
+  } catch {
+    return { operations: [], profileSummary: null };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { operations: [], profileSummary: null };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const rawOps = Array.isArray(obj.operations) ? obj.operations : [];
+  const operations: MemoryMutationOp[] = [];
+
+  for (const entry of rawOps) {
+    if (operations.length >= MAX_MUTATIONS_PER_SESSION) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    const op = typeof item.op === 'string' ? item.op.toUpperCase() : '';
+
+    if (op === 'ADD') {
+      const text = typeof item.text === 'string' ? cleanMemoryText(item.text) : '';
+      if (text.length < 4) continue;
+      const kind = normalizeMemoryKind(item.kind);
+      const salience = clampSalience(typeof item.salience === 'number' ? item.salience : undefined, 0.5);
+      let ttlDays: number | null | undefined;
+      if (item.ttlDays === null) {
+        ttlDays = null;
+      } else if (typeof item.ttlDays === 'number' && Number.isFinite(item.ttlDays) && item.ttlDays > 0) {
+        ttlDays = Math.min(365, Math.round(item.ttlDays));
+      }
+      operations.push({ op: 'ADD', kind, text, salience, ...(ttlDays !== undefined ? { ttlDays } : {}) });
+    } else if (op === 'REINFORCE') {
+      const id = typeof item.id === 'string' ? item.id.trim() : '';
+      if (!id) continue;
+      const salienceDelta =
+        typeof item.salienceDelta === 'number' && Number.isFinite(item.salienceDelta)
+          ? Math.max(0, Math.min(0.2, item.salienceDelta))
+          : 0.08;
+      const text = typeof item.text === 'string' && item.text.trim() ? cleanMemoryText(item.text) : undefined;
+      operations.push({ op: 'REINFORCE', id, salienceDelta, ...(text ? { text } : {}) });
+    } else if (op === 'UPDATE') {
+      const id = typeof item.id === 'string' ? item.id.trim() : '';
+      const text = typeof item.text === 'string' ? cleanMemoryText(item.text) : '';
+      if (!id || text.length < 4) continue;
+      const kind = isMemoryItemKind(item.kind) ? item.kind : undefined;
+      const salience = typeof item.salience === 'number' ? clampSalience(item.salience) : undefined;
+      operations.push({
+        op: 'UPDATE',
+        id,
+        text,
+        ...(kind ? { kind } : {}),
+        ...(salience !== undefined ? { salience } : {}),
+      });
+    } else if (op === 'ARCHIVE') {
+      const id = typeof item.id === 'string' ? item.id.trim() : '';
+      if (!id) continue;
+      const reason = typeof item.reason === 'string' ? item.reason.trim().slice(0, 140) : undefined;
+      operations.push({ op: 'ARCHIVE', id, ...(reason ? { reason } : {}) });
+    }
+  }
+
+  let profileSummary: string | null = null;
+  if (typeof obj.profileSummary === 'string' && obj.profileSummary.trim() !== '') {
+    profileSummary = cleanProfileSummary(obj.profileSummary);
+  }
+
+  return { operations, profileSummary };
+}
+
+function buildConsolidationPrompt(
+  profile: MemoryProfile,
+  activeItems: MemoryItem[],
+  turns: SessionTranscriptTurn[],
+): string {
+  const existingProfile = profile.summary.trim() || '(empty)';
+  const existingItemsBlock =
+    activeItems.length > 0
+      ? activeItems
+          .map(
+            (m) =>
+              `- [${m.id}] (${m.kind}, salience=${m.salience.toFixed(2)}, mentions=${m.mentionCount}) ${m.text}`,
+          )
+          .join('\n')
+      : '(none)';
+
+  let transcriptText = '';
+  for (const turn of turns.slice(-MAX_TRANSCRIPT_TURNS)) {
+    const speaker = turn.source === 'user' ? 'User' : 'Eevee';
+    const line = `${speaker}: ${turn.text.replace(/\s+/g, ' ').trim()}\n`;
+    if (transcriptText.length + line.length > MAX_TRANSCRIPT_CHARS) break;
+    transcriptText += line;
+  }
+
+  return `You are Eevee's lightweight background memory consolidator.
+Your job is to lightly, conservatively maintain a helpful background memory of the user across devices — NOT to overfit, over-record, or turn casual remarks into rigid rules.
+
+STRICT PRINCIPLES:
+1. Default to NOOP (empty "operations": [], "profileSummary": null) for small talk, transient lookups, one-off factual questions, or info already captured.
+2. Maximum ${MAX_MUTATIONS_PER_SESSION} operations per session. Keep every note to ONE short, neutral, descriptive sentence.
+3. Kinds:
+   - "fact": durable personal context (name, location, job, people, pets, tools).
+   - "preference": stated likes/dislikes or communication/workflow preferences.
+   - "habit": recurring routines or tendencies (ONLY use "habit" if the user explicitly describes a recurring routine or reinforces an existing pattern — never from a one-off event).
+   - "thread": ongoing multi-day project, goal, or open loop (default TTL 30 days).
+   - "episode": notable recent event or something that happened (default TTL 14 days).
+4. Prefer REINFORCE over ADD when an existing memory already captures the same idea. Use UPDATE when a fact/preference clearly changed (superseding the old one). Use ARCHIVE when an old thread/episode is clearly resolved or no longer true.
+5. Core Profile ("profileSummary"):
+   - Return null UNLESS there is a meaningful durable update or a pattern has been reinforced (mentions >= 2 or explicit user preference/fact).
+   - When updating, make the SMALLEST light edit to the existing profile. Never rewrite from scratch unless empty.
+   - Keep it under 1,100 characters total, organized loosely into short bullet lines (Context, Habits & Rhythms, Preferences, Current Threads).
+   - Write as gentle descriptive awareness, NEVER as strict rules or commands ("Usually likes brief answers" — NOT "ALWAYS be brief").
+
+EXISTING CORE PROFILE:
+${existingProfile}
+
+EXISTING ACTIVE MEMORIES:
+${existingItemsBlock}
+
+RECENT VOICE SESSION TRANSCRIPT:
+${transcriptText.trim()}
+
+Respond ONLY with valid JSON matching this exact shape:
+{
+  "operations": [
+    { "op": "ADD", "kind": "fact|habit|episode|preference|thread", "text": "short neutral note", "salience": 0.5, "ttlDays": 14 },
+    { "op": "REINFORCE", "id": "existing-id", "salienceDelta": 0.08 },
+    { "op": "UPDATE", "id": "existing-id", "text": "updated note", "kind": "fact" },
+    { "op": "ARCHIVE", "id": "existing-id", "reason": "resolved" }
+  ],
+  "profileSummary": null
+}`;
+}
+
+export class MemoryEngine {
+  private readonly now: () => number;
+
+  constructor(
+    private readonly db: D1Database,
+    private readonly userId: string,
+    opts?: { now?: () => number },
+  ) {
+    this.now = opts?.now ?? (() => Date.now());
+  }
+
+  async getProfile(): Promise<MemoryProfile> {
+    const row = await this.db
+      .prepare(
+        'select user_id, enabled, summary, revision, last_consolidated_at, updated_at from memory_profiles where user_id = ?',
+      )
+      .bind(this.userId)
+      .first<ProfileRow>();
+
+    if (row) return rowToProfile(row);
+    return {
+      userId: this.userId,
+      enabled: true,
+      summary: '',
+      revision: 0,
+      lastConsolidatedAt: null,
+      updatedAt: this.now(),
+    };
+  }
+
+  async updateProfile(patch: {
+    enabled?: boolean;
+    summary?: string;
+    lastConsolidatedAt?: number | null;
+  }): Promise<MemoryProfile> {
+    const current = await this.getProfile();
+    const now = this.now();
+    const nextEnabled = typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled;
+    const nextSummary =
+      typeof patch.summary === 'string' ? cleanProfileSummary(patch.summary) : current.summary;
+    const nextConsolidatedAt =
+      patch.lastConsolidatedAt !== undefined ? patch.lastConsolidatedAt : current.lastConsolidatedAt;
+    const nextRevision =
+      nextSummary !== current.summary || nextEnabled !== current.enabled
+        ? current.revision + 1
+        : current.revision;
+
+    await this.db
+      .prepare(
+        'insert into memory_profiles (user_id, enabled, summary, revision, last_consolidated_at, updated_at) ' +
+          'values (?, ?, ?, ?, ?, ?) ' +
+          'on conflict (user_id) do update set ' +
+          'enabled = excluded.enabled, summary = excluded.summary, revision = excluded.revision, ' +
+          'last_consolidated_at = excluded.last_consolidated_at, updated_at = excluded.updated_at',
+      )
+      .bind(this.userId, nextEnabled ? 1 : 0, nextSummary, nextRevision, nextConsolidatedAt, now)
+      .run();
+
+    return {
+      userId: this.userId,
+      enabled: nextEnabled,
+      summary: nextSummary,
+      revision: nextRevision,
+      lastConsolidatedAt: nextConsolidatedAt,
+      updatedAt: now,
+    };
+  }
+
+  async saveItem(input: SaveMemoryItemInput): Promise<MemoryItem> {
+    const text = cleanMemoryText(input.text);
+    if (!text) throw new Error('Memory text is required.');
+    const kind = normalizeMemoryKind(input.kind);
+    const now = this.now();
+
+    // Light deduplication: if an active item with the same normalized wording exists, reinforce it.
+    const normalized = normalizeForDedup(text);
+    const recentActive = await this.listActiveItems({ kind, limit: 40 });
+    const duplicate = recentActive.find((item) => normalizeForDedup(item.text) === normalized);
+    if (duplicate) {
+      return (await this.reinforceItem(duplicate.id, { salienceDelta: 0.1 })) ?? duplicate;
+    }
+
+    const id = crypto.randomUUID();
+    const salience = clampSalience(input.salience, input.source === 'explicit' ? 0.8 : 0.5);
+    const ttlDays = input.ttlDays === undefined ? defaultTtlDaysForKind(kind) : input.ttlDays;
+    const expiresAt = ttlDays !== null && ttlDays > 0 ? now + ttlDays * DAY_MS : null;
+    const source: MemoryItemSource = input.source ?? 'auto';
+    const sourceDeviceId = input.sourceDeviceId?.trim() || null;
+
+    await this.db
+      .prepare(
+        'insert into memory_items ' +
+          '(id, user_id, kind, text, salience, mention_count, status, superseded_by, source, source_device_id, last_reinforced_at, expires_at, created_at, updated_at) ' +
+          'values (?, ?, ?, ?, ?, 1, ?, null, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(id, this.userId, kind, text, salience, 'active', source, sourceDeviceId, now, expiresAt, now, now)
+      .run();
+
+    return {
+      id,
+      userId: this.userId,
+      kind,
+      text,
+      salience,
+      mentionCount: 1,
+      status: 'active',
+      supersededBy: null,
+      source,
+      sourceDeviceId,
+      lastReinforcedAt: now,
+      expiresAt,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  async listActiveItems(opts?: { kind?: MemoryItemKind; limit?: number }): Promise<MemoryItem[]> {
+    const now = this.now();
+    const limit = Math.min(Math.max(opts?.limit ?? 50, 1), 200);
+    const sql = opts?.kind
+      ? "select * from memory_items where user_id = ? and status = 'active' and kind = ? and (expires_at is null or expires_at > ?) order by last_reinforced_at desc limit ?"
+      : "select * from memory_items where user_id = ? and status = 'active' and (expires_at is null or expires_at > ?) order by last_reinforced_at desc limit ?";
+    const stmt = opts?.kind
+      ? this.db.prepare(sql).bind(this.userId, opts.kind, now, limit)
+      : this.db.prepare(sql).bind(this.userId, now, limit);
+    const res = await stmt.all<ItemRow>();
+    return (res.results ?? []).map(rowToItem);
+  }
+
+  async searchItems(input: {
+    text: string;
+    kind?: MemoryItemKind;
+    limit?: number;
+  }): Promise<MemoryItemHit[]> {
+    const now = this.now();
+    const limit = Math.min(Math.max(input.limit ?? 8, 1), 50);
+    const candidateLimit = Math.min(limit * 3, 60);
+    const ftsQuery = sanitizeFtsQuery(input.text);
+    let rows: ItemRow[] = [];
+
+    if (ftsQuery) {
+      const sql = input.kind
+        ? "select m.*, bm25(memory_items_fts) as rank from memory_items_fts join memory_items m on m.rowid = memory_items_fts.rowid where memory_items_fts match ? and m.user_id = ? and m.status = 'active' and m.kind = ? and (m.expires_at is null or m.expires_at > ?) order by rank limit ?"
+        : "select m.*, bm25(memory_items_fts) as rank from memory_items_fts join memory_items m on m.rowid = memory_items_fts.rowid where memory_items_fts match ? and m.user_id = ? and m.status = 'active' and (m.expires_at is null or m.expires_at > ?) order by rank limit ?";
+      const stmt = input.kind
+        ? this.db.prepare(sql).bind(ftsQuery, this.userId, input.kind, now, candidateLimit)
+        : this.db.prepare(sql).bind(ftsQuery, this.userId, now, candidateLimit);
+      const res = await stmt.all<ItemRow>().catch(() => ({ results: [] as ItemRow[] }));
+      rows = res.results ?? [];
+    }
+
+    // Fallback to LIKE if FTS didn't match (e.g. short 1-char tokens or non-FTS environments).
+    if (rows.length === 0 && input.text.trim()) {
+      const likeTerm = `%${input.text.trim().slice(0, 80)}%`;
+      const sql = input.kind
+        ? "select * from memory_items where user_id = ? and status = 'active' and kind = ? and (expires_at is null or expires_at > ?) and text like ? order by last_reinforced_at desc limit ?"
+        : "select * from memory_items where user_id = ? and status = 'active' and (expires_at is null or expires_at > ?) and text like ? order by last_reinforced_at desc limit ?";
+      const stmt = input.kind
+        ? this.db.prepare(sql).bind(this.userId, input.kind, now, likeTerm, candidateLimit)
+        : this.db.prepare(sql).bind(this.userId, now, likeTerm, candidateLimit);
+      const res = await stmt.all<ItemRow>().catch(() => ({ results: [] as ItemRow[] }));
+      rows = res.results ?? [];
+    }
+
+    // Blend lexical BM25 match with decay-weighted salience so fresher, stronger memories rise naturally.
+    const hits: MemoryItemHit[] = rows.map((row) => {
+      const item = rowToItem(row);
+      const bm25Score = row.rank !== undefined ? 1 / (1 + Math.abs(row.rank)) : 0.45;
+      const decayScore = computeDecayScore(item, now);
+      const score = Number((0.6 * bm25Score + 0.4 * Math.min(1, decayScore)).toFixed(4));
+      return { item, score };
+    });
+
+    hits.sort((a, b) => b.score - a.score);
+    return hits.slice(0, limit);
+  }
+
+  async reinforceItem(
+    id: string,
+    opts?: { salienceDelta?: number; text?: string },
+  ): Promise<MemoryItem | null> {
+    const existing = await this.db
+      .prepare("select * from memory_items where id = ? and user_id = ? and status = 'active'")
+      .bind(id, this.userId)
+      .first<ItemRow>();
+    if (!existing) return null;
+
+    const now = this.now();
+    const nextCount = existing.mention_count + 1;
+    const delta = opts?.salienceDelta ?? 0.08;
+    const nextSalience = clampSalience(existing.salience + delta, existing.salience);
+    const nextText = opts?.text ? cleanMemoryText(opts.text) : existing.text;
+
+    // Refresh TTL window on reinforcement if the item has one.
+    const ttlDays = defaultTtlDaysForKind(existing.kind);
+    const nextExpiresAt =
+      existing.expires_at !== null && ttlDays !== null ? now + ttlDays * DAY_MS : existing.expires_at;
+
+    await this.db
+      .prepare(
+        'update memory_items set text = ?, salience = ?, mention_count = ?, last_reinforced_at = ?, expires_at = ?, updated_at = ? where id = ? and user_id = ?',
+      )
+      .bind(nextText, nextSalience, nextCount, now, nextExpiresAt, now, id, this.userId)
+      .run();
+
+    return {
+      ...rowToItem(existing),
+      text: nextText,
+      salience: nextSalience,
+      mentionCount: nextCount,
+      lastReinforcedAt: now,
+      expiresAt: nextExpiresAt,
+      updatedAt: now,
+    };
+  }
+
+  async supersedeItem(
+    oldId: string,
+    next: { text: string; kind?: MemoryItemKind; salience?: number; source?: MemoryItemSource; sourceDeviceId?: string | null },
+  ): Promise<MemoryItem | null> {
+    const existing = await this.db
+      .prepare("select * from memory_items where id = ? and user_id = ? and status = 'active'")
+      .bind(oldId, this.userId)
+      .first<ItemRow>();
+    if (!existing) return null;
+
+    const now = this.now();
+    const newId = crypto.randomUUID();
+    const kind = next.kind ?? existing.kind;
+    const text = cleanMemoryText(next.text);
+    const salience = clampSalience(next.salience, Math.min(1, existing.salience + 0.05));
+    const ttlDays = defaultTtlDaysForKind(kind);
+    const expiresAt = ttlDays !== null ? now + ttlDays * DAY_MS : null;
+    const source: MemoryItemSource = next.source ?? 'auto';
+    const sourceDeviceId = next.sourceDeviceId ?? existing.source_device_id;
+
+    await this.db
+      .prepare(
+        'insert into memory_items ' +
+          '(id, user_id, kind, text, salience, mention_count, status, superseded_by, source, source_device_id, last_reinforced_at, expires_at, created_at, updated_at) ' +
+          'values (?, ?, ?, ?, ?, ?, ?, null, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        newId,
+        this.userId,
+        kind,
+        text,
+        salience,
+        existing.mention_count + 1,
+        'active',
+        source,
+        sourceDeviceId,
+        now,
+        expiresAt,
+        now,
+        now,
+      )
+      .run();
+
+    await this.db
+      .prepare("update memory_items set status = 'superseded', superseded_by = ?, updated_at = ? where id = ? and user_id = ?")
+      .bind(newId, now, oldId, this.userId)
+      .run();
+
+    return {
+      id: newId,
+      userId: this.userId,
+      kind,
+      text,
+      salience,
+      mentionCount: existing.mention_count + 1,
+      status: 'active',
+      supersededBy: null,
+      source,
+      sourceDeviceId,
+      lastReinforcedAt: now,
+      expiresAt,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  async archiveItem(id: string): Promise<boolean> {
+    const now = this.now();
+    const res = await this.db
+      .prepare("update memory_items set status = 'archived', updated_at = ? where id = ? and user_id = ? and status = 'active'")
+      .bind(now, id, this.userId)
+      .run();
+    return (res.meta.changes ?? 0) > 0;
+  }
+
+  async deleteItem(id: string): Promise<boolean> {
+    const res = await this.db
+      .prepare('delete from memory_items where id = ? and user_id = ?')
+      .bind(id, this.userId)
+      .run();
+    return (res.meta.changes ?? 0) > 0;
+  }
+
+  async forgetByQuery(queryText: string, limit = 5): Promise<MemoryItem[]> {
+    const hits = await this.searchItems({ text: queryText, limit });
+    const archived: MemoryItem[] = [];
+    for (const hit of hits) {
+      if (await this.archiveItem(hit.item.id)) {
+        archived.push(hit.item);
+      }
+    }
+    return archived;
+  }
+
+  /**
+   * Builds a compact, non-restrictive silent context block for session start.
+   * Combines the Tier 1 Core Profile with top decay-scored active items.
+   */
+  async buildSessionMemoryContext(opts?: { maxRecentItems?: number }): Promise<string> {
+    const profile = await this.getProfile();
+    if (!profile.enabled) return '';
+
+    const now = this.now();
+    const maxRecentItems = Math.min(Math.max(opts?.maxRecentItems ?? 5, 0), 12);
+    const active = await this.listActiveItems({ limit: 40 });
+    const profileLower = profile.summary.toLowerCase();
+
+    const ranked = active
+      .filter((item) => !profileLower.includes(item.text.toLowerCase()))
+      .map((item) => ({ item, score: computeDecayScore(item, now) }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, maxRecentItems);
+
+    if (!profile.summary.trim() && ranked.length === 0) return '';
+
+    const sections: string[] = [];
+    if (profile.summary.trim()) {
+      sections.push(`Background awareness:\n${profile.summary.trim()}`);
+    }
+    if (ranked.length > 0) {
+      const lines = ranked.map(({ item }) => `- [${item.kind}] ${item.text}`);
+      sections.push(`Recent notes:\n${lines.join('\n')}`);
+    }
+
+    return `<eevee_memory>\n${sections.join('\n\n')}\n</eevee_memory>`;
+  }
+
+  /**
+   * Runs a lightweight background reflection pass on a completed voice session.
+   * Applies at most 3 conservative mutations and only refreshes the Core Profile
+   * when warranted.
+   */
+  async ingestSession(input: {
+    turns: SessionTranscriptTurn[];
+    deviceId?: string;
+    apiKey: string;
+    model?: string;
+    fetchImpl?: typeof fetch;
+  }): Promise<IngestSessionResult> {
+    const profile = await this.getProfile();
+    if (!profile.enabled) {
+      return { skipped: true, reason: 'memory_disabled', applied: 0, profileUpdated: false };
+    }
+
+    const cleanedTurns = input.turns
+      .filter(
+        (t): t is SessionTranscriptTurn =>
+          (t.source === 'user' || t.source === 'model') && typeof t.text === 'string' && t.text.trim() !== '',
+      )
+      .slice(-MAX_TRANSCRIPT_TURNS);
+
+    const userTurns = cleanedTurns.filter((t) => t.source === 'user');
+    const userCharCount = userTurns.reduce((sum, t) => sum + t.text.trim().length, 0);
+    if (cleanedTurns.length < 2 || userTurns.length === 0 || userCharCount < 12) {
+      return { skipped: true, reason: 'transcript_too_short', applied: 0, profileUpdated: false };
+    }
+
+    const activeItems = await this.listActiveItems({ limit: 25 });
+    const prompt = buildConsolidationPrompt(profile, activeItems, cleanedTurns);
+    const model = input.model?.trim() || DEFAULT_CONSOLIDATION_MODEL;
+    const fetchImpl = input.fetchImpl ?? fetch;
+
+    const res = await fetchImpl(
+      `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': input.apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.2,
+            maxOutputTokens: 900,
+            responseMimeType: 'application/json',
+          },
+        }),
+      },
+    );
+
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(`Memory consolidation failed (${res.status}): ${detail.slice(0, 200)}`);
+    }
+
+    const payload = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const rawText = payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    const plan = parseConsolidationResponse(rawText);
+
+    return this.applyConsolidationPlan(plan, input.deviceId);
+  }
+
+  async applyConsolidationPlan(
+    plan: ConsolidationPlan,
+    deviceId?: string,
+  ): Promise<IngestSessionResult> {
+    let applied = 0;
+
+    for (const op of plan.operations.slice(0, MAX_MUTATIONS_PER_SESSION)) {
+      if (op.op === 'ADD') {
+        await this.saveItem({
+          kind: op.kind,
+          text: op.text,
+          ...(op.salience !== undefined ? { salience: op.salience } : {}),
+          ...(op.ttlDays !== undefined ? { ttlDays: op.ttlDays } : {}),
+          source: 'auto',
+          sourceDeviceId: deviceId ?? null,
+        });
+        applied += 1;
+      } else if (op.op === 'REINFORCE') {
+        const updated = await this.reinforceItem(op.id, {
+          ...(op.salienceDelta !== undefined ? { salienceDelta: op.salienceDelta } : {}),
+          ...(op.text ? { text: op.text } : {}),
+        });
+        if (updated) applied += 1;
+      } else if (op.op === 'UPDATE') {
+        const replaced = await this.supersedeItem(op.id, {
+          text: op.text,
+          ...(op.kind ? { kind: op.kind } : {}),
+          ...(op.salience !== undefined ? { salience: op.salience } : {}),
+          source: 'auto',
+          sourceDeviceId: deviceId ?? null,
+        });
+        if (replaced) applied += 1;
+      } else if (op.op === 'ARCHIVE') {
+        if (await this.archiveItem(op.id)) {
+          applied += 1;
+        }
+      }
+    }
+
+    let profileUpdated = false;
+    const now = this.now();
+    if (plan.profileSummary !== null) {
+      const current = await this.getProfile();
+      if (plan.profileSummary !== current.summary) {
+        await this.updateProfile({
+          summary: plan.profileSummary,
+          lastConsolidatedAt: now,
+        });
+        profileUpdated = true;
+      } else {
+        await this.updateProfile({ lastConsolidatedAt: now });
+      }
+    } else if (applied > 0) {
+      await this.updateProfile({ lastConsolidatedAt: now });
+    }
+
+    return {
+      skipped: false,
+      applied,
+      profileUpdated,
+    };
+  }
+}

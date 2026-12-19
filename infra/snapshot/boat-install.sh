@@ -38,10 +38,16 @@ echo "bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386  gh.tgz" 
 tar -xzf gh.tgz --strip-components=1
 sudo install -m 0755 bin/gh /usr/bin/gh
 
+# 1Password CLI (op) for vault-scoped Service Account logins during tasks.
+curl -fsSL -o op.zip https://cache.agilebits.com/dist/1P/op2/pkg/v2.31.1/op_linux_amd64_v2.31.1.zip
+python3 -c "import zipfile; zipfile.ZipFile('op.zip').extract('op', '.')"
+sudo install -m 0755 op /usr/local/bin/op
+
 # Verify every tool is installed and on PATH.
 git --version
 agy --version
 /usr/bin/gh --version
+/usr/local/bin/op --version
 command -v flock >/dev/null
 
 # Clean up installer script and any empty agy state so the snapshot has zero credentials.

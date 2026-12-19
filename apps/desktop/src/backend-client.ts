@@ -155,6 +155,17 @@ export class BackendClient {
     });
   }
 
+  ingestSessionMemory(input: {
+    sessionId?: string;
+    deviceId?: string;
+    turns: Array<{ source: 'user' | 'model'; text: string; at?: number }>;
+  }): Promise<{ accepted: boolean }> {
+    return this.request('/v1/memory/ingest', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
   callTool(input: {
     callId: string;
     toolName: string;

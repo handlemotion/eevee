@@ -6,9 +6,13 @@ import {
   type BoatStatus,
   type Computer,
   type DeviceSettings,
+  type OnePasswordStatus,
   type SecretItem,
   type SessionUser,
 } from '../api.js';
+import { ConnectionsSection } from '../components/ConnectionsSection.js';
+import { MemorySection } from '../components/MemorySection.js';
+import { VaultSection } from '../components/VaultSection.js';
 import { DormantOrb, EeveeOrb } from '../components/Orb.js';
 import { notify } from '../components/Toast.js';
 import {
@@ -36,10 +40,39 @@ import {
   GeminiIcon,
   GoogleIcon,
   MacbookIcon,
+  OnePasswordIcon,
   PencilIcon,
+  PlugIcon,
+  SlidersIcon,
   TrashIcon,
+  VaultIcon,
   WindowsIcon,
 } from '../icons.js';
+
+type SettingsTab = 'general' | 'connections' | 'vault';
+
+function getInitialTab(): SettingsTab {
+  const params = new URLSearchParams(window.location.search);
+  const explicit = params.get('tab');
+  if (explicit === 'general' || explicit === 'connections' || explicit === 'vault') {
+    return explicit;
+  }
+  if (
+    params.has('boat_error') ||
+    params.has('onepassword_error') ||
+    params.has('mcp_connected') ||
+    params.has('mcp_error')
+  ) {
+    return 'connections';
+  }
+  return 'general';
+}
+
+const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
+  { id: 'general', label: 'General', icon: <SlidersIcon /> },
+  { id: 'connections', label: 'Connections', icon: <PlugIcon /> },
+  { id: 'vault', label: 'Vault', icon: <VaultIcon /> },
+];
 
 const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
   model: 'gemini-live-duplex-1',
@@ -154,6 +187,18 @@ export function SettingsPage({
     : 'Eevee';
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [activeTab, setActiveTab] = useState<SettingsTab>(getInitialTab);
+
+  function handleTabChange(next: SettingsTab) {
+    setActiveTab(next);
+    const url = new URL(window.location.href);
+    if (next === 'general') {
+      url.searchParams.delete('tab');
+    } else {
+      url.searchParams.set('tab', next);
+    }
+    window.history.replaceState(null, '', url.pathname + url.search);
+  }
 
   // Account-level voice & assistant settings
   const [accountSettings, setAccountSettings] = useState<AccountSettings>(DEFAULT_ACCOUNT_SETTINGS);
@@ -173,6 +218,15 @@ export function SettingsPage({
   const [boatBusy, setBoatBusy] = useState(false);
   const [boatError, setBoatError] = useState(
     () => new URLSearchParams(window.location.search).get('boat_error') ?? '',
+  );
+
+  // 1Password state
+  const [onePassword, setOnePassword] = useState<OnePasswordStatus | null>(null);
+  const [opBusy, setOpBusy] = useState(false);
+  const [opDialogOpen, setOpDialogOpen] = useState(false);
+  const [opTokenVal, setOpTokenVal] = useState('');
+  const [opError, setOpError] = useState(
+    () => new URLSearchParams(window.location.search).get('onepassword_error') ?? '',
   );
 
   // Gemini API Key state
@@ -256,10 +310,33 @@ export function SettingsPage({
     }
   }, []);
 
+  const loadOnePassword = useCallback(async () => {
+    try {
+      const st = await api<OnePasswordStatus>('/v1/onepassword/status');
+      setOnePassword(st);
+      if (st.lastFailure?.reason) {
+        const msg = `Last refresh warning: ${st.lastFailure.reason}`;
+        setOpError(msg);
+        notify.error('1Password refresh failed', { description: st.lastFailure.reason, id: 'op-error' });
+      } else if (!st.connected && st.revoked?.reason) {
+        setOpError(st.revoked.reason);
+        notify.error('1Password disconnected', { description: st.revoked.reason, id: 'op-error' });
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Failed to load 1Password status';
+      setOpError(msg);
+      notify.error('1Password error', { description: msg, id: 'op-error' });
+    }
+  }, []);
+
   useEffect(() => {
     const boatErrParam = new URLSearchParams(window.location.search).get('boat_error');
     if (boatErrParam) {
       notify.error('Boat.dev sign-in failed', { description: boatErrParam, id: 'boat-oauth-err' });
+    }
+    const opErrParam = new URLSearchParams(window.location.search).get('onepassword_error');
+    if (opErrParam) {
+      notify.error('1Password sign-in failed', { description: opErrParam, id: 'op-oauth-err' });
     }
   }, []);
 
@@ -287,9 +364,10 @@ export function SettingsPage({
     void loadAccountSettings();
     void loadAgy();
     void loadBoat();
+    void loadOnePassword();
     void loadGeminiKey();
     void loadComputers();
-  }, [loadAccountSettings, loadAgy, loadBoat, loadGeminiKey, loadComputers]);
+  }, [loadAccountSettings, loadAgy, loadBoat, loadOnePassword, loadGeminiKey, loadComputers]);
 
   // If opened via `/?device=<id>` from the desktop menu bar, open that device's edit dialog automatically.
   useEffect(() => {
@@ -478,6 +556,68 @@ export function SettingsPage({
     }
   }
 
+  async function handleOnePasswordOAuthConnect() {
+    setOpBusy(true);
+    setOpError('');
+    try {
+      const { url } = await api<{ url: string }>('/v1/onepassword/connect', {
+        method: 'POST',
+        body: JSON.stringify({ returnTo: '/' }),
+      });
+      window.location.href = url;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Could not connect 1Password';
+      setOpError(msg);
+      notify.error('1Password connection failed', { description: msg });
+      setOpBusy(false);
+    }
+  }
+
+  async function handleOnePasswordTokenSave(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = opTokenVal.trim();
+    if (!trimmed) return;
+    setOpBusy(true);
+    setOpError('');
+    try {
+      const res = await api<{ ok: boolean; status: OnePasswordStatus }>(
+        '/v1/onepassword/service-account',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ token: trimmed }),
+        },
+      );
+      setOnePassword(res.status);
+      setOpTokenVal('');
+      setOpDialogOpen(false);
+      notify.success('1Password connected', {
+        description: 'Tasks can now sign in using your scoped 1Password vault.',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save 1Password token';
+      setOpError(msg);
+      notify.error('Could not connect 1Password', { description: msg });
+    } finally {
+      setOpBusy(false);
+    }
+  }
+
+  async function handleOnePasswordDisconnect() {
+    setOpBusy(true);
+    setOpError('');
+    try {
+      await api('/v1/onepassword', { method: 'DELETE' });
+      await loadOnePassword();
+      notify.success('1Password disconnected');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Could not disconnect 1Password';
+      setOpError(msg);
+      notify.error('Could not disconnect 1Password', { description: msg });
+    } finally {
+      setOpBusy(false);
+    }
+  }
+
   async function handleGeminiSave(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = geminiKeyVal.trim();
@@ -542,10 +682,10 @@ export function SettingsPage({
   const agySigningIn = !agyConnected && agy?.state === 'signing_in' && Boolean(agy?.url);
   const agyTone = agyConnected ? 'connected' : agySigningIn ? 'signing_in' : 'idle';
   const agySubtitle = agyConnected
-    ? `${agy?.models?.length ?? 0} models available`
+    ? `${agy?.models?.length ?? 0} models · Runs background tasks`
     : agySigningIn
       ? 'Complete Google sign-in'
-      : 'Use your Google AI subscription';
+      : 'Run tasks with your Google AI subscription';
 
   const editingProvider = editingDevice ? deviceProvider(editingDevice.platform) : null;
   const editingSubtitle = editingDevice
@@ -553,23 +693,73 @@ export function SettingsPage({
     : '';
 
   return (
-    <div className="min-h-dvh px-4 pt-12 pb-[72px] flex justify-center">
-      <main className="w-full max-w-[450px] flex flex-col gap-5">
-        {/* Hero */}
-        <header className="flex flex-col items-center gap-4 pt-3 pb-4 text-center">
-          <EeveeOrb />
-          <div className="flex flex-col items-center gap-1">
-            <h1 className="m-0 text-[17px] font-normal leading-[1.2] text-[var(--text)] text-balance">
-              {displayName}
-            </h1>
-            <p className="m-0 text-[12.5px] font-normal leading-[1.25] text-[var(--muted)]">
-              {user.email}
-            </p>
-          </div>
-        </header>
+    <div className="min-h-dvh px-4 pt-6 md:pt-12 pb-[72px] flex flex-col items-center">
+      {/* Floating pill tabs: vertically centered left rail on desktop, centered pills on mobile */}
+      <nav
+        aria-label="Settings sections"
+        className="flex items-center justify-center gap-1 mb-6 md:mb-0 md:fixed md:left-6 md:top-1/2 md:-translate-y-1/2 md:flex-col md:items-start md:gap-1 z-20"
+      >
+        {SETTINGS_TABS.map((tab) => {
+          const selected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              aria-current={selected ? 'page' : undefined}
+              onClick={() => handleTabChange(tab.id)}
+              className={`inline-flex items-center gap-2 h-[32px] px-3 rounded-full border-0 text-[13px] font-normal leading-none cursor-pointer select-none transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.98] ${
+                selected
+                  ? 'bg-[var(--btn-bg)] text-[var(--text)]'
+                  : 'bg-transparent text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]'
+              }`}
+            >
+              <span className="inline-flex items-center justify-center shrink-0">{tab.icon}</span>
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
 
-        {/* Primary Connections & API Key */}
-        <SettingsSection>
+      <main className="w-full max-w-[450px] flex flex-col gap-5">
+        {activeTab === 'general' ? (
+          <>
+            {/* Hero */}
+            <header className="flex flex-col items-center gap-4 pt-3 pb-4 text-center">
+              <EeveeOrb />
+              <div className="flex flex-col items-center gap-1">
+                <h1 className="m-0 text-[17px] font-normal leading-[1.2] text-[var(--text)] text-balance">
+                  {displayName}
+                </h1>
+                <p className="m-0 text-[12.5px] font-normal leading-[1.25] text-[var(--muted)]">
+                  {user.email}
+                </p>
+              </div>
+            </header>
+          </>
+        ) : activeTab === 'connections' ? (
+          <header className="flex flex-col gap-1 px-1 pt-1">
+            <h1 className="m-0 text-[17px] font-normal leading-[1.25] text-[var(--text)]">
+              Connections
+            </h1>
+            <p className="m-0 text-[12.5px] font-normal leading-[1.35] text-[var(--muted)]">
+              Accounts, sandboxes, and remote MCP tools for tasks.
+            </p>
+          </header>
+        ) : (
+          <header className="flex flex-col gap-1 px-1 pt-1">
+            <h1 className="m-0 text-[17px] font-normal leading-[1.25] text-[var(--text)]">
+              Vault
+            </h1>
+            <p className="m-0 text-[12.5px] font-normal leading-[1.35] text-[var(--muted)]">
+              Encrypted logins, cards, secrets, and notes available to tasks.
+            </p>
+          </header>
+        )}
+
+        {activeTab === 'connections' ? (
+          <>
+            {/* Primary Connections & API Key */}
+            <SettingsSection>
           <SettingsCard>
             {/* Google Antigravity */}
             <div className="flex items-center justify-between gap-3 h-[56px] px-3">
@@ -639,7 +829,7 @@ export function SettingsPage({
                       boatError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
                     }`}
                   >
-                    {boatError || 'Isolated cloud sandboxes'}
+                    {boatError || 'Cloud machines for agent tasks'}
                   </span>
                 </div>
               </div>
@@ -665,20 +855,82 @@ export function SettingsPage({
 
             <RowDivider />
 
+            {/* 1Password */}
+            <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <IconBadge>
+                  <OnePasswordIcon />
+                </IconBadge>
+                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                  <div className="flex items-center gap-[7px] min-w-0">
+                    <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                      1Password
+                    </span>
+                    <StatusDot
+                      tone={onePassword?.connected ? 'connected' : 'idle'}
+                      title={onePassword?.connected ? 'Connected' : 'Not connected'}
+                    />
+                  </div>
+                  <span
+                    title={opError || undefined}
+                    className={`text-[12px] truncate ${
+                      opError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
+                    }`}
+                  >
+                    {opError ||
+                      (onePassword?.connected
+                        ? onePassword.mode === 'agentic_autofill'
+                          ? '1Password for Agents · Sign in to accounts in tasks'
+                          : 'Service Account · Sign in to accounts in tasks'
+                        : 'Sign in to accounts in tasks')}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {onePassword?.connected ? (
+                  <Button
+                    variant="danger"
+                    disabled={opBusy}
+                    onClick={() => void handleOnePasswordDisconnect()}
+                  >
+                    Disconnect
+                  </Button>
+                ) : (
+                  <Button
+                    disabled={opBusy}
+                    onClick={() => {
+                      setOpError('');
+                      setOpTokenVal('');
+                      setOpDialogOpen(true);
+                    }}
+                  >
+                    Connect
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <RowDivider />
+
             {/* Gemini API Key */}
-            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+            <div className="flex items-center justify-between gap-3 h-[56px] px-3">
               <div className="flex items-center gap-3 min-w-0 flex-1">
                 <IconBadge>
                   <GeminiIcon />
                 </IconBadge>
-                <div className="flex items-center gap-[7px] min-w-0">
-                  <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                    Gemini API Key
+                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                  <div className="flex items-center gap-[7px] min-w-0">
+                    <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                      Gemini API Key
+                    </span>
+                    <StatusDot
+                      tone={hasGeminiKey ? 'connected' : 'idle'}
+                      title={hasGeminiKey ? 'Saved' : 'Not set'}
+                    />
+                  </div>
+                  <span className="text-[12px] text-[var(--muted)] truncate">
+                    Powers Eevee voice and fallback tasks
                   </span>
-                  <StatusDot
-                    tone={hasGeminiKey ? 'connected' : 'idle'}
-                    title={hasGeminiKey ? 'Saved' : 'Not set'}
-                  />
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -696,7 +948,14 @@ export function SettingsPage({
           </SettingsCard>
         </SettingsSection>
 
-        {/* Devices */}
+        {/* Remote MCP Connections */}
+        <ConnectionsSection />
+          </>
+        ) : null}
+
+        {activeTab === 'general' ? (
+          <>
+            {/* Devices */}
         <SettingsSection title="Devices">
           <SettingsCard>
             {computers === null ? (
@@ -846,6 +1105,9 @@ export function SettingsPage({
           </SettingsCard>
         </SettingsSection>
 
+        {/* Cross-device Memory */}
+        <MemorySection />
+
         {/* General */}
         <SettingsSection title="General">
           <SettingsCard>
@@ -862,6 +1124,10 @@ export function SettingsPage({
             </div>
           </SettingsCard>
         </SettingsSection>
+          </>
+        ) : null}
+
+        {activeTab === 'vault' ? <VaultSection showTitle={false} /> : null}
       </main>
 
       {/* Edit Device Dialog */}
@@ -1022,6 +1288,79 @@ export function SettingsPage({
             </div>
           </div>
         )}
+      </SettingsDialog>
+
+      {/* 1Password Connection Dialog */}
+      <SettingsDialog
+        open={opDialogOpen}
+        onOpenChange={setOpDialogOpen}
+        title="Connect 1Password"
+        description={
+          onePassword?.oauthConfigured
+            ? 'Connect with 1Password for Agents, or paste a vault-scoped Service Account token.'
+            : 'Create a read-only Service Account scoped to a dedicated vault in 1Password so tasks can log in to services.'
+        }
+      >
+        <div className="flex flex-col gap-3">
+          {onePassword?.oauthConfigured ? (
+            <>
+              <Button
+                variant="primary"
+                className="w-full h-8"
+                disabled={opBusy}
+                onClick={() => void handleOnePasswordOAuthConnect()}
+              >
+                Continue with 1Password
+              </Button>
+              <div className="flex items-center gap-2 text-[11.5px] text-[var(--muted)]">
+                <div className="h-px flex-1 bg-[var(--row-divider)]" />
+                <span>or use a service account</span>
+                <div className="h-px flex-1 bg-[var(--row-divider)]" />
+              </div>
+            </>
+          ) : (
+            <a
+              href="https://start.1password.com/developer-tools/directory"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-[7px] bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
+            >
+              <span>Create Service Account in 1Password</span>
+              <ExternalLinkIcon className="text-[var(--muted)]" />
+            </a>
+          )}
+
+          <form onSubmit={handleOnePasswordTokenSave} className="flex flex-col gap-3">
+            <TextInput
+              type="password"
+              value={opTokenVal}
+              onChange={(e) => {
+                setOpTokenVal(e.target.value);
+                setOpError('');
+              }}
+              placeholder="Paste Service Account token (ops_…)…"
+              autoComplete="off"
+              autoFocus={!onePassword?.oauthConfigured}
+              disabled={opBusy}
+              required
+            />
+
+            {opError ? (
+              <div role="alert" className="text-[12.5px] text-[var(--err)]">
+                {opError}
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button disabled={opBusy} onClick={() => setOpDialogOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" disabled={opBusy}>
+                {opBusy ? 'Saving…' : 'Connect'}
+              </Button>
+            </div>
+          </form>
+        </div>
       </SettingsDialog>
 
       {/* Gemini API Key Dialog */}
