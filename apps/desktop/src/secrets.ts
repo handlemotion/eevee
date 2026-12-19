@@ -73,7 +73,7 @@ export function defaultUserSettings(config: DesktopConfig): UserSettings {
     voice: 'Fola',
     thinkingLevel: config.thinkingLevel,
     wakeWordEnabled: true,
-    wakePhrase: 'Hey Granola',
+    wakePhrase: 'Hey Eevee',
     wakeSensitivity: 0.55,
     idleTimeoutMs: config.idleTimeoutMs,
     soundEffects: true,
@@ -131,7 +131,7 @@ export class DesktopStore {
     }
     next.wakeSensitivity = Math.max(0.1, Math.min(0.9, Number(next.wakeSensitivity) || 0.55));
     next.idleTimeoutMs = Math.max(10_000, Math.min(120_000, Number(next.idleTimeoutMs) || 25_000));
-    next.wakePhrase = next.wakePhrase.trim() || 'Hey Granola';
+    next.wakePhrase = next.wakePhrase.trim() || 'Hey Eevee';
     next.voice = next.voice.trim() || 'Fola';
     next.systemInstruction = next.systemInstruction.trim() || DEFAULT_SYSTEM_INSTRUCTION;
 
@@ -145,10 +145,15 @@ export class DesktopStore {
     if (!existsSync(this.settingsPath)) return defaults;
     try {
       const parsed = JSON.parse(readFileSync(this.settingsPath, 'utf8')) as Partial<UserSettings>;
-      return {
+      const merged: UserSettings = {
         ...defaults,
         ...parsed,
       };
+      // Migrate legacy default Granola wake phrases to Eevee while preserving custom user phrases.
+      if (/^(?:(?:hey|hi|ok|okay|oye|hola|ey)\s+)?granola$/i.test(merged.wakePhrase.trim())) {
+        merged.wakePhrase = defaults.wakePhrase;
+      }
+      return merged;
     } catch {
       return defaults;
     }

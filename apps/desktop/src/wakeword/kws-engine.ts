@@ -26,7 +26,7 @@ export interface WakeWordEngineOptions {
   modelPaths: KwsModelPaths;
   /** Writable directory where generated keywords.txt is written. */
   runtimeDir: string;
-  /** Default: "Hey Granola". */
+  /** Default: "Hey Eevee" (listens for both "Hey Eevee" and "Oye Eevee"). */
   phrase?: string;
   /**
    * User-facing sensitivity from 0.1 (strict, fewer false triggers) to 0.9
@@ -61,23 +61,24 @@ export function sensitivityToKwsTuning(sensitivity: number): SensitivityTuning {
 }
 
 /**
- * Validated GigaSpeech BPE token sequences covering English ("Hey Granola")
- * and Spanish /ɡɾaˈnola/ acoustic paths ("Hey/Ey/Oye/Hola Granola") with
- * zero false positives on Spanish phrases like "ya no la encuentro" or
- * "Hola Manola".
+ * Empirically validated GigaSpeech 3.3M BPE token sequences covering English
+ * ("Hey Eevee") and Spanish / bilingual ("Oye Eevee", "Hey Ivi" / "Oye Ivi")
+ * acoustic paths with 0 false positives across English & Spanish hard negatives
+ * (e.g. "heavy", "TV", "evening", "everybody", "Oye dime", "Oye mira",
+ * "Oye vive", "Oh yeah we should leave").
  */
-const GRANOLA_BILINGUAL_TOKEN_SEQUENCES: readonly string[] = [
-  '▁HE Y ▁GRA N O LA',
-  '▁HE Y ▁G RA N O LA',
-  '▁HE Y ▁GRA ▁NO LA',
-  '▁HE Y ▁A ▁NO LA',
-  '▁A ▁NO LA',
-  '▁GA ▁NO LA',
-  '▁G A ▁NO LA',
-  '▁GRA ▁NO LA',
+const EEVEE_BILINGUAL_KEYWORDS: readonly { tokens: string; tag: 'Hey_Eevee' | 'Oye_Eevee' }[] = [
+  { tokens: '▁HE Y ▁E E VE E', tag: 'Hey_Eevee' },
+  { tokens: '▁HE Y ▁E VI E', tag: 'Hey_Eevee' },
+  { tokens: '▁HE Y ▁E V Y', tag: 'Hey_Eevee' },
+  { tokens: '▁HE Y ▁ V', tag: 'Hey_Eevee' },
+  { tokens: '▁O Y E ▁E E VE E', tag: 'Oye_Eevee' },
+  { tokens: '▁O ▁ Y E ▁WE', tag: 'Oye_Eevee' },
+  { tokens: '▁O ▁ Y E ▁ V', tag: 'Oye_Eevee' },
+  { tokens: '▁OH ▁ Y E ▁E VI E', tag: 'Oye_Eevee' },
 ];
 
-const GRANOLA_PHRASE_PATTERN = /^(?:(?:hey|hi|ok|okay|oye|hola|ey)\s+)?granola$/i;
+const EEVEE_PHRASE_PATTERN = /^(?:(?:hey|hi|ok|okay|oye|hola|ey)\s+)?(?:eevee|evie|evee|ivi|evi)$/i;
 
 function loadAvailableTokens(tokensPath: string): Set<string> | undefined {
   if (!existsSync(tokensPath)) return undefined;
@@ -90,14 +91,13 @@ function loadAvailableTokens(tokensPath: string): Set<string> | undefined {
 }
 
 export function buildKeywordLines(phrase: string, modelPaths: KwsModelPaths): string[] {
-  const trimmed = phrase.trim() || 'Hey Granola';
-  const tag = trimmed.replace(/\s+/g, '_');
+  const trimmed = phrase.trim() || 'Hey Eevee';
 
-  if (GRANOLA_PHRASE_PATTERN.test(trimmed)) {
+  if (EEVEE_PHRASE_PATTERN.test(trimmed)) {
     const available = loadAvailableTokens(modelPaths.tokens);
-    const lines = GRANOLA_BILINGUAL_TOKEN_SEQUENCES.filter(
-      (seq) => available === undefined || seq.split(' ').every((tok) => available.has(tok)),
-    ).map((seq) => `${seq} @${tag}`);
+    const lines = EEVEE_BILINGUAL_KEYWORDS.filter(
+      ({ tokens }) => available === undefined || tokens.split(' ').every((tok) => available.has(tok)),
+    ).map(({ tokens, tag }) => `${tokens} @${tag}`);
     if (lines.length > 0) return lines;
   }
 
@@ -106,8 +106,8 @@ export function buildKeywordLines(phrase: string, modelPaths: KwsModelPaths): st
 }
 
 /**
- * Offline, CPU-only "Hey Granola" wake-word engine powered by sherpa-onnx
- * Zipformer KWS (Apache-2.0, ~5.5 MB int8 model, ~1% CPU idle).
+ * Offline, CPU-only "Hey Eevee" / "Oye Eevee" wake-word engine powered by
+ * sherpa-onnx Zipformer KWS (Apache-2.0, ~5.5 MB int8 model, ~1.7% CPU idle).
  *
  * Runs in Electron's main process and accepts 16 kHz mono Float32 PCM frames
  * streamed over IPC from the renderer's microphone AudioWorklet.
@@ -123,7 +123,7 @@ export class HeyGranolaWakeWordEngine {
 
   constructor(private readonly options: WakeWordEngineOptions) {
     this.cooldownMs = options.cooldownMs ?? 2500;
-    this.phrase = options.phrase?.trim() || 'Hey Granola';
+    this.phrase = options.phrase?.trim() || 'Hey Eevee';
     this.sensitivity = options.sensitivity ?? 0.55;
   }
 

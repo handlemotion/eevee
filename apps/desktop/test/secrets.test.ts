@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -90,6 +90,41 @@ test('DesktopStore falls back to GEMINI_API_KEY env when no Keychain secret is s
     assert.equal(updated.thinkingLevel, 'high');
     assert.equal(updated.wakeSensitivity, 0.9);
     assert.equal(updated.idleTimeoutMs, 10_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('DesktopStore defaults wakePhrase to Hey Eevee and migrates legacy Hey Granola settings', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'granola-wake-migration-'));
+  try {
+    const fresh = new DesktopStore({
+      userDataDir: dir,
+      cipher: mockKeychainCipher(),
+      defaults: loadDesktopConfig({}),
+      env: {},
+    });
+    assert.equal(fresh.getSettings().wakePhrase, 'Hey Eevee');
+
+    // Legacy persisted settings with "Hey Granola" migrate automatically to "Hey Eevee".
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ wakePhrase: 'Hey Granola' }), 'utf8');
+    const migrated = new DesktopStore({
+      userDataDir: dir,
+      cipher: mockKeychainCipher(),
+      defaults: loadDesktopConfig({}),
+      env: {},
+    });
+    assert.equal(migrated.getSettings().wakePhrase, 'Hey Eevee');
+
+    // Custom user wake phrases are preserved.
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ wakePhrase: 'Hey Computer' }), 'utf8');
+    const custom = new DesktopStore({
+      userDataDir: dir,
+      cipher: mockKeychainCipher(),
+      defaults: loadDesktopConfig({}),
+      env: {},
+    });
+    assert.equal(custom.getSettings().wakePhrase, 'Hey Computer');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

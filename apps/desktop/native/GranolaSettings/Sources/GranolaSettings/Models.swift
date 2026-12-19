@@ -49,7 +49,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: "general api key gemini account launch login shortcut theme appearance about quit"
         case .voice: "models voice duplex fola aoede charon fenrir kore puck thinking chimes audio"
-        case .wakeWord: "wake word hey granola sensitivity silence timeout test offline"
+        case .wakeWord: "wake word hey eevee oye eevee sensitivity silence timeout test offline"
         case .privacy: "privacy permissions microphone keychain security encryption"
         case .connections: "connections mcp servers email calendar tools http local stdio"
         case .developers: "developers sidecar backend url health debug"
@@ -252,7 +252,7 @@ final class SettingsModel {
     var voice: String = "Fola"
     var thinkingLevel: String = "medium"
     var wakeWordEnabled: Bool = true
-    var wakePhrase: String = "Hey Granola"
+    var wakePhrase: String = "Hey Eevee"
     var wakeSensitivity: Double = 0.55
     var idleTimeoutMs: Int = 25_000
     var soundEffects: Bool = true

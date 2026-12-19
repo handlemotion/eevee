@@ -27,22 +27,23 @@ test('sensitivityToKwsTuning maps 0.1..0.9 monotonically and clamps out-of-range
   assert.deepEqual(balanced, { keywordsScore: 2.16, keywordsThreshold: 0.2 });
 });
 
-test('buildKeywordLines emits bilingual English + Spanish Granola variants and falls back for custom phrases', (t) => {
+test('buildKeywordLines emits bilingual English + Spanish Eevee variants and falls back for custom phrases', (t) => {
   if (!isValidKwsModelDir(kwsDir)) {
     t.skip('KWS model not downloaded in this environment');
     return;
   }
 
   const paths = toModelPaths(kwsDir);
-  const granolaLines = buildKeywordLines('Hey Granola', paths);
-  assert.ok(granolaLines.includes('▁HE Y ▁GRA N O LA @Hey_Granola'));
-  assert.ok(granolaLines.includes('▁A ▁NO LA @Hey_Granola'));
-  assert.ok(granolaLines.includes('▁GA ▁NO LA @Hey_Granola'));
-  assert.ok(granolaLines.every((line) => line.endsWith('@Hey_Granola')));
+  const eeveeLines = buildKeywordLines('Hey Eevee', paths);
+  assert.ok(eeveeLines.includes('▁HE Y ▁E E VE E @Hey_Eevee'));
+  assert.ok(eeveeLines.includes('▁HE Y ▁ V @Hey_Eevee'));
+  assert.ok(eeveeLines.includes('▁O Y E ▁E E VE E @Oye_Eevee'));
+  assert.ok(eeveeLines.includes('▁O ▁ Y E ▁WE @Oye_Eevee'));
+  assert.ok(eeveeLines.some((line) => line.endsWith('@Hey_Eevee')));
+  assert.ok(eeveeLines.some((line) => line.endsWith('@Oye_Eevee')));
 
-  const spanishPhraseLines = buildKeywordLines('Oye Granola', paths);
-  assert.equal(spanishPhraseLines.length, granolaLines.length);
-  assert.ok(spanishPhraseLines.every((line) => line.endsWith('@Oye_Granola')));
+  const spanishPhraseLines = buildKeywordLines('Oye Eevee', paths);
+  assert.deepEqual(spanishPhraseLines, eeveeLines);
 
   const customLines = buildKeywordLines('Hello World', paths);
   assert.deepEqual(customLines, ['▁HE LL O ▁WORLD @Hello_World']);
@@ -71,7 +72,7 @@ test('WakeAudioNormalizer boosts quiet speech without amplifying silence and cla
   assert.ok(loudOut.every((s) => s >= -1 && s <= 1));
 });
 
-test('SentencePiece Viterbi tokenizer matches GigaSpeech BPE tokens and formats Hey Granola', (t) => {
+test('SentencePiece Viterbi tokenizer matches GigaSpeech BPE tokens and formats Hey Eevee', (t) => {
   if (!existsSync(join(kwsDir, 'bpe.model'))) {
     t.skip('KWS model not downloaded in this environment');
     return;
@@ -80,7 +81,8 @@ test('SentencePiece Viterbi tokenizer matches GigaSpeech BPE tokens and formats 
   const scores = loadSentencePieceModel(join(kwsDir, 'bpe.model'));
   assert.ok(scores.size >= 400, 'should parse all GigaSpeech BPE pieces');
 
-  assert.equal(formatKeywordLine('Hey Granola', scores, 'Hey Granola'), '▁HE Y ▁GRA N O LA @Hey_Granola');
+  assert.equal(formatKeywordLine('Hey Eevee', scores, 'Hey Eevee'), '▁HE Y ▁E E VE E @Hey_Eevee');
+  assert.equal(formatKeywordLine('Oye Eevee', scores, 'Oye Eevee'), '▁O Y E ▁E E VE E @Oye_Eevee');
   assert.equal(formatKeywordLine('Hello World', scores, 'Hello World'), '▁HE LL O ▁WORLD @Hello_World');
   assert.equal(formatKeywordLine('Hey Siri', scores, 'Hey Siri'), '▁HE Y ▁S I RI @Hey_Siri');
 });
@@ -98,14 +100,14 @@ test('HeyGranolaWakeWordEngine initializes real sherpa-onnx KWS and produces 0 f
     const engine = new HeyGranolaWakeWordEngine({
       modelPaths: toModelPaths(kwsDir),
       runtimeDir,
-      phrase: 'Hey Granola',
+      phrase: 'Hey Eevee',
       sensitivity: 0.55,
       onDetected: (keyword) => hits.push(keyword),
     });
 
     engine.init();
     assert.equal(engine.isReady, true);
-    assert.equal(engine.activePhrase, 'Hey Granola');
+    assert.equal(engine.activePhrase, 'Hey Eevee');
 
     // Feed 2 seconds of 80ms silence chunks (1280 samples @ 16 kHz).
     const silence = new Float32Array(1280);

@@ -19,16 +19,19 @@ export const KWS_FILES = {
   bpeModel: 'bpe.model',
 } as const;
 
-export const DEFAULT_GRANOLA_KEYWORDS = [
-  '▁HE Y ▁GRA N O LA @Hey_Granola',
-  '▁HE Y ▁G RA N O LA @Hey_Granola',
-  '▁HE Y ▁GRA ▁NO LA @Hey_Granola',
-  '▁HE Y ▁A ▁NO LA @Hey_Granola',
-  '▁A ▁NO LA @Hey_Granola',
-  '▁GA ▁NO LA @Hey_Granola',
-  '▁G A ▁NO LA @Hey_Granola',
-  '▁GRA ▁NO LA @Hey_Granola',
+export const DEFAULT_EEVEE_KEYWORDS = [
+  '▁HE Y ▁E E VE E @Hey_Eevee',
+  '▁HE Y ▁E VI E @Hey_Eevee',
+  '▁HE Y ▁E V Y @Hey_Eevee',
+  '▁HE Y ▁ V @Hey_Eevee',
+  '▁O Y E ▁E E VE E @Oye_Eevee',
+  '▁O ▁ Y E ▁WE @Oye_Eevee',
+  '▁O ▁ Y E ▁ V @Oye_Eevee',
+  '▁OH ▁ Y E ▁E VI E @Oye_Eevee',
 ].join('\n') + '\n';
+
+/** @deprecated Use DEFAULT_EEVEE_KEYWORDS. */
+export const DEFAULT_GRANOLA_KEYWORDS = DEFAULT_EEVEE_KEYWORDS;
 
 export interface KwsModelPaths {
   dir: string;
@@ -143,9 +146,9 @@ export async function downloadKwsModel(
       }
     }
 
-    const keywordsPath = join(targetDir, 'granola_keywords.txt');
+    const keywordsPath = join(targetDir, 'eevee_keywords.txt');
     if (!existsSync(keywordsPath)) {
-      writeFileSync(keywordsPath, DEFAULT_GRANOLA_KEYWORDS, 'utf8');
+      writeFileSync(keywordsPath, DEFAULT_EEVEE_KEYWORDS, 'utf8');
     }
 
     return toModelPaths(targetDir);

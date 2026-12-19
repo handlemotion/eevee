@@ -241,7 +241,7 @@ export class TrayController {
     const baseTooltip = {
       setup: 'Granola — Add Gemini API key to start',
       idle: 'Granola — Ready',
-      listening: `Granola — Listening for "${this.settings?.wakePhrase ?? 'Hey Granola'}"`,
+      listening: `Granola — Listening for "${this.settings?.wakePhrase ?? 'Hey Eevee'}"`,
       connecting: 'Granola — Connecting…',
       live: this.muted ? 'Granola — Live (Muted)' : 'Granola — Listening',
       error: `Granola — ${this.detail || 'Error'}`,
@@ -302,7 +302,7 @@ export class TrayController {
   }
 
   private buildMenu(): Menu {
-    const wakePhrase = this.settings?.wakePhrase ?? 'Hey Granola';
+    const wakePhrase = this.settings?.wakePhrase ?? 'Hey Eevee';
     const wakeEnabled = this.settings?.wakeWordEnabled ?? true;
     const versionSuffix = this.updateStatus.currentVersion ? ` v${this.updateStatus.currentVersion}` : '';
     const statusLabel = {

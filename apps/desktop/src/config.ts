@@ -32,7 +32,7 @@ export function loadDesktopConfig(env: NodeJS.ProcessEnv = process.env): Desktop
   const endpoint = env.GRANOLA_LIVE_ENDPOINT?.trim();
   return {
     backendUrl: str(env.GRANOLA_BACKEND_URL, 'https://eevee.work'),
-    wakeModelPath: str(env.GRANOLA_WAKE_MODEL_PATH, './models/hey_granola.onnx'),
+    wakeModelPath: str(env.GRANOLA_WAKE_MODEL_PATH, './models/hey_eevee.onnx'),
     wakeThreshold: num(env.GRANOLA_WAKE_THRESHOLD, 0.5),
     idleTimeoutMs: num(env.GRANOLA_IDLE_TIMEOUT_MS, 25_000),
     thinkingLevel,

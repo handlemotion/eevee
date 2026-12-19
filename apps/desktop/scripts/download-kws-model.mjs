@@ -20,7 +20,16 @@ const REQUIRED_FILES = [
   'bpe.model',
 ];
 
-const DEFAULT_KEYWORDS = '▁HE Y ▁GRA N O LA @Hey_Granola\n';
+const DEFAULT_KEYWORDS = [
+  '▁HE Y ▁E E VE E @Hey_Eevee',
+  '▁HE Y ▁E VI E @Hey_Eevee',
+  '▁HE Y ▁E V Y @Hey_Eevee',
+  '▁HE Y ▁ V @Hey_Eevee',
+  '▁O Y E ▁E E VE E @Oye_Eevee',
+  '▁O ▁ Y E ▁WE @Oye_Eevee',
+  '▁O ▁ Y E ▁ V @Oye_Eevee',
+  '▁OH ▁ Y E ▁E VI E @Oye_Eevee',
+].join('\n') + '\n';
 
 function hasAllFiles(dir) {
   return REQUIRED_FILES.every((name) => existsSync(join(dir, name)));
@@ -28,7 +37,7 @@ function hasAllFiles(dir) {
 
 async function main() {
   mkdirSync(targetDir, { recursive: true });
-  const keywordsPath = join(targetDir, 'granola_keywords.txt');
+  const keywordsPath = join(targetDir, 'eevee_keywords.txt');
 
   if (hasAllFiles(targetDir)) {
     if (!existsSync(keywordsPath)) {

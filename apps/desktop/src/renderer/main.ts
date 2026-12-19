@@ -243,7 +243,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
     voice: 'Fola',
     thinkingLevel: 'medium',
     wakeWordEnabled: true,
-    wakePhrase: 'Hey Granola',
+    wakePhrase: 'Hey Eevee',
     wakeSensitivity: 0.55,
     idleTimeoutMs: 25_000,
     soundEffects: true,
@@ -1855,7 +1855,7 @@ async function boot(): Promise<void> {
   renderMcpServers();
 
   if (isPreview) {
-    addLog('Offline sherpa-onnx KWS ready ("Hey Granola").');
+    addLog('Offline sherpa-onnx KWS ready ("Hey Eevee" / "Oye Eevee").');
     addLog('Microphone ready (WebRTC AEC enabled).');
     if (previewMode === 'setup') {
       setView('setup');
