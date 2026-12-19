@@ -143,14 +143,22 @@ export function isTokenExpiring(tokens: CloudMcpOAuthTokens | undefined, skewMs 
   return Date.now() >= tokens.expiresAt - skewMs;
 }
 
+function invokeFetch(
+  fetchImpl: typeof fetch | undefined,
+  input: Parameters<typeof fetch>[0],
+  init?: Parameters<typeof fetch>[1],
+): Promise<Response> {
+  return fetchImpl && fetchImpl !== globalThis.fetch ? fetchImpl(input, init) : globalThis.fetch(input, init);
+}
+
 async function fetchJson<T>(
   url: string,
-  fetchImpl: typeof fetch,
+  fetchImpl: typeof fetch | undefined,
   allowLoopbackHttp: boolean,
 ): Promise<T | null> {
   if (!isAllowedRemoteUrl(url, allowLoopbackHttp)) return null;
   try {
-    const res = await fetchImpl(url, {
+    const res = await invokeFetch(fetchImpl, url, {
       method: 'GET',
       headers: {
         accept: 'application/json',
@@ -210,7 +218,7 @@ export async function discoverOAuthMetadata(
     allowLoopbackHttp?: boolean;
   } = {},
 ): Promise<DiscoveredOAuthMetadata> {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl;
   const allowLoopbackHttp = options.allowLoopbackHttp ?? false;
 
   let protectedResource: ProtectedResourceMetadata | undefined;
@@ -300,7 +308,6 @@ export async function registerOAuthClient(params: {
     throw new Error('OAuth registration endpoint must use https://.');
   }
 
-  const fetchImpl = params.fetchImpl ?? fetch;
   const body: Record<string, unknown> = {
     client_name: params.clientName ?? 'Eevee',
     redirect_uris: [params.redirectUri],
@@ -310,7 +317,7 @@ export async function registerOAuthClient(params: {
     ...(params.scopes ? { scope: params.scopes } : {}),
   };
 
-  const res = await fetchImpl(params.registrationEndpoint, {
+  const res = await invokeFetch(params.fetchImpl, params.registrationEndpoint, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -430,7 +437,6 @@ export async function exchangeAuthorizationCode(params: {
   if (!isAllowedRemoteUrl(params.tokenEndpoint, params.allowLoopbackHttp ?? false)) {
     throw new Error('OAuth token endpoint must use https://.');
   }
-  const fetchImpl = params.fetchImpl ?? fetch;
   const headers: Record<string, string> = {
     'content-type': 'application/x-www-form-urlencoded',
     accept: 'application/json',
@@ -446,7 +452,7 @@ export async function exchangeAuthorizationCode(params: {
   }
   applyClientAuth(headers, form, params.client);
 
-  const res = await fetchImpl(params.tokenEndpoint, {
+  const res = await invokeFetch(params.fetchImpl, params.tokenEndpoint, {
     method: 'POST',
     headers,
     body: form.toString(),
@@ -470,7 +476,6 @@ export async function refreshOAuthTokens(params: {
   if (!isAllowedRemoteUrl(params.tokenEndpoint, params.allowLoopbackHttp ?? false)) {
     throw new Error('OAuth token endpoint must use https://.');
   }
-  const fetchImpl = params.fetchImpl ?? fetch;
   const headers: Record<string, string> = {
     'content-type': 'application/x-www-form-urlencoded',
     accept: 'application/json',
@@ -484,7 +489,7 @@ export async function refreshOAuthTokens(params: {
   }
   applyClientAuth(headers, form, params.client);
 
-  const res = await fetchImpl(params.tokenEndpoint, {
+  const res = await invokeFetch(params.fetchImpl, params.tokenEndpoint, {
     method: 'POST',
     headers,
     body: form.toString(),
@@ -509,7 +514,6 @@ export async function revokeOAuthToken(params: {
   allowLoopbackHttp?: boolean;
 }): Promise<void> {
   if (!isAllowedRemoteUrl(params.revocationEndpoint, params.allowLoopbackHttp ?? false)) return;
-  const fetchImpl = params.fetchImpl ?? fetch;
   const headers: Record<string, string> = {
     'content-type': 'application/x-www-form-urlencoded',
   };
@@ -518,7 +522,7 @@ export async function revokeOAuthToken(params: {
     form.set('token_type_hint', params.tokenTypeHint);
   }
   applyClientAuth(headers, form, params.client);
-  await fetchImpl(params.revocationEndpoint, {
+  await invokeFetch(params.fetchImpl, params.revocationEndpoint, {
     method: 'POST',
     headers,
     body: form.toString(),

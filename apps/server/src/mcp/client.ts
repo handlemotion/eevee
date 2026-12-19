@@ -347,7 +347,9 @@ export class RemoteMcpClient {
   private readonly callTimeoutMs: number;
 
   constructor(private readonly options: RemoteMcpClientOptions) {
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    const customFetch = options.fetchImpl;
+    this.fetchImpl = (input, init) =>
+      customFetch && customFetch !== globalThis.fetch ? customFetch(input, init) : globalThis.fetch(input, init);
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.callTimeoutMs = options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
     this.activeTransport = options.transport;

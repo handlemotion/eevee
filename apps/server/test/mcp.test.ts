@@ -431,3 +431,49 @@ test('End-to-end cloud MCP OAuth lifecycle serves both Eevee live tools and Task
   assert.equal(await deleteMcpConnection(env, 'u1', created.id, mockFetch), true);
   assert.equal((await listMcpConnections(env, 'u1')).length, 0);
 });
+
+test('RemoteMcpClient and OAuth discovery invoke default globalThis.fetch with globalThis receiver', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+    if (this !== globalThis) {
+      throw new TypeError('Illegal invocation: function called with incorrect `this` reference.');
+    }
+    const url = String(input);
+    if (url.endsWith('/.well-known/oauth-authorization-server')) {
+      return Response.json({
+        issuer: 'https://auth.workers.example',
+        authorization_endpoint: 'https://auth.workers.example/authorize',
+        token_endpoint: 'https://auth.workers.example/token',
+      });
+    }
+    if (url === 'https://mcp.workers.example/mcp') {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      const rpc = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      if (rpc.method === 'initialize') {
+        return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: 'Wok' } } });
+      }
+      if (rpc.method === 'notifications/initialized') {
+        return new Response(null, { status: 202 });
+      }
+      if (rpc.method === 'tools/list') {
+        return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { tools: [] } });
+      }
+    }
+    return new Response('not found', { status: 404 });
+  } as typeof fetch;
+
+  try {
+    const client = new RemoteMcpClient({
+      url: 'https://mcp.workers.example/mcp',
+      transport: 'http',
+      getAuthHeaders: async () => ({}),
+    });
+    const handshake = await client.connectAndListTools();
+    assert.equal(handshake.serverInfo.name, 'Wok');
+
+    const discovered = await discoverOAuthMetadata('https://auth.workers.example/mcp');
+    assert.equal(discovered.authServer.token_endpoint, 'https://auth.workers.example/token');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
