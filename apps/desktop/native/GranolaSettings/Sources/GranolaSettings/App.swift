@@ -6,11 +6,18 @@ enum WindowCoordinator {
     static var window: NSWindow?
 
     static func showWindow() {
+        // Show in the Dock & Cmd-Tab while Settings is open, just like Raycast.
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         if let window {
             window.makeKeyAndOrderFront(nil)
             window.orderFrontRegardless()
         }
+    }
+
+    static func hideWindow(_ sender: NSWindow) {
+        sender.orderOut(nil)
+        NSApp.setActivationPolicy(.accessory)
     }
 }
 
@@ -215,9 +222,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         super.init()
     }
 
+    private func loadAppIcon() {
+        let exeURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        let candidates: [URL] = [
+            // Packaged: Granola.app/Contents/Resources/native/GranolaSettings -> ../icon.icns
+            exeURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("icon.icns"),
+            // Dev: apps/desktop/assets/native/GranolaSettings -> ../icon.png
+            exeURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("icon.png"),
+        ]
+        for url in candidates {
+            if let image = NSImage(contentsOf: url) {
+                NSApp.applicationIconImage = image
+                return
+            }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
-        NSApp.setActivationPolicy(isPreview ? .regular : .accessory)
+        loadAppIcon()
+        NSApp.setActivationPolicy(.regular)
         model.applyAppearance()
 
         if let initialPaneIdx = args.firstIndex(of: "--pane"), initialPaneIdx + 1 < args.count {
@@ -265,8 +289,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.terminate(nil)
             return true
         }
-        sender.orderOut(nil)
+        WindowCoordinator.hideWindow(sender)
         return false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            WindowCoordinator.showWindow()
+        }
+        return true
     }
 }
 
