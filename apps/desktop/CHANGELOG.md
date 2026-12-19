@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/handlemotion/eevee/compare/desktop-v0.2.0...desktop-v0.3.0) (2026-12-19)
+
+
+### Features
+
+* **desktop:** add in-app macOS self-updater ([abf82ba](https://github.com/handlemotion/eevee/commit/abf82ba027bcaae2e29b822c5fa1bcfda7ebb6ab))
+
 ## [0.2.0](https://github.com/handlemotion/eevee/compare/desktop-v0.1.0...desktop-v0.2.0) (2026-12-19)
 
 
