@@ -80,7 +80,7 @@ function EeveeToast({
   return (
     <div
       role={isError ? 'alert' : 'status'}
-      className="relative flex items-center justify-between gap-3 w-[min(420px,calc(100vw-32px))] min-h-[54px] px-3.5 py-2.5 rounded-[14px] bg-[var(--surface-elevated)] border border-transparent [box-shadow:var(--surface-shadow)] select-none overflow-hidden"
+      className="relative flex items-center justify-between gap-3 w-full min-h-[54px] px-3.5 py-2.5 rounded-[14px] bg-[var(--surface-elevated)] border border-transparent [box-shadow:var(--surface-shadow)] select-none overflow-hidden"
     >
       <div className="flex items-center gap-3 min-w-0 flex-1">
         {isError ? <ErrorBadgeIcon /> : <SuccessBadgeIcon />}

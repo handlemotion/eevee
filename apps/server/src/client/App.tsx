@@ -139,7 +139,12 @@ export function App() {
   return (
     <>
       {content}
-      <Toaster position="bottom-center" gap={8} offset={24} />
+      <Toaster
+        position="bottom-center"
+        gap={8}
+        offset={24}
+        style={{ '--width': 'min(420px, calc(100vw - 32px))' } as React.CSSProperties}
+      />
     </>
   );
 }

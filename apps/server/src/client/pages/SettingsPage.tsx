@@ -720,7 +720,7 @@ export function SettingsPage({
         </header>
 
         {/* Sticky Pill Tabs (32px off top when stuck, progressive fade/blur underneath) */}
-        <div className="sticky top-0 z-20 -mx-4 -mt-4 px-4 pt-8 pb-3 flex justify-center">
+        <div className="sticky top-0 z-20 -mx-4 -mt-5 px-4 pt-8 pb-3 flex justify-center">
           <div
             aria-hidden="true"
             className="sticky-tabs-backdrop pointer-events-none absolute inset-x-0 top-0 -bottom-5 -z-10"
