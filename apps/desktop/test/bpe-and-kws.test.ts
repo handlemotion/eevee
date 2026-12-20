@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { WakeAudioNormalizer } from '../src/audio/wakeword.js';
+import { WakeAudioNormalizer, WakeSpeechGate } from '../src/audio/wakeword.js';
 import { formatKeywordLine, loadSentencePieceModel } from '../src/wakeword/bpe.js';
 import { HeyGranolaWakeWordEngine, buildKeywordLines, sensitivityToKwsTuning } from '../src/wakeword/kws-engine.js';
 import { isValidKwsModelDir, toModelPaths } from '../src/wakeword/model-manager.js';
@@ -70,6 +70,54 @@ test('WakeAudioNormalizer boosts quiet speech without amplifying silence and cla
   const loud = new Float32Array(1280).fill(0.95);
   const loudOut = normalizer.process(loud);
   assert.ok(loudOut.every((s) => s >= -1 && s <= 1));
+});
+
+test('WakeSpeechGate stays silent on room noise, flushes pre-roll on onset, and resets after hangover', () => {
+  const gate = new WakeSpeechGate({
+    sampleRate: 16_000,
+    minSpeechRms: 0.003,
+    snrThreshold: 2.0,
+    preRollMs: 480,
+    hangoverMs: 640,
+  });
+
+  // 160 ms chunks (2560 samples @ 16 kHz)
+  const quiet = (val: number) => new Float32Array(2560).fill(val);
+  const speech = new Float32Array(2560);
+  for (let i = 0; i < speech.length; i++) speech[i] = Math.sin(i * 0.15) * 0.08;
+
+  // 6 quiet frames -> 0 frames forwarded, gate stays closed.
+  for (let i = 0; i < 6; i++) {
+    const res = gate.process(quiet(0.0004 + i * 0.00001));
+    assert.equal(res.frames.length, 0);
+    assert.equal(res.resetNeeded, false);
+    assert.equal(gate.isActive, false);
+  }
+
+  // Speech onset -> flushes 3 pre-roll frames (480 ms) + current speech frame = 4 frames!
+  const onset = gate.process(speech);
+  assert.equal(gate.isActive, true);
+  assert.equal(onset.frames.length, 4);
+  assert.equal(onset.resetNeeded, false);
+
+  // 3 quiet hangover frames (480 ms < 640 ms) -> stays open, forwards frames without reset.
+  for (let i = 0; i < 3; i++) {
+    const res = gate.process(quiet(0.0004));
+    assert.equal(res.frames.length, 1);
+    assert.equal(res.resetNeeded, false);
+    assert.equal(gate.isActive, true);
+  }
+
+  // 4th quiet frame hits 640 ms hangover -> forwards tail frame and signals reset.
+  const close = gate.process(quiet(0.0004));
+  assert.equal(close.frames.length, 1);
+  assert.equal(close.resetNeeded, true);
+  assert.equal(gate.isActive, false);
+
+  // Subsequent quiet frame is gated again (0 frames forwarded).
+  const afterClose = gate.process(quiet(0.0004));
+  assert.equal(afterClose.frames.length, 0);
+  assert.equal(afterClose.resetNeeded, false);
 });
 
 test('SentencePiece Viterbi tokenizer matches GigaSpeech BPE tokens and formats Hey Eevee', (t) => {

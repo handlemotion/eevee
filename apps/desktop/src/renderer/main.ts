@@ -407,6 +407,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
       error: 'Preview mode (no local backend running).',
     }),
     sendWakeAudio: () => undefined,
+    resetWakeStream: () => undefined,
     setWakePaused: () => undefined,
     ensureWakeModel: async () => ({ status: 'ready', phrase: settings.wakePhrase }),
     triggerTestWake: () => undefined,
@@ -1115,6 +1116,7 @@ async function boot(): Promise<void> {
 
     updateStatusPill();
     bridge.reportState({ phase, muted });
+    syncMicLevelMeter();
   }
 
   function setView(view: ViewMode): void {
@@ -1130,18 +1132,20 @@ async function boot(): Promise<void> {
     }
   }
 
-  async function ensureMicrophone(): Promise<MicStream | undefined> {
-    if (mic !== undefined) return mic;
-    try {
-      const opened = await openMicrophone({
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      });
-      mic = opened;
-      let lastMicLevelSentAt = 0;
-      unsubscribeMicLevel = opened.onLevel((level) => {
-        renderVisualizer(level, phase, muted);
+  let lastMicLevelSentAt = 0;
+
+  /**
+   * Only run the 15 Hz AnalyserNode + DOM bar meter when the window is visible
+   * or a live/connecting call is active (needs idle watchdog & tray waveform).
+   * Keeps hidden idle renderer CPU near 0%.
+   */
+  function syncMicLevelMeter(): void {
+    const needsMeter = mic !== undefined && (phase === 'connecting' || phase === 'live' || !document.hidden);
+    if (needsMeter && unsubscribeMicLevel === undefined && mic !== undefined) {
+      unsubscribeMicLevel = mic.onLevel((level) => {
+        if (!document.hidden) {
+          renderVisualizer(level, phase, muted);
+        }
         if (phase === 'live' && !muted) {
           watchdog?.noteLevel(level);
         }
@@ -1153,6 +1157,26 @@ async function boot(): Promise<void> {
           }
         }
       });
+    } else if (!needsMeter && unsubscribeMicLevel !== undefined) {
+      unsubscribeMicLevel();
+      unsubscribeMicLevel = undefined;
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    syncMicLevelMeter();
+  });
+
+  async function ensureMicrophone(): Promise<MicStream | undefined> {
+    if (mic !== undefined) return mic;
+    try {
+      const opened = await openMicrophone({
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      });
+      mic = opened;
+      syncMicLevelMeter();
       addLog('Microphone ready (WebRTC AEC enabled).');
       return opened;
     } catch (error) {

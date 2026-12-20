@@ -31,6 +31,7 @@ const bridge: GranolaBridge = {
     const view = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
     ipcRenderer.send('granola:wake-audio', view);
   },
+  resetWakeStream: () => ipcRenderer.send('granola:wake-reset'),
   setWakePaused: (paused) => ipcRenderer.send('granola:wake-paused', paused),
   ensureWakeModel: () => ipcRenderer.invoke('granola:ensure-wake-model'),
   triggerTestWake: () => ipcRenderer.send('granola:test-wake'),

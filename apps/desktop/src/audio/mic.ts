@@ -33,7 +33,7 @@ export interface MicStream {
 }
 
 const TARGET_SAMPLE_RATE = 16_000;
-const PCM_FRAME_SAMPLES = 1280; // 80 ms at 16 kHz
+const PCM_FRAME_SAMPLES = 2560; // 160 ms at 16 kHz (matches Zipformer 320 ms chunk stride with 2x fewer wakeups)
 
 const WORKLET_SOURCE = `
 class Pcm16kResamplerProcessor extends AudioWorkletProcessor {
@@ -41,8 +41,9 @@ class Pcm16kResamplerProcessor extends AudioWorkletProcessor {
     super();
     const opts = options.processorOptions || {};
     this.targetRate = opts.targetRate || 16000;
-    this.frameSize = opts.frameSize || 1280;
+    this.frameSize = opts.frameSize || 2560;
     this.ratio = sampleRate / this.targetRate;
+    this.isNativeRate = Math.abs(this.ratio - 1) < 0.001;
     this.srcOffset = 0;
     this.out = new Float32Array(this.frameSize);
     this.outPos = 0;
@@ -53,6 +54,22 @@ class Pcm16kResamplerProcessor extends AudioWorkletProcessor {
     if (!input || !input[0]) return true;
     const channel = input[0];
     const len = channel.length;
+
+    if (this.isNativeRate) {
+      let readPos = 0;
+      while (readPos < len) {
+        const take = Math.min(len - readPos, this.frameSize - this.outPos);
+        this.out.set(channel.subarray(readPos, readPos + take), this.outPos);
+        this.outPos += take;
+        readPos += take;
+        if (this.outPos >= this.frameSize) {
+          const copy = new Float32Array(this.out);
+          this.port.postMessage(copy, [copy.buffer]);
+          this.outPos = 0;
+        }
+      }
+      return true;
+    }
 
     while (this.srcOffset < len) {
       let sample;
@@ -120,11 +137,20 @@ export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS):
     video: false,
   });
 
-  const context = new AudioContext();
+  // Use 16 kHz + playback latency hint for this local monitoring/wake-word
+  // AudioContext (independent of the raw MediaStream sent to WebRTC) so
+  // CoreAudio / Chromium's Audio Service wakes far less often and avoids JS
+  // resampling in the AudioWorklet.
+  let context: AudioContext;
+  try {
+    context = new AudioContext({ sampleRate: TARGET_SAMPLE_RATE, latencyHint: 'playback' });
+  } catch {
+    context = new AudioContext({ latencyHint: 'playback' });
+  }
   const source = context.createMediaStreamSource(stream);
   const analyser = context.createAnalyser();
   analyser.fftSize = 1024;
-  source.connect(analyser);
+  let analyserConnected = false;
 
   const buffer = new Float32Array(analyser.fftSize);
   const levelHandlers = new Set<(level: number) => void>();
@@ -223,14 +249,28 @@ export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS):
     stream,
     onLevel(handler) {
       levelHandlers.add(handler);
+      if (!analyserConnected) {
+        source.connect(analyser);
+        analyserConnected = true;
+      }
       if (levelTimer === undefined) {
         levelTimer = window.setInterval(tick, 66);
       }
       return () => {
         levelHandlers.delete(handler);
-        if (levelHandlers.size === 0 && levelTimer !== undefined) {
-          window.clearInterval(levelTimer);
-          levelTimer = undefined;
+        if (levelHandlers.size === 0) {
+          if (levelTimer !== undefined) {
+            window.clearInterval(levelTimer);
+            levelTimer = undefined;
+          }
+          if (analyserConnected) {
+            try {
+              source.disconnect(analyser);
+            } catch {
+              // Ignore if already disconnected.
+            }
+            analyserConnected = false;
+          }
         }
       };
     },

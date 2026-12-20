@@ -48,9 +48,22 @@ export function pickRandomChime(
 }
 
 let sharedCtx: AudioContext | undefined;
+let suspendTimer: ReturnType<typeof setTimeout> | undefined;
 let lastWakeChime: string | undefined;
 let activeWakeAudio: HTMLAudioElement | undefined;
 const preloadedChimes = new Map<string, HTMLAudioElement>();
+
+function scheduleContextSuspend(delayMs: number): void {
+  if (suspendTimer !== undefined) {
+    clearTimeout(suspendTimer);
+  }
+  suspendTimer = setTimeout(() => {
+    suspendTimer = undefined;
+    if (sharedCtx !== undefined && sharedCtx.state === 'running') {
+      void sharedCtx.suspend().catch(() => undefined);
+    }
+  }, delayMs);
+}
 
 function getContext(): AudioContext | undefined {
   if (typeof AudioContext === 'undefined') return undefined;
@@ -84,6 +97,8 @@ function playTone(
   gain.connect(ctx.destination);
   osc.start(now);
   osc.stop(now + durationSec + 0.01);
+  // Suspend the chime AudioContext shortly after playback so no idle audio stream stays active.
+  scheduleContextSuspend(Math.ceil((startOffsetSec + durationSec) * 1000) + 250);
 }
 
 function playSynthWakeFallback(): void {

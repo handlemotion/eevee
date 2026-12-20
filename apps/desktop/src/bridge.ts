@@ -78,6 +78,7 @@ export interface GranolaBridge {
   toggleMcpTool(serverId: string, toolName: string, enabled: boolean): Promise<McpServerStatus[]>;
   checkBackendHealth(url?: string): Promise<BackendHealthStatus>;
   sendWakeAudio(samples: Float32Array): void;
+  resetWakeStream?(): void;
   setWakePaused(paused: boolean): void;
   ensureWakeModel(): Promise<WakeWordEngineState>;
   triggerTestWake(): void;

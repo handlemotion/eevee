@@ -162,7 +162,8 @@ export class HeyGranolaWakeWordEngine {
           joiner: modelPaths.joiner,
         },
         tokens: modelPaths.tokens,
-        numThreads: 2,
+        // Single thread avoids ONNX Runtime intra-op spin-waiting between frames (~4x lower CPU).
+        numThreads: 1,
         provider: 'cpu',
         debug: 0,
       },
@@ -188,6 +189,13 @@ export class HeyGranolaWakeWordEngine {
   setPaused(paused: boolean): void {
     this.paused = paused;
     if (!paused && this.spotter !== undefined && this.stream !== undefined) {
+      this.spotter.reset(this.stream);
+    }
+  }
+
+  /** Resets the KWS decoder stream after a silence gate closes so stale state cannot bleed across utterances. */
+  resetStream(): void {
+    if (this.spotter !== undefined && this.stream !== undefined) {
       this.spotter.reset(this.stream);
     }
   }

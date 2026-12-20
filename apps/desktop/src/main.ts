@@ -576,7 +576,11 @@ async function createOrbWindow(): Promise<BrowserWindow> {
   return win;
 }
 
-async function refreshConfirmations(): Promise<void> {
+const CONFIRMATION_POLL_MIN_MS = 5_000;
+const CONFIRMATION_POLL_MAX_MS = 60_000;
+let confirmationPollDelayMs = CONFIRMATION_POLL_MIN_MS;
+
+async function refreshConfirmations(): Promise<boolean> {
   try {
     const { confirmations } = await backend.pendingConfirmations();
     const fresh = confirmations.filter((request) => !pendingCache.some((known) => known.id === request.id));
@@ -589,15 +593,30 @@ async function refreshConfirmations(): Promise<void> {
       }).show();
       sendToRenderer('granola:confirmation', request);
     }
+    return true;
   } catch {
     // Optional local backend sidecar not running; stay silent.
+    return false;
   }
+}
+
+function scheduleConfirmationPoll(): void {
+  if (isQuitting) return;
+  confirmationPoll = setTimeout(async () => {
+    confirmationPoll = undefined;
+    const ok = await refreshConfirmations();
+    confirmationPollDelayMs = ok
+      ? CONFIRMATION_POLL_MIN_MS
+      : Math.min(CONFIRMATION_POLL_MAX_MS, confirmationPollDelayMs * 2);
+    scheduleConfirmationPoll();
+  }, confirmationPollDelayMs);
+  confirmationPoll.unref();
 }
 
 function startConfirmationPolling(): void {
   if (confirmationPoll !== undefined) return;
-  confirmationPoll = setInterval(() => void refreshConfirmations(), 5000);
-  confirmationPoll.unref();
+  confirmationPollDelayMs = CONFIRMATION_POLL_MIN_MS;
+  scheduleConfirmationPoll();
 }
 
 async function fetchOptionalMemoryContext(): Promise<string | undefined> {
@@ -844,6 +863,10 @@ function registerIpcHandlers(): void {
     wakeEngine.processFrame(aligned, 16_000);
   });
 
+  ipcMain.on('granola:wake-reset', () => {
+    wakeEngine?.resetStream();
+  });
+
   ipcMain.on('granola:wake-paused', (_event, paused: boolean) => {
     if (wakeEngine === undefined) return;
     const enabled = store.getSettings().wakeWordEnabled;
@@ -1086,7 +1109,7 @@ if (!gotSingleInstanceLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     globalShortcut.unregisterAll();
-    if (confirmationPoll !== undefined) clearInterval(confirmationPoll);
+    if (confirmationPoll !== undefined) clearTimeout(confirmationPoll);
     if (cloudSyncTimer !== undefined) clearInterval(cloudSyncTimer);
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
     wakeEngine?.dispose();
