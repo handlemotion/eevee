@@ -19,7 +19,13 @@ import {
   signInkboxPayload,
   verifyInkboxSignature,
 } from '../src/imessage/inkbox.js';
-import { buildChatTurnPrompt, formatTaskCompletionText, isNoReplySentinel } from '../src/imessage/persona.js';
+import {
+  buildChatTurnPrompt,
+  EMPTY_REPLY_FALLBACK,
+  formatTaskCompletionText,
+  isNoReplySentinel,
+  resolveBridgeReply,
+} from '../src/imessage/persona.js';
 
 test('normalizeE164 validates and normalizes E.164 phone numbers', () => {
   assert.equal(normalizeE164('+1 (555) 123-4567'), '+15551234567');
@@ -210,6 +216,10 @@ test('in-box bridge script includes WebSocket push, HTTP fallback, orphan-proces
   // Single-instance lockfile + /proc/<pid>/cmdline check
   assert.match(EEVEE_BRIDGE_JS, /eevee-chat-bridge\.pid/);
   assert.match(EEVEE_BRIDGE_JS, /\/proc\/' \+ pid \+ '\/cmdline/);
+  // Headless agy flags, empty-output detection, and single automatic retry
+  assert.match(EEVEE_BRIDGE_JS, /--dangerously-skip-permissions/);
+  assert.match(EEVEE_BRIDGE_JS, /empty response from agy/);
+  assert.match(EEVEE_BRIDGE_JS, /result\.emptyOutput/);
   // Isolated process group kill + 12m idle self-exit watchdog + signal traps
   assert.match(EEVEE_BRIDGE_JS, /detached: true/);
   assert.match(EEVEE_BRIDGE_JS, /process\.kill\(-child\.pid, signal\)/);
@@ -273,8 +283,39 @@ test('iMessage reactions normalize tapbacks, send Inkbox POST /reactions with Id
 
   assert.equal(isNoReplySentinel('[NO_REPLY]'), true);
   assert.equal(isNoReplySentinel('  NO_REPLY  '), true);
-  assert.equal(isNoReplySentinel(''), true);
+  assert.equal(isNoReplySentinel(''), false);
+  assert.equal(isNoReplySentinel('   '), false);
   assert.equal(isNoReplySentinel('on it'), false);
+
+  // Never ghost the user: only suppress [NO_REPLY] when a tapback reaction was actually sent for this turn.
+  assert.deepEqual(
+    resolveBridgeReply({ ok: true, reply: '[NO_REPLY]', reactedForTurn: true }),
+    { replyText: '', suppressed: true, fallbackReason: null },
+  );
+  assert.deepEqual(
+    resolveBridgeReply({ ok: true, reply: '[NO_REPLY]', reactedForTurn: false }),
+    { replyText: EMPTY_REPLY_FALLBACK, suppressed: false, fallbackReason: 'unreacted_no_reply' },
+  );
+  assert.deepEqual(
+    resolveBridgeReply({ ok: true, reply: '', reactedForTurn: false }),
+    { replyText: EMPTY_REPLY_FALLBACK, suppressed: false, fallbackReason: 'empty_output' },
+  );
+  assert.deepEqual(
+    resolveBridgeReply({ ok: true, reply: '', reactedForTurn: true }),
+    { replyText: EMPTY_REPLY_FALLBACK, suppressed: false, fallbackReason: 'empty_output' },
+  );
+  assert.deepEqual(
+    resolveBridgeReply({ ok: false, reply: '', error: 'empty response from agy', reactedForTurn: false }),
+    { replyText: EMPTY_REPLY_FALLBACK, suppressed: false, fallbackReason: 'empty_output' },
+  );
+  assert.deepEqual(
+    resolveBridgeReply({ ok: false, reply: '', error: 'mcp auth expired', reactedForTurn: false }),
+    { replyText: 'hit an error: mcp auth expired', suppressed: false, fallbackReason: 'error' },
+  );
+  assert.deepEqual(
+    resolveBridgeReply({ ok: true, reply: 'contract settled at $50k', reactedForTurn: false }),
+    { replyText: 'contract settled at $50k', suppressed: false, fallbackReason: null },
+  );
 
   const prompt = buildChatTurnPrompt({
     userText: 'sounds good thanks',
