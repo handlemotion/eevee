@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ConfirmationRequest } from '@eevee/shared';
 import { Button, StatusDot } from '../../../../server/src/client/components/SettingsKit';
-import { CopyIcon, PlusIcon } from '../../../../server/src/client/icons';
+import { CopyIcon } from '../../../../server/src/client/icons';
 import type {
   AssistantChatEntry,
   ChatAttachment,
-  ChatEntry,
   ChatStateSnapshot,
   UserChatEntry,
 } from '../../chat/types';
@@ -89,7 +88,6 @@ export function ChatApp() {
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [stickToBottom, setStickToBottom] = useState(true);
-  const [showFullHistory, setShowFullHistory] = useState(false);
   const [isScrolledDown, setIsScrolledDown] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -102,41 +100,19 @@ export function ChatApp() {
     hasMessages: false,
   });
   const lastPassthroughRef = useRef<boolean | null>(null);
-  const historyMetaRef = useRef<{ visibleCount: number; hasEarlier: boolean }>({
-    visibleCount: 0,
-    hasEarlier: false,
-  });
 
   const conversation = useMemo(
-    () => state.entries.filter((entry): entry is Exclude<ChatEntry, { kind: 'task' }> => entry.kind !== 'task'),
+    () =>
+      state.entries.filter(
+        (entry): entry is UserChatEntry | AssistantChatEntry =>
+          entry.kind === 'user' || entry.kind === 'assistant',
+      ),
     [state.entries],
   );
 
-  const lastDividerIdx = useMemo(() => {
-    for (let i = conversation.length - 1; i >= 0; i--) {
-      if (conversation[i]!.kind === 'divider') return i;
-    }
-    return -1;
-  }, [conversation]);
-
-  const visibleEntries = useMemo(
-    () => (showFullHistory || lastDividerIdx === -1 ? conversation : conversation.slice(lastDividerIdx + 1)),
-    [conversation, lastDividerIdx, showFullHistory],
-  );
-
-  const hasEarlierHistory = useMemo(
-    () => lastDividerIdx >= 0 && conversation.slice(0, lastDividerIdx).some((e) => e.kind !== 'divider'),
-    [conversation, lastDividerIdx],
-  );
-
   const voiceActive = state.voicePhase === 'live' || state.voicePhase === 'connecting';
-  const hasThreadContent = visibleEntries.length > 0 || pendingConfirmations.length > 0;
+  const hasThreadContent = conversation.length > 0 || pendingConfirmations.length > 0;
   const hasAboveContent = hasThreadContent || voiceActive;
-
-  historyMetaRef.current = {
-    visibleCount: visibleEntries.length,
-    hasEarlier: hasEarlierHistory,
-  };
 
   const measureAndResize = useCallback(() => {
     if (!bridge) return;
@@ -160,11 +136,10 @@ export function ChatApp() {
     measureAndResize();
   }, [
     measureAndResize,
-    visibleEntries,
+    conversation,
     pendingConfirmations,
     attachments,
     draft,
-    showFullHistory,
     voiceActive,
   ]);
 
@@ -210,14 +185,7 @@ export function ChatApp() {
     void bridge.getChatState().then((snap) => setState(snap));
 
     const offChat = bridge.onChatUpdated((next) => setState(next));
-    const offFocus = bridge.onComposerFocus((opts) => {
-      if (
-        opts?.expandHistory &&
-        historyMetaRef.current.visibleCount === 0 &&
-        historyMetaRef.current.hasEarlier
-      ) {
-        setShowFullHistory(true);
-      }
+    const offFocus = bridge.onComposerFocus(() => {
       focusComposer();
     });
     const offDraft = bridge.onChatDraft((d) => {
@@ -279,7 +247,7 @@ export function ChatApp() {
       el.scrollTop = el.scrollHeight;
     }
     updateScrollMask();
-  }, [visibleEntries, pendingConfirmations, stickToBottom, updateScrollMask]);
+  }, [conversation, pendingConfirmations, stickToBottom, updateScrollMask]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -333,24 +301,6 @@ export function ChatApp() {
     if (picked.length > 0) {
       setAttachments((prev) => [...prev, ...picked].slice(0, 6));
     }
-    inputRef.current?.focus();
-  };
-
-  const handleNewTopic = () => {
-    if (bridge) {
-      void bridge.insertContextDivider();
-    } else {
-      setState((prev) => ({
-        ...prev,
-        entries: [
-          ...prev.entries,
-          { id: `d-${Date.now()}`, kind: 'divider', label: 'Fresh context', at: Date.now() },
-        ],
-      }));
-    }
-    setShowFullHistory(false);
-    setStickToBottom(true);
-    setIsScrolledDown(false);
     inputRef.current?.focus();
   };
 
@@ -497,46 +447,19 @@ export function ChatApp() {
             </button>
           ) : null}
 
-          {hasEarlierHistory && !showFullHistory ? (
-            <button
-              type="button"
-              data-floating-hit="true"
-              onClick={() => {
-                setShowFullHistory(true);
-                setStickToBottom(true);
-              }}
-              className="inline-flex h-6 cursor-pointer items-center rounded-full border-0 bg-[var(--floating-surface-solid)] [background-image:var(--floating-surface)] px-2.5 text-[11px] font-medium text-[var(--muted)] [box-shadow:var(--floating-pill-shadow)] transition-colors hover:text-[var(--text)]"
-            >
-              Earlier
-            </button>
-          ) : null}
-
-          <div
+          <button
+            type="button"
             data-floating-hit="true"
-            className="inline-flex items-center gap-0.5 rounded-full bg-[var(--floating-surface-solid)] [background-image:var(--floating-surface)] p-0.5 [box-shadow:var(--floating-pill-shadow)]"
+            onClick={() => bridge?.hideChatWindow()}
+            title="Close (Esc)"
+            aria-label="Close"
+            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--floating-surface-solid)] [background-image:var(--floating-surface)] text-[var(--muted)] [box-shadow:var(--floating-pill-shadow)] transition-colors hover:text-[var(--text)]"
           >
-            <button
-              type="button"
-              onClick={handleNewTopic}
-              title="New topic"
-              aria-label="New topic"
-              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
-            >
-              <PlusIcon />
-            </button>
-            <button
-              type="button"
-              onClick={() => bridge?.hideChatWindow()}
-              title="Close (Esc)"
-              aria-label="Close"
-              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
-          </div>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
         </div>
       ) : null}
 
@@ -554,23 +477,9 @@ export function ChatApp() {
           }`}
         >
           <div ref={threadContentRef} className="mt-auto flex flex-col">
-            {visibleEntries.map((entry, idx) => {
-              const prev = idx > 0 ? visibleEntries[idx - 1] : undefined;
-
-              if (entry.kind === 'divider') {
-                return showFullHistory ? (
-                  <div key={entry.id} className="my-2.5 flex justify-center">
-                    <span
-                      data-floating-hit="true"
-                      className="rounded-full bg-[var(--floating-surface-solid)] px-2.5 py-0.5 text-[11px] text-[var(--muted)] [box-shadow:var(--floating-pill-shadow)]"
-                    >
-                      {entry.label}
-                    </span>
-                  </div>
-                ) : null;
-              }
-
-              const next = idx + 1 < visibleEntries.length ? visibleEntries[idx + 1] : undefined;
+            {conversation.map((entry, idx) => {
+              const prev = idx > 0 ? conversation[idx - 1] : undefined;
+              const next = idx + 1 < conversation.length ? conversation[idx + 1] : undefined;
               const isRun = prev?.kind === entry.kind && entry.at - prev.at <= TIME_RUN_GAP_MS;
               const isLastInRun =
                 !next || next.kind !== entry.kind || next.at - entry.at > TIME_RUN_GAP_MS;
