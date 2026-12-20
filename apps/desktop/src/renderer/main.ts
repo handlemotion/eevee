@@ -241,7 +241,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
   let settings: UserSettings = {
     model: 'gemini-live-duplex-1',
     voice: 'Fola',
-    thinkingLevel: 'medium',
+    thinkingLevel: 'low',
     wakeWordEnabled: true,
     wakePhrase: 'Hey Eevee',
     wakeSensitivity: 0.55,

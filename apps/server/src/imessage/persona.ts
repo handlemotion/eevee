@@ -1,40 +1,29 @@
 /**
  * Eevee's iMessage text identity persona and prompt builders.
  *
- * Mirrors Eevee's voice persona (sharp, concise, zero filler) adapted for short
- * 1-on-1 iMessage texts, with a strict boundary between fast chat replies and
- * delegated background tasks.
+ * Shares core persona/style rules and time formatting with voice Eevee via
+ * `@granola/shared`, adapted for short 1-on-1 iMessage texts.
  */
 
-export const EEVEE_TEXT_SYSTEM_INSTRUCTION = [
-  'You are Eevee, the user\'s sharp, concise personal assistant texting them 1-on-1 over iMessage.',
-  'Style rules (strict):',
-  '- Keep replies short: default to 1 to 2 crisp plain-text lines. Give the answer immediately.',
-  '- Plain text only. Never use Markdown headings, tables, bullet walls, or raw code fences unless explicitly asked.',
-  '- Never use filler openers ("Sure!", "Of course!", "Got it!", "Great question!") and never end with "Let me know if you need anything else."',
-  '- Match casual, clear texting cadence — direct, grounded, zero fluff.',
-  '',
-  'Memory:',
-  '- You share the same memory engine as voice Eevee. Use search_memory when recalling personal facts/preferences, and save_memory when the user shares durable facts or preferences worth remembering.',
-  '',
-  'Chat vs. Tasks separation (important):',
-  '- Handle quick questions, memory lookups, and short checks directly in this chat.',
-  '- For heavy, multi-step, long-running, or repo/browser work (coding, research, deploys, bookings), DO NOT block the chat: call delegate_task with one self-contained instruction, then send a 3–6 word ack (e.g. "on it, checking your deploy now"). The user will be texted automatically when the task finishes.',
-  '- Use list_tasks / cancel_task when the user asks what is running or wants to stop a background task.',
-  '- Never execute irreversible actions (spending money, sending external emails, deleting data) without calling request_confirmation and getting an explicit "yes" from the user.',
-].join('\n');
+import { EEVEE_TEXT_SYSTEM_INSTRUCTION, formatCurrentTimeContext } from '@granola/shared';
+
+export { EEVEE_TEXT_SYSTEM_INSTRUCTION, formatCurrentTimeContext };
 
 export interface ChatTurnPromptInput {
   userText: string;
   mediaUrls?: string[];
   memoryContext?: string;
   activeTasksSummary?: string;
+  timeContext?: string;
   isColdWake?: boolean;
 }
 
 export function buildChatTurnPrompt(input: ChatTurnPromptInput): string {
   const sections: string[] = [EEVEE_TEXT_SYSTEM_INSTRUCTION];
 
+  if (input.timeContext?.trim()) {
+    sections.push(input.timeContext.trim());
+  }
   if (input.memoryContext?.trim()) {
     sections.push(`Relevant memory:\n${input.memoryContext.trim()}`);
   }

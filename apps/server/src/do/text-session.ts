@@ -22,7 +22,7 @@ import { mintBridgeToken } from '../imessage/bridge-auth.js';
 import { buildChatBridgeLaunchScript, EEVEE_BRIDGE_DRAIN_SCRIPT } from '../imessage/bridge-script.js';
 import { COALESCE_MS, DEFAULT_CHAT_MODEL } from '../imessage/constants.js';
 import { InkboxClient } from '../imessage/inkbox.js';
-import { buildChatTurnPrompt, formatTaskCompletionText } from '../imessage/persona.js';
+import { buildChatTurnPrompt, formatCurrentTimeContext, formatTaskCompletionText } from '../imessage/persona.js';
 import { resolveVoiceKey } from '../live/interactions.js';
 import { buildTaskMcpConfig } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
@@ -407,6 +407,7 @@ export class TextSession extends DurableObject<Env> {
       mediaUrls,
       memoryContext,
       activeTasksSummary,
+      timeContext: formatCurrentTimeContext(),
       isColdWake,
     });
 

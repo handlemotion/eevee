@@ -271,7 +271,7 @@ function buildConsolidationPrompt(
 Your job is to lightly, conservatively maintain a helpful background memory of the user across devices — NOT to overfit, over-record, or turn casual remarks into rigid rules.
 
 STRICT PRINCIPLES:
-1. Default to NOOP (empty "operations": [], "profileSummary": null) for small talk, transient lookups, one-off factual questions, or info already captured.
+1. Default to NOOP (empty "operations": [], "profileSummary": null) for pure small talk, one-off factual questions with no personal info, or info already captured. HOWEVER, even inside a transient lookup (like asking for directions, weather, or nearby places), ALWAYS extract any durable personal fact the user reveals (e.g. where they live, neighborhood, city, workplace, family, preferences) — ignore the transient query itself and save the durable fact.
 2. Maximum ${MAX_MUTATIONS_PER_SESSION} operations per session. Keep every note to ONE short, neutral, descriptive sentence.
 3. Kinds:
    - "fact": durable personal context (name, location, job, people, pets, tools).
@@ -281,7 +281,7 @@ STRICT PRINCIPLES:
    - "episode": notable recent event or something that happened (default TTL 14 days).
 4. Prefer REINFORCE over ADD when an existing memory already captures the same idea. Use UPDATE when a fact/preference clearly changed (superseding the old one). Use ARCHIVE when an old thread/episode is clearly resolved or no longer true.
 5. Core Profile ("profileSummary"):
-   - Return null UNLESS there is a meaningful durable update or a pattern has been reinforced (mentions >= 2 or explicit user preference/fact).
+   - Return null UNLESS a key durable personal fact is learned/updated (such as home location/neighborhood/city, workplace, name, family) OR a pattern has been reinforced (mentions >= 2 or explicit user preference/fact).
    - When updating, make the SMALLEST light edit to the existing profile. Never rewrite from scratch unless empty.
    - Keep it under 1,100 characters total, organized loosely into short bullet lines (Context, Habits & Rhythms, Preferences, Current Threads).
    - Write as gentle descriptive awareness, NEVER as strict rules or commands ("Usually likes brief answers" — NOT "ALWAYS be brief").

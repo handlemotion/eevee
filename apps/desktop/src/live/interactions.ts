@@ -1,78 +1,25 @@
-import type { LiveModelId, ThinkingLevel } from '../secrets.js';
+import {
+  DEFAULT_AUTH_TOKEN_TTL_SECONDS,
+  DEFAULT_LIVE_TOOLS,
+  END_CALL_TOOL,
+  END_CALL_TOOL_NAME,
+  LIVE_INTERACTIONS_API_BASE,
+  buildEffectiveVoiceSystemInstruction,
+  formatCurrentTimeContext,
+  type LiveInteractionTool,
+  type LiveModelId,
+  type ThinkingLevel,
+} from '@granola/shared';
 
-/**
- * Google Live Interactions API (`v1beta`) client for `gemini-live-duplex-1`.
- *
- * Runs strictly in the trusted Electron main process so the long-lived
- * `GEMINI_API_KEY` never leaves Keychain / main-process memory.
- *
- * Flow:
- *   1. POST /v1beta/interactions             -> { id }
- *   2. POST /v1beta/interactions/{id}/auth_tokens -> { auth_token, expires_at }
- *   3. Return ONLY { interactionId, authToken, ... } to the renderer so it can
- *      negotiate WebRTC directly with Google via InteractionWebRTCTransport.
- */
-
-export const LIVE_INTERACTIONS_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-export const DEFAULT_AUTH_TOKEN_TTL_SECONDS = 900; // 15 minutes
-export const END_CALL_TOOL_NAME = 'end_call';
-
-export interface LiveInteractionTool {
-  type: 'google_search' | 'function';
-  name?: string;
-  description?: string;
-  parameters?: Record<string, unknown>;
-}
-
-export const END_CALL_TOOL: LiveInteractionTool = {
-  type: 'function',
-  name: END_CALL_TOOL_NAME,
-  description:
-    'REQUIRED to actually hang up and close the live voice call. Saying goodbye alone does NOT close the call. Call this immediately whenever the conversation is finished, you say a goodbye (such as "Bye", "Talk later", "Talk soon", "See ya"), or the user says goodbye/thanks/that is all/never mind or asks to hang up or stop listening.',
-  parameters: {
-    type: 'object',
-    properties: {
-      reason: {
-        type: 'string',
-        description: 'Short reason for ending the call (for example "user_goodbye", "task_complete", or "user_requested").',
-      },
-    },
-  },
+export {
+  DEFAULT_AUTH_TOKEN_TTL_SECONDS,
+  DEFAULT_LIVE_TOOLS,
+  END_CALL_TOOL,
+  END_CALL_TOOL_NAME,
+  LIVE_INTERACTIONS_API_BASE,
+  buildEffectiveVoiceSystemInstruction as buildEffectiveSystemInstruction,
+  type LiveInteractionTool,
 };
-
-export const DEFAULT_LIVE_TOOLS: LiveInteractionTool[] = [{ type: 'google_search' }, END_CALL_TOOL];
-
-const BREVITY_INSTRUCTION_ADDENDUM =
-  'Be brief: default to 1 to 2 short spoken sentences, lead directly with the answer, skip filler openers or closing offers, and only elaborate if asked.';
-
-const END_CALL_INSTRUCTION_ADDENDUM =
-  'If the user is already speaking or asking a question as the session opens, answer directly without a filler greeting. ' +
-  'Saying goodbye alone does not close the call — the mic stays open until you call end_call. ' +
-  'Whenever the conversation is over, the user wraps up (goodbye, thanks/that is all, hang up), or you say a farewell like "Bye" or "Talk later", you MUST call the end_call tool immediately in the same turn.';
-
-export function buildEffectiveSystemInstruction(
-  baseInstruction: string,
-  tools: LiveInteractionTool[],
-  toolContextHint?: string,
-): string {
-  const parts: string[] = [];
-  const trimmed = baseInstruction.trim();
-  if (trimmed !== '') {
-    parts.push(trimmed);
-  }
-  if (!trimmed.includes('1 to 2 short spoken sentences')) {
-    parts.push(BREVITY_INSTRUCTION_ADDENDUM);
-  }
-  const hasEndCallTool = tools.some((tool) => tool.type === 'function' && tool.name === END_CALL_TOOL_NAME);
-  if (hasEndCallTool && !trimmed.includes('does not close the call')) {
-    parts.push(END_CALL_INSTRUCTION_ADDENDUM);
-  }
-  const trimmedHint = toolContextHint?.trim() ?? '';
-  if (trimmedHint !== '') {
-    parts.push(trimmedHint);
-  }
-  return parts.join(' ');
-}
 
 export interface CreateLiveInteractionParams {
   apiKey: string;
@@ -86,6 +33,8 @@ export interface CreateLiveInteractionParams {
   tools?: LiveInteractionTool[];
   /** Optional instruction addendum describing connected MCP tools. */
   toolContextHint?: string;
+  /** Optional IANA timezone for local date/time awareness without searching. */
+  timeZone?: string;
   tokenTtlSeconds?: number;
   fetchImpl?: typeof fetch;
   now?: number;
@@ -163,14 +112,17 @@ export async function createLiveInteraction(params: CreateLiveInteractionParams)
   const expireTimeIso = new Date(now + ttlSeconds * 1000).toISOString();
 
   const tools = params.tools ?? DEFAULT_LIVE_TOOLS;
+  const timeContext = formatCurrentTimeContext({
+    now: new Date(now),
+    ...(params.timeZone ? { timeZone: params.timeZone } : {}),
+  });
   const createBody: Record<string, unknown> = {
     model: params.model,
     store: false,
-    system_instruction: buildEffectiveSystemInstruction(
-      params.systemInstruction,
-      tools,
-      params.toolContextHint,
-    ),
+    system_instruction: buildEffectiveVoiceSystemInstruction(params.systemInstruction, tools, {
+      ...(params.toolContextHint ? { toolContextHint: params.toolContextHint } : {}),
+      timeContext,
+    }),
     tools,
     generation_config: {
       thinking_level: params.thinkingLevel,

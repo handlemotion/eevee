@@ -3,7 +3,13 @@ import test from 'node:test';
 import type { LiveSessionState } from '@granola/shared';
 import type { LiveInteractionGrant } from '../src/live/interactions.js';
 import { IdleWatchdog } from '../src/session/idle-watchdog.js';
-import { LiveSession, detectModelSignOff, type LiveConnectionLike } from '../src/session/live-session.js';
+import {
+  LiveSession,
+  detectExplicitHangUp,
+  detectModelSignOff,
+  detectSignOff,
+  type LiveConnectionLike,
+} from '../src/session/live-session.js';
 
 function createFakeConnection() {
   const listeners: Array<(event: unknown) => void> = [];
@@ -257,7 +263,70 @@ test('LiveSession auto-closes when Granola says "Talk later." even without end_c
 
   assert.equal(fake.completedCalls, 1);
   assert.equal(session.state, 'closed');
-  assert.ok(logs.some((line) => line.includes('Granola signed off')));
+  assert.ok(logs.some((line) => line.includes('Eevee signed off')));
+});
+
+test('detectExplicitHangUp, detectSignOff, and detectModelSignOff support Spanish hang-up and Eevee farewells', () => {
+  assert.equal(detectExplicitHangUp('colgar'), true);
+  assert.equal(detectExplicitHangUp('ya puedes colgar'), true);
+  assert.equal(detectExplicitHangUp('cuelga la llamada porfa'), true);
+  assert.equal(detectExplicitHangUp('cuélgale'), true);
+  assert.equal(detectExplicitHangUp('hang up please'), true);
+  assert.equal(detectExplicitHangUp('how do I hang up a picture?'), true);
+  assert.equal(detectExplicitHangUp('what is the weather in Perisur?'), false);
+
+  assert.equal(detectSignOff('thanks'), true);
+  assert.equal(detectSignOff('Thanks so much!'), true);
+  assert.equal(detectSignOff('thank you'), true);
+  assert.equal(detectSignOff('gracias'), true);
+  assert.equal(detectSignOff('Muchas gracias!'), true);
+  assert.equal(detectSignOff('va, gracias eevee'), true);
+  assert.equal(detectSignOff('órale, mil gracias'), true);
+  assert.equal(detectSignOff('gracias eevee'), true);
+  assert.equal(detectSignOff('ya es todo'), true);
+  assert.equal(detectSignOff('adiós'), true);
+  assert.equal(detectSignOff('listo, gracias'), true);
+  assert.equal(detectSignOff('nos vemos'), true);
+  assert.equal(detectSignOff('thanks, can you also check the weather?'), false);
+  assert.equal(detectSignOff('gracias, oye una pregunta más'), false);
+
+  assert.equal(detectModelSignOff('¡Adiós!'), true);
+  assert.equal(detectModelSignOff('Listo, nos vemos!'), true);
+  assert.equal(detectModelSignOff('Hasta luego, Rodrigo.'), true);
+  assert.equal(detectModelSignOff('Nos vemos en Perisur a las 5.'), false);
+});
+
+test('LiveSession closes briskly when user says "colgar" even if model refuses to call end_call', async () => {
+  const fake = createFakeConnection();
+  const logs: string[] = [];
+
+  const session = new LiveSession({
+    createGrant: async () => FAKE_GRANT,
+    audioElement: { srcObject: null },
+    autoCloseGraceMs: 30,
+    autoCloseMaxWaitMs: 120,
+    connectInteraction: async () => ({ connection: fake.connection }),
+    callbacks: {
+      onState: () => undefined,
+      onLog: (msg) => logs.push(msg),
+    },
+  });
+
+  await session.start({} as MediaStream);
+
+  fake.pushEvent({ event_type: 'output.transcript.start', transcript_id: 'u1', source: 'user' });
+  fake.pushEvent({ event_type: 'output.transcript.delta', transcript_id: 'u1', text: 'Colgar' });
+  fake.pushEvent({ event_type: 'output.transcript.stop', transcript_id: 'u1' });
+
+  // Model ignores end_call and replies instead of hanging up.
+  fake.pushEvent({ event_type: 'output.transcript.start', transcript_id: 'm1', source: 'model' });
+  fake.pushEvent({ event_type: 'output.transcript.delta', transcript_id: 'm1', text: 'I only help.' });
+  fake.pushEvent({ event_type: 'output.transcript.stop', transcript_id: 'm1' });
+
+  await sleep(90);
+  assert.equal(fake.completedCalls, 1);
+  assert.equal(session.state, 'closed');
+  assert.ok(logs.some((line) => line.includes('Hang-up requested')));
 });
 
 test('LiveSession cancels model sign-off auto-close when user speaks again', async () => {

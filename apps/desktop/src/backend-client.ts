@@ -86,6 +86,7 @@ export class BackendClient {
     model: string;
     voice: string;
     language?: string;
+    timeZone?: string;
     thinkingLevel: string;
     systemInstruction: string;
     memoryContext?: string;

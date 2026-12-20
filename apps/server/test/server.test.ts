@@ -91,7 +91,7 @@ test('normalizeAccountSettings validates and clamps values', () => {
     {
       model: 'gemini-live-duplex-1',
       voice: 'Fola',
-      thinkingLevel: 'medium',
+      thinkingLevel: 'low',
       idleTimeoutMs: 10_000,
     },
   );

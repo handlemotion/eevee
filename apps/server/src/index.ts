@@ -797,7 +797,7 @@ app.post('/v1/tools/call', async (c) => {
 
   if (isMemoryToolName(toolName)) {
     const engine = new MemoryEngine(c.env.DB, user.id);
-    const outcome = await executeMemoryTool(engine, toolName, toolInput);
+    const outcome = await executeMemoryTool(engine, toolName, toolInput, sessionId);
     if (outcome.isError) {
       const errMsg =
         typeof outcome.result === 'object' &&

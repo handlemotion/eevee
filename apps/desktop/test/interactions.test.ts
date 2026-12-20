@@ -39,7 +39,8 @@ test('createLiveInteraction creates a gemini-live-duplex-1 interaction and mints
     apiKey: 'AIzaSySuperSecretKeyNeverLeak',
     model: 'gemini-live-duplex-1',
     voice: 'Fola',
-    thinkingLevel: 'medium',
+    timeZone: 'America/Mexico_City',
+    thinkingLevel: 'low',
     systemInstruction: 'Be concise.',
     memoryContext: 'User prefers espresso.',
     fetchImpl: fakeFetch,
@@ -63,6 +64,9 @@ test('createLiveInteraction creates a gemini-live-duplex-1 interaction and mints
   assert.equal(createBody.input_mode, 'silent');
   assert.match(String(createBody.system_instruction), /Be concise\./);
   assert.match(String(createBody.system_instruction), /end_call/);
+  assert.match(String(createBody.system_instruction), /Current local time:/);
+  assert.match(String(createBody.system_instruction), /America\/Mexico_City/);
+  assert.match(String(createBody.system_instruction), /Stay silent while/i);
   assert.ok(
     Array.isArray(createBody.tools) &&
       createBody.tools.some((t) => (t as { type?: string }).type === 'google_search') &&
@@ -70,7 +74,7 @@ test('createLiveInteraction creates a gemini-live-duplex-1 interaction and mints
     'default tools include both google_search and end_call',
   );
   assert.deepEqual(createBody.generation_config, {
-    thinking_level: 'medium',
+    thinking_level: 'low',
     speech_config: [{ voice: 'Fola', language: 'en-US' }],
   });
 
@@ -110,10 +114,13 @@ test('revokeInteractionToken strips auth_tokens/ prefix and calls DELETE', async
   assert.equal(deletedUrl, `${LIVE_INTERACTIONS_API_BASE}/interactions/int_99/auth_tokens/deadbeef`);
 });
 
-test('buildEffectiveSystemInstruction upgrades legacy saved prompts that mention end_call weakly', () => {
+test('buildEffectiveSystemInstruction upgrades legacy saved prompts with end_call capability and zero-filler rules', () => {
   const legacyPrompt =
     'You are Granola. When the conversation is finished, say a brief goodbye and call end_call so the call closes cleanly.';
   const effective = buildEffectiveSystemInstruction(legacyPrompt, DEFAULT_LIVE_TOOLS);
   assert.match(effective, /does not close the call/i);
+  assert.match(effective, /never claim you cannot end/i);
   assert.match(effective, /MUST call the end_call tool/i);
+  assert.match(effective, /colgar/i);
+  assert.match(effective, /Stay silent while/i);
 });

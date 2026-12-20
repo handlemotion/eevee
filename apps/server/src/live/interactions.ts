@@ -2,15 +2,24 @@
 // Moves GEMINI_API_KEY out of macOS Keychain into Cloudflare Workers so users can
 // sign in to Granola and start talking immediately without pasting a local API key.
 
+import {
+  DEFAULT_AUTH_TOKEN_TTL_SECONDS,
+  DEFAULT_LIVE_MODEL,
+  DEFAULT_LIVE_TOOLS,
+  DEFAULT_THINKING_LEVEL,
+  DEFAULT_VOICE,
+  EEVEE_VOICE_SYSTEM_INSTRUCTION,
+  LIVE_INTERACTIONS_API_BASE,
+  buildEffectiveVoiceSystemInstruction,
+  formatCurrentTimeContext,
+  type ThinkingLevel,
+} from '@granola/shared';
 import type { Env } from '../env.js';
 import { getCloudMcpLiveToolset } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
 import { getSecret } from '../secrets.js';
 import { TokenNotConfiguredError } from '../token.js';
-
-const LIVE_INTERACTIONS_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-const DEFAULT_TTL_SECONDS = 900;
 
 export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
   type: 'function',
@@ -38,7 +47,8 @@ export interface CloudLiveInteractionInput {
   model?: string;
   voice?: string;
   language?: string;
-  thinkingLevel?: 'low' | 'medium' | 'high';
+  timeZone?: string;
+  thinkingLevel?: ThinkingLevel;
   systemInstruction?: string;
   memoryContext?: string;
   tools?: Array<Record<string, unknown>>;
@@ -74,10 +84,10 @@ export async function createCloudLiveInteraction(
   input: CloudLiveInteractionInput,
 ): Promise<CloudLiveInteractionGrant> {
   const apiKey = await resolveVoiceKey(env, userId);
-  const model = input.model?.trim() || env.LIVE_MODEL?.trim() || 'gemini-live-duplex-1';
-  const voice = input.voice?.trim() || 'Fola';
-  const thinkingLevel = input.thinkingLevel ?? 'medium';
-  const ttlSeconds = Math.min(Math.max(input.tokenTtlSeconds ?? DEFAULT_TTL_SECONDS, 60), 1800);
+  const model = input.model?.trim() || env.LIVE_MODEL?.trim() || DEFAULT_LIVE_MODEL;
+  const voice = input.voice?.trim() || DEFAULT_VOICE;
+  const thinkingLevel = input.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
+  const ttlSeconds = Math.min(Math.max(input.tokenTtlSeconds ?? DEFAULT_AUTH_TOKEN_TTL_SECONDS, 60), 1800);
   const expireTimeIso = new Date(Date.now() + ttlSeconds * 1000).toISOString();
 
   const memoryEngine = new MemoryEngine(env.DB, userId);
@@ -104,11 +114,24 @@ export async function createCloudLiveInteraction(
 
   const mergedTools: Array<Record<string, unknown>> = [];
   const seenNames = new Set<string>();
+  let hasGoogleSearch = false;
   for (const tool of Array.isArray(input.tools) ? input.tools : []) {
     if (tool && typeof tool === 'object') {
+      if (tool.type === 'google_search') hasGoogleSearch = true;
       const name = typeof tool.name === 'string' ? tool.name : undefined;
       if (name) seenNames.add(name);
       mergedTools.push(tool);
+    }
+  }
+  for (const defaultTool of DEFAULT_LIVE_TOOLS) {
+    if (defaultTool.type === 'google_search') {
+      if (!hasGoogleSearch) {
+        mergedTools.push(defaultTool as unknown as Record<string, unknown>);
+        hasGoogleSearch = true;
+      }
+    } else if (defaultTool.name && !seenNames.has(defaultTool.name)) {
+      mergedTools.push(defaultTool as unknown as Record<string, unknown>);
+      seenNames.add(defaultTool.name);
     }
   }
   if (!seenNames.has('delegate_task')) {
@@ -131,21 +154,18 @@ export async function createCloudLiveInteraction(
     }
   }
 
-  const instructionParts: string[] = [];
-  if (input.systemInstruction?.trim()) {
-    instructionParts.push(input.systemInstruction.trim());
-  }
-  if (memorySeed.enabled) {
-    instructionParts.push(SOFT_MEMORY_GUIDANCE_INSTRUCTION);
-  }
-  if (mcpToolset.contextHint) {
-    instructionParts.push(mcpToolset.contextHint);
-  } else {
-    instructionParts.push(
-      'For complex, multi-step, or long-running work, call delegate_task to hand it off to a background task.',
-    );
-  }
-  const effectiveSystemInstruction = instructionParts.join(' ');
+  const baseInstruction = input.systemInstruction?.trim() || EEVEE_VOICE_SYSTEM_INSTRUCTION;
+  const toolContextHint =
+    mcpToolset.contextHint ||
+    'For complex, multi-step, or long-running work, call delegate_task to hand it off to a background task.';
+  const timeContext = formatCurrentTimeContext({
+    ...(input.timeZone ? { timeZone: input.timeZone } : {}),
+  });
+  const effectiveSystemInstruction = buildEffectiveVoiceSystemInstruction(baseInstruction, mergedTools, {
+    timeContext,
+    ...(memorySeed.enabled ? { memoryGuidance: SOFT_MEMORY_GUIDANCE_INSTRUCTION } : {}),
+    toolContextHint,
+  });
 
   const createBody: Record<string, unknown> = {
     model,

@@ -5,3 +5,4 @@ export * from './memory.js';
 export * from './embedding.js';
 export * from './events.js';
 export * from './machine.js';
+export * from './persona.js';

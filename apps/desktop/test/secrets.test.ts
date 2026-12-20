@@ -105,9 +105,17 @@ test('DesktopStore defaults wakePhrase to Hey Eevee and migrates legacy Hey Gran
       env: {},
     });
     assert.equal(fresh.getSettings().wakePhrase, 'Hey Eevee');
+    assert.equal(fresh.getSettings().thinkingLevel, 'low');
 
-    // Legacy persisted settings with "Hey Granola" migrate automatically to "Hey Eevee".
-    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ wakePhrase: 'Hey Granola' }), 'utf8');
+    // Legacy persisted settings with "Hey Granola" and legacy default prompt migrate automatically to Eevee.
+    writeFileSync(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        wakePhrase: 'Hey Granola',
+        systemInstruction: 'You are Granola, a sharp, concise personal voice assistant living in the user\'s macOS menu bar.',
+      }),
+      'utf8',
+    );
     const migrated = new DesktopStore({
       userDataDir: dir,
       cipher: mockKeychainCipher(),
@@ -115,9 +123,15 @@ test('DesktopStore defaults wakePhrase to Hey Eevee and migrates legacy Hey Gran
       env: {},
     });
     assert.equal(migrated.getSettings().wakePhrase, 'Hey Eevee');
+    assert.match(migrated.getSettings().systemInstruction, /You are Eevee/);
+    assert.match(migrated.getSettings().systemInstruction, /colgar/i);
 
-    // Custom user wake phrases are preserved.
-    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ wakePhrase: 'Hey Computer' }), 'utf8');
+    // Custom user wake phrases and custom system instructions are preserved.
+    writeFileSync(
+      join(dir, 'settings.json'),
+      JSON.stringify({ wakePhrase: 'Hey Computer', systemInstruction: 'Custom pirate assistant.' }),
+      'utf8',
+    );
     const custom = new DesktopStore({
       userDataDir: dir,
       cipher: mockKeychainCipher(),
@@ -125,6 +139,7 @@ test('DesktopStore defaults wakePhrase to Hey Eevee and migrates legacy Hey Gran
       env: {},
     });
     assert.equal(custom.getSettings().wakePhrase, 'Hey Computer');
+    assert.equal(custom.getSettings().systemInstruction, 'Custom pirate assistant.');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

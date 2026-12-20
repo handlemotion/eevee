@@ -1,7 +1,14 @@
-export type LiveModelId = 'gemini-live-duplex-1' | 'gemini-live-1';
-export type ThinkingLevel = 'low' | 'medium' | 'high';
+import {
+  AVAILABLE_VOICES,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_LIVE_MODEL,
+  DEFAULT_THINKING_LEVEL,
+  DEFAULT_VOICE,
+  type LiveModelId,
+  type ThinkingLevel,
+} from '@granola/shared';
 
-export const AVAILABLE_VOICES = ['Fola', 'Aoede', 'Charon', 'Fenrir', 'Kore', 'Puck'] as const;
+export { AVAILABLE_VOICES, type LiveModelId, type ThinkingLevel };
 
 export interface AccountSettings {
   model: LiveModelId;
@@ -17,10 +24,10 @@ export interface DeviceSettings {
 }
 
 export const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
-  model: 'gemini-live-duplex-1',
-  voice: 'Fola',
-  thinkingLevel: 'medium',
-  idleTimeoutMs: 25_000,
+  model: DEFAULT_LIVE_MODEL,
+  voice: DEFAULT_VOICE,
+  thinkingLevel: DEFAULT_THINKING_LEVEL,
+  idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
 };
 
 export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {

@@ -64,24 +64,33 @@ export interface LiveSessionDeps {
   ) => Promise<{ connection: LiveConnectionLike; transport?: { close(): void } }>;
 }
 
+const EXPLICIT_HANG_UP =
+  /(?:^|[\s,¡!¿?.;:])(?:hang up|end(?: the)? call|close(?: the)? call|stop listening|colgar|cuelga(?:le)?|cu[eé]lgale|cuelga(?: la)? llamada|termina(?:r)?(?: la)? llamada|cierra(?: la)? llamada|corta(?:r)?(?: la)? llamada|deja de escuchar|(?:ya )?puedes colgar)(?=$|[\s,!.?.;:])/i;
+
 const EXPLICIT_SIGN_OFF =
-  /\b(thanks granola|thank you granola|that'?s all|that is all|we'?re done|i'?m done|goodbye|bye granola|bye[- ]?bye|stop listening|hang up|end(?: the)? call|close(?: the)? call|see ya|talk(?: to you)? later|catch you later|good ?night granola)\b/i;
+  /(?:^|[\s,¡!¿?.;:])(?:thanks (?:eevee|granola)|thank you (?:eevee|granola)|gracias (?:eevee|granola)|that'?s all|that is all|we'?re done|i'?m done|goodbye|bye (?:eevee|granola)|bye[- ]?bye|see ya|talk(?: to you)? later|catch you later|good ?night(?: (?:eevee|granola))?|adi[oó]s|chao|chau|hasta luego|hasta pronto|nos vemos|ya es todo|eso es todo|hablamos luego|hablamos pronto|buenas noches(?: (?:eevee|granola))?)(?=$|[\s,!.?.;:])/i;
 
 const STANDALONE_SIGN_OFF =
-  /^(?:(?:oh|ok|okay|alright|all right|cool|great|awesome|perfect|got it|sounds good|actually|well)[,\s]+)*(?:thanks|thank you|appreciate it|all good(?:,?\s*thanks)?|that'?s it|never\s?mind|bye|later|good ?night)(?:[,\s]+(?:granola|for now))?[.!?]*$/i;
+  /^(?:(?:oh|ok|okay|okey|alright|all right|cool|great|awesome|perfect|perfecto|got it|sounds good|actually|well|bueno|sale|vale|listo|ya|va|[oó]rale|s[uú]per|genial|excelente)[,!\s]+)*(?:thanks(?: (?:a lot|so much|very much))?|thank you(?: (?:so much|very much))?|appreciate it|all good(?:,?\s*thanks)?|that'?s it|never\s?mind|bye|later|good ?night|(?:muchas |much[ií]simas |mil )?gracias|te agradezco|es todo|listo|ya|adi[oó]s|chao|chau|nos vemos|hasta luego|buenas noches)(?:[,\s]+(?:eevee|granola|for now|por ahora))?[.!?]*$/i;
+
+export function detectExplicitHangUp(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed === '') return false;
+  return EXPLICIT_HANG_UP.test(trimmed);
+}
 
 export function detectSignOff(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed === '') return false;
-  return EXPLICIT_SIGN_OFF.test(trimmed) || STANDALONE_SIGN_OFF.test(trimmed);
+  return EXPLICIT_HANG_UP.test(trimmed) || EXPLICIT_SIGN_OFF.test(trimmed) || STANDALONE_SIGN_OFF.test(trimmed);
 }
 
 const FAREWELL_CORE =
-  '(?:bye[- ]?bye|bye|goodbye|talk(?: to you)? (?:later|soon)|speak(?: to you)? (?:later|soon)|chat (?:later|soon)|see (?:ya|you)(?: (?:later|soon))?|catch you later|take care|have a (?:good|great|nice) (?:one|day|night|evening)|good ?night|later)';
+  '(?:bye[- ]?bye|bye|goodbye|talk(?: to you)? (?:later|soon)|speak(?: to you)? (?:later|soon)|chat (?:later|soon)|see (?:ya|you)(?: (?:later|soon))?|catch you later|take care|have a (?:good|great|nice) (?:one|day|night|evening)|good ?night|later|adi[oó]s|chao|chau|nos vemos|hasta luego|hasta pronto|cu[ií]date|que descanses|buenas noches|hablamos (?:luego|pronto))';
 
 const MODEL_FAREWELL = new RegExp(
-  `^(?:(?:oh|ok|okay|alright|all right|cool|great|awesome|perfect|got it|sounds good|sure|no problem|anytime|you'?re welcome|of course|happy to help)[,!.\\s]+)*${FAREWELL_CORE}(?:[,!.\\s]+${FAREWELL_CORE})*(?:\\s+(?:for now|then)|,\\s*[A-Za-z][A-Za-z'-]{0,20})?[.!?\\u2026]*$`,
-  'i',
+  `^[¡!]*(?:(?:oh|ok|okay|okey|alright|all right|cool|great|awesome|perfect|perfecto|got it|sounds good|sure|no problem|anytime|you'?re welcome|of course|happy to help|listo|claro|sale|vale|con gusto|de nada|por supuesto|bueno)[,!¡.\\s]+)*${FAREWELL_CORE}(?:[,!¡.\\s]+${FAREWELL_CORE})*(?:\\s+(?:for now|then|por ahora)|,\\s*[\\p{L}][\\p{L}'-]{0,20})?[.!?\\u2026]*$`,
+  'iu',
 );
 
 /**
@@ -114,7 +123,7 @@ interface PendingAutoClose {
   timer: ReturnType<typeof setTimeout> | undefined;
   maxTimer: ReturnType<typeof setTimeout>;
   waitingForModelTurn: boolean;
-  source: 'tool' | 'sign_off' | 'model_sign_off';
+  source: 'tool' | 'hang_up' | 'sign_off' | 'model_sign_off';
 }
 
 export class LiveSession {
@@ -164,21 +173,24 @@ export class LiveSession {
     this.pendingAutoClose = undefined;
   }
 
-  private scheduleAutoClose(source: 'tool' | 'sign_off' | 'model_sign_off', detail?: string): void {
+  private scheduleAutoClose(source: 'tool' | 'hang_up' | 'sign_off' | 'model_sign_off', detail?: string): void {
     if (this.closed || this.completing) return;
     this.clearPendingAutoClose();
 
     const graceMs = this.deps.autoCloseGraceMs ?? 350;
-    const maxWaitMs = this.deps.autoCloseMaxWaitMs ?? (source === 'tool' ? 1_800 : 1_500);
+    const defaultMaxWaitMs = source === 'hang_up' ? 700 : source === 'tool' ? 1_800 : 1_500;
+    const maxWaitMs = this.deps.autoCloseMaxWaitMs ?? defaultMaxWaitMs;
     const waitingForModelTurn =
-      source === 'sign_off' || (source === 'tool' && this.openModelTranscriptIds.size > 0);
+      source === 'sign_off' || source === 'hang_up' || (source === 'tool' && this.openModelTranscriptIds.size > 0);
 
     this.deps.callbacks.onLog?.(
       source === 'tool'
-        ? `Granola ending call${detail ? ` (${detail})` : ''}…`
-        : source === 'model_sign_off'
-          ? 'Granola signed off; closing cleanly…'
-          : 'Sign-off detected; closing cleanly after reply…',
+        ? `Eevee ending call${detail ? ` (${detail})` : ''}…`
+        : source === 'hang_up'
+          ? 'Hang-up requested; closing call…'
+          : source === 'model_sign_off'
+            ? 'Eevee signed off; closing cleanly…'
+            : 'Sign-off detected; closing cleanly after reply…',
     );
 
     const triggerClose = (): void => {
@@ -317,7 +329,9 @@ export class LiveSession {
 
             if (update.completedTurn !== undefined) {
               this.deps.callbacks.onTranscript?.(update.completedTurn.source, update.completedTurn.text);
-              if (update.completedTurn.source === 'user' && detectSignOff(update.completedTurn.text)) {
+              if (update.completedTurn.source === 'user' && detectExplicitHangUp(update.completedTurn.text)) {
+                this.scheduleAutoClose('hang_up');
+              } else if (update.completedTurn.source === 'user' && detectSignOff(update.completedTurn.text)) {
                 this.scheduleAutoClose('sign_off');
               } else if (update.completedTurn.source === 'model') {
                 if (

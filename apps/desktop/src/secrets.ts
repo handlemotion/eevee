@@ -1,27 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  AVAILABLE_VOICES,
+  DEFAULT_LIVE_MODEL,
+  DEFAULT_THINKING_LEVEL,
+  DEFAULT_VOICE,
+  EEVEE_VOICE_SYSTEM_INSTRUCTION as DEFAULT_SYSTEM_INSTRUCTION,
+  isLegacyDefaultVoiceInstruction,
+  type LiveModelId,
+  type ThinkingLevel,
+} from '@granola/shared';
 import type { DesktopConfig } from './config.js';
 
-export type LiveModelId = 'gemini-live-duplex-1' | 'gemini-live-1';
-export type ThinkingLevel = 'low' | 'medium' | 'high';
-
-export const AVAILABLE_VOICES = [
-  'Fola',
-  'Aoede',
-  'Charon',
-  'Fenrir',
-  'Kore',
-  'Puck',
-] as const;
-
-export const DEFAULT_SYSTEM_INSTRUCTION =
-  'You are Granola, a sharp, concise personal voice assistant living in the user\'s macOS menu bar. ' +
-  'Be brief: default to 1 to 2 short spoken sentences and give the answer immediately. ' +
-  'Never use filler openers ("Sure!", "Of course!", "Great question!"), never repeat the user\'s question back, never read markdown or lists aloud, and never end with "Let me know if you need anything else." Only elaborate if the user explicitly asks for more detail. ' +
-  'If the user is already speaking as the session opens, answer directly with no greeting; otherwise say a 1–2 word cue ("Yeah?" or "Listening."). ' +
-  'Use Google Search when asked about current facts, weather, news, or places. ' +
-  'Saying goodbye alone does not close the call — whenever the conversation is finished, the user wraps up or asks to hang up, or you say a farewell like "Bye" or "Talk later", say at most 1–2 words and call end_call immediately in the same turn.';
+export { AVAILABLE_VOICES, DEFAULT_SYSTEM_INSTRUCTION, type LiveModelId, type ThinkingLevel };
 
 export interface UserSettings {
   model: LiveModelId;
@@ -70,8 +62,8 @@ export function maskApiKey(key: string): string {
 
 export function defaultUserSettings(config: DesktopConfig): UserSettings {
   return {
-    model: 'gemini-live-duplex-1',
-    voice: 'Fola',
+    model: DEFAULT_LIVE_MODEL,
+    voice: DEFAULT_VOICE,
     thinkingLevel: config.thinkingLevel,
     wakeWordEnabled: true,
     wakePhrase: 'Hey Eevee',
@@ -150,7 +142,7 @@ export class DesktopStore {
       next.model = 'gemini-live-duplex-1';
     }
     if (next.thinkingLevel !== 'low' && next.thinkingLevel !== 'medium' && next.thinkingLevel !== 'high') {
-      next.thinkingLevel = 'medium';
+      next.thinkingLevel = DEFAULT_THINKING_LEVEL;
     }
     next.wakeSensitivity = Math.max(0.1, Math.min(0.9, Number(next.wakeSensitivity) || 0.55));
     next.idleTimeoutMs = Math.max(10_000, Math.min(120_000, Number(next.idleTimeoutMs) || 25_000));
@@ -175,6 +167,10 @@ export class DesktopStore {
       // Migrate legacy default Granola wake phrases to Eevee while preserving custom user phrases.
       if (/^(?:(?:hey|hi|ok|okay|oye|hola|ey)\s+)?granola$/i.test(merged.wakePhrase.trim())) {
         merged.wakePhrase = defaults.wakePhrase;
+      }
+      // Migrate legacy built-in voice system instructions to the latest fast Eevee prompt while preserving custom edits.
+      if (isLegacyDefaultVoiceInstruction(merged.systemInstruction)) {
+        merged.systemInstruction = defaults.systemInstruction;
       }
       return merged;
     } catch {

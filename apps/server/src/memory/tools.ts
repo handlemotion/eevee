@@ -2,11 +2,12 @@ import { MemoryEngine, normalizeMemoryKind } from './engine.js';
 import { MEMORY_ITEM_KINDS, type MemoryItemKind } from './types.js';
 
 export const SOFT_MEMORY_GUIDANCE_INSTRUCTION =
-  'You have a light, cross-device memory of the user provided silently at session start and searchable with recall_memory. ' +
+  'You have a cross-device memory of the user provided silently at session start and searchable with recall_memory. ' +
   'Treat memories as quiet background awareness — never rigid rules. ' +
   'Weave recalled context in naturally without saying "according to my memory" or reciting stored notes. ' +
   'Always follow the user’s current tone, mood, and request over past habits, and if a memory feels outdated, check lightly rather than assuming. ' +
-  'Use remember only when the user explicitly asks you to remember something or shares an important lasting detail, use recall_memory when they refer to something from the past not in your current awareness, and use forget_memory if they ask you to forget something.';
+  'Proactively call remember silently (without announcing it or slowing down your answer) whenever the user shares a durable personal fact — especially where they live (neighborhood, city, address), where they work, their name, family/partner, job, recurring preferences, or an explicit "remember X" — even if mentioned casually during another request like asking for directions. ' +
+  'Use recall_memory when they refer to something from the past not in your current awareness, and use forget_memory if they ask you to forget something.';
 
 export const MEMORY_TOOL_NAMES = ['recall_memory', 'remember', 'forget_memory'] as const;
 export type MemoryToolName = (typeof MEMORY_TOOL_NAMES)[number];
@@ -41,7 +42,7 @@ export const MEMORY_LIVE_TOOLS: Array<Record<string, unknown>> = [
     type: 'function',
     name: 'remember',
     description:
-      'Save a concise note to Eevee’s cross-device memory when the user explicitly asks you to remember something or shares an important lasting fact or preference.',
+      'Silently save a concise durable fact or preference to Eevee’s cross-device memory whenever the user shares lasting personal context (such as where they live, neighborhood, city, workplace, name, family, or preferences) or explicitly asks to remember something — even if mentioned casually during another question.',
     parameters: {
       type: 'object',
       properties: {

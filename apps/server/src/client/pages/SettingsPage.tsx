@@ -86,7 +86,7 @@ const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNo
 const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
   model: 'gemini-live-duplex-1',
   voice: 'Fola',
-  thinkingLevel: 'medium',
+  thinkingLevel: 'low',
   idleTimeoutMs: 25_000,
 };
 
@@ -1135,7 +1135,7 @@ export function SettingsPage({
         </div>
 
         <div className={activeTab === 'vault' ? 'flex flex-col gap-5' : 'hidden'}>
-          <VaultSection showTitle={false} />
+          <VaultSection />
         </div>
       </main>
 

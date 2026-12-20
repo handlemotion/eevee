@@ -680,6 +680,7 @@ function registerIpcHandlers(): void {
     const settings = store.getSettings();
     const mcpToolset = mcpManager.getGeminiFunctionTools();
     const tools = [...DEFAULT_LIVE_TOOLS, ...mcpToolset.declarations];
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
     // Primary path: mint the ephemeral voice grant from the cloud server so no Gemini API key is needed locally.
     // The cloud server automatically loads cross-device memory and registers memory tools.
@@ -687,6 +688,7 @@ function registerIpcHandlers(): void {
       return backend.createLiveInteraction({
         model: settings.model,
         voice: settings.voice,
+        timeZone,
         thinkingLevel: settings.thinkingLevel,
         systemInstruction: buildEffectiveSystemInstruction(
           settings.systemInstruction,
@@ -707,6 +709,7 @@ function registerIpcHandlers(): void {
       apiKey: key,
       model: settings.model,
       voice: settings.voice,
+      timeZone,
       thinkingLevel: settings.thinkingLevel,
       systemInstruction: settings.systemInstruction,
       tools,
