@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/handlemotion/eevee/compare/desktop-v0.3.0...desktop-v0.4.0) (2026-12-20)
+
+
+### Features
+
+* **server:** add 1Password connection, Eevee Vault, and floating pill tabs ([5c5d7c0](https://github.com/handlemotion/eevee/commit/5c5d7c032788490904080d89c2b41dca8c6de5f5))
+* **voice,shared:** faster low-thinking voice, bilingual hang-up, proactive memory, and shared persona ([246ed44](https://github.com/handlemotion/eevee/commit/246ed4499c75cb9b31ce9fbdf9ece8ba0db8d786))
+
 ## [0.3.0](https://github.com/handlemotion/eevee/compare/desktop-v0.2.0...desktop-v0.3.0) (2026-12-19)
 
 
