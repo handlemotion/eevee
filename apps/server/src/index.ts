@@ -170,6 +170,29 @@ app.get('/v1/auth/session', async (c) => {
   return c.json({ user: session.user });
 });
 
+app.patch('/v1/auth/profile', async (c) => {
+  const session = await checkSession(c.req.raw, c.env);
+  if (!session.ok) return c.json({ error: 'unauthorized', message: 'Sign in required' }, 401);
+  const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
+  if (typeof body.name !== 'string') {
+    return c.json({ error: 'invalid_name', message: 'Enter your name.' }, 400);
+  }
+  const name = body.name.trim().slice(0, 80);
+  if (!name) {
+    return c.json({ error: 'invalid_name', message: 'Enter your name.' }, 400);
+  }
+  await c.env.DB.prepare('UPDATE "user" SET "name" = ?, "updatedAt" = ? WHERE "id" = ?')
+    .bind(name, new Date().toISOString(), session.user.id)
+    .run();
+  return c.json({
+    user: {
+      id: session.user.id,
+      email: session.user.email,
+      name,
+    },
+  });
+});
+
 app.get('/v1/auth/desktop/start', async (c) => {
   const session = await checkSession(c.req.raw, c.env);
   if (!session.ok) {

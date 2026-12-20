@@ -6,9 +6,7 @@ import {
   Button,
   IconBadge,
   RowDivider,
-  SettingsCard,
   SettingsDialog,
-  SettingsSection,
   StatusDot,
   TextInput,
   ToggleSwitch,
@@ -33,7 +31,7 @@ interface IMessageStatus {
   };
 }
 
-export function IMessageSection() {
+export function IMessageRow() {
   const [status, setStatus] = useState<IMessageStatus | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [phone, setPhone] = useState('');
@@ -129,30 +127,28 @@ export function IMessageSection() {
 
   return (
     <>
-      <SettingsSection title="Text">
-        <SettingsCard>
-          <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              <IconBadge>
-                <MessageBubbleIcon />
-              </IconBadge>
-              <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                <div className="flex items-center gap-[7px] min-w-0">
-                  <span className="text-[13.5px] font-normal text-[var(--text)] truncate">iMessage</span>
-                  <StatusDot
-                    tone={tone}
-                    title={active ? (boxState === 'warm' ? 'Warm' : 'Ready') : 'Not configured'}
-                  />
-                </div>
-                <span className="text-[12px] text-[var(--muted)] truncate">{subtitle}</span>
-              </div>
+      <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <IconBadge>
+            <MessageBubbleIcon />
+          </IconBadge>
+          <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+            <div className="flex items-center gap-[7px] min-w-0">
+              <span className="text-[13.5px] font-normal text-[var(--text)] truncate">iMessage</span>
+              <StatusDot
+                tone={tone}
+                title={active ? (boxState === 'warm' ? 'Warm' : 'Ready') : 'Not configured'}
+              />
             </div>
-            <Button type="button" onClick={openDialog}>
-              {configured ? 'Edit' : 'Set up'}
-            </Button>
+            <span className="text-[12px] text-[var(--muted)] truncate">{subtitle}</span>
           </div>
-        </SettingsCard>
-      </SettingsSection>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <Button type="button" onClick={openDialog}>
+            {configured ? 'Edit' : 'Set up'}
+          </Button>
+        </div>
+      </div>
 
       <SettingsDialog
         open={dialogOpen}
@@ -161,34 +157,52 @@ export function IMessageSection() {
         description={`Text "connect @${handle}" from this phone number to start your 1-on-1 thread with Eevee.`}
       >
         <form onSubmit={(e) => void handleSave(e)} className="flex flex-col gap-3">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[12px] text-[var(--muted)]">Phone number (E.164)</label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--muted)] px-0.5">Phone number (E.164)</span>
             <TextInput
               type="tel"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
+              onChange={(e) => {
+                setPhone(e.target.value);
+                setFormError('');
+              }}
               placeholder="+52 5567067414"
               autoComplete="tel"
               autoFocus
+              disabled={saving}
             />
-          </div>
+          </label>
 
           {configured && (
             <>
               <RowDivider />
               <div className="flex items-center justify-between gap-3 py-0.5">
                 <span className="text-[13px] text-[var(--text)]">Enabled</span>
-                <ToggleSwitch checked={enabled} onChange={setEnabled} ariaLabel="Enable iMessage" />
+                <ToggleSwitch
+                  checked={enabled}
+                  onChange={setEnabled}
+                  ariaLabel="Enable iMessage"
+                  disabled={saving}
+                />
               </div>
             </>
           )}
 
-          {formError && <p className="m-0 text-[12px] text-[var(--err)]">{formError}</p>}
+          {formError && (
+            <div role="alert" className="text-[12.5px] text-[var(--err)]">
+              {formError}
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-2 pt-1">
             <div className="flex items-center gap-2">
               {configured && (
-                <Button type="button" onClick={() => void handleRemove()} disabled={saving}>
+                <Button
+                  type="button"
+                  variant="danger"
+                  onClick={() => void handleRemove()}
+                  disabled={saving}
+                >
                   Remove
                 </Button>
               )}

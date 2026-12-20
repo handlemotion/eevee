@@ -128,6 +128,7 @@ export function App() {
     content = (
       <SettingsPage
         user={user}
+        onUserUpdated={(next) => setUser(next)}
         onSignedOut={() => {
           setUser(null);
           navigate('/login');

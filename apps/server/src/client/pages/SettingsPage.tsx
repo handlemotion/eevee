@@ -11,7 +11,7 @@ import {
   type SessionUser,
 } from '../api.js';
 import { ConnectionsSection } from '../components/ConnectionsSection.js';
-import { IMessageSection } from '../components/IMessageSection.js';
+import { IMessageRow } from '../components/IMessageSection.js';
 import { MemorySection } from '../components/MemorySection.js';
 import { VaultSection } from '../components/VaultSection.js';
 import { DormantOrb, EeveeOrb } from '../components/Orb.js';
@@ -185,17 +185,27 @@ function formatLastSeen(ts?: number) {
 
 export function SettingsPage({
   user,
+  onUserUpdated,
   onSignedOut,
 }: {
   user: SessionUser;
+  onUserUpdated: (user: SessionUser) => void;
   onSignedOut: () => void;
 }) {
-  const displayName = user.name?.trim()
-    ? `${user.name.trim().split(/\s+/)[0]}’s Eevee`
-    : 'Eevee';
+  const trimmedUserName = user.name?.trim() ?? '';
+  const hasCustomName =
+    trimmedUserName.length > 0 &&
+    trimmedUserName.toLowerCase() !== user.email.trim().toLowerCase();
+  const accountName = hasCustomName ? trimmedUserName : '';
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [activeTab, setActiveTab] = useState<SettingsTab>(getInitialTab);
+
+  // Account profile edit dialog state
+  const [profileDialogOpen, setProfileDialogOpen] = useState(false);
+  const [profileName, setProfileName] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState('');
 
   function handleTabChange(next: SettingsTab) {
     setActiveTab(next);
@@ -745,6 +755,38 @@ export function SettingsPage({
     }
   }
 
+  function openProfileEditor() {
+    setProfileName(accountName);
+    setProfileError('');
+    setProfileDialogOpen(true);
+  }
+
+  async function handleProfileSave(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = profileName.trim();
+    if (!trimmed) {
+      setProfileError('Enter your name.');
+      return;
+    }
+    setProfileSaving(true);
+    setProfileError('');
+    try {
+      const { user: updated } = await api<{ user: SessionUser }>('/v1/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ name: trimmed }),
+      });
+      onUserUpdated(updated);
+      setProfileDialogOpen(false);
+      notify.success('Name updated');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not update name';
+      setProfileError(msg);
+      notify.error('Could not update name', { description: msg });
+    } finally {
+      setProfileSaving(false);
+    }
+  }
+
   async function handleSignOut() {
     await fetch('/api/auth/sign-out', { method: 'POST', credentials: 'include' });
     onSignedOut();
@@ -824,29 +866,7 @@ export function SettingsPage({
         </div>
 
         <div className={activeTab === 'general' ? 'flex flex-col gap-5' : 'hidden'}>
-          {/* Agent & Account */}
-          <SettingsSection>
-            <SettingsCard>
-              <div className="flex items-center justify-between gap-3 h-[60px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <EeveeOrb size="sm" />
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                      {displayName}
-                    </span>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      {user.email}
-                    </span>
-                  </div>
-                </div>
-                <Button variant="danger" onClick={() => void handleSignOut()}>
-                  Sign out
-                </Button>
-              </div>
-            </SettingsCard>
-          </SettingsSection>
-
-          {/* Core Setup (Google Antigravity, Boat.dev, 1Password, Gemini API Key) */}
+          {/* Core Setup (Google Antigravity, Boat.dev, 1Password, Gemini API Key, iMessage) */}
           <SettingsSection title="Setup">
             <SettingsCard>
               {/* Google Antigravity */}
@@ -1035,6 +1055,11 @@ export function SettingsPage({
                   </Button>
                 </div>
               </div>
+
+              <RowDivider />
+
+              {/* iMessage */}
+              <IMessageRow />
             </SettingsCard>
           </SettingsSection>
 
@@ -1161,65 +1186,90 @@ export function SettingsPage({
           </SettingsCard>
         </SettingsSection>
 
-        {/* Voice (All-device account settings) */}
-        <IMessageSection />
-        <SettingsSection title="Voice">
-          <SettingsCard>
-            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-              <span className="text-[13.5px] font-normal text-[var(--text)]">Model</span>
-              <InlineSelect
-                ariaLabel="Model"
-                value={accountSettings.model}
-                options={MODEL_OPTIONS}
-                disabled={!settingsLoaded}
-                onChange={(model) => void updateAccountSetting({ model })}
-              />
-            </div>
-            <RowDivider />
-            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-              <span className="text-[13.5px] font-normal text-[var(--text)]">Voice</span>
-              <InlineSelect
-                ariaLabel="Voice"
-                value={accountSettings.voice}
-                options={VOICE_OPTIONS}
-                disabled={!settingsLoaded}
-                onChange={(voice) => void updateAccountSetting({ voice })}
-              />
-            </div>
-            <RowDivider />
-            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-              <span className="text-[13.5px] font-normal text-[var(--text)]">Thinking depth</span>
-              <InlineSelect
-                ariaLabel="Thinking depth"
-                value={accountSettings.thinkingLevel}
-                options={THINKING_OPTIONS}
-                disabled={!settingsLoaded}
-                onChange={(thinkingLevel) => void updateAccountSetting({ thinkingLevel })}
-              />
-            </div>
-            <RowDivider />
-            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-              <span className="text-[13.5px] font-normal text-[var(--text)]">Silence timeout</span>
-              <InlineSelect
-                ariaLabel="Silence timeout"
-                value={String(accountSettings.idleTimeoutMs)}
-                options={IDLE_TIMEOUT_OPTIONS}
-                disabled={!settingsLoaded}
-                onChange={(val) => void updateAccountSetting({ idleTimeoutMs: Number(val) })}
-              />
-            </div>
-          </SettingsCard>
-        </SettingsSection>
+          {/* Voice (All-device account settings) */}
+          <SettingsSection title="Voice">
+            <SettingsCard>
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Model</span>
+                <InlineSelect
+                  ariaLabel="Model"
+                  value={accountSettings.model}
+                  options={MODEL_OPTIONS}
+                  disabled={!settingsLoaded}
+                  onChange={(model) => void updateAccountSetting({ model })}
+                />
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Voice</span>
+                <InlineSelect
+                  ariaLabel="Voice"
+                  value={accountSettings.voice}
+                  options={VOICE_OPTIONS}
+                  disabled={!settingsLoaded}
+                  onChange={(voice) => void updateAccountSetting({ voice })}
+                />
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Thinking depth</span>
+                <InlineSelect
+                  ariaLabel="Thinking depth"
+                  value={accountSettings.thinkingLevel}
+                  options={THINKING_OPTIONS}
+                  disabled={!settingsLoaded}
+                  onChange={(thinkingLevel) => void updateAccountSetting({ thinkingLevel })}
+                />
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Silence timeout</span>
+                <InlineSelect
+                  ariaLabel="Silence timeout"
+                  value={String(accountSettings.idleTimeoutMs)}
+                  options={IDLE_TIMEOUT_OPTIONS}
+                  disabled={!settingsLoaded}
+                  onChange={(val) => void updateAccountSetting({ idleTimeoutMs: Number(val) })}
+                />
+              </div>
+            </SettingsCard>
+          </SettingsSection>
 
-        {/* Appearance */}
-        <SettingsSection title="Appearance">
-          <SettingsCard>
-            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-              <span className="text-[13.5px] font-normal text-[var(--text)]">Theme</span>
-              <ThemeSelect value={theme} onChange={handleThemeChange} />
-            </div>
-          </SettingsCard>
-        </SettingsSection>
+          {/* Account & Appearance */}
+          <SettingsSection title="Account">
+            <SettingsCard>
+              <div className="flex items-center justify-between gap-3 h-[60px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <EeveeOrb size="sm" />
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <span
+                      className={`text-[13.5px] font-normal truncate ${
+                        accountName ? 'text-[var(--text)]' : 'text-[var(--muted)]'
+                      }`}
+                    >
+                      {accountName || 'Add your name'}
+                    </span>
+                    <span className="text-[12px] text-[var(--muted)] truncate">
+                      {user.email}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button aria-label="Edit account name" onClick={openProfileEditor}>
+                    Edit
+                  </Button>
+                  <Button variant="danger" onClick={() => void handleSignOut()}>
+                    Sign out
+                  </Button>
+                </div>
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Theme</span>
+                <ThemeSelect value={theme} onChange={handleThemeChange} />
+              </div>
+            </SettingsCard>
+          </SettingsSection>
         </div>
 
         <div className={activeTab === 'memory' ? 'flex flex-col gap-5' : 'hidden'}>
@@ -1230,6 +1280,48 @@ export function SettingsPage({
           <VaultSection />
         </div>
       </main>
+
+      {/* Edit Account Name Dialog */}
+      <SettingsDialog
+        open={profileDialogOpen}
+        onOpenChange={setProfileDialogOpen}
+        title="Edit name"
+        description="Update the name shown on your account."
+      >
+        <form onSubmit={(e) => void handleProfileSave(e)} className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--muted)] px-0.5">Name</span>
+            <TextInput
+              value={profileName}
+              onChange={(e) => {
+                setProfileName(e.target.value);
+                setProfileError('');
+              }}
+              placeholder="Your name"
+              autoComplete="name"
+              maxLength={80}
+              autoFocus
+              disabled={profileSaving}
+              required
+            />
+          </label>
+
+          {profileError ? (
+            <div role="alert" className="text-[12.5px] text-[var(--err)]">
+              {profileError}
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button disabled={profileSaving} onClick={() => setProfileDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={profileSaving}>
+              {profileSaving ? 'Saving…' : 'Save'}
+            </Button>
+          </div>
+        </form>
+      </SettingsDialog>
 
       {/* Edit Device Dialog */}
       <SettingsDialog
