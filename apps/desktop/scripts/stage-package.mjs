@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
  * All TypeScript/JS app code is compiled into `dist/` (and renderer +
  * `@google/genai` are bundled into `dist/renderer/bundle.js`). The runtime
  * `node_modules` dependencies of the Electron main process are:
+ *   - `@granola/shared` (workspace package imported at runtime by config, secrets, etc.)
  *   - `sherpa-onnx-node` (+ its installed `sherpa-onnx-<platform>-<arch>` binary)
  *   - `electron-updater` (+ its transitive runtime dependencies)
  *
@@ -127,6 +128,7 @@ function stagePackageTree(pkgName, parentRequire, optional = false) {
 }
 
 // 2. Stage runtime main-process dependencies.
+stagePackageTree('@granola/shared', desktopRequire, false);
 stagePackageTree('sherpa-onnx-node', desktopRequire, false);
 stagePackageTree('electron-updater', desktopRequire, false);
 
@@ -171,6 +173,51 @@ function assertNoSymlinks(dir) {
 }
 assertNoSymlinks(stageDir);
 
+// 5. Verify every bare-specifier import in staged main-process JS resolves inside .pack-stage/.
+const stageRequire = createRequire(join(stageDir, 'package.json'));
+const BROWSER_ONLY_DIRS = new Set(['renderer', 'session']);
+const IMPORT_SPECIFIER_RE = /\bfrom\s+['"]([^'"]+)['"]|\bimport\s+['"]([^'"]+)['"]/g;
+
+function assertMainImportsResolvable(dir, isRoot = false) {
+  for (const entry of readdirSync(dir)) {
+    if (isRoot && BROWSER_ONLY_DIRS.has(entry)) continue;
+    const full = join(dir, entry);
+    const stat = lstatSync(full);
+    if (stat.isDirectory()) {
+      assertMainImportsResolvable(full, false);
+      continue;
+    }
+    if (!entry.endsWith('.js')) continue;
+    const src = readFileSync(full, 'utf8');
+    for (const match of src.matchAll(IMPORT_SPECIFIER_RE)) {
+      const spec = match[1] ?? match[2];
+      if (
+        !spec ||
+        spec.startsWith('.') ||
+        spec.startsWith('/') ||
+        spec.startsWith('node:') ||
+        spec === 'electron'
+      ) {
+        continue;
+      }
+      let resolved;
+      try {
+        resolved = realpathSync(stageRequire.resolve(spec));
+      } catch (err) {
+        throw new Error(
+          `Staged file ${full} imports "${spec}", which cannot be resolved in ${stageDir}: ${err.message}`,
+        );
+      }
+      if (!resolved.startsWith(`${stageDir}${sep}`)) {
+        throw new Error(
+          `Staged file ${full} imports "${spec}", which resolved outside ${stageDir} (${resolved})`,
+        );
+      }
+    }
+  }
+}
+assertMainImportsResolvable(join(stageDir, 'dist'), true);
+
 console.log(
-  `[stage-package] Staged Granola app in ${stageDir} (${stagedVersions.size} packages, sherpa: ${stagedSherpaPlatforms.join(', ')})`,
+  `[stage-package] Staged Eevee app in ${stageDir} (${stagedVersions.size} packages, sherpa: ${stagedSherpaPlatforms.join(', ')})`,
 );
