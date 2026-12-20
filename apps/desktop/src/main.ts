@@ -1,17 +1,20 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   BrowserWindow,
   Notification,
   app,
   clipboard,
+  desktopCapturer,
+  dialog,
   globalShortcut,
   ipcMain,
+  nativeTheme,
   safeStorage,
   screen,
   session as electronSession,
@@ -20,6 +23,15 @@ import {
 } from 'electron';
 import type { DiscoveredTv } from '@eevee/shared';
 import { BackendClient, BackendHttpError, type CloudComputerConfig } from './backend-client.js';
+import { ChatService } from './chat/service.js';
+import { ChatStore } from './chat/store.js';
+import type {
+  ChatAttachment,
+  ChatMode,
+  ChatStateSnapshot,
+  ChatThinkingMode,
+  ComposerDraftTransfer,
+} from './chat/types.js';
 import type {
   BackendHealthStatus,
   DesktopBootstrap,
@@ -68,7 +80,17 @@ const SETTINGS_WIDTH = 448;
 const SETTINGS_HEIGHT = 610;
 const ORB_SIZE = 116;
 const ORB_BOTTOM_MARGIN = 22;
+const COMPOSER_WIDTH = 440;
+const COMPOSER_DEFAULT_HEIGHT = 64;
+const COMPOSER_MIN_HEIGHT = 58;
+const COMPOSER_MAX_HEIGHT = 240;
+const FLOATING_BOTTOM_MARGIN = 22;
+const CHAT_WIDTH = 460;
+const CHAT_HEIGHT = 580;
+const CHAT_MIN_WIDTH = 360;
+const CHAT_MIN_HEIGHT = 380;
 const GLOBAL_SHORTCUT = 'CommandOrControl+Shift+G';
+const COMPOSER_SHORTCUT = 'Alt+Space';
 const SHORTCUT_LABEL = process.platform === 'darwin' ? '⌘⇧G' : 'Ctrl+Shift+G';
 
 const CLOUD_SYNC_INTERVAL_MS = 30_000;
@@ -76,6 +98,8 @@ const TV_DISCOVERY_INITIAL_DELAY_MS = 5_000;
 const TV_DISCOVERY_INTERVAL_MS = 5 * 60_000;
 
 let store: DesktopStore;
+let chatStore: ChatStore;
+let chatService: ChatService;
 let mcpManager: McpManager;
 let backend: BackendClient;
 let tray: TrayController;
@@ -83,6 +107,10 @@ let updater: UpdateController | undefined;
 let localBridge: LocalBridgeServer | undefined;
 let settingsWindow: BrowserWindow | undefined;
 let orbWindow: BrowserWindow | undefined;
+let composerWindow: BrowserWindow | undefined;
+let chatWindow: BrowserWindow | undefined;
+let composerHeight = COMPOSER_DEFAULT_HEIGHT;
+let composerDialogOpen = false;
 let orbVisible = false;
 let orbPhase: OrbUpdatePayload['phase'] = 'hidden';
 let orbHideTimer: NodeJS.Timeout | undefined;
@@ -133,6 +161,108 @@ function sendToRenderer(channel: string, ...args: unknown[]): void {
 function sendToOrb(payload: OrbUpdatePayload): void {
   if (orbWindow !== undefined && !orbWindow.isDestroyed()) {
     orbWindow.webContents.send('granola:orb-update', payload);
+  }
+}
+
+function broadcastChatState(snapshot: ChatStateSnapshot): void {
+  if (chatWindow !== undefined && !chatWindow.isDestroyed()) {
+    chatWindow.webContents.send('granola:chat-updated', snapshot);
+  }
+  if (composerWindow !== undefined && !composerWindow.isDestroyed()) {
+    composerWindow.webContents.send('granola:chat-updated', snapshot);
+  }
+}
+
+function positionComposerWindow(win: BrowserWindow, height = composerHeight): void {
+  const clampedHeight = Math.min(Math.max(Math.round(height), COMPOSER_MIN_HEIGHT), COMPOSER_MAX_HEIGHT);
+  composerHeight = clampedHeight;
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
+  const workArea = display.workArea;
+  const width = Math.min(COMPOSER_WIDTH, Math.max(340, workArea.width - 32));
+  const x = Math.round(workArea.x + (workArea.width - width) / 2);
+  const y = Math.round(workArea.y + workArea.height - clampedHeight - FLOATING_BOTTOM_MARGIN);
+  win.setBounds({ x, y, width, height: clampedHeight }, false);
+}
+
+function showComposerWindow(): void {
+  if (composerWindow === undefined || composerWindow.isDestroyed()) return;
+  positionComposerWindow(composerWindow, composerHeight);
+  composerWindow.show();
+  composerWindow.focus();
+  composerWindow.webContents.send('granola:composer-focus');
+}
+
+function toggleComposerWindow(): void {
+  if (composerWindow === undefined || composerWindow.isDestroyed()) return;
+  if (composerWindow.isVisible() && composerWindow.isFocused()) {
+    composerWindow.hide();
+    return;
+  }
+  showComposerWindow();
+}
+
+function positionChatWindow(win: BrowserWindow): void {
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
+  const workArea = display.workArea;
+  const bounds = win.getBounds();
+  const width = Math.min(bounds.width || CHAT_WIDTH, Math.max(CHAT_MIN_WIDTH, workArea.width - 32));
+  const height = Math.min(bounds.height || CHAT_HEIGHT, Math.max(CHAT_MIN_HEIGHT, workArea.height - 48));
+  const x = Math.round(workArea.x + (workArea.width - width) / 2);
+  const y = Math.round(workArea.y + workArea.height - height - FLOATING_BOTTOM_MARGIN);
+  win.setBounds({ x, y, width, height }, false);
+}
+
+function showChatWindow(draft?: ComposerDraftTransfer): void {
+  if (chatWindow === undefined || chatWindow.isDestroyed()) return;
+  if (chatWindow.isMinimized()) {
+    chatWindow.restore();
+  }
+  positionChatWindow(chatWindow);
+  chatWindow.show();
+  chatWindow.focus();
+  if (draft !== undefined) {
+    chatWindow.webContents.send('granola:chat-draft', draft);
+  }
+}
+
+async function capturePrimaryScreenAttachment(): Promise<ChatAttachment | null> {
+  try {
+    const cursor = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(cursor);
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 1280, height: 800 },
+    });
+    if (sources.length === 0) return null;
+    const match =
+      sources.find((s) => s.display_id === String(display.id)) ?? sources[0]!;
+    const png = match.thumbnail.toPNG();
+    if (!png || png.length === 0) return null;
+    return {
+      id: `screen-${Date.now()}`,
+      name: 'Screen',
+      mimeType: 'image/png',
+      dataBase64: png.toString('base64'),
+      kind: 'screen',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function mimeTypeForImagePath(filePath: string): string {
+  switch (extname(filePath).toLowerCase()) {
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    default:
+      return 'image/png';
   }
 }
 
@@ -667,6 +797,91 @@ async function createOrbWindow(): Promise<BrowserWindow> {
   return win;
 }
 
+async function createComposerWindow(): Promise<BrowserWindow> {
+  const win = new BrowserWindow({
+    width: COMPOSER_WIDTH,
+    height: COMPOSER_DEFAULT_HEIGHT,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    fullscreenable: false,
+    maximizable: false,
+    minimizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: join(here, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+  win.on('blur', () => {
+    if (!composerDialogOpen && !isQuitting) {
+      win.hide();
+    }
+  });
+
+  win.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+
+  await win.loadFile(join(here, 'renderer', 'composer.html'));
+  return win;
+}
+
+async function createChatWindow(): Promise<BrowserWindow> {
+  const iconPath = resolveAppIconPath();
+  const win = new BrowserWindow({
+    width: CHAT_WIDTH,
+    height: CHAT_HEIGHT,
+    minWidth: CHAT_MIN_WIDTH,
+    minHeight: CHAT_MIN_HEIGHT,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: true,
+    alwaysOnTop: true,
+    fullscreenable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    title: 'Eevee',
+    ...(iconPath !== undefined ? { icon: iconPath } : {}),
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: join(here, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+  win.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+
+  await win.loadFile(join(here, 'renderer', 'chat.html'));
+  return win;
+}
+
 const CONFIRMATION_POLL_MIN_MS = 5_000;
 const CONFIRMATION_POLL_MAX_MS = 60_000;
 let confirmationPollDelayMs = CONFIRMATION_POLL_MIN_MS;
@@ -683,6 +898,9 @@ async function refreshConfirmations(): Promise<boolean> {
         body: `${request.summary}\n${request.details}`.slice(0, 300),
       }).show();
       sendToRenderer('granola:confirmation', request);
+      if (chatWindow !== undefined && !chatWindow.isDestroyed()) {
+        chatWindow.webContents.send('granola:confirmation', request);
+      }
     }
     return true;
   } catch {
@@ -973,6 +1191,7 @@ function registerIpcHandlers(): void {
   ipcMain.on('granola:state', (_event, state: RendererStateReport) => {
     tray.setStatus(state.phase, state.detail ?? '', state.muted === true);
     syncOrbForState(state);
+    chatService?.setVoiceState(state.phase, state.muted === true);
   });
 
   ipcMain.on('granola:audio-level', (_event, level: number) => {
@@ -1011,6 +1230,133 @@ function registerIpcHandlers(): void {
       return result;
     },
   );
+
+  ipcMain.handle('granola:chat-get-state', (): ChatStateSnapshot => chatService.getSnapshot());
+
+  ipcMain.handle(
+    'granola:send-chat-prompt',
+    async (
+      _event,
+      input: {
+        text: string;
+        mode: ChatMode;
+        thinking: ChatThinkingMode;
+        shareScreen?: boolean;
+        attachments?: ChatAttachment[];
+        fromComposer?: boolean;
+      },
+    ) => {
+      if (input.fromComposer) {
+        composerWindow?.hide();
+        showChatWindow();
+      }
+      const attachments: ChatAttachment[] = Array.isArray(input.attachments) ? [...input.attachments] : [];
+      if (input.shareScreen && !attachments.some((att) => att.kind === 'screen')) {
+        const shot = await capturePrimaryScreenAttachment();
+        if (shot) attachments.push(shot);
+      }
+      if (input.mode === 'task') {
+        void chatService.sendTask({ description: input.text, attachments });
+      } else {
+        void chatService.sendChatMessage({
+          text: input.text,
+          thinking: input.thinking ?? 'auto',
+          attachments,
+        });
+      }
+    },
+  );
+
+  ipcMain.handle('granola:stop-chat-stream', () => {
+    chatService.stopStreaming();
+  });
+
+  ipcMain.handle('granola:cancel-chat-task', async (_event, entryId: string) => {
+    await chatService.cancelTask(entryId);
+  });
+
+  ipcMain.handle('granola:insert-context-divider', () => {
+    chatService.insertContextDivider('Fresh context');
+  });
+
+  ipcMain.handle('granola:capture-screen', () => capturePrimaryScreenAttachment());
+
+  ipcMain.handle('granola:pick-images', async (event): Promise<ChatAttachment[]> => {
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    composerDialogOpen = true;
+    try {
+      const opts: Electron.OpenDialogOptions = {
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+      };
+      const result = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts);
+      if (result.canceled || result.filePaths.length === 0) return [];
+      const out: ChatAttachment[] = [];
+      for (const filePath of result.filePaths.slice(0, 6)) {
+        try {
+          const data = readFileSync(filePath);
+          if (data.length > 8 * 1024 * 1024) continue;
+          out.push({
+            id: `img-${Date.now()}-${out.length}`,
+            name: basename(filePath),
+            mimeType: mimeTypeForImagePath(filePath),
+            dataBase64: data.toString('base64'),
+            kind: 'image',
+          });
+        } catch {
+          // Skip unreadable files.
+        }
+      }
+      return out;
+    } finally {
+      composerDialogOpen = false;
+      if (parent === composerWindow && composerWindow && !composerWindow.isDestroyed()) {
+        composerWindow.focus();
+      }
+    }
+  });
+
+  ipcMain.on('granola:open-chat-window', (_event, draft?: ComposerDraftTransfer) => {
+    composerWindow?.hide();
+    showChatWindow(draft);
+  });
+
+  ipcMain.on('granola:hide-chat-window', () => {
+    chatWindow?.hide();
+  });
+
+  ipcMain.on('granola:hide-composer-window', () => {
+    composerWindow?.hide();
+  });
+
+  ipcMain.on('granola:resize-composer-window', (_event, height: number) => {
+    if (composerWindow !== undefined && !composerWindow.isDestroyed() && typeof height === 'number' && Number.isFinite(height)) {
+      positionComposerWindow(composerWindow, height);
+    }
+  });
+
+  ipcMain.on('granola:append-voice-turn', (_event, payload: { source: 'user' | 'model'; text: string }) => {
+    if (payload && (payload.source === 'user' || payload.source === 'model') && typeof payload.text === 'string') {
+      chatService.appendVoiceTurn(payload.source, payload.text);
+    }
+  });
+
+  ipcMain.on('granola:toggle-talk-req', () => {
+    if (!store.getApiKeyStatus().configured) {
+      void startCloudSignIn();
+      return;
+    }
+    composerWindow?.hide();
+    sendToRenderer('granola:toggle-talk');
+  });
+
+  ipcMain.on('granola:toggle-mute-req', () => {
+    sendToRenderer('granola:toggle-mute');
+  });
+
+  ipcMain.on('granola:open-settings-req', () => {
+    openWebSettings();
+  });
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -1055,6 +1401,14 @@ if (!gotSingleInstanceLock) {
     });
 
     backend = new BackendClient(store.getSettings().backendUrl, () => store.getCloudSession()?.token);
+
+    chatStore = new ChatStore(app.getPath('userData'));
+    chatService = new ChatService({
+      chatStore,
+      desktopStore: store,
+      getBackend: () => backend,
+      onStateChange: (snapshot) => broadcastChatState(snapshot),
+    });
 
     mcpManager = new McpManager({
       userDataDir: app.getPath('userData'),
@@ -1102,6 +1456,12 @@ if (!gotSingleInstanceLock) {
     });
 
     tray = new TrayController(resolveTrayAssetsDir(), {
+      onOpenComposer: () => {
+        showComposerWindow();
+      },
+      onOpenChat: () => {
+        showChatWindow();
+      },
       onToggleTalk: () => {
         if (!store.getApiKeyStatus().configured) {
           void startCloudSignIn();
@@ -1160,6 +1520,8 @@ if (!gotSingleInstanceLock) {
 
     settingsWindow = await createSettingsWindow();
     orbWindow = await createOrbWindow();
+    composerWindow = await createComposerWindow();
+    chatWindow = await createChatWindow();
     startConfirmationPolling();
     startCloudSyncPolling();
     updater.start();
@@ -1200,6 +1562,11 @@ if (!gotSingleInstanceLock) {
       sendToRenderer('granola:toggle-talk');
     });
 
+    // Global shortcut for the floating bottom-center composer (Alt+Space / Option+Space).
+    globalShortcut.register(COMPOSER_SHORTCUT, () => {
+      toggleComposerWindow();
+    });
+
     // Boot offline wake-word engine in the background (downloads once if missing).
     void initWakeWordEngine(true);
 
@@ -1229,6 +1596,7 @@ if (!gotSingleInstanceLock) {
     if (tvDiscoveryTimer !== undefined) clearInterval(tvDiscoveryTimer);
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
     void localBridge?.close();
+    chatService?.dispose();
     wakeEngine?.dispose();
     updater?.dispose();
     void mcpManager?.dispose();

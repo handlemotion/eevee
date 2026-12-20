@@ -1,0 +1,151 @@
+/**
+ * Safe, lightweight markdown renderer for Eevee's desktop chat stream.
+ *
+ * Escapes all raw HTML first, then renders fenced code blocks (with language
+ * label + Copy button), inline code, headings (kept at body size like Dorks),
+ * bold (capped at font-weight 500 by CSS), italics, links (routed via
+ * `data-external-href` to `openExternal`), bullet/numbered lists, and paragraphs.
+ */
+
+export function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHref(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function renderInline(raw: string): string {
+  const codeSpans: string[] = [];
+  let text = raw.replace(/`([^`\n]+)`/g, (_match, code: string) => {
+    const idx = codeSpans.length;
+    codeSpans.push(`<code>${escapeHtml(code)}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+
+  text = escapeHtml(text);
+
+  // Markdown links: [label](https://...)
+  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, label: string, url: string) => {
+    const safe = sanitizeHref(url.replace(/&amp;/g, '&'));
+    if (!safe) return `${label} (${url})`;
+    return `<a href="#" data-external-href="${escapeHtml(safe)}">${label}</a>`;
+  });
+
+  // Strong (**text** or __text__)
+  text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  text = text.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+
+  // Emphasis (*text* or _text_)
+  text = text.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
+  text = text.replace(/(?<!\w)_([^_\n]+)_(?!\w)/g, '<em>$1</em>');
+
+  // Restore inline code spans
+  text = text.replace(/\u0000CODE(\d+)\u0000/g, (_match, idxStr: string) => codeSpans[Number(idxStr)] ?? '');
+  return text;
+}
+
+export function renderChatMarkdown(source: string): string {
+  if (!source) return '';
+
+  const normalized = source.replace(/\r\n/g, '\n');
+  const codeBlocks: string[] = [];
+
+  // Extract fenced code blocks first so inner markdown is untouched.
+  const withoutFences = normalized.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_match, lang: string, body: string) => {
+    const idx = codeBlocks.length;
+    const cleanLang = (lang || 'code').trim();
+    const cleanBody = body.replace(/\n$/, '');
+    codeBlocks.push(
+      `<div class="md-code-block">` +
+        `<div class="md-code-header">` +
+          `<span>${escapeHtml(cleanLang)}</span>` +
+          `<button type="button" class="md-code-copy" data-copy-code="${idx}">Copy</button>` +
+        `</div>` +
+        `<pre><code>${escapeHtml(cleanBody)}</code></pre>` +
+      `</div>`,
+    );
+    return `\n\u0000BLOCK${idx}\u0000\n`;
+  });
+
+  const blocks = withoutFences.split(/\n{2,}/);
+  const out: string[] = [];
+
+  for (const rawBlock of blocks) {
+    const block = rawBlock.trim();
+    if (!block) continue;
+
+    // Standalone fenced code placeholder
+    const fenceOnly = /^\u0000BLOCK(\d+)\u0000$/.exec(block);
+    if (fenceOnly) {
+      out.push(codeBlocks[Number(fenceOnly[1])] ?? '');
+      continue;
+    }
+
+    const lines = block.split('\n');
+
+    // Heading line optionally followed directly by list/paragraph lines
+    if (/^#{1,6}\s+/.test(lines[0]!)) {
+      const content = lines[0]!.replace(/^#{1,6}\s+/, '');
+      out.push(`<p class="md-heading">${renderInline(content)}</p>`);
+      const rest = lines.slice(1).filter((l) => l.trim().length > 0);
+      if (rest.length > 0) {
+        if (rest.every((l) => /^\s*[-*]\s+/.test(l))) {
+          const items = rest
+            .map((l) => `<li>${renderInline(l.replace(/^\s*[-*]\s+/, ''))}</li>`)
+            .join('');
+          out.push(`<ul>${items}</ul>`);
+        } else if (rest.every((l) => /^\s*\d+\.\s+/.test(l))) {
+          const items = rest
+            .map((l) => `<li>${renderInline(l.replace(/^\s*\d+\.\s+/, ''))}</li>`)
+            .join('');
+          out.push(`<ol>${items}</ol>`);
+        } else {
+          out.push(`<p>${rest.map((l) => renderInline(l)).join('<br>')}</p>`);
+        }
+      }
+      continue;
+    }
+
+    // Unordered list
+    if (lines.every((l) => /^\s*[-*]\s+/.test(l))) {
+      const items = lines
+        .map((l) => `<li>${renderInline(l.replace(/^\s*[-*]\s+/, ''))}</li>`)
+        .join('');
+      out.push(`<ul>${items}</ul>`);
+      continue;
+    }
+
+    // Ordered list
+    if (lines.every((l) => /^\s*\d+\.\s+/.test(l))) {
+      const items = lines
+        .map((l) => `<li>${renderInline(l.replace(/^\s*\d+\.\s+/, ''))}</li>`)
+        .join('');
+      out.push(`<ol>${items}</ol>`);
+      continue;
+    }
+
+    // Paragraph (may contain inline block placeholders if adjacent without blank line)
+    const renderedLines = lines.map((line) => {
+      const inlineFence = /^\u0000BLOCK(\d+)\u0000$/.exec(line.trim());
+      if (inlineFence) return codeBlocks[Number(inlineFence[1])] ?? '';
+      return renderInline(line);
+    });
+    if (renderedLines.some((l) => l.startsWith('<div class="md-code-block">'))) {
+      out.push(renderedLines.join(''));
+    } else {
+      out.push(`<p>${renderedLines.join('<br>')}</p>`);
+    }
+  }
+
+  return out.join('');
+}

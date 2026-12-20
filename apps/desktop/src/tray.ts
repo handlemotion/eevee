@@ -7,6 +7,8 @@ import type { UserSettings } from './secrets.js';
 import type { UpdateStatus } from './updater.js';
 
 export interface TrayHandlers {
+  onOpenComposer: () => void;
+  onOpenChat: () => void;
   onToggleTalk: () => void;
   onToggleMute: () => void;
   onOpenSettings: () => void;
@@ -351,6 +353,18 @@ export class TrayController {
     if (hasProminentUpdate) {
       items.push(...this.buildUpdateMenuItems());
     }
+
+    items.push({ type: 'separator' });
+
+    items.push({
+      label: 'Ask Eevee…',
+      accelerator: 'Alt+Space',
+      click: () => this.handlers.onOpenComposer(),
+    });
+    items.push({
+      label: 'Open Chat',
+      click: () => this.handlers.onOpenChat(),
+    });
 
     items.push({ type: 'separator' });
 

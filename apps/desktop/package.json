@@ -6,7 +6,7 @@
   "description": "Granola desktop client: macOS & Windows menu-bar companion, offline Hey Granola wake word, and Gemini Live Duplex WebRTC voice.",
   "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && npm run build:renderer",
+    "build": "tsc -p tsconfig.json && npm run build:renderer && vite build",
     "build:renderer": "node scripts/build-renderer.mjs",
     "download-models": "node scripts/download-kws-model.mjs",
     "generate-icons": "node scripts/generate-icons.mjs",
@@ -18,9 +18,9 @@
     "dist:win": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --win nsis --publish never",
     "dist:win:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --win dir --publish never",
     "dist:linux:dir": "node scripts/download-kws-model.mjs && npm run build && node scripts/stage-package.mjs && electron-builder --config electron-builder.yml --linux dir --publish never",
-    "preview": "npm run build:renderer && node scripts/preview-server.mjs",
+    "preview": "npm run build:renderer && vite build && node scripts/preview-server.mjs",
     "test": "node --import tsx --test test/*.test.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
     "clean": "node -e \"import('node:fs').then(fs => ['dist','release','.pack-stage'].forEach(p => fs.rmSync(p, {recursive:true,force:true})))\""
   },
   "dependencies": {
@@ -30,11 +30,23 @@
     "sherpa-onnx-node": "^2.0.4"
   },
   "devDependencies": {
+    "@base-ui/react": "^1.10.0",
+    "@central-icons-react/round-filled-radius-2-stroke-2": "^1.2.119",
+    "@central-icons-react/round-outlined-radius-2-stroke-2": "^1.2.119",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^22.9.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8",
     "esbuild": "^0.24.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sonner": "^2.0.8",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.19.1",
-    "typescript": "^5.6.3"
+    "typescript": "^5.6.3",
+    "vite": "^7.0.0"
   }
 }

@@ -1,0 +1,657 @@
+import { randomUUID } from 'node:crypto';
+import { LIVE_INTERACTIONS_API_BASE, formatCurrentTimeContext } from '@eevee/shared';
+import type { BackendClient, CloudTaskRecord } from '../backend-client.js';
+import type { DesktopStore } from '../secrets.js';
+import type { ChatStore } from './store.js';
+import type {
+  AssistantChatEntry,
+  ChatAttachment,
+  ChatStateSnapshot,
+  ChatStreamMessage,
+  ChatThinkingMode,
+  ChatTrace,
+  TaskChatEntry,
+  TaskStatus,
+  UserChatEntry,
+  VoicePhase,
+} from './types.js';
+
+const DEFAULT_CHAT_SYSTEM_INSTRUCTION =
+  'You are Eevee, a concise, helpful, capable personal desktop assistant. Use clear markdown formatting when helpful and answer directly without filler.';
+
+const TASK_POLL_INTERVAL_MS = 3_000;
+const TERMINAL_TASK_STATUSES = new Set<TaskStatus>(['completed', 'failed', 'cancelled']);
+
+export interface ParsedSseResult {
+  textDelta: string;
+  searchQueries: string[];
+  remainder: string;
+}
+
+/**
+ * Parses SSE chunks from Gemini's `:streamGenerateContent?alt=sse` endpoint.
+ * Preserves incomplete trailing lines in `remainder` for the next read.
+ */
+export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
+  const normalized = buffer.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const remainder = lines.pop() ?? '';
+  let textDelta = '';
+  const searchQueries: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) continue;
+    const data = line.slice(5).trim();
+    if (!data || data === '[DONE]') continue;
+
+    let parsed: {
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: unknown }> };
+        groundingMetadata?: { webSearchQueries?: unknown };
+      }>;
+    };
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      continue;
+    }
+
+    const candidate = parsed.candidates?.[0];
+    const parts = candidate?.content?.parts;
+    if (Array.isArray(parts)) {
+      for (const part of parts) {
+        if (typeof part?.text === 'string' && part.text.length > 0) {
+          textDelta += part.text;
+        }
+      }
+    }
+
+    const queries = candidate?.groundingMetadata?.webSearchQueries;
+    if (Array.isArray(queries)) {
+      for (const q of queries) {
+        if (typeof q === 'string' && q.trim() !== '') {
+          searchQueries.push(q.trim());
+        }
+      }
+    }
+  }
+
+  return { textDelta, searchQueries, remainder };
+}
+
+function mapTaskStatus(raw: string): TaskStatus {
+  switch (raw) {
+    case 'queued':
+    case 'provisioning':
+    case 'running':
+    case 'completed':
+    case 'failed':
+    case 'cancelled':
+      return raw;
+    case 'done':
+    case 'succeeded':
+      return 'completed';
+    case 'error':
+      return 'failed';
+    default:
+      return 'running';
+  }
+}
+
+export interface ChatServiceDeps {
+  chatStore: ChatStore;
+  desktopStore: DesktopStore;
+  getBackend: () => BackendClient;
+  onStateChange: (snapshot: ChatStateSnapshot) => void;
+  fetchImpl?: typeof fetch;
+  taskPollIntervalMs?: number;
+}
+
+export class ChatService {
+  private streamingEntryId: string | null = null;
+  private streamAbort: AbortController | null = null;
+  private readonly taskTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private voicePhase: VoicePhase = 'idle';
+  private voiceMuted = false;
+  private disposed = false;
+
+  constructor(private readonly deps: ChatServiceDeps) {}
+
+  getSnapshot(): ChatStateSnapshot {
+    return {
+      entries: this.deps.chatStore.list(),
+      streamingEntryId: this.streamingEntryId,
+      activeTaskIds: Array.from(this.taskTimers.keys()),
+      voicePhase: this.voicePhase,
+      voiceMuted: this.voiceMuted,
+    };
+  }
+
+  private emit(): void {
+    this.deps.onStateChange(this.getSnapshot());
+  }
+
+  setVoiceState(phase: VoicePhase, muted: boolean): void {
+    if (this.voicePhase === phase && this.voiceMuted === muted) return;
+    this.voicePhase = phase;
+    this.voiceMuted = muted;
+    this.emit();
+  }
+
+  insertContextDivider(label = 'Fresh context'): void {
+    this.deps.chatStore.insertContextDivider(label);
+    this.emit();
+  }
+
+  clearHistory(): void {
+    this.stopStreaming();
+    for (const timer of this.taskTimers.values()) clearTimeout(timer);
+    this.taskTimers.clear();
+    this.deps.chatStore.clearHistory();
+    this.emit();
+  }
+
+  appendVoiceTurn(source: 'user' | 'model', text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    if (source === 'user') {
+      const entry: UserChatEntry = {
+        id: randomUUID(),
+        kind: 'user',
+        text: trimmed,
+        at: now,
+        source: 'voice',
+        mode: 'chat',
+      };
+      this.deps.chatStore.append(entry);
+    } else {
+      const entry: AssistantChatEntry = {
+        id: randomUUID(),
+        kind: 'assistant',
+        text: trimmed,
+        at: now,
+        source: 'voice',
+      };
+      this.deps.chatStore.append(entry);
+    }
+    this.emit();
+  }
+
+  stopStreaming(): void {
+    if (this.streamAbort) {
+      this.streamAbort.abort();
+      this.streamAbort = null;
+    }
+    if (this.streamingEntryId) {
+      const id = this.streamingEntryId;
+      this.streamingEntryId = null;
+      this.deps.chatStore.update(id, (entry) =>
+        entry.kind === 'assistant' ? { ...entry, streaming: false } : entry,
+      );
+      this.emit();
+    }
+  }
+
+  async sendChatMessage(input: {
+    text: string;
+    thinking: ChatThinkingMode;
+    attachments?: ChatAttachment[];
+  }): Promise<void> {
+    const trimmed = input.text.trim();
+    const attachments = input.attachments ?? [];
+    if (!trimmed && attachments.length === 0) return;
+
+    // Abort any prior in-flight stream so responses never interleave.
+    if (this.streamAbort) {
+      this.stopStreaming();
+    }
+
+    const now = Date.now();
+    const userEntry: UserChatEntry = {
+      id: randomUUID(),
+      kind: 'user',
+      text: trimmed,
+      at: now,
+      source: 'text',
+      mode: 'chat',
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
+    this.deps.chatStore.append(userEntry);
+
+    const contextMessages = this.deps.chatStore.getRecentContextTurns(20);
+
+    const assistantId = randomUUID();
+    const assistantEntry: AssistantChatEntry = {
+      id: assistantId,
+      kind: 'assistant',
+      text: '',
+      at: now + 1,
+      source: 'text',
+      streaming: true,
+    };
+    this.deps.chatStore.append(assistantEntry);
+    this.streamingEntryId = assistantId;
+    this.emit();
+
+    const cloudSession = this.deps.desktopStore.getCloudSession();
+    const localKey = this.deps.desktopStore.getApiKey().key;
+    const settings = this.deps.desktopStore.getSettings();
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const controller = new AbortController();
+    this.streamAbort = controller;
+
+    let accumulatedText = '';
+    const seenQueries = new Set<string>();
+    const traces: ChatTrace[] = [];
+
+    const appendDelta = (delta: string, queries: string[]) => {
+      let changed = false;
+      if (delta.length > 0) {
+        accumulatedText += delta;
+        changed = true;
+      }
+      for (const q of queries) {
+        if (!seenQueries.has(q)) {
+          seenQueries.add(q);
+          traces.push({
+            id: `search-${seenQueries.size}`,
+            label: `Searched: ${q}`,
+            status: 'done',
+          });
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      this.deps.chatStore.update(assistantId, (entry) =>
+        entry.kind === 'assistant'
+          ? {
+              ...entry,
+              text: accumulatedText,
+              ...(traces.length > 0 ? { traces: [...traces] } : {}),
+            }
+          : entry,
+      );
+      this.emit();
+    };
+
+    try {
+      if (cloudSession !== undefined) {
+        await this.deps.getBackend().streamChat(
+          {
+            messages: contextMessages,
+            mode: input.thinking,
+            systemInstruction: DEFAULT_CHAT_SYSTEM_INSTRUCTION,
+            timeZone,
+          },
+          appendDelta,
+          controller.signal,
+          this.deps.fetchImpl,
+        );
+      } else if (localKey !== undefined && localKey.trim() !== '') {
+        await this.streamDirectGemini(
+          localKey.trim(),
+          contextMessages,
+          input.thinking,
+          settings.systemInstruction,
+          timeZone,
+          appendDelta,
+          controller.signal,
+        );
+      } else {
+        this.deps.chatStore.update(assistantId, (entry) =>
+          entry.kind === 'assistant'
+            ? {
+                ...entry,
+                streaming: false,
+                error: 'Sign in to Eevee or add a Gemini API key in Settings.',
+              }
+            : entry,
+        );
+        return;
+      }
+
+      this.deps.chatStore.update(assistantId, (entry) =>
+        entry.kind === 'assistant'
+          ? {
+              ...entry,
+              text: accumulatedText || entry.text,
+              streaming: false,
+              ...(traces.length > 0 ? { traces: [...traces] } : {}),
+            }
+          : entry,
+      );
+
+      // Best-effort async reflection into cross-device memory when signed in.
+      if (cloudSession !== undefined && accumulatedText.trim() !== '') {
+        void this.deps
+          .getBackend()
+          .ingestSessionMemory({
+            sessionId: 'desktop-chat',
+            deviceId: this.deps.desktopStore.getOrCreateDeviceId(),
+            turns: [
+              { source: 'user', text: trimmed || '[attachment]', at: now },
+              { source: 'model', text: accumulatedText, at: Date.now() },
+            ],
+          })
+          .catch(() => undefined);
+      }
+    } catch (error) {
+      if (controller.signal.aborted) {
+        this.deps.chatStore.update(assistantId, (entry) =>
+          entry.kind === 'assistant' ? { ...entry, streaming: false } : entry,
+        );
+      } else {
+        const message = error instanceof Error ? error.message : String(error);
+        this.deps.chatStore.update(assistantId, (entry) =>
+          entry.kind === 'assistant'
+            ? {
+                ...entry,
+                streaming: false,
+                error: message,
+              }
+            : entry,
+        );
+      }
+    } finally {
+      if (this.streamAbort === controller) {
+        this.streamAbort = null;
+      }
+      if (this.streamingEntryId === assistantId) {
+        this.streamingEntryId = null;
+      }
+      this.emit();
+    }
+  }
+
+  private async streamDirectGemini(
+    apiKey: string,
+    messages: ChatStreamMessage[],
+    mode: ChatThinkingMode,
+    _voiceInstruction: string,
+    timeZone: string,
+    onDelta: (delta: string, queries: string[]) => void,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const fetchImpl = this.deps.fetchImpl ?? fetch;
+    const model = mode === 'deep' ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
+    const timeContext = formatCurrentTimeContext({ now: new Date(), timeZone });
+    const contents = messages.map((m) => {
+      const parts: Array<Record<string, unknown>> = [];
+      if (m.text.trim()) parts.push({ text: m.text });
+      if (m.attachments) {
+        for (const att of m.attachments) {
+          parts.push({
+            inlineData: { mimeType: att.mimeType, data: att.dataBase64 },
+          });
+        }
+      }
+      return {
+        role: m.role === 'model' ? 'model' : 'user',
+        parts: parts.length > 0 ? parts : [{ text: '' }],
+      };
+    });
+
+    const response = await fetchImpl(
+      `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: `${DEFAULT_CHAT_SYSTEM_INSTRUCTION}\n\n${timeContext}` }],
+          },
+          contents,
+          tools: [{ google_search: {} }],
+        }),
+        signal,
+      },
+    );
+
+    if (!response.ok || !response.body) {
+      const errBody = await response.text().catch(() => '');
+      throw new Error(errBody.slice(0, 300) || `Gemini request failed (${response.status})`);
+    }
+
+    await readGeminiSseStream(response.body, onDelta);
+  }
+
+  async sendTask(input: { description: string; attachments?: ChatAttachment[] }): Promise<void> {
+    const description = input.description.trim();
+    if (!description) return;
+
+    const now = Date.now();
+    const userEntry: UserChatEntry = {
+      id: randomUUID(),
+      kind: 'user',
+      text: description,
+      at: now,
+      source: 'text',
+      mode: 'task',
+      ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+    };
+    this.deps.chatStore.append(userEntry);
+
+    const cloudSignedIn = this.deps.desktopStore.getCloudSession() !== undefined;
+    const entryId = randomUUID();
+    const placeholder: TaskChatEntry = {
+      id: entryId,
+      kind: 'task',
+      taskId: '',
+      description,
+      target: cloudSignedIn ? 'boat' : 'computer',
+      status: 'provisioning',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.deps.chatStore.append(placeholder);
+    this.emit();
+
+    const backend = this.deps.getBackend();
+
+    if (cloudSignedIn) {
+      try {
+        const created = await backend.createTask({
+          description,
+          target: 'boat',
+          sessionId: 'desktop-chat',
+        });
+        this.deps.chatStore.update(entryId, (entry) =>
+          entry.kind === 'task'
+            ? {
+                ...entry,
+                taskId: created.taskId,
+                status: mapTaskStatus(created.status),
+                updatedAt: Date.now(),
+              }
+            : entry,
+        );
+        this.emit();
+        this.scheduleTaskPoll(entryId, created.taskId);
+      } catch (error) {
+        this.deps.chatStore.update(entryId, (entry) =>
+          entry.kind === 'task'
+            ? {
+                ...entry,
+                status: 'failed',
+                error: error instanceof Error ? error.message : String(error),
+                updatedAt: Date.now(),
+                finishedAt: Date.now(),
+              }
+            : entry,
+        );
+        this.emit();
+      }
+      return;
+    }
+
+    // Local sidecar fallback when not signed into cloud.
+    try {
+      const result = await backend.callTool({
+        callId: randomUUID(),
+        toolName: 'delegate_task',
+        toolInput: { task: description },
+        sessionId: 'desktop-chat',
+      });
+      if (result.status === 'error') {
+        this.deps.chatStore.update(entryId, (entry) =>
+          entry.kind === 'task'
+            ? {
+                ...entry,
+                status: 'failed',
+                error: typeof result.error === 'string' ? result.error : JSON.stringify(result.error ?? 'Task failed'),
+                updatedAt: Date.now(),
+                finishedAt: Date.now(),
+              }
+            : entry,
+        );
+      } else {
+        const outputText =
+          typeof result.output === 'string' ? result.output : JSON.stringify(result.output ?? { status: result.status }, null, 2);
+        this.deps.chatStore.update(entryId, (entry) =>
+          entry.kind === 'task'
+            ? {
+                ...entry,
+                status: 'completed',
+                output: outputText,
+                updatedAt: Date.now(),
+                finishedAt: Date.now(),
+              }
+            : entry,
+        );
+      }
+    } catch (error) {
+      this.deps.chatStore.update(entryId, (entry) =>
+        entry.kind === 'task'
+          ? {
+              ...entry,
+              status: 'failed',
+              error: `Sign in to Eevee Cloud or start the local sidecar to run tasks. (${error instanceof Error ? error.message : String(error)})`,
+              updatedAt: Date.now(),
+              finishedAt: Date.now(),
+            }
+          : entry,
+      );
+    }
+    this.emit();
+  }
+
+  private scheduleTaskPoll(entryId: string, taskId: string): void {
+    if (this.disposed || !taskId) return;
+    const existing = this.taskTimers.get(taskId);
+    if (existing !== undefined) clearTimeout(existing);
+
+    const intervalMs = this.deps.taskPollIntervalMs ?? TASK_POLL_INTERVAL_MS;
+    const timer = setTimeout(async () => {
+      if (this.disposed) return;
+      try {
+        const { task } = await this.deps.getBackend().getTask(taskId);
+        this.applyTaskRecord(entryId, task);
+        const status = mapTaskStatus(task.status);
+        if (TERMINAL_TASK_STATUSES.has(status)) {
+          this.taskTimers.delete(taskId);
+          this.emit();
+          return;
+        }
+        this.emit();
+      } catch {
+        // Keep polling on transient network blips.
+      }
+      this.scheduleTaskPoll(entryId, taskId);
+    }, intervalMs);
+    timer.unref?.();
+    this.taskTimers.set(taskId, timer);
+  }
+
+  private applyTaskRecord(entryId: string, task: CloudTaskRecord): void {
+    const status = mapTaskStatus(task.status);
+    this.deps.chatStore.update(entryId, (entry) => {
+      if (entry.kind !== 'task') return entry;
+      return {
+        ...entry,
+        status,
+        ...(task.stdout !== null && task.stdout !== undefined ? { output: task.stdout } : {}),
+        ...(task.stderr !== null && task.stderr !== undefined ? { stderr: task.stderr } : {}),
+        ...(task.error !== null && task.error !== undefined ? { error: task.error } : {}),
+        updatedAt: task.updatedAt ?? Date.now(),
+        ...(task.finishedAt !== null && task.finishedAt !== undefined
+          ? { finishedAt: task.finishedAt }
+          : TERMINAL_TASK_STATUSES.has(status)
+            ? { finishedAt: Date.now() }
+            : {}),
+      };
+    });
+  }
+
+  async cancelTask(entryId: string): Promise<void> {
+    const current = this.deps.chatStore.getById(entryId);
+    if (!current || current.kind !== 'task') return;
+
+    const timer = this.taskTimers.get(current.taskId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.taskTimers.delete(current.taskId);
+    }
+
+    if (current.taskId && this.deps.desktopStore.getCloudSession() !== undefined) {
+      await this.deps.getBackend().cancelTask(current.taskId).catch(() => undefined);
+    }
+
+    this.deps.chatStore.update(entryId, (entry) =>
+      entry.kind === 'task'
+        ? {
+            ...entry,
+            status: 'cancelled',
+            updatedAt: Date.now(),
+            finishedAt: Date.now(),
+          }
+        : entry,
+    );
+    this.emit();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.streamAbort) {
+      this.streamAbort.abort();
+      this.streamAbort = null;
+    }
+    for (const timer of this.taskTimers.values()) clearTimeout(timer);
+    this.taskTimers.clear();
+  }
+}
+
+export async function readGeminiSseStream(
+  body: ReadableStream<Uint8Array>,
+  onDelta: (delta: string, queries: string[]) => void,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parsed = parseGeminiSseChunk(buffer);
+      buffer = parsed.remainder;
+      if (parsed.textDelta || parsed.searchQueries.length > 0) {
+        onDelta(parsed.textDelta, parsed.searchQueries);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const parsed = parseGeminiSseChunk(`${buffer}\n`);
+      if (parsed.textDelta || parsed.searchQueries.length > 0) {
+        onDelta(parsed.textDelta, parsed.searchQueries);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

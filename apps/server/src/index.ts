@@ -1,4 +1,6 @@
 import {
+  LIVE_INTERACTIONS_API_BASE,
+  formatCurrentTimeContext,
   type ConfirmationDecision,
   type NewConfirmationRequest,
 } from '@eevee/shared';
@@ -1130,6 +1132,119 @@ app.post('/v1/live/interactions/:id/revoke', async (c) => {
     await revokeCloudLiveToken(c.env, c.get('user').id, c.req.param('id'), body.authToken);
   }
   return c.json({ ok: true });
+});
+
+app.post('/v1/chat/stream', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    messages: Array<{
+      role: 'user' | 'model';
+      text: string;
+      attachments?: Array<{ mimeType: string; dataBase64: string }>;
+    }>;
+    mode: 'auto' | 'fast' | 'deep';
+    systemInstruction: string;
+    timeZone: string;
+  }>(c);
+
+  const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+  if (rawMessages.length === 0) {
+    return c.json({ error: 'invalid_request', message: 'messages array is required' }, 400);
+  }
+
+  const apiKey = await resolveVoiceKey(c.env, user.id);
+  const mode = body.mode === 'deep' ? 'deep' : body.mode === 'fast' ? 'fast' : 'auto';
+  const model = mode === 'deep' ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
+
+  const memoryEngine = new MemoryEngine(c.env.DB, user.id);
+  const memoryContext = await Promise.race([
+    (async () => {
+      const profile = await memoryEngine.getProfile();
+      if (!profile.enabled) return '';
+      return memoryEngine.buildSessionMemoryContext();
+    })().catch(() => ''),
+    new Promise<string>((resolve) => setTimeout(() => resolve(''), 350)),
+  ]);
+
+  const timeContext = formatCurrentTimeContext({
+    now: new Date(),
+    ...(typeof body.timeZone === 'string' && body.timeZone.trim() ? { timeZone: body.timeZone.trim() } : {}),
+  });
+
+  const systemParts: string[] = [
+    typeof body.systemInstruction === 'string' && body.systemInstruction.trim()
+      ? body.systemInstruction.trim()
+      : 'You are Eevee, a concise, helpful, capable personal desktop assistant. Use clear formatting and answer directly.',
+    timeContext,
+  ];
+  if (memoryContext.trim()) {
+    systemParts.push(`Relevant user memory:\n${memoryContext.trim()}`);
+  }
+
+  const contents = rawMessages
+    .slice(-24)
+    .map((m) => {
+      const parts: Array<Record<string, unknown>> = [];
+      if (typeof m.text === 'string' && m.text.trim()) {
+        parts.push({ text: m.text });
+      }
+      if (Array.isArray(m.attachments)) {
+        for (const att of m.attachments.slice(0, 6)) {
+          if (
+            att &&
+            typeof att.mimeType === 'string' &&
+            typeof att.dataBase64 === 'string' &&
+            att.dataBase64.length > 0
+          ) {
+            parts.push({
+              inlineData: {
+                mimeType: att.mimeType,
+                data: att.dataBase64,
+              },
+            });
+          }
+        }
+      }
+      return {
+        role: m.role === 'model' ? 'model' : 'user',
+        parts: parts.length > 0 ? parts : [{ text: '' }],
+      };
+    });
+
+  const upstream = await fetch(
+    `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: systemParts.join('\n\n') }],
+        },
+        contents,
+        tools: [{ google_search: {} }],
+      }),
+    },
+  );
+
+  if (!upstream.ok || !upstream.body) {
+    const errText = await upstream.text().catch(() => '');
+    return c.json(
+      { error: 'upstream_error', message: errText.slice(0, 400) || `HTTP ${upstream.status}` },
+      upstream.status >= 400 && upstream.status < 600 ? (upstream.status as 400) : 502,
+    );
+  }
+
+  return new Response(upstream.body, {
+    status: 200,
+    headers: {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+    },
+  });
 });
 
 // --- Per-User Cross-Device Memory Engine (D1 + FTS5 + Async Reflection) ---

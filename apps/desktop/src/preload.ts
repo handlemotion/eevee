@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ConfirmationRequest } from '@eevee/shared';
+import type { ChatStateSnapshot, ComposerDraftTransfer } from './chat/types.js';
 import type { GranolaBridge, OrbUpdatePayload, SettingsTab, WakeWordEngineState } from './bridge.js';
 import type { McpServerStatus } from './mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from './secrets.js';
@@ -99,6 +100,36 @@ const bridge: GranolaBridge = {
     const listener = (_event: unknown, status: UpdateStatus) => handler(status);
     ipcRenderer.on('granola:update-status', listener);
     return () => ipcRenderer.removeListener('granola:update-status', listener);
+  },
+  getChatState: () => ipcRenderer.invoke('granola:chat-get-state'),
+  sendChatPrompt: (input) => ipcRenderer.invoke('granola:send-chat-prompt', input),
+  stopChatStream: () => ipcRenderer.invoke('granola:stop-chat-stream'),
+  cancelChatTask: (entryId) => ipcRenderer.invoke('granola:cancel-chat-task', entryId),
+  insertContextDivider: () => ipcRenderer.invoke('granola:insert-context-divider'),
+  captureScreenAttachment: () => ipcRenderer.invoke('granola:capture-screen'),
+  pickImageAttachments: () => ipcRenderer.invoke('granola:pick-images'),
+  openChatWindow: (draft) => ipcRenderer.send('granola:open-chat-window', draft),
+  hideChatWindow: () => ipcRenderer.send('granola:hide-chat-window'),
+  hideComposerWindow: () => ipcRenderer.send('granola:hide-composer-window'),
+  resizeComposerWindow: (height) => ipcRenderer.send('granola:resize-composer-window', height),
+  appendVoiceTurn: (source, text) => ipcRenderer.send('granola:append-voice-turn', { source, text }),
+  toggleTalk: () => ipcRenderer.send('granola:toggle-talk-req'),
+  toggleMute: () => ipcRenderer.send('granola:toggle-mute-req'),
+  openSettings: () => ipcRenderer.send('granola:open-settings-req'),
+  onChatUpdated: (handler) => {
+    const listener = (_event: unknown, state: ChatStateSnapshot) => handler(state);
+    ipcRenderer.on('granola:chat-updated', listener);
+    return () => ipcRenderer.removeListener('granola:chat-updated', listener);
+  },
+  onComposerFocus: (handler) => {
+    const listener = () => handler();
+    ipcRenderer.on('granola:composer-focus', listener);
+    return () => ipcRenderer.removeListener('granola:composer-focus', listener);
+  },
+  onChatDraft: (handler) => {
+    const listener = (_event: unknown, draft: ComposerDraftTransfer) => handler(draft);
+    ipcRenderer.on('granola:chat-draft', listener);
+    return () => ipcRenderer.removeListener('granola:chat-draft', listener);
   },
 };
 

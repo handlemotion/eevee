@@ -432,6 +432,30 @@ function createPreviewBridge(mode: string): GranolaBridge {
     checkForUpdates: async () => ({ phase: 'up-to-date', currentVersion: '0.1.0', checkedAt: Date.now() }),
     installOrOpenUpdate: async () => undefined,
     onUpdateStatus: () => () => undefined,
+    getChatState: async () => ({
+      entries: [],
+      streamingEntryId: null,
+      activeTaskIds: [],
+      voicePhase: 'idle',
+      voiceMuted: false,
+    }),
+    sendChatPrompt: async () => undefined,
+    stopChatStream: async () => undefined,
+    cancelChatTask: async () => undefined,
+    insertContextDivider: async () => undefined,
+    captureScreenAttachment: async () => null,
+    pickImageAttachments: async () => [],
+    openChatWindow: () => undefined,
+    hideChatWindow: () => undefined,
+    hideComposerWindow: () => undefined,
+    resizeComposerWindow: () => undefined,
+    appendVoiceTurn: () => undefined,
+    toggleTalk: () => undefined,
+    toggleMute: () => undefined,
+    openSettings: () => undefined,
+    onChatUpdated: () => () => undefined,
+    onComposerFocus: () => () => undefined,
+    onChatDraft: () => () => undefined,
   };
 }
 
@@ -1391,6 +1415,7 @@ async function boot(): Promise<void> {
           const trimmed = text.trim();
           if (trimmed !== '') {
             sessionTurns.push({ source, text: trimmed, at: Date.now() });
+            bridge?.appendVoiceTurn(source, trimmed);
           }
           addLog(`${source === 'user' ? 'You' : 'Granola'}: ${text}`);
         },

@@ -1,0 +1,141 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { ChatEntry, ChatStreamMessage, DividerChatEntry } from './types.js';
+
+const MAX_ENTRIES = 500;
+const STORE_FILENAME = 'chat-history.json';
+
+interface PersistedChatHistory {
+  version: 1;
+  entries: ChatEntry[];
+}
+
+/**
+ * Persistent single-thread chat history stored in `<userData>/chat-history.json`.
+ *
+ * Uses atomic write (temp file + rename) and caps history at 500 entries so the
+ * continuous iMessage-style thread stays snappy across restarts.
+ */
+export class ChatStore {
+  private readonly filePath: string;
+  private entries: ChatEntry[];
+
+  constructor(userDataDir: string) {
+    mkdirSync(userDataDir, { recursive: true });
+    this.filePath = join(userDataDir, STORE_FILENAME);
+    this.entries = this.load();
+  }
+
+  private load(): ChatEntry[] {
+    if (!existsSync(this.filePath)) return [];
+    try {
+      const raw = readFileSync(this.filePath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedChatHistory>;
+      if (!Array.isArray(parsed.entries)) return [];
+      return parsed.entries
+        .filter((item): item is ChatEntry => typeof item === 'object' && item !== null && typeof (item as ChatEntry).id === 'string')
+        .map((entry) => {
+          if (entry.kind === 'assistant' && entry.streaming) {
+            return { ...entry, streaming: false };
+          }
+          return entry;
+        })
+        .slice(-MAX_ENTRIES);
+    } catch {
+      return [];
+    }
+  }
+
+  private persist(): void {
+    const dir = dirname(this.filePath);
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+    const payload: PersistedChatHistory = { version: 1, entries: this.entries };
+    writeFileSync(tmp, JSON.stringify(payload), 'utf8');
+    renameSync(tmp, this.filePath);
+  }
+
+  list(): ChatEntry[] {
+    return this.entries.map((entry) => ({ ...entry }));
+  }
+
+  getById(id: string): ChatEntry | undefined {
+    const found = this.entries.find((entry) => entry.id === id);
+    return found ? { ...found } : undefined;
+  }
+
+  append<T extends ChatEntry>(entry: T): T {
+    this.entries.push(entry);
+    if (this.entries.length > MAX_ENTRIES) {
+      this.entries.splice(0, this.entries.length - MAX_ENTRIES);
+    }
+    this.persist();
+    return { ...entry };
+  }
+
+  update(id: string, updater: (current: ChatEntry) => ChatEntry): ChatEntry | undefined {
+    const index = this.entries.findIndex((entry) => entry.id === id);
+    if (index === -1) return undefined;
+    const next = updater(this.entries[index]!);
+    this.entries[index] = next;
+    this.persist();
+    return { ...next };
+  }
+
+  insertContextDivider(label = 'Fresh context'): DividerChatEntry {
+    const divider: DividerChatEntry = {
+      id: randomUUID(),
+      kind: 'divider',
+      label,
+      at: Date.now(),
+    };
+    return this.append(divider);
+  }
+
+  /**
+   * Returns up to `maxTurns` recent user/assistant turns after the most recent
+   * context divider so the model sees a clean sliding window.
+   */
+  getRecentContextTurns(maxTurns = 20): ChatStreamMessage[] {
+    let startIdx = 0;
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      if (this.entries[i]!.kind === 'divider') {
+        startIdx = i + 1;
+        break;
+      }
+    }
+
+    const slice = this.entries.slice(startIdx);
+    const messages: ChatStreamMessage[] = [];
+    for (const entry of slice) {
+      if (entry.kind === 'user') {
+        if (!entry.text.trim() && (!entry.attachments || entry.attachments.length === 0)) continue;
+        messages.push({
+          role: 'user',
+          text: entry.text,
+          ...(entry.attachments && entry.attachments.length > 0
+            ? {
+                attachments: entry.attachments.map((att) => ({
+                  mimeType: att.mimeType,
+                  dataBase64: att.dataBase64,
+                })),
+              }
+            : {}),
+        });
+      } else if (entry.kind === 'assistant' && !entry.streaming && !entry.error && entry.text.trim()) {
+        messages.push({
+          role: 'model',
+          text: entry.text,
+        });
+      }
+    }
+
+    return messages.slice(-Math.max(1, maxTurns));
+  }
+
+  clearHistory(): void {
+    this.entries = [];
+    this.persist();
+  }
+}

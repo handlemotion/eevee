@@ -1,0 +1,325 @@
+@import "../../../../server/src/client/styles.css";
+@source "../../../../server/src/client";
+@source "./";
+
+/*
+ * Dorks layout & conversation tokens mapped directly onto Eevee web's palette.
+ * Keeps Eevee web's exact --bg, --card-bg, --card-border, --surface-elevated,
+ * --btn-bg, --text, --muted, --ok, --warn, --err, and .orb styles.
+ */
+:root {
+  --app-shell: var(--bg);
+  --page-fill: var(--card-bg);
+  --card-edge: var(--card-border);
+  --thread-rail: 35px;
+
+  /* Frosted material with razor-thin hairline ring (no drop shadows) */
+  --frosted-bg: rgba(36, 36, 40, 0.92);
+  --frosted-ring: rgba(255, 255, 255, 0.14);
+  --frosted-ring-focus: rgba(255, 255, 255, 0.24);
+  --frosted-shadow: 0 0 0 0.5px var(--frosted-ring);
+  --frosted-bubble-shadow: 0 0 0 0.5px var(--frosted-ring);
+
+  /* Dorks-style grey bubbles on both sides */
+  --user-bubble: #3a3a40;
+  --user-bubble-fg: #f4f4f5;
+  --dork-bubble: #2d2d31;
+  --dork-bubble-fg: var(--text);
+  --voice-pill-bg: #1e3a5f;
+  --voice-pill-fg: #bfdbfe;
+  --voice-pill-hover: #264975;
+  --send-bg: #f4f4f5;
+  --send-fg: #141416;
+  --send-hover: #e4e4e7;
+  --link: #8aabff;
+  --card-shadow: 0 2px 3px -3px rgba(0, 0, 0, 0.3), 0 10px 12px -12px rgba(0, 0, 0, 0.5);
+  --float-shadow: 0 12px 34px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --sidebar-selected: rgba(255, 255, 255, 0.09);
+  --sidebar-hover: rgba(255, 255, 255, 0.05);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --frosted-bg: rgba(250, 250, 251, 0.94);
+    --frosted-ring: rgba(0, 0, 0, 0.11);
+    --frosted-ring-focus: rgba(0, 0, 0, 0.2);
+    --frosted-shadow: 0 0 0 0.5px var(--frosted-ring);
+    --frosted-bubble-shadow: 0 0 0 0.5px var(--frosted-ring);
+    --user-bubble: #e6e6e9;
+    --user-bubble-fg: #141416;
+    --dork-bubble: #f2f2f4;
+    --dork-bubble-fg: #141416;
+    --voice-pill-bg: #c9e2ff;
+    --voice-pill-fg: #12294a;
+    --voice-pill-hover: #b6d7ff;
+    --send-bg: #1c1c1e;
+    --send-fg: #ffffff;
+    --send-hover: #2f2f32;
+    --link: #2f5fd6;
+    --card-shadow: 0 2px 3px -3px rgba(0, 0, 0, 0.06), 0 10px 12px -12px rgba(0, 0, 0, 0.1);
+    --float-shadow: 0 12px 34px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
+    --sidebar-selected: #ffffff;
+    --sidebar-hover: rgba(0, 0, 0, 0.045);
+  }
+}
+
+:root[data-theme="light"] {
+  --frosted-bg: rgba(250, 250, 251, 0.94);
+  --frosted-ring: rgba(0, 0, 0, 0.11);
+  --frosted-ring-focus: rgba(0, 0, 0, 0.2);
+  --frosted-shadow: 0 0 0 0.5px var(--frosted-ring);
+  --frosted-bubble-shadow: 0 0 0 0.5px var(--frosted-ring);
+  --user-bubble: #e6e6e9;
+  --user-bubble-fg: #141416;
+  --dork-bubble: #f2f2f4;
+  --dork-bubble-fg: #141416;
+  --voice-pill-bg: #c9e2ff;
+  --voice-pill-fg: #12294a;
+  --voice-pill-hover: #b6d7ff;
+  --send-bg: #1c1c1e;
+  --send-fg: #ffffff;
+  --send-hover: #2f2f32;
+  --link: #2f5fd6;
+  --card-shadow: 0 2px 3px -3px rgba(0, 0, 0, 0.06), 0 10px 12px -12px rgba(0, 0, 0, 0.1);
+  --float-shadow: 0 12px 34px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --sidebar-selected: #ffffff;
+  --sidebar-hover: rgba(0, 0, 0, 0.045);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    scrollbar-gutter: auto;
+    overscroll-behavior: none;
+  }
+
+  * {
+    scrollbar-width: none;
+  }
+  *::-webkit-scrollbar {
+    display: none;
+  }
+
+  body {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  input,
+  textarea,
+  pre,
+  code,
+  [data-selectable] {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+
+  /* Cap headings/bold like Dorks for a calm, native macOS feel */
+  b,
+  strong,
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-weight: 500;
+  }
+}
+
+/* Override Orb sizes for compact sidebar/rail avatars while preserving Eevee web's exact orb art */
+.orb-xs {
+  width: 22px;
+  height: 22px;
+}
+.orb-xs .orb-orange {
+  left: 3px;
+  top: 9.5px;
+  width: 16px;
+  height: 8.5px;
+  filter: blur(2.6px);
+}
+.orb-xs .orb-cyan {
+  left: 5px;
+  top: 13.5px;
+  width: 12px;
+  height: 6px;
+  filter: blur(2.2px);
+}
+.orb-xs .orb-rim-inner {
+  box-shadow:
+    inset 0 -1px 2px rgba(102, 219, 255, 0.55),
+    inset 0 -2px 3.5px rgba(255, 115, 15, 0.42);
+}
+.orb-xs .orb-rim-outer {
+  padding: 0.75px;
+}
+
+.orb-2xs {
+  width: 18px;
+  height: 18px;
+}
+.orb-2xs .orb-orange {
+  left: 2.5px;
+  top: 7.5px;
+  width: 13px;
+  height: 7px;
+  filter: blur(2.2px);
+}
+.orb-2xs .orb-cyan {
+  left: 4px;
+  top: 11px;
+  width: 10px;
+  height: 5px;
+  filter: blur(1.8px);
+}
+.orb-2xs .orb-rim-inner {
+  box-shadow:
+    inset 0 -1px 2px rgba(102, 219, 255, 0.55),
+    inset 0 -2px 3px rgba(255, 115, 15, 0.42);
+}
+.orb-2xs .orb-rim-outer {
+  padding: 0.75px;
+}
+
+/* Transparent floating window mode (used by both composer.html and chat.html) */
+html.is-composer,
+html.is-composer body,
+html.is-composer #root,
+html.is-floating-chat,
+html.is-floating-chat body,
+html.is-floating-chat #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+/* Preview helper when opened in browser/offscreen without transparent OS backing */
+html.is-composer.is-preview,
+html.is-composer.is-preview body,
+html.is-floating-chat.is-preview,
+html.is-floating-chat.is-preview body {
+  background: var(--bg) !important;
+}
+
+/* Markdown styles inside bubbles & worker reports */
+.eevee-md > :first-child {
+  margin-top: 0;
+}
+.eevee-md > :last-child {
+  margin-bottom: 0;
+}
+.eevee-md p,
+.eevee-md ul,
+.eevee-md ol {
+  margin: 0 0 8px;
+}
+.eevee-md ul,
+.eevee-md ol {
+  padding-left: 18px;
+}
+.eevee-md ul {
+  list-style: disc;
+}
+.eevee-md ol {
+  list-style: decimal;
+}
+.eevee-md li {
+  margin: 2px 0;
+}
+.eevee-md .md-heading {
+  font-weight: 500;
+  color: var(--ink);
+}
+.eevee-md a {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.eevee-md code {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--btn-bg);
+}
+.eevee-md .md-code-block {
+  margin: 8px 0;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  overflow: hidden;
+  max-width: 100%;
+}
+.eevee-md .md-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--row-divider);
+  background: var(--row-hover);
+}
+.eevee-md .md-code-copy {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.eevee-md .md-code-copy:hover {
+  background: var(--btn-bg);
+  color: var(--text);
+}
+.eevee-md .md-code-block pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.eevee-md .md-code-block pre code {
+  padding: 0;
+  background: transparent;
+}
+
+/* Streaming typing dots */
+@keyframes eevee-dot-bounce {
+  0%, 80%, 100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  40% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+.eevee-typing-dot {
+  animation: eevee-dot-bounce 1.2s ease-in-out infinite;
+}
+
+/* Electron drag regions */
+.app-drag {
+  -webkit-app-region: drag;
+}
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eevee-typing-dot,
+  .orb {
+    animation: none !important;
+  }
+}

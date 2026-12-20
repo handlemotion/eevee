@@ -1,4 +1,11 @@
 import type { ConfirmationRequest } from '@eevee/shared';
+import type {
+  ChatAttachment,
+  ChatMode,
+  ChatStateSnapshot,
+  ChatThinkingMode,
+  ComposerDraftTransfer,
+} from './chat/types.js';
 import type { LiveInteractionGrant } from './live/interactions.js';
 import type { McpServerStatus, McpServerUpsertInput } from './mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from './secrets.js';
@@ -103,6 +110,31 @@ export interface GranolaBridge {
   checkForUpdates(): Promise<UpdateStatus>;
   installOrOpenUpdate(): Promise<void>;
   onUpdateStatus(handler: (status: UpdateStatus) => void): () => void;
+  getChatState(): Promise<ChatStateSnapshot>;
+  sendChatPrompt(input: {
+    text: string;
+    mode: ChatMode;
+    thinking: ChatThinkingMode;
+    shareScreen?: boolean;
+    attachments?: ChatAttachment[];
+    fromComposer?: boolean;
+  }): Promise<void>;
+  stopChatStream(): Promise<void>;
+  cancelChatTask(entryId: string): Promise<void>;
+  insertContextDivider(): Promise<void>;
+  captureScreenAttachment(): Promise<ChatAttachment | null>;
+  pickImageAttachments(): Promise<ChatAttachment[]>;
+  openChatWindow(draft?: ComposerDraftTransfer): void;
+  hideChatWindow(): void;
+  hideComposerWindow(): void;
+  resizeComposerWindow(height: number): void;
+  appendVoiceTurn(source: 'user' | 'model', text: string): void;
+  toggleTalk(): void;
+  toggleMute(): void;
+  openSettings(): void;
+  onChatUpdated(handler: (state: ChatStateSnapshot) => void): () => void;
+  onComposerFocus(handler: () => void): () => void;
+  onChatDraft(handler: (draft: ComposerDraftTransfer) => void): () => void;
 }
 
 declare global {

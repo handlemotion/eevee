@@ -12,7 +12,30 @@ import type {
   ToolResult,
 } from '@eevee/shared';
 import type { LiveInteractionGrant, LiveInteractionTool } from './live/interactions.js';
+import type { ChatStreamMessage, ChatThinkingMode } from './chat/types.js';
 import type { LiveModelId, ThinkingLevel } from './secrets.js';
+
+export interface CloudTaskRecord {
+  id: string;
+  sessionId: string;
+  description: string;
+  status: string;
+  target: 'boat' | 'computer';
+  computerId?: string | null;
+  sandboxId?: string | null;
+  commandId?: string | null;
+  runner?: string | null;
+  model?: string | null;
+  urgency?: string | null;
+  stdout?: string | null;
+  stderr?: string | null;
+  exitCode?: number | null;
+  error?: string | null;
+  createdAt: number;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  updatedAt: number;
+}
 
 export interface CloudAccountSettings {
   model: LiveModelId;
@@ -228,5 +251,66 @@ export class BackendClient {
       method: 'POST',
       body: JSON.stringify({ decision, channel }),
     });
+  }
+
+  createTask(input: {
+    description: string;
+    target?: 'boat' | 'computer';
+    computerId?: string;
+    model?: string;
+    sessionId?: string;
+    timeoutSeconds?: number;
+    urgency?: 'routine' | 'urgent' | 'context_only';
+  }): Promise<{ taskId: string; status: string; target: 'boat' | 'computer' }> {
+    return this.request('/v1/tasks', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  getTask(id: string): Promise<{ task: CloudTaskRecord }> {
+    return this.request(`/v1/tasks/${encodeURIComponent(id)}`);
+  }
+
+  listTasks(limit = 30): Promise<{ tasks: CloudTaskRecord[] }> {
+    return this.request(`/v1/tasks?limit=${Math.min(Math.max(limit, 1), 100)}`);
+  }
+
+  cancelTask(id: string): Promise<{ ok?: boolean; status?: string }> {
+    return this.request(`/v1/tasks/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: '{}',
+    });
+  }
+
+  async streamChat(
+    input: {
+      messages: ChatStreamMessage[];
+      mode: ChatThinkingMode;
+      systemInstruction?: string;
+      timeZone?: string;
+    },
+    onDelta: (delta: string, queries: string[]) => void,
+    signal?: AbortSignal,
+    fetchImpl: typeof fetch = fetch,
+  ): Promise<void> {
+    const token = this.getBearerToken?.();
+    const response = await fetchImpl(`${this.baseUrl.replace(/\/+$/, '')}/v1/chat/stream`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(input),
+      signal,
+    });
+
+    if (!response.ok || !response.body) {
+      const text = await response.text().catch(() => '');
+      throw new BackendHttpError(response.status, '/v1/chat/stream', text.slice(0, 300) || `HTTP ${response.status}`);
+    }
+
+    const { readGeminiSseStream } = await import('./chat/service.js');
+    await readGeminiSseStream(response.body, onDelta);
   }
 }

@@ -1,0 +1,88 @@
+export type ChatMode = 'chat' | 'task';
+export type ChatThinkingMode = 'auto' | 'fast' | 'deep';
+
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+  kind: 'image' | 'screen';
+}
+
+export interface ChatTrace {
+  id: string;
+  label: string;
+  detail?: string;
+  status: 'running' | 'done' | 'error';
+}
+
+export interface UserChatEntry {
+  id: string;
+  kind: 'user';
+  text: string;
+  at: number;
+  source: 'text' | 'voice';
+  mode: ChatMode;
+  attachments?: ChatAttachment[];
+}
+
+export interface AssistantChatEntry {
+  id: string;
+  kind: 'assistant';
+  text: string;
+  at: number;
+  source: 'text' | 'voice';
+  streaming?: boolean;
+  error?: string;
+  traces?: ChatTrace[];
+}
+
+export type TaskStatus = 'queued' | 'provisioning' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface TaskChatEntry {
+  id: string;
+  kind: 'task';
+  taskId: string;
+  description: string;
+  target: 'boat' | 'computer';
+  status: TaskStatus;
+  output?: string;
+  stderr?: string;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+}
+
+export interface DividerChatEntry {
+  id: string;
+  kind: 'divider';
+  label: string;
+  at: number;
+}
+
+export type ChatEntry = UserChatEntry | AssistantChatEntry | TaskChatEntry | DividerChatEntry;
+
+export type VoicePhase = 'setup' | 'idle' | 'listening' | 'connecting' | 'live' | 'error';
+
+export interface ChatStateSnapshot {
+  entries: ChatEntry[];
+  streamingEntryId: string | null;
+  activeTaskIds: string[];
+  voicePhase: VoicePhase;
+  voiceMuted: boolean;
+}
+
+export interface ComposerDraftTransfer {
+  text: string;
+  mode: ChatMode;
+  thinking: ChatThinkingMode;
+  shareScreen: boolean;
+  attachments: ChatAttachment[];
+}
+
+export interface ChatStreamMessage {
+  role: 'user' | 'model';
+  text: string;
+  attachments?: Array<{ mimeType: string; dataBase64: string }>;
+}
