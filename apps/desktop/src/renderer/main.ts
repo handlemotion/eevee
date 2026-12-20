@@ -449,6 +449,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
     hideChatWindow: () => undefined,
     hideComposerWindow: () => undefined,
     resizeComposerWindow: () => undefined,
+    setOverlayMousePassthrough: () => undefined,
     appendVoiceTurn: () => undefined,
     toggleTalk: () => undefined,
     toggleMute: () => undefined,

@@ -1,3 +1,4 @@
+import { IconMicrophone } from '@central-icons-react/round-filled-radius-2-stroke-2/IconMicrophone';
 import { useEffect, useRef, useState } from 'react';
 import type { ChatAttachment } from '../../chat/types';
 
@@ -180,8 +181,15 @@ export function ComposerCard({
 
   return (
     <div
-      style={focused ? { boxShadow: '0 0 0 0.5px var(--frosted-ring-focus)' } : undefined}
-      className="relative flex flex-col gap-1.5 rounded-[20px] border-0 bg-[var(--frosted-bg)] p-1 backdrop-blur-xl backdrop-saturate-150 transition-shadow duration-150 [box-shadow:var(--frosted-shadow)]"
+      data-floating-hit="true"
+      onMouseDown={(event) => {
+        if ((event.target as HTMLElement).closest('button, textarea') === null) {
+          event.preventDefault();
+          textareaRef.current?.focus();
+        }
+      }}
+      style={focused ? { boxShadow: 'var(--floating-shadow-focus)' } : undefined}
+      className="relative flex cursor-text flex-col gap-1.5 rounded-[20px] border-0 bg-[var(--floating-surface-solid)] [background-image:var(--floating-surface)] p-1 transition-shadow duration-150 [box-shadow:var(--floating-shadow)]"
     >
       {/* Attachments preview strip (only shown when images are attached) */}
       {attachments.length > 0 ? (
@@ -227,6 +235,7 @@ export function ComposerCard({
 
         <textarea
           ref={textareaRef}
+          autoFocus
           rows={1}
           value={value}
           onChange={(e) => onChange(e.target.value)}
@@ -246,7 +255,7 @@ export function ComposerCard({
           }}
           placeholder={dictating ? 'Listening…' : 'Ask Eevee'}
           aria-label="Ask Eevee"
-          className="min-h-[28px] max-h-[112px] flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1 py-[4px] text-[13.5px] leading-[20px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
+          className="min-h-[28px] max-h-[112px] flex-1 cursor-text resize-none overflow-y-auto border-0 bg-transparent px-1 py-[4px] text-[13.5px] leading-[20px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
         />
 
         <button
@@ -258,15 +267,10 @@ export function ComposerCard({
           className={`inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-colors ${
             dictating
               ? 'bg-[color-mix(in_srgb,var(--err)_16%,transparent)] text-[var(--err)]'
-              : 'bg-transparent text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]'
+              : 'bg-transparent text-[var(--tab-icon)] hover:bg-[var(--row-hover)] hover:text-[var(--tab-icon-active)]'
           }`}
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="9" y="2" width="6" height="11" rx="3" />
-            <path d="M5 10a7 7 0 0 0 14 0" />
-            <line x1="12" y1="17" x2="12" y2="21" />
-            <line x1="9" y1="21" x2="15" y2="21" />
-          </svg>
+          <IconMicrophone size={16} aria-hidden="true" />
         </button>
 
         {/* Black pill send button (wider than tall) */}

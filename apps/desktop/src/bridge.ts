@@ -127,13 +127,14 @@ export interface GranolaBridge {
   openChatWindow(draft?: ComposerDraftTransfer): void;
   hideChatWindow(): void;
   hideComposerWindow(): void;
-  resizeComposerWindow(height: number): void;
+  resizeComposerWindow(height: number, hasMessages?: boolean): void;
+  setOverlayMousePassthrough(ignore: boolean): void;
   appendVoiceTurn(source: 'user' | 'model', text: string): void;
   toggleTalk(): void;
   toggleMute(): void;
   openSettings(): void;
   onChatUpdated(handler: (state: ChatStateSnapshot) => void): () => void;
-  onComposerFocus(handler: () => void): () => void;
+  onComposerFocus(handler: (opts?: { expandHistory?: boolean }) => void): () => void;
   onChatDraft(handler: (draft: ComposerDraftTransfer) => void): () => void;
 }
 

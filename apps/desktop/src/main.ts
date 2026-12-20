@@ -40,6 +40,13 @@ import type {
   WakeWordEngineState,
 } from './bridge.js';
 import { loadDesktopConfig } from './config.js';
+import {
+  CUA_QUICKSTART_URL,
+  launchCuaPermissionsGrant,
+  probeCuaDriverStatus,
+  type CuaDriverStatus,
+} from './cua/driver.js';
+import { ComputerTaskRunner } from './cua/task-runner.js';
 import { discoverLgTvs } from './lgtv/discover.js';
 import { LocalBridgeServer } from './local-bridge.js';
 import {
@@ -80,18 +87,38 @@ const SETTINGS_WIDTH = 448;
 const SETTINGS_HEIGHT = 610;
 const ORB_SIZE = 116;
 const ORB_BOTTOM_MARGIN = 22;
-const COMPOSER_WIDTH = 440;
-const COMPOSER_DEFAULT_HEIGHT = 64;
-const COMPOSER_MIN_HEIGHT = 58;
-const COMPOSER_MAX_HEIGHT = 240;
-const FLOATING_BOTTOM_MARGIN = 22;
-const CHAT_WIDTH = 460;
-const CHAT_HEIGHT = 580;
-const CHAT_MIN_WIDTH = 360;
-const CHAT_MIN_HEIGHT = 380;
+const OVERLAY_WIDTH = 444;
+const OVERLAY_DEFAULT_HEIGHT = 76;
+const OVERLAY_MIN_HEIGHT = 68;
+const OVERLAY_MAX_HEIGHT = 620;
+const OVERLAY_RIGHT_MARGIN = 6;
+const OVERLAY_BOTTOM_MARGIN = 6;
 const GLOBAL_SHORTCUT = 'CommandOrControl+Shift+G';
 const COMPOSER_SHORTCUT = 'Alt+Space';
 const SHORTCUT_LABEL = process.platform === 'darwin' ? '⌘⇧G' : 'Ctrl+Shift+G';
+
+function resolveComposerShortcutCandidates(
+  env: NodeJS.ProcessEnv,
+  isPackaged: boolean,
+): string[] {
+  const custom = env.EEVEE_COMPOSER_SHORTCUT?.trim();
+  if (custom) {
+    const parsed = custom
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item !== '');
+    return [...parsed, 'CommandOrControl+Shift+Space', 'Alt+Shift+Space'];
+  }
+  if (!isPackaged) {
+    return [
+      'CommandOrControl+Space',
+      'CommandOrControl+Shift+Space',
+      'Alt+Shift+Space',
+      'Alt+Space',
+    ];
+  }
+  return [COMPOSER_SHORTCUT];
+}
 
 const CLOUD_SYNC_INTERVAL_MS = 30_000;
 const TV_DISCOVERY_INITIAL_DELAY_MS = 5_000;
@@ -105,11 +132,16 @@ let backend: BackendClient;
 let tray: TrayController;
 let updater: UpdateController | undefined;
 let localBridge: LocalBridgeServer | undefined;
+let computerTaskRunner: ComputerTaskRunner | undefined;
+let cuaStatus: CuaDriverStatus = {
+  installed: false,
+  permissions: process.platform === 'darwin' ? 'unknown' : 'not_applicable',
+};
 let settingsWindow: BrowserWindow | undefined;
 let orbWindow: BrowserWindow | undefined;
-let composerWindow: BrowserWindow | undefined;
 let chatWindow: BrowserWindow | undefined;
-let composerHeight = COMPOSER_DEFAULT_HEIGHT;
+let overlayHeight = OVERLAY_DEFAULT_HEIGHT;
+let overlayHasMessages = false;
 let composerDialogOpen = false;
 let orbVisible = false;
 let orbPhase: OrbUpdatePayload['phase'] = 'hidden';
@@ -168,51 +200,57 @@ function broadcastChatState(snapshot: ChatStateSnapshot): void {
   if (chatWindow !== undefined && !chatWindow.isDestroyed()) {
     chatWindow.webContents.send('granola:chat-updated', snapshot);
   }
-  if (composerWindow !== undefined && !composerWindow.isDestroyed()) {
-    composerWindow.webContents.send('granola:chat-updated', snapshot);
-  }
 }
 
-function positionComposerWindow(win: BrowserWindow, height = composerHeight): void {
-  const clampedHeight = Math.min(Math.max(Math.round(height), COMPOSER_MIN_HEIGHT), COMPOSER_MAX_HEIGHT);
-  composerHeight = clampedHeight;
-  const cursor = screen.getCursorScreenPoint();
-  const display = screen.getDisplayNearestPoint(cursor);
+function positionOverlayWindow(
+  win: BrowserWindow,
+  height = overlayHeight,
+  options?: { preserveDisplay?: boolean },
+): void {
+  const display =
+    options?.preserveDisplay && win.isVisible()
+      ? screen.getDisplayMatching(win.getBounds())
+      : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const workArea = display.workArea;
-  const width = Math.min(COMPOSER_WIDTH, Math.max(340, workArea.width - 32));
-  const x = Math.round(workArea.x + (workArea.width - width) / 2);
-  const y = Math.round(workArea.y + workArea.height - clampedHeight - FLOATING_BOTTOM_MARGIN);
-  win.setBounds({ x, y, width, height: clampedHeight }, false);
+  const width = Math.min(OVERLAY_WIDTH, Math.max(340, workArea.width - 16));
+  const maxHeight = Math.min(OVERLAY_MAX_HEIGHT, Math.max(240, workArea.height - 32));
+  const clampedHeight = Math.min(Math.max(Math.round(height), OVERLAY_MIN_HEIGHT), maxHeight);
+  const x = Math.round(workArea.x + workArea.width - width - OVERLAY_RIGHT_MARGIN);
+  const y = Math.round(workArea.y + workArea.height - clampedHeight - OVERLAY_BOTTOM_MARGIN);
+  overlayHeight = clampedHeight;
+
+  const current = win.getBounds();
+  if (
+    current.x !== x ||
+    current.y !== y ||
+    current.width !== width ||
+    current.height !== clampedHeight
+  ) {
+    win.setBounds({ x, y, width, height: clampedHeight }, false);
+  }
 }
 
 function showComposerWindow(): void {
-  if (composerWindow === undefined || composerWindow.isDestroyed()) return;
-  positionComposerWindow(composerWindow, composerHeight);
+  if (chatWindow === undefined || chatWindow.isDestroyed()) return;
+  if (chatWindow.isMinimized()) {
+    chatWindow.restore();
+  }
+  positionOverlayWindow(chatWindow, overlayHeight);
+  chatWindow.setIgnoreMouseEvents(false);
   if (process.platform === 'darwin') app.focus({ steal: true });
-  composerWindow.show();
-  composerWindow.focus();
-  composerWindow.webContents.send('granola:composer-focus');
+  chatWindow.show();
+  chatWindow.focus();
+  chatWindow.webContents.focus();
+  chatWindow.webContents.send('granola:composer-focus', { expandHistory: false });
 }
 
 function toggleComposerWindow(): void {
-  if (composerWindow === undefined || composerWindow.isDestroyed()) return;
-  if (composerWindow.isVisible()) {
-    composerWindow.hide();
+  if (chatWindow === undefined || chatWindow.isDestroyed()) return;
+  if (chatWindow.isVisible() && chatWindow.isFocused()) {
+    chatWindow.hide();
     return;
   }
   showComposerWindow();
-}
-
-function positionChatWindow(win: BrowserWindow): void {
-  const cursor = screen.getCursorScreenPoint();
-  const display = screen.getDisplayNearestPoint(cursor);
-  const workArea = display.workArea;
-  const bounds = win.getBounds();
-  const width = Math.min(bounds.width || CHAT_WIDTH, Math.max(CHAT_MIN_WIDTH, workArea.width - 32));
-  const height = Math.min(bounds.height || CHAT_HEIGHT, Math.max(CHAT_MIN_HEIGHT, workArea.height - 48));
-  const x = Math.round(workArea.x + (workArea.width - width) / 2);
-  const y = Math.round(workArea.y + workArea.height - height - FLOATING_BOTTOM_MARGIN);
-  win.setBounds({ x, y, width, height }, false);
 }
 
 function showChatWindow(draft?: ComposerDraftTransfer): void {
@@ -220,10 +258,13 @@ function showChatWindow(draft?: ComposerDraftTransfer): void {
   if (chatWindow.isMinimized()) {
     chatWindow.restore();
   }
-  positionChatWindow(chatWindow);
+  positionOverlayWindow(chatWindow, overlayHeight);
+  chatWindow.setIgnoreMouseEvents(false);
   if (process.platform === 'darwin') app.focus({ steal: true });
   chatWindow.show();
   chatWindow.focus();
+  chatWindow.webContents.focus();
+  chatWindow.webContents.send('granola:composer-focus', { expandHistory: true });
   if (draft !== undefined) {
     chatWindow.webContents.send('granola:chat-draft', draft);
   }
@@ -386,7 +427,7 @@ async function registerAndSyncCloudConfig(): Promise<void> {
       id: store.getOrCreateDeviceId(),
       name: defaultDeviceName(),
       platform: `${process.platform}-${process.arch}`,
-      capabilities: ['voice'],
+      capabilities: ['voice', 'computer-tasks', ...(cuaStatus.installed ? ['cua'] : [])],
       settings: {
         wakeWordEnabled: settings.wakeWordEnabled,
         wakeSensitivity: settings.wakeSensitivity,
@@ -428,6 +469,7 @@ function startCloudSyncPolling(): void {
 }
 
 function handleCloudSignOut(): void {
+  computerTaskRunner?.stop();
   const status = store.clearCloudSession();
   tray?.setAuthState(false, '');
   tray?.setStatus(status.configured ? 'listening' : 'setup');
@@ -469,6 +511,7 @@ function startCloudSignIn(): Promise<{ ok: boolean; status: ReturnType<DesktopSt
         tray?.setAuthState(true, exchanged.user.email);
         tray?.setStatus('listening');
         sendToRenderer('granola:api-key-changed', status);
+        computerTaskRunner?.start();
         void registerAndSyncCloudConfig();
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end('<h3>Signed in to Eevee</h3><p>You can close this tab and return to the app.</p>');
@@ -799,65 +842,21 @@ async function createOrbWindow(): Promise<BrowserWindow> {
   return win;
 }
 
-async function createComposerWindow(): Promise<BrowserWindow> {
+async function createChatWindow(): Promise<BrowserWindow> {
+  const iconPath = resolveAppIconPath();
   const win = new BrowserWindow({
-    width: COMPOSER_WIDTH,
-    height: COMPOSER_DEFAULT_HEIGHT,
+    width: OVERLAY_WIDTH,
+    height: OVERLAY_DEFAULT_HEIGHT,
     show: false,
     frame: false,
     transparent: true,
     hasShadow: false,
     resizable: false,
     movable: false,
+    alwaysOnTop: true,
     fullscreenable: false,
     maximizable: false,
     minimizable: false,
-    skipTaskbar: true,
-    alwaysOnTop: true,
-    backgroundColor: '#00000000',
-    webPreferences: {
-      preload: join(here, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false,
-    },
-  });
-
-  win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-
-  win.on('blur', () => {
-    if (!composerDialogOpen && !isQuitting) {
-      win.hide();
-    }
-  });
-
-  win.on('close', (event) => {
-    if (!isQuitting) {
-      event.preventDefault();
-      win.hide();
-    }
-  });
-
-  await win.loadFile(join(here, 'renderer', 'composer.html'));
-  return win;
-}
-
-async function createChatWindow(): Promise<BrowserWindow> {
-  const iconPath = resolveAppIconPath();
-  const win = new BrowserWindow({
-    width: CHAT_WIDTH,
-    height: CHAT_HEIGHT,
-    minWidth: CHAT_MIN_WIDTH,
-    minHeight: CHAT_MIN_HEIGHT,
-    show: false,
-    frame: false,
-    transparent: true,
-    hasShadow: false,
-    resizable: true,
-    alwaysOnTop: true,
-    fullscreenable: false,
-    maximizable: false,
     skipTaskbar: true,
     title: 'Eevee',
     ...(iconPath !== undefined ? { icon: iconPath } : {}),
@@ -872,6 +871,16 @@ async function createChatWindow(): Promise<BrowserWindow> {
 
   win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+
+  win.on('show', () => {
+    win.setIgnoreMouseEvents(false);
+  });
+
+  win.on('blur', () => {
+    if (!overlayHasMessages && !composerDialogOpen && !isQuitting) {
+      win.hide();
+    }
+  });
 
   win.on('close', (event) => {
     if (!isQuitting) {
@@ -1088,12 +1097,40 @@ function registerIpcHandlers(): void {
         if (mcpManager.hasQualifiedTool(input.name)) {
           return await mcpManager.callQualifiedTool(input.name, input.arguments);
         }
+        if (input.name === 'delegate_task' && store.getCloudSession() === undefined) {
+          const desc =
+            typeof input.arguments.task === 'string' && input.arguments.task.trim()
+              ? input.arguments.task.trim()
+              : typeof input.arguments.description === 'string' && input.arguments.description.trim()
+                ? input.arguments.description.trim()
+                : '';
+          if (desc && cuaStatus.installed && computerTaskRunner && store.getApiKey().key) {
+            void computerTaskRunner.runLocalTask(desc);
+            return {
+              isError: false,
+              result: {
+                status: 'running',
+                target: 'computer',
+                message: 'Started desktop task with Cua Driver.',
+              },
+            };
+          }
+        }
         const result = await backend.callTool({
           callId: input.callId,
           toolName: input.name,
           toolInput: input.arguments,
           sessionId: input.sessionId,
         });
+        if (
+          input.name === 'delegate_task' &&
+          result.status !== 'error' &&
+          typeof result.output === 'object' &&
+          result.output !== null &&
+          (result.output as { target?: unknown }).target === 'computer'
+        ) {
+          computerTaskRunner?.triggerPollNow();
+        }
         return {
           isError: result.status === 'error',
           result: result.error ?? result.output ?? { status: result.status },
@@ -1248,8 +1285,7 @@ function registerIpcHandlers(): void {
         fromComposer?: boolean;
       },
     ) => {
-      if (input.fromComposer) {
-        composerWindow?.hide();
+      if (input.fromComposer && (chatWindow === undefined || chatWindow.isDestroyed() || !chatWindow.isVisible())) {
         showChatWindow();
       }
       const attachments: ChatAttachment[] = Array.isArray(input.attachments) ? [...input.attachments] : [];
@@ -1312,14 +1348,13 @@ function registerIpcHandlers(): void {
       return out;
     } finally {
       composerDialogOpen = false;
-      if (parent === composerWindow && composerWindow && !composerWindow.isDestroyed()) {
-        composerWindow.focus();
+      if (parent === chatWindow && chatWindow && !chatWindow.isDestroyed()) {
+        chatWindow.focus();
       }
     }
   });
 
   ipcMain.on('granola:open-chat-window', (_event, draft?: ComposerDraftTransfer) => {
-    composerWindow?.hide();
     showChatWindow(draft);
   });
 
@@ -1328,13 +1363,31 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.on('granola:hide-composer-window', () => {
-    composerWindow?.hide();
+    chatWindow?.hide();
   });
 
-  ipcMain.on('granola:resize-composer-window', (_event, height: number) => {
-    if (composerWindow !== undefined && !composerWindow.isDestroyed() && typeof height === 'number' && Number.isFinite(height)) {
-      positionComposerWindow(composerWindow, height);
-    }
+  ipcMain.on(
+    'granola:resize-composer-window',
+    (_event, payload: number | { height?: number; hasMessages?: boolean }) => {
+      if (chatWindow === undefined || chatWindow.isDestroyed()) return;
+      const height = typeof payload === 'number' ? payload : payload?.height;
+      const hasMessages =
+        typeof payload === 'object' && payload !== null && typeof payload.hasMessages === 'boolean'
+          ? payload.hasMessages
+          : undefined;
+      if (hasMessages !== undefined) {
+        overlayHasMessages = hasMessages;
+      }
+      if (typeof height === 'number' && Number.isFinite(height)) {
+        positionOverlayWindow(chatWindow, height, { preserveDisplay: true });
+      }
+    },
+  );
+
+  ipcMain.on('granola:set-overlay-mouse-passthrough', (_event, ignore: boolean) => {
+    if (chatWindow === undefined || chatWindow.isDestroyed()) return;
+    if (typeof ignore !== 'boolean') return;
+    chatWindow.setIgnoreMouseEvents(ignore, ignore ? { forward: true } : undefined);
   });
 
   ipcMain.on('granola:append-voice-turn', (_event, payload: { source: 'user' | 'model'; text: string }) => {
@@ -1348,7 +1401,9 @@ function registerIpcHandlers(): void {
       void startCloudSignIn();
       return;
     }
-    composerWindow?.hide();
+    if (!overlayHasMessages) {
+      chatWindow?.hide();
+    }
     sendToRenderer('granola:toggle-talk');
   });
 
@@ -1409,7 +1464,21 @@ if (!gotSingleInstanceLock) {
       chatStore,
       desktopStore: store,
       getBackend: () => backend,
+      getComputerTaskRunner: () => computerTaskRunner,
+      isCuaInstalled: () => cuaStatus.installed,
       onStateChange: (snapshot) => broadcastChatState(snapshot),
+    });
+
+    computerTaskRunner = new ComputerTaskRunner({
+      getBackend: () => backend,
+      getComputerId: () => store.getOrCreateDeviceId(),
+      isCloudSignedIn: () => store.getCloudSession() !== undefined,
+      getLocalApiKey: () => store.getApiKey().key,
+      onTaskComplete: ({ result }) => {
+        const title = result.ok ? 'Eevee finished on your computer' : 'Desktop task failed';
+        const body = (result.ok ? result.summary : (result.error ?? 'Unknown error')).slice(0, 220);
+        new Notification({ title, body }).show();
+      },
     });
 
     mcpManager = new McpManager({
@@ -1494,6 +1563,22 @@ if (!gotSingleInstanceLock) {
         isQuitting = true;
         app.quit();
       },
+      onCuaAction: () => {
+        if (!cuaStatus.installed) {
+          void shell.openExternal(CUA_QUICKSTART_URL);
+          return;
+        }
+        if (launchCuaPermissionsGrant(cuaStatus.binaryPath)) {
+          setTimeout(() => {
+            void probeCuaDriverStatus({ binaryPath: cuaStatus.binaryPath }).then((next) => {
+              cuaStatus = next;
+              tray.setCuaStatus(next);
+            });
+          }, 5_000).unref();
+        } else {
+          void shell.openExternal(CUA_QUICKSTART_URL);
+        }
+      },
       onDecide: (confirmationId, decision) => {
         void backend
           .decide(confirmationId, decision)
@@ -1520,9 +1605,42 @@ if (!gotSingleInstanceLock) {
     tray.setAuthState(initialSession !== undefined, initialSession?.email ?? '');
     tray.setStatus(store.getApiKeyStatus().configured ? 'listening' : 'setup');
 
+    if (!app.isPackaged && process.env.EEVEE_SEED_PREVIEW === '1' && chatStore.list().length === 0) {
+      const now = Date.now();
+      chatStore.append({
+        id: 'preview-u1',
+        kind: 'user',
+        text: 'Did my deploy finish?',
+        at: now - 3 * 60_000,
+        source: 'text',
+        mode: 'chat',
+      });
+      chatStore.append({
+        id: 'preview-a1',
+        kind: 'assistant',
+        text: 'Yes — production deploy **#418** succeeded in `42s` with zero warnings.',
+        at: now - 2.9 * 60_000,
+        source: 'text',
+      });
+      chatStore.append({
+        id: 'preview-u2',
+        kind: 'user',
+        text: 'What port is the local bridge on?',
+        at: now - 60_000,
+        source: 'text',
+        mode: 'chat',
+      });
+      chatStore.append({
+        id: 'preview-a2',
+        kind: 'assistant',
+        text: 'It binds automatically on `127.0.0.1` and syncs the port to your account.',
+        at: now - 55_000,
+        source: 'text',
+      });
+    }
+
     settingsWindow = await createSettingsWindow();
     orbWindow = await createOrbWindow();
-    composerWindow = await createComposerWindow();
     chatWindow = await createChatWindow();
     startConfirmationPolling();
     startCloudSyncPolling();
@@ -1552,8 +1670,20 @@ if (!gotSingleInstanceLock) {
     tvDiscoveryTimer.unref();
 
     if (initialSession !== undefined) {
+      computerTaskRunner.start();
       void registerAndSyncCloudConfig();
     }
+
+    // Probe Cua Driver in the background so startup never blocks on TCC checks.
+    void probeCuaDriverStatus()
+      .then((status) => {
+        cuaStatus = status;
+        tray.setCuaStatus(status);
+        if (status.installed && store.getCloudSession() !== undefined) {
+          void registerAndSyncCloudConfig();
+        }
+      })
+      .catch(() => undefined);
 
     // Global shortcut for instant hands-free trigger or stop.
     globalShortcut.register(GLOBAL_SHORTCUT, () => {
@@ -1564,19 +1694,37 @@ if (!gotSingleInstanceLock) {
       sendToRenderer('granola:toggle-talk');
     });
 
-    // Global shortcut for the floating bottom-center composer (Alt+Space / Option+Space).
-    const composerShortcutOk = globalShortcut.register(COMPOSER_SHORTCUT, () => {
-      toggleComposerWindow();
-    });
-    if (!composerShortcutOk) {
-      console.warn(`[eevee] Global shortcut ${COMPOSER_SHORTCUT} could not be registered (likely claimed by another app).`);
+    // Global shortcut for the floating bottom-right overlay.
+    const candidates = resolveComposerShortcutCandidates(process.env, app.isPackaged);
+    let registered = false;
+    for (const accelerator of candidates) {
+      try {
+        if (globalShortcut.register(accelerator, () => toggleComposerWindow())) {
+          tray.setComposerShortcut(accelerator);
+          console.log(`[eevee] composer shortcut registered: ${accelerator}`);
+          registered = true;
+          break;
+        }
+      } catch {
+        // Ignore invalid/unavailable accelerator and try the next candidate.
+      }
+    }
+    if (!registered) {
+      console.warn(`[eevee] failed to register composer shortcut from candidates: ${candidates.join(', ')}`);
     }
 
     // Boot offline wake-word engine in the background (downloads once if missing).
-    void initWakeWordEngine(true);
+    if (process.env.EEVEE_SKIP_WAKEWORD !== '1') {
+      void initWakeWordEngine(true);
+    }
+
+    const showOnStart = !app.isPackaged && process.env.EEVEE_SHOW_ON_START === '1';
+    if (showOnStart) {
+      showComposerWindow();
+    }
 
     // On first launch when not signed in, prompt via notification to sign in via browser.
-    if (!store.getApiKeyStatus().configured) {
+    if (!store.getApiKeyStatus().configured && !showOnStart) {
       const n = new Notification({
         title: 'Sign in to Eevee',
         body: 'Click here or choose “Sign in to Eevee…” in the menu bar to connect your account.',
@@ -1601,6 +1749,7 @@ if (!gotSingleInstanceLock) {
     if (tvDiscoveryTimer !== undefined) clearInterval(tvDiscoveryTimer);
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
     void localBridge?.close();
+    computerTaskRunner?.dispose();
     chatService?.dispose();
     wakeEngine?.dispose();
     updater?.dispose();

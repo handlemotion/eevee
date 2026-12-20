@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { LIVE_INTERACTIONS_API_BASE, formatCurrentTimeContext } from '@eevee/shared';
 import type { BackendClient, CloudTaskRecord } from '../backend-client.js';
+import type { ComputerTaskRunner } from '../cua/task-runner.js';
 import type { DesktopStore } from '../secrets.js';
 import type { ChatStore } from './store.js';
 import type {
@@ -103,6 +104,8 @@ export interface ChatServiceDeps {
   chatStore: ChatStore;
   desktopStore: DesktopStore;
   getBackend: () => BackendClient;
+  getComputerTaskRunner?: () => ComputerTaskRunner | undefined;
+  isCuaInstalled?: () => boolean;
   onStateChange: (snapshot: ChatStateSnapshot) => void;
   fetchImpl?: typeof fetch;
   taskPollIntervalMs?: number;
@@ -420,7 +423,11 @@ export class ChatService {
     await readGeminiSseStream(response.body, onDelta);
   }
 
-  async sendTask(input: { description: string; attachments?: ChatAttachment[] }): Promise<void> {
+  async sendTask(input: {
+    description: string;
+    attachments?: ChatAttachment[];
+    target?: 'cloud' | 'computer';
+  }): Promise<void> {
     const description = input.description.trim();
     if (!description) return;
 
@@ -437,13 +444,16 @@ export class ChatService {
     this.deps.chatStore.append(userEntry);
 
     const cloudSignedIn = this.deps.desktopStore.getCloudSession() !== undefined;
+    const cuaInstalled = this.deps.isCuaInstalled?.() ?? false;
+    const resolvedTarget: 'cloud' | 'computer' =
+      input.target ?? (cloudSignedIn ? 'cloud' : 'computer');
     const entryId = randomUUID();
     const placeholder: TaskChatEntry = {
       id: entryId,
       kind: 'task',
       taskId: '',
       description,
-      target: cloudSignedIn ? 'boat' : 'computer',
+      target: resolvedTarget,
       status: 'provisioning',
       createdAt: now,
       updatedAt: now,
@@ -452,12 +462,14 @@ export class ChatService {
     this.emit();
 
     const backend = this.deps.getBackend();
+    const runner = this.deps.getComputerTaskRunner?.();
 
     if (cloudSignedIn) {
       try {
         const created = await backend.createTask({
           description,
-          target: 'boat',
+          target: resolvedTarget,
+          ...(resolvedTarget === 'computer' ? { computerId: this.deps.desktopStore.getOrCreateDeviceId() } : {}),
           sessionId: 'desktop-chat',
         });
         this.deps.chatStore.update(entryId, (entry) =>
@@ -465,12 +477,16 @@ export class ChatService {
             ? {
                 ...entry,
                 taskId: created.taskId,
+                target: created.target ?? resolvedTarget,
                 status: mapTaskStatus(created.status),
                 updatedAt: Date.now(),
               }
             : entry,
         );
         this.emit();
+        if ((created.target ?? resolvedTarget) === 'computer') {
+          runner?.triggerPollNow();
+        }
         this.scheduleTaskPoll(entryId, created.taskId);
       } catch (error) {
         this.deps.chatStore.update(entryId, (entry) =>
@@ -486,6 +502,56 @@ export class ChatService {
         );
         this.emit();
       }
+      return;
+    }
+
+    // Local Cua Driver execution when signed out and a local Gemini API key is present.
+    const localKey = this.deps.desktopStore.getApiKey().key?.trim();
+    if (runner && cuaInstalled && localKey) {
+      const localTaskId = `local-${randomUUID()}`;
+      this.deps.chatStore.update(entryId, (entry) =>
+        entry.kind === 'task'
+          ? {
+              ...entry,
+              taskId: localTaskId,
+              target: 'computer',
+              status: 'running',
+              updatedAt: Date.now(),
+            }
+          : entry,
+      );
+      this.emit();
+
+      const progressLines: string[] = [];
+      const result = await runner.runLocalTask(description, {
+        taskId: localTaskId,
+        onProgress: (progress) => {
+          progressLines.push(progress.detail);
+          this.deps.chatStore.update(entryId, (entry) =>
+            entry.kind === 'task'
+              ? {
+                  ...entry,
+                  output: progressLines.slice(-12).join('\n'),
+                  updatedAt: Date.now(),
+                }
+              : entry,
+          );
+          this.emit();
+        },
+      });
+      this.deps.chatStore.update(entryId, (entry) =>
+        entry.kind === 'task'
+          ? {
+              ...entry,
+              status: result.ok ? 'completed' : 'failed',
+              output: result.ok ? result.summary : result.logs.join('\n'),
+              ...(result.ok ? {} : { error: result.error ?? 'Desktop task failed.' }),
+              updatedAt: Date.now(),
+              finishedAt: Date.now(),
+            }
+          : entry,
+      );
+      this.emit();
       return;
     }
 
@@ -595,6 +661,10 @@ export class ChatService {
     if (timer !== undefined) {
       clearTimeout(timer);
       this.taskTimers.delete(current.taskId);
+    }
+
+    if (current.taskId) {
+      this.deps.getComputerTaskRunner?.()?.cancelTask(current.taskId);
     }
 
     if (current.taskId && this.deps.desktopStore.getCloudSession() !== undefined) {

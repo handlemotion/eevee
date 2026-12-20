@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { Menu, Tray, nativeImage, nativeTheme, type NativeImage, type Rectangle } from 'electron';
 import type { ConfirmationRequest } from '@eevee/shared';
 import type { SettingsTab } from './bridge.js';
+import type { CuaDriverStatus } from './cua/driver.js';
 import type { UserSettings } from './secrets.js';
 import type { UpdateStatus } from './updater.js';
 
@@ -19,6 +20,7 @@ export interface TrayHandlers {
   onInstallOrOpenUpdate: () => void;
   onQuit: () => void;
   onDecide: (confirmationId: string, decision: 'approved' | 'denied') => void;
+  onCuaAction?: () => void;
 }
 
 export interface TrayMcpSummary {
@@ -50,6 +52,8 @@ export class TrayController {
   private settings: UserSettings | undefined;
   private mcpSummary: TrayMcpSummary = { serverCount: 0, connectedCount: 0, enabledToolCount: 0 };
   private pending: ConfirmationRequest[] = [];
+  private cuaStatus: CuaDriverStatus | undefined;
+  private composerShortcut = 'Alt+Space';
   private updateStatus: UpdateStatus = { phase: 'idle', currentVersion: '' };
   private waveTimer: NodeJS.Timeout | undefined;
   private waveFrameIndex = 0;
@@ -143,6 +147,16 @@ export class TrayController {
 
   setPending(requests: ConfirmationRequest[]): void {
     this.pending = requests;
+    this.renderMenu();
+  }
+
+  setCuaStatus(status: CuaDriverStatus): void {
+    this.cuaStatus = status;
+    this.renderMenu();
+  }
+
+  setComposerShortcut(accelerator: string): void {
+    this.composerShortcut = accelerator;
     this.renderMenu();
   }
 
@@ -358,7 +372,7 @@ export class TrayController {
 
     items.push({
       label: 'Ask Eevee…',
-      accelerator: 'Alt+Space',
+      accelerator: this.composerShortcut,
       click: () => this.handlers.onOpenComposer(),
     });
     items.push({
@@ -420,6 +434,26 @@ export class TrayController {
 
     if (!hasProminentUpdate) {
       items.push(...this.buildUpdateMenuItems());
+    }
+
+    if (this.cuaStatus !== undefined) {
+      let cuaLabel = 'Install Cua Driver…';
+      let cuaEnabled = true;
+      if (this.cuaStatus.installed) {
+        if (this.cuaStatus.permissions === 'granted' || this.cuaStatus.permissions === 'not_applicable') {
+          cuaLabel = `Computer Use (Cua): Ready${this.cuaStatus.version ? ` (${this.cuaStatus.version})` : ''}`;
+          cuaEnabled = false;
+        } else if (this.cuaStatus.permissions === 'missing') {
+          cuaLabel = 'Computer Use (Cua): Grant Permissions…';
+        } else {
+          cuaLabel = 'Computer Use (Cua): Check Permissions…';
+        }
+      }
+      items.push({
+        label: cuaLabel,
+        enabled: cuaEnabled,
+        ...(cuaEnabled && this.handlers.onCuaAction ? { click: () => this.handlers.onCuaAction?.() } : {}),
+      });
     }
 
     items.push({

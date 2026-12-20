@@ -485,11 +485,16 @@ const TOOLS = [
   },
   {
     name: 'delegate_task',
-    description: 'Hand a heavy, multi-step, or long-running job to Eevee TaskCoordinator (separate Boat sandbox). Never pass chat history; pass one self-contained instruction. The user will be texted automatically when it finishes.',
+    description: "Hand a heavy, multi-step, or long-running job to Eevee TaskCoordinator (isolated cloud sandbox or the user's desktop computer via Cua Driver). Never pass chat history; pass one self-contained instruction. The user will be texted automatically when it finishes.",
     inputSchema: {
       type: 'object',
       properties: {
         task: { type: 'string', description: 'One self-contained task instruction' },
+        target: {
+          type: 'string',
+          enum: ['auto', 'computer', 'cloud'],
+          description: "Use 'computer' to control apps, windows, browser tabs, or UI on the user's desktop via Cua Driver; 'cloud' for isolated cloud sandboxes; defaults to 'auto' (cloud when connected, otherwise your computer).",
+        },
         urgency: { type: 'string', enum: ['routine', 'urgent'] },
         timeoutSeconds: { type: 'integer', minimum: 30, maximum: 1800 },
       },

@@ -44,7 +44,7 @@ export interface TaskChatEntry {
   kind: 'task';
   taskId: string;
   description: string;
-  target: 'boat' | 'computer';
+  target: 'cloud' | 'computer';
   status: TaskStatus;
   output?: string;
   stderr?: string;

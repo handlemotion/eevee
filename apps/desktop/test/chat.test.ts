@@ -178,7 +178,7 @@ test('ChatService creates cloud task, polls until completed, and supports cancel
     let pollCount = 0;
     let cancelledTaskId: string | undefined;
     const mockBackend = {
-      createTask: async () => ({ taskId: 'task-1', status: 'provisioning', target: 'boat' as const }),
+      createTask: async () => ({ taskId: 'task-1', status: 'provisioning', target: 'cloud' as const }),
       getTask: async (id: string) => {
         pollCount += 1;
         if (id === 'task-1') {
@@ -188,7 +188,7 @@ test('ChatService creates cloud task, polls until completed, and supports cancel
               sessionId: 'desktop-chat',
               description: 'Run build',
               status: pollCount >= 2 ? 'completed' : 'running',
-              target: 'boat' as const,
+              target: 'cloud' as const,
               stdout: pollCount >= 2 ? 'All green' : '',
               createdAt: 1000,
               updatedAt: 1000 + pollCount * 10,
@@ -202,7 +202,7 @@ test('ChatService creates cloud task, polls until completed, and supports cancel
             sessionId: 'desktop-chat',
             description: 'Cancel me',
             status: 'running',
-            target: 'boat' as const,
+            target: 'cloud' as const,
             createdAt: 1000,
             updatedAt: 1000,
           },

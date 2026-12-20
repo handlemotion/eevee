@@ -125,10 +125,16 @@ export interface CloudMcpToolExecutionResult {
   result: unknown;
 }
 
-export interface TaskMcpServerEntry {
-  url: string;
-  headers?: Record<string, string>;
-}
+export type TaskMcpServerEntry =
+  | {
+      url: string;
+      headers?: Record<string, string>;
+    }
+  | {
+      command: string;
+      args?: string[];
+      env?: Record<string, string>;
+    };
 
 export interface TaskMcpConfig {
   mcpServers: Record<string, TaskMcpServerEntry>;

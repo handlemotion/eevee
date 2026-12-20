@@ -13,18 +13,45 @@
   --card-edge: var(--card-border);
   --thread-rail: 35px;
 
-  /* Frosted material with razor-thin hairline ring (no drop shadows) */
-  --frosted-bg: rgba(36, 36, 40, 0.92);
-  --frosted-ring: rgba(255, 255, 255, 0.14);
-  --frosted-ring-focus: rgba(255, 255, 255, 0.24);
-  --frosted-shadow: 0 0 0 0.5px var(--frosted-ring);
-  --frosted-bubble-shadow: 0 0 0 0.5px var(--frosted-ring);
+  /* Solid satin-frosted material with top specular highlight, crisp hairline ring, and ambient shadow */
+  --floating-surface: linear-gradient(180deg, #2d2d32 0%, #242429 100%);
+  --floating-surface-solid: #26262b;
+  --floating-ring: rgba(255, 255, 255, 0.16);
+  --floating-ring-focus: rgba(255, 255, 255, 0.28);
+  --floating-highlight: rgba(255, 255, 255, 0.12);
+  --floating-shadow:
+    inset 0 0.5px 0 var(--floating-highlight),
+    0 0 0 0.5px var(--floating-ring),
+    0 4px 12px rgba(0, 0, 0, 0.24),
+    0 1px 3px rgba(0, 0, 0, 0.16);
+  --floating-shadow-focus:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.18),
+    0 0 0 0.5px var(--floating-ring-focus),
+    0 5px 14px rgba(0, 0, 0, 0.28),
+    0 1px 3px rgba(0, 0, 0, 0.18);
+  --floating-bubble-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.11),
+    0 0 0 0.5px rgba(255, 255, 255, 0.13),
+    0 3px 8px rgba(0, 0, 0, 0.2),
+    0 1px 2px rgba(0, 0, 0, 0.14);
+  --floating-pill-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.12),
+    0 0 0 0.5px rgba(255, 255, 255, 0.13),
+    0 2px 6px rgba(0, 0, 0, 0.18);
+
+  --frosted-bg: var(--floating-surface-solid);
+  --frosted-ring: var(--floating-ring);
+  --frosted-ring-focus: var(--floating-ring-focus);
+  --frosted-shadow: var(--floating-shadow);
+  --frosted-bubble-shadow: var(--floating-bubble-shadow);
 
   /* Dorks-style grey bubbles on both sides */
-  --user-bubble: #3a3a40;
-  --user-bubble-fg: #f4f4f5;
-  --dork-bubble: #2d2d31;
-  --dork-bubble-fg: var(--text);
+  --user-bubble: linear-gradient(180deg, #42424a 0%, #37373e 100%);
+  --user-bubble-fg: #f7f7f9;
+  --dork-bubble: linear-gradient(180deg, #2d2d32 0%, #242429 100%);
+  --dork-bubble-fg: rgba(255, 255, 255, 0.93);
+  --error-bubble-bg: #362225;
+  --error-bubble-ring: rgba(255, 69, 58, 0.38);
   --voice-pill-bg: #1e3a5f;
   --voice-pill-fg: #bfdbfe;
   --voice-pill-hover: #264975;
@@ -40,15 +67,41 @@
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --frosted-bg: rgba(250, 250, 251, 0.94);
-    --frosted-ring: rgba(0, 0, 0, 0.11);
-    --frosted-ring-focus: rgba(0, 0, 0, 0.2);
-    --frosted-shadow: 0 0 0 0.5px var(--frosted-ring);
-    --frosted-bubble-shadow: 0 0 0 0.5px var(--frosted-ring);
-    --user-bubble: #e6e6e9;
+    --floating-surface: linear-gradient(180deg, #ffffff 0%, #f5f5f7 100%);
+    --floating-surface-solid: #f9f9fb;
+    --floating-ring: rgba(0, 0, 0, 0.11);
+    --floating-ring-focus: rgba(0, 0, 0, 0.22);
+    --floating-highlight: rgba(255, 255, 255, 0.95);
+    --floating-shadow:
+      inset 0 0.5px 0 var(--floating-highlight),
+      0 0 0 0.5px var(--floating-ring),
+      0 2px 6px rgba(0, 0, 0, 0.05),
+      0 1px 2px rgba(0, 0, 0, 0.04);
+    --floating-shadow-focus:
+      inset 0 0.5px 0 #ffffff,
+      0 0 0 0.5px var(--floating-ring-focus),
+      0 3px 8px rgba(0, 0, 0, 0.065),
+      0 1px 2px rgba(0, 0, 0, 0.045);
+    --floating-bubble-shadow:
+      inset 0 0.5px 0 rgba(255, 255, 255, 0.9),
+      0 0 0 0.5px rgba(0, 0, 0, 0.09),
+      0 1.5px 4px rgba(0, 0, 0, 0.045),
+      0 1px 1.5px rgba(0, 0, 0, 0.03);
+    --floating-pill-shadow:
+      inset 0 0.5px 0 rgba(255, 255, 255, 0.9),
+      0 0 0 0.5px rgba(0, 0, 0, 0.09),
+      0 1.5px 4px rgba(0, 0, 0, 0.045);
+    --frosted-bg: var(--floating-surface-solid);
+    --frosted-ring: var(--floating-ring);
+    --frosted-ring-focus: var(--floating-ring-focus);
+    --frosted-shadow: var(--floating-shadow);
+    --frosted-bubble-shadow: var(--floating-bubble-shadow);
+    --user-bubble: linear-gradient(180deg, #ececf0 0%, #e3e3e8 100%);
     --user-bubble-fg: #141416;
-    --dork-bubble: #f2f2f4;
+    --dork-bubble: linear-gradient(180deg, #ffffff 0%, #f6f6f8 100%);
     --dork-bubble-fg: #141416;
+    --error-bubble-bg: #fff2f2;
+    --error-bubble-ring: rgba(215, 0, 21, 0.25);
     --voice-pill-bg: #c9e2ff;
     --voice-pill-fg: #12294a;
     --voice-pill-hover: #b6d7ff;
@@ -64,15 +117,41 @@
 }
 
 :root[data-theme="light"] {
-  --frosted-bg: rgba(250, 250, 251, 0.94);
-  --frosted-ring: rgba(0, 0, 0, 0.11);
-  --frosted-ring-focus: rgba(0, 0, 0, 0.2);
-  --frosted-shadow: 0 0 0 0.5px var(--frosted-ring);
-  --frosted-bubble-shadow: 0 0 0 0.5px var(--frosted-ring);
-  --user-bubble: #e6e6e9;
+  --floating-surface: linear-gradient(180deg, #ffffff 0%, #f5f5f7 100%);
+  --floating-surface-solid: #f9f9fb;
+  --floating-ring: rgba(0, 0, 0, 0.11);
+  --floating-ring-focus: rgba(0, 0, 0, 0.22);
+  --floating-highlight: rgba(255, 255, 255, 0.95);
+  --floating-shadow:
+    inset 0 0.5px 0 var(--floating-highlight),
+    0 0 0 0.5px var(--floating-ring),
+    0 2px 6px rgba(0, 0, 0, 0.05),
+    0 1px 2px rgba(0, 0, 0, 0.04);
+  --floating-shadow-focus:
+    inset 0 0.5px 0 #ffffff,
+    0 0 0 0.5px var(--floating-ring-focus),
+    0 3px 8px rgba(0, 0, 0, 0.065),
+    0 1px 2px rgba(0, 0, 0, 0.045);
+  --floating-bubble-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.9),
+    0 0 0 0.5px rgba(0, 0, 0, 0.09),
+    0 1.5px 4px rgba(0, 0, 0, 0.045),
+    0 1px 1.5px rgba(0, 0, 0, 0.03);
+  --floating-pill-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.9),
+    0 0 0 0.5px rgba(0, 0, 0, 0.09),
+    0 1.5px 4px rgba(0, 0, 0, 0.045);
+  --frosted-bg: var(--floating-surface-solid);
+  --frosted-ring: var(--floating-ring);
+  --frosted-ring-focus: var(--floating-ring-focus);
+  --frosted-shadow: var(--floating-shadow);
+  --frosted-bubble-shadow: var(--floating-bubble-shadow);
+  --user-bubble: linear-gradient(180deg, #ececf0 0%, #e3e3e8 100%);
   --user-bubble-fg: #141416;
-  --dork-bubble: #f2f2f4;
+  --dork-bubble: linear-gradient(180deg, #ffffff 0%, #f6f6f8 100%);
   --dork-bubble-fg: #141416;
+  --error-bubble-bg: #fff2f2;
+  --error-bubble-ring: rgba(215, 0, 21, 0.25);
   --voice-pill-bg: #c9e2ff;
   --voice-pill-fg: #12294a;
   --voice-pill-hover: #b6d7ff;
@@ -207,6 +286,12 @@ html.is-composer.is-preview body,
 html.is-floating-chat.is-preview,
 html.is-floating-chat.is-preview body {
   background: var(--bg) !important;
+}
+
+/* Smooth top fade when the cardless floating message stack is scrolled */
+.floating-thread-mask {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 26px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 26px, #000 100%);
 }
 
 /* Markdown styles inside bubbles & worker reports */

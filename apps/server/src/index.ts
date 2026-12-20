@@ -303,6 +303,7 @@ app.use('/v1/chat/*', requireUser);
 app.use('/v1/mcp/connections/*', requireUser);
 app.use('/v1/mcp/connections', requireUser);
 app.use('/v1/tools/*', requireUser);
+app.use('/v1/agent/*', requireUser);
 app.use('/v1/imessage', requireUser);
 app.use('/v1/imessage/status', requireUser);
 app.use('/v1/imessage/config', requireUser);
@@ -340,7 +341,7 @@ app.post('/v1/tasks', async (c) => {
   const user = c.get('user');
   const body = await readBody<{
     description: string;
-    target: 'boat' | 'computer';
+    target: 'cloud' | 'computer' | 'boat';
     computerId: string;
     model: string;
     sessionId: string;
@@ -351,7 +352,7 @@ app.post('/v1/tasks', async (c) => {
   if (typeof body.description !== 'string' || !body.description.trim()) {
     return c.json({ error: 'invalid_request', message: 'description is required' }, 400);
   }
-  const target = body.target === 'computer' ? 'computer' : 'boat';
+  const target: 'cloud' | 'computer' = body.target === 'computer' ? 'computer' : 'cloud';
   return taskStub(c.env, user.id).fetch('https://task-coordinator/tasks', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -666,6 +667,53 @@ app.get('/v1/computers/:id/poll', async (c) => {
   return c.json({ task: candidate, mcpConfig: taskMcp.config });
 });
 
+function parseCapabilitiesList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+async function resolveDesktopComputerForTask(
+  db: D1Database,
+  userId: string,
+): Promise<{ id: string; name: string; capabilities: string[]; lastSeenAt: number } | null> {
+  const { results } = await db
+    .prepare(
+      "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' order by last_seen_at desc limit 5",
+    )
+    .bind(userId)
+    .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>();
+
+  const rows = (results ?? []).map((r) => ({
+    id: r.id,
+    name: r.name,
+    capabilities: parseCapabilitiesList(r.capabilities),
+    lastSeenAt: r.lastSeenAt,
+  }));
+  if (rows.length === 0) return null;
+
+  const onlineThreshold = Date.now() - 5 * 60_000;
+  const onlineCua = rows.find(
+    (r) => r.lastSeenAt > onlineThreshold && (r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks')),
+  );
+  if (onlineCua) return onlineCua;
+
+  const anyCua = rows.find((r) => r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks'));
+  if (anyCua) return anyCua;
+
+  return rows[0] ?? null;
+}
+
+const ALLOWED_AGENT_MODELS = new Set([
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-2.5-flash-lite',
+]);
+
 app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   const user = c.get('user');
   const taskId = c.req.param('taskId');
@@ -687,6 +735,34 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
       user.id,
     )
     .run();
+
+  if (c.env.TEXT_SESSIONS) {
+    const row = await c.env.DB.prepare(
+      'select session_id as sessionId, description, stdout from tasks where id = ? and user_id = ?',
+    )
+      .bind(taskId, user.id)
+      .first<{ sessionId: string; description: string; stdout: string }>()
+      .catch(() => null);
+    if (row && row.sessionId.startsWith('imessage:')) {
+      const stub = c.env.TEXT_SESSIONS.get(c.env.TEXT_SESSIONS.idFromName(`user:${user.id}`));
+      scheduleWaitUntil(
+        c,
+        stub.fetch('https://text-session/task-completed', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            userId: user.id,
+            taskId,
+            description: row.description,
+            status,
+            stdout: row.stdout,
+            error: body.error ?? null,
+          }),
+        }),
+      );
+    }
+  }
+
   return c.json({ ok: true, taskId, status });
 });
 
@@ -883,13 +959,41 @@ app.post('/v1/tools/call', async (c) => {
     }
     const urgency =
       toolInput.urgency === 'urgent' || toolInput.urgency === 'context_only' ? toolInput.urgency : 'routine';
-    const boatStatus = await getBoatAuthStatus(c.env, user.id).catch(() => ({ connected: false }));
-    let target: 'boat' | 'computer' = 'boat';
-    if (!boatStatus.connected) {
-      const comp = await c.env.DB.prepare('select id from computers where user_id = ? order by last_seen_at desc limit 1')
-        .bind(user.id)
-        .first<{ id: string }>();
-      if (comp) target = 'computer';
+    const requestedTarget: 'auto' | 'computer' | 'cloud' =
+      toolInput.target === 'computer'
+        ? 'computer'
+        : toolInput.target === 'cloud' || toolInput.target === 'boat'
+          ? 'cloud'
+          : 'auto';
+
+    let target: 'cloud' | 'computer' = 'cloud';
+    let computerId: string | undefined;
+
+    if (requestedTarget === 'computer') {
+      const comp = await resolveDesktopComputerForTask(c.env.DB, user.id);
+      if (!comp) {
+        return c.json({
+          callId,
+          toolName,
+          status: 'error',
+          error: {
+            code: 'computer_offline',
+            message: 'No desktop computer is registered for computer-use tasks. Open the Eevee desktop app with Cua Driver installed and try again.',
+          },
+          scheduling: 'WHEN_IDLE',
+        });
+      }
+      target = 'computer';
+      computerId = comp.id;
+    } else if (requestedTarget === 'auto') {
+      const boatStatus = await getBoatAuthStatus(c.env, user.id).catch(() => ({ connected: false }));
+      if (!boatStatus.connected) {
+        const comp = await resolveDesktopComputerForTask(c.env.DB, user.id);
+        if (comp) {
+          target = 'computer';
+          computerId = comp.id;
+        }
+      }
     }
 
     const res = await taskStub(c.env, user.id).fetch('https://task-coordinator/tasks', {
@@ -899,6 +1003,7 @@ app.post('/v1/tools/call', async (c) => {
         userId: user.id,
         description,
         target,
+        ...(computerId ? { computerId } : {}),
         sessionId,
         urgency,
       }),
@@ -1133,6 +1238,74 @@ app.post('/v1/live/interactions/:id/revoke', async (c) => {
     await revokeCloudLiveToken(c.env, c.get('user').id, c.req.param('id'), body.authToken);
   }
   return c.json({ ok: true });
+});
+
+app.post('/v1/agent/generate', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    model?: string;
+    contents?: unknown[];
+    systemInstruction?: unknown;
+    tools?: unknown[];
+    generationConfig?: Record<string, unknown>;
+  }>(c);
+
+  if (!Array.isArray(body.contents) || body.contents.length === 0) {
+    return c.json({ error: 'invalid_request', message: 'contents array is required' }, 400);
+  }
+
+  const requestedModel = typeof body.model === 'string' ? body.model.trim() : '';
+  const model = ALLOWED_AGENT_MODELS.has(requestedModel) ? requestedModel : 'gemini-2.5-flash';
+  const apiKey = await resolveVoiceKey(c.env, user.id);
+
+  const payload: Record<string, unknown> = {
+    contents: body.contents,
+  };
+  if (body.systemInstruction !== undefined) {
+    payload.systemInstruction = body.systemInstruction;
+  }
+  if (Array.isArray(body.tools) && body.tools.length > 0) {
+    payload.tools = body.tools;
+  }
+  if (body.generationConfig && typeof body.generationConfig === 'object' && !Array.isArray(body.generationConfig)) {
+    payload.generationConfig = body.generationConfig;
+  }
+
+  const upstream = await fetch(
+    `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+
+  const text = await upstream.text().catch(() => '');
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    parsed = null;
+  }
+
+  if (!upstream.ok) {
+    const errObj = parsed && typeof parsed.error === 'object' && parsed.error !== null
+      ? (parsed.error as Record<string, unknown>)
+      : null;
+    const message =
+      (errObj && typeof errObj.message === 'string' ? errObj.message : '') ||
+      text.slice(0, 300) ||
+      `Gemini request failed (${upstream.status})`;
+    return c.json(
+      { error: 'upstream_error', message, status: upstream.status },
+      upstream.status as 400 | 401 | 403 | 404 | 429 | 500 | 502 | 503,
+    );
+  }
+
+  return c.json(parsed ?? {});
 });
 
 app.post('/v1/chat/stream', async (c) => {
@@ -1758,13 +1931,48 @@ app.post('/v1/imessage/bridge/mcp', async (c) => {
     }
     const task = typeof args.task === 'string' ? args.task.trim() : '';
     if (!task) return c.json({ error: 'invalid_request', message: 'task is required' }, 400);
+
+    const requestedTarget: 'auto' | 'computer' | 'cloud' =
+      args.target === 'computer'
+        ? 'computer'
+        : args.target === 'cloud' || args.target === 'boat'
+          ? 'cloud'
+          : 'auto';
+    let target: 'cloud' | 'computer' = 'cloud';
+    let computerId: string | undefined;
+
+    if (requestedTarget === 'computer') {
+      const comp = await resolveDesktopComputerForTask(c.env.DB, auth.userId);
+      if (!comp) {
+        return c.json(
+          {
+            error: 'computer_offline',
+            message: 'No desktop computer is registered for computer-use tasks. Open the Eevee desktop app with Cua Driver installed and try again.',
+          },
+          404,
+        );
+      }
+      target = 'computer';
+      computerId = comp.id;
+    } else if (requestedTarget === 'auto') {
+      const boatStatus = await getBoatAuthStatus(c.env, auth.userId).catch(() => ({ connected: false }));
+      if (!boatStatus.connected) {
+        const comp = await resolveDesktopComputerForTask(c.env.DB, auth.userId);
+        if (comp) {
+          target = 'computer';
+          computerId = comp.id;
+        }
+      }
+    }
+
     return taskStub(c.env, auth.userId).fetch('https://task-coordinator/tasks', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         userId: auth.userId,
         description: task,
-        target: 'boat',
+        target,
+        ...(computerId ? { computerId } : {}),
         sessionId: `imessage:${auth.userId}`,
         urgency: args.urgency === 'urgent' ? 'urgent' : 'routine',
         ...(typeof args.timeoutSeconds === 'number' ? { timeoutSeconds: args.timeoutSeconds } : {}),

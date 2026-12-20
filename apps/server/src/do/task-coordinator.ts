@@ -20,7 +20,7 @@ import { BoatClient, shellQuote } from '../boat/client.js';
 import type { Env } from '../env.js';
 import { userOnePasswordCredentials } from '../onepassword/auth.js';
 import { buildOnePasswordTaskPrompt } from '../onepassword/helpers.js';
-import { buildTaskMcpConfig } from '../mcp/store.js';
+import { buildTaskMcpConfig, withSandboxComputerMcp } from '../mcp/store.js';
 import { getSecret } from '../secrets.js';
 import { openVaultForTask } from '../vault/store.js';
 import { buildVaultPromptSection } from '../vault/types.js';
@@ -77,7 +77,7 @@ type ActiveBoatTask = {
 export interface CreateTaskInput {
   userId: string;
   description: string;
-  target: 'boat' | 'computer';
+  target: 'cloud' | 'computer' | 'boat';
   computerId?: string;
   model?: string;
   sessionId?: string;
@@ -141,7 +141,9 @@ export class TaskCoordinator extends DurableObject<Env> {
     const liveCount =
       this.ctx.storage.sql.exec<{ c: number }>('select count(*) as c from active_boat_tasks').one().c ?? 0;
 
-    if (input.target === 'boat' && liveCount >= MAX_LIVE_TASKS) {
+    const target: 'cloud' | 'computer' = input.target === 'computer' ? 'computer' : 'cloud';
+
+    if (target === 'cloud' && liveCount >= MAX_LIVE_TASKS) {
       return {
         status: 429,
         body: {
@@ -174,8 +176,8 @@ export class TaskCoordinator extends DurableObject<Env> {
         input.userId,
         sessionId,
         input.description.trim(),
-        input.target === 'computer' ? 'queued' : 'provisioning',
-        input.target,
+        target === 'computer' ? 'queued' : 'provisioning',
+        target,
         input.computerId ?? null,
         'agy',
         model,
@@ -187,7 +189,7 @@ export class TaskCoordinator extends DurableObject<Env> {
 
     this.ctx.storage.sql.exec('insert into start_timestamps (ts) values (?)', now);
 
-    if (input.target === 'computer') {
+    if (target === 'computer') {
       return {
         status: 202,
         body: {
@@ -199,14 +201,14 @@ export class TaskCoordinator extends DurableObject<Env> {
       };
     }
 
-    // Target === 'boat': launch 1 isolated Boat.dev sandbox for this task.
+    // Target === 'cloud': launch 1 isolated Boat.dev cloud sandbox for this task.
     const [boatKey, snapshot, agyToken, userGeminiKey, opCreds, taskMcp, vaultItems] = await Promise.all([
       userBoatKey(this.env, input.userId),
       getSecret(this.env, input.userId, 'BOAT_SNAPSHOT'),
       getSecret(this.env, input.userId, ANTIGRAVITY_TOKEN),
       getSecret(this.env, input.userId, 'GEMINI_API_KEY'),
       userOnePasswordCredentials(this.env, input.userId).catch(() => undefined),
-      buildTaskMcpConfig(this.env, input.userId).catch(() => ({ config: { mcpServers: {} }, serverNames: [] })),
+      buildTaskMcpConfig(this.env, input.userId).catch(() => ({ config: { mcpServers: {} }, serverNames: [] as string[] })),
       openVaultForTask(this.env, input.userId).catch(() => []),
     ]);
 
@@ -276,15 +278,17 @@ export class TaskCoordinator extends DurableObject<Env> {
         );
       }
 
-      if (Object.keys(taskMcp.config.mcpServers).length > 0) {
-        const b64Mcp = utf8ToBase64(JSON.stringify(taskMcp.config, null, 2));
-        setupLines.push(
-          'mkdir -p "$HOME/.gemini/config"',
-          'chmod 700 "$HOME/.gemini/config"',
-          `printf '%s' ${shellQuote(b64Mcp)} | base64 -d > "$HOME/.gemini/config/mcp_config.json"`,
-          'chmod 600 "$HOME/.gemini/config/mcp_config.json"',
-        );
-      }
+      const sandboxMcpConfig = withSandboxComputerMcp(taskMcp.config);
+      const sandboxMcpNames = taskMcp.serverNames.includes('computer')
+        ? taskMcp.serverNames
+        : ['computer', ...taskMcp.serverNames];
+      const b64Mcp = utf8ToBase64(JSON.stringify(sandboxMcpConfig, null, 2));
+      setupLines.push(
+        'mkdir -p "$HOME/.gemini/config"',
+        'chmod 700 "$HOME/.gemini/config"',
+        `printf '%s' ${shellQuote(b64Mcp)} | base64 -d > "$HOME/.gemini/config/mcp_config.json"`,
+        'chmod 600 "$HOME/.gemini/config/mcp_config.json"',
+      );
       if (opCreds?.mode === 'service_account') {
         setupLines.push(
           'if ! command -v op >/dev/null 2>&1; then',
@@ -346,13 +350,13 @@ export class TaskCoordinator extends DurableObject<Env> {
         body: {
           taskId,
           status: 'running',
-          target: 'boat',
+          target: 'cloud',
           sandboxId,
           commandId: started.commandId,
           authMode: agyToken ? 'subscription' : userGeminiKey ? 'api-key' : 'unauthenticated',
           onePasswordMode: opCreds?.mode ?? null,
           vaultItemCount: vaultItems.length,
-          mcpServers: taskMcp.serverNames,
+          mcpServers: sandboxMcpNames,
           scheduling: urgency === 'urgent' ? 'INTERRUPT' : 'WHEN_IDLE',
         },
       };

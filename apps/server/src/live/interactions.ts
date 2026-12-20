@@ -38,6 +38,12 @@ export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
         type: 'string',
         description: 'Clear, self-contained description of what the background task should accomplish.',
       },
+      target: {
+        type: 'string',
+        enum: ['auto', 'computer', 'cloud'],
+        description:
+          'Where to run the task. Use "computer" to control apps, windows, browser tabs, or UI on the user\'s own desktop via Cua Driver. Use "cloud" for isolated cloud sandbox tasks (coding, deploys, web research). Defaults to "auto" (uses cloud when connected, otherwise falls back to your computer).',
+      },
       urgency: {
         type: 'string',
         enum: ['routine', 'urgent', 'context_only'],
@@ -99,7 +105,7 @@ export async function createCloudLiveInteraction(
 
   const memoryEngine = new MemoryEngine(env.DB, userId);
 
-  const [mcpToolset, memorySeed, resolvedLocation] = await Promise.all([
+  const [mcpToolset, memorySeed, resolvedLocation, onlineDesktopCua] = await Promise.all([
     getCloudMcpLiveToolset(env, userId).catch(() => ({
       declarations: [],
       contextHint: '',
@@ -120,6 +126,25 @@ export async function createCloudLiveInteraction(
     input.location !== undefined
       ? Promise.resolve(input.location)
       : loadUserLocation(env.DB, userId).catch(() => null),
+    env.DB.prepare(
+      "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' and last_seen_at > ? order by last_seen_at desc limit 5",
+    )
+      .bind(userId, Date.now() - 5 * 60_000)
+      .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
+      .then((res) =>
+        (res.results ?? []).find((row) => {
+          try {
+            const caps = JSON.parse(row.capabilities) as unknown;
+            return (
+              Array.isArray(caps) &&
+              (caps.includes('cua') || caps.includes('computer-tasks'))
+            );
+          } catch {
+            return false;
+          }
+        }) ?? null,
+      )
+      .catch(() => null),
   ]);
 
   const weather = resolvedLocation
@@ -172,9 +197,13 @@ export async function createCloudLiveInteraction(
   }
 
   const baseInstruction = input.systemInstruction?.trim() || EEVEE_VOICE_SYSTEM_INSTRUCTION;
-  const toolContextHint =
+  const baseToolContextHint =
     mcpToolset.contextHint ||
     'For complex, multi-step, or long-running work, call delegate_task to hand it off to a background task.';
+  const desktopCuaHint = onlineDesktopCua
+    ? `The user's desktop computer ("${onlineDesktopCua.name}") is online with Cua Driver GUI & browser automation. Pass target="computer" to delegate_task when asked to open or control native apps, windows, browser tabs, or UI on their computer.`
+    : '';
+  const toolContextHint = [baseToolContextHint, desktopCuaHint].filter(Boolean).join(' ');
   const { timeContext, ambientContext } = buildAmbientContextStrings({
     location: resolvedLocation,
     weather,

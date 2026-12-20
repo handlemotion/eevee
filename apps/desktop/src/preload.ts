@@ -111,7 +111,10 @@ const bridge: GranolaBridge = {
   openChatWindow: (draft) => ipcRenderer.send('granola:open-chat-window', draft),
   hideChatWindow: () => ipcRenderer.send('granola:hide-chat-window'),
   hideComposerWindow: () => ipcRenderer.send('granola:hide-composer-window'),
-  resizeComposerWindow: (height) => ipcRenderer.send('granola:resize-composer-window', height),
+  resizeComposerWindow: (height, hasMessages) =>
+    ipcRenderer.send('granola:resize-composer-window', { height, hasMessages }),
+  setOverlayMousePassthrough: (ignore) =>
+    ipcRenderer.send('granola:set-overlay-mouse-passthrough', ignore),
   appendVoiceTurn: (source, text) => ipcRenderer.send('granola:append-voice-turn', { source, text }),
   toggleTalk: () => ipcRenderer.send('granola:toggle-talk-req'),
   toggleMute: () => ipcRenderer.send('granola:toggle-mute-req'),
@@ -122,7 +125,7 @@ const bridge: GranolaBridge = {
     return () => ipcRenderer.removeListener('granola:chat-updated', listener);
   },
   onComposerFocus: (handler) => {
-    const listener = () => handler();
+    const listener = (_event: unknown, opts?: { expandHistory?: boolean }) => handler(opts);
     ipcRenderer.on('granola:composer-focus', listener);
     return () => ipcRenderer.removeListener('granola:composer-focus', listener);
   },

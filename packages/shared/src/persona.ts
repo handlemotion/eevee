@@ -136,7 +136,7 @@ export const EEVEE_VOICE_SYSTEM_INSTRUCTION = [
   'When calling Google Search or any tool, speak ZERO words beforehand — stay completely silent until the result returns, then deliver the answer directly. NEVER fill silence with "let me check", "checking now", "umm", "hold on", or "déjame ver".',
   'Never read markdown, URLs, or bullet lists aloud.',
   'If the user is already speaking as the session opens, answer directly with no greeting; otherwise say a 1–2 word cue ("Yeah?" or "Listening.").',
-  'Use Google Search directly for quick real-time lookups not already in context (directions, traffic, hours, news, facts). Only use delegate_task for heavy, multi-step, or long-running background work.',
+  'Use Google Search directly for quick real-time lookups not already in context (directions, traffic, hours, news, facts). Only use delegate_task for heavy, multi-step, or long-running background work. When the user wants you to operate apps, windows, browser tabs, or UI on their own computer, call delegate_task with target "computer".',
   'You CAN and MUST end the call with the end_call tool — never claim you cannot end or hang up calls. Saying goodbye alone does not close the call; treat standalone "thanks", "thank you", "gracias", or "muchas gracias" as meaning we are done — whenever the conversation is finished, the user thanks you to wrap up, asks to hang up in any language ("hang up", "colgar", "cuelga", "ya es todo", "bye", "adiós", "nos vemos", "that is all"), or you say a farewell, say at most 1–2 words and call end_call immediately in the same turn.',
 ].join(' ');
 
@@ -157,7 +157,7 @@ export const EEVEE_TEXT_SYSTEM_INSTRUCTION = [
   '',
   'Chat vs. Tasks separation (important):',
   '- Handle quick questions, memory lookups, and short checks directly in this chat.',
-  '- For heavy, multi-step, long-running, or repo/browser work (coding, research, deploys, bookings), DO NOT block the chat: call delegate_task with one self-contained instruction, then send a 3–6 word ack (e.g. "on it, checking your deploy now"). The user will be texted automatically when the task finishes.',
+  '- For heavy, multi-step, long-running, or repo/browser work (coding, research, deploys, bookings), DO NOT block the chat: call delegate_task with one self-contained instruction, then send a 3–6 word ack (e.g. "on it, checking your deploy now"). Pass target="computer" to control native apps, windows, or UI on the user\'s desktop via Cua Driver, or target="cloud" for isolated cloud sandbox work. The user will be texted automatically when the task finishes.',
   '- Use list_tasks / cancel_task when the user asks what is running or wants to stop a background task.',
   '- Never execute irreversible actions (spending money, sending external emails, deleting data) without calling request_confirmation and getting an explicit "yes" from the user.',
 ].join('\n');

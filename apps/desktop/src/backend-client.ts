@@ -20,7 +20,7 @@ export interface CloudTaskRecord {
   sessionId: string;
   description: string;
   status: string;
-  target: 'boat' | 'computer';
+  target: 'cloud' | 'computer' | 'boat';
   computerId?: string | null;
   sandboxId?: string | null;
   commandId?: string | null;
@@ -255,13 +255,13 @@ export class BackendClient {
 
   createTask(input: {
     description: string;
-    target?: 'boat' | 'computer';
+    target?: 'cloud' | 'computer';
     computerId?: string;
     model?: string;
     sessionId?: string;
     timeoutSeconds?: number;
     urgency?: 'routine' | 'urgent' | 'context_only';
-  }): Promise<{ taskId: string; status: string; target: 'boat' | 'computer' }> {
+  }): Promise<{ taskId: string; status: string; target: 'cloud' | 'computer' }> {
     return this.request('/v1/tasks', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -281,6 +281,71 @@ export class BackendClient {
       method: 'POST',
       body: '{}',
     });
+  }
+
+  pollComputerTask(computerId: string): Promise<{
+    task: {
+      id: string;
+      description: string;
+      model: string | null;
+      sessionId: string;
+      urgency: string;
+    } | null;
+    mcpConfig?: unknown;
+  }> {
+    return this.request(`/v1/computers/${encodeURIComponent(computerId)}/poll`);
+  }
+
+  completeComputerTask(
+    computerId: string,
+    taskId: string,
+    body: {
+      status: 'completed' | 'failed';
+      stdout: string;
+      stderr: string;
+      exitCode: number;
+      error?: string | null;
+    },
+  ): Promise<{ ok: boolean; taskId: string; status: string }> {
+    return this.request(
+      `/v1/computers/${encodeURIComponent(computerId)}/tasks/${encodeURIComponent(taskId)}/complete`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  async generateAgentTurn(
+    input: {
+      model?: string;
+      contents: unknown[];
+      systemInstruction?: unknown;
+      tools?: unknown[];
+      generationConfig?: Record<string, unknown>;
+    },
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const token = this.getBearerToken?.();
+    const response = await fetch(`${this.baseUrl.replace(/\/+$/, '')}/v1/agent/generate`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(input),
+      ...(signal ? { signal } : {}),
+    });
+    const text = await response.text().catch(() => '');
+    const body: unknown = text.trim() === '' ? {} : JSON.parse(text);
+    if (!response.ok) {
+      const message =
+        typeof body === 'object' && body !== null && 'message' in body
+          ? String((body as { message: unknown }).message)
+          : text.slice(0, 300);
+      throw new BackendHttpError(response.status, '/v1/agent/generate', message);
+    }
+    return body as Record<string, unknown>;
   }
 
   async streamChat(

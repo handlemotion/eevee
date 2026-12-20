@@ -1009,3 +1009,22 @@ export async function buildTaskMcpConfig(
     serverNames,
   };
 }
+
+/**
+ * Ensures cloud sandbox `mcp_config.json` exposes Boat's preinstalled
+ * `cua-driver mcp` server as `computer`, without overriding an explicit user entry.
+ */
+export function withSandboxComputerMcp(config: TaskMcpConfig): TaskMcpConfig {
+  if ('computer' in config.mcpServers) {
+    return config;
+  }
+  return {
+    mcpServers: {
+      computer: {
+        command: 'cua-driver',
+        args: ['mcp'],
+      },
+      ...config.mcpServers,
+    },
+  };
+}
