@@ -152,9 +152,14 @@ export function ChatApp() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [stickToBottom, setStickToBottom] = useState(true);
+  const [composerHeight, setComposerHeight] = useState(76);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const threadContentRef = useRef<HTMLDivElement | null>(null);
+  const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  stickToBottomRef.current = stickToBottom;
 
   const conversation = useMemo(
     () =>
@@ -265,7 +270,31 @@ export function ChatApp() {
     if (!selectedTask && stickToBottom && el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [conversation, pendingConfirmations, stickToBottom, selectedTask]);
+  }, [conversation, pendingConfirmations, stickToBottom, selectedTask, composerHeight]);
+
+  useEffect(() => {
+    if (selectedTask) return;
+    const viewport = viewportRef.current;
+    const content = threadContentRef.current;
+    const composerWrap = composerWrapRef.current;
+    if (!viewport) return;
+
+    const ro = new ResizeObserver(() => {
+      if (composerWrap) {
+        const nextHeight = Math.ceil(composerWrap.getBoundingClientRect().height);
+        if (nextHeight > 0) setComposerHeight(nextHeight);
+      }
+      if (stickToBottomRef.current) {
+        viewport.scrollTop = viewport.scrollHeight;
+      }
+    });
+
+    ro.observe(viewport);
+    if (content) ro.observe(content);
+    if (composerWrap) ro.observe(composerWrap);
+
+    return () => ro.disconnect();
+  }, [selectedTask]);
 
   const handleSubmit = async () => {
     const text = draft.trim();
@@ -481,9 +510,24 @@ export function ChatApp() {
 
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
                 {filteredTasks.length === 0 ? (
-                  <div className="px-3 py-2.5 text-[12.5px] text-[var(--muted)] opacity-75">
-                    {searchQuery.trim() ? 'No matching tasks' : 'No tasks yet'}
-                  </div>
+                  searchQuery.trim() ? (
+                    <div className="px-3 py-2.5 text-[12.5px] text-[var(--muted)] opacity-75">
+                      No matching tasks
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleSelectChat}
+                      className="flex w-full cursor-pointer flex-col gap-[3px] rounded-[10px] border border-dashed border-[var(--composer-border-focus)] bg-transparent px-3 py-2.5 text-left transition-colors hover:bg-[var(--sidebar-item-hover)]"
+                    >
+                      <span className="truncate text-[13.5px] font-medium text-[var(--muted)]">
+                        New task
+                      </span>
+                      <span className="text-[12.5px] text-[var(--muted)] opacity-75">
+                        Ask Eevee to run something
+                      </span>
+                    </button>
+                  )
                 ) : (
                   filteredTasks.map((task) => {
                     const active = isTaskActive(task.status);
@@ -540,13 +584,13 @@ export function ChatApp() {
       {/* Right inset rounded content canvas */}
       <main className={`flex min-w-0 flex-1 ${sidebarOpen ? 'pl-1' : ''}`}>
         <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[12px] border border-[var(--canvas-border)] bg-[var(--canvas-bg)]">
-          {/* Draggable top strip inside canvas (shows expand sidebar button when collapsed, and voice pill when active) */}
+          {/* Overlaid top chrome: never crops the chat scroll area */}
           <header
-            className={`app-drag flex h-8 shrink-0 items-center justify-between pr-4 pt-[1px] ${
+            className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-8 items-center justify-between pr-4 pt-[1px] ${
               sidebarOpen ? 'pl-4' : 'pl-[76px]'
             }`}
           >
-            <div className="app-no-drag flex items-center">
+            <div className="pointer-events-auto app-no-drag flex items-center">
               {!sidebarOpen ? (
                 <button
                   type="button"
@@ -559,8 +603,9 @@ export function ChatApp() {
                 </button>
               ) : null}
             </div>
+            {!sidebarOpen ? <div className="app-drag pointer-events-auto h-full flex-1" /> : null}
             {voiceActive ? (
-              <div className="app-no-drag flex items-center gap-2">
+              <div className="pointer-events-auto app-no-drag flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => bridge?.toggleMute()}
@@ -575,7 +620,7 @@ export function ChatApp() {
 
           {selectedTask ? (
             /* Selected task detail view */
-            <div className="mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col overflow-y-auto px-6 pb-6">
+            <div className="mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col overflow-y-auto px-6 pt-10 pb-6">
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <h1 className="m-0 text-[20px] leading-snug font-medium text-[var(--ink)]">
@@ -632,91 +677,106 @@ export function ChatApp() {
               ) : null}
             </div>
           ) : (
-            /* Centered messages thread + bottom composer */
-            <div className="mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col px-6">
+            /* Full-bleed scroll viewport + floating bottom composer */
+            <div className="relative flex min-h-0 flex-1 flex-col">
               <div
                 ref={viewportRef}
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   setStickToBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 64);
                 }}
-                className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 pb-4"
+                className="flex min-h-0 flex-1 flex-col overflow-y-auto"
               >
-                {conversation.length === 0 && pendingConfirmations.length === 0 ? (
-                  <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
-                    <MiniOrb size="sm" />
-                    <div className="text-[14px] font-medium text-[var(--ink)] opacity-75">
-                      Ask Eevee anything
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mt-auto flex flex-col">
-                    {conversation.map((entry, idx) => {
-                      const prev = idx > 0 ? conversation[idx - 1] : undefined;
-                      const next = idx + 1 < conversation.length ? conversation[idx + 1] : undefined;
-                      const isRun = prev?.kind === entry.kind && entry.at - prev.at <= TIME_RUN_GAP_MS;
-                      const isLastInRun =
-                        !next || next.kind !== entry.kind || next.at - entry.at > TIME_RUN_GAP_MS;
-
-                      return entry.kind === 'user'
-                        ? renderUserBubble(entry, isRun)
-                        : renderAssistantBubble(entry, isRun, isLastInRun);
-                    })}
-
-                    {pendingConfirmations.length > 0 ? (
-                      <div className="mt-3 flex flex-col gap-2">
-                        {pendingConfirmations.map((req) => (
-                          <div
-                            key={req.id}
-                            className="rounded-[16px] bg-[var(--dork-bubble)] p-3.5"
-                          >
-                            <div className="text-[13.5px] font-medium text-[var(--ink)]">{req.summary}</div>
-                            {req.details ? (
-                              <div className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--muted)]">
-                                {req.details}
-                              </div>
-                            ) : null}
-                            <div className="mt-2.5 flex justify-end gap-2">
-                              <Button
-                                onClick={() => {
-                                  setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
-                                  void bridge?.decide(req.id, 'denied');
-                                }}
-                              >
-                                Deny
-                              </Button>
-                              <Button
-                                variant="primary"
-                                onClick={() => {
-                                  setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
-                                  void bridge?.decide(req.id, 'approved');
-                                }}
-                              >
-                                Approve
-                              </Button>
-                            </div>
-                          </div>
-                        ))}
+                <div
+                  ref={threadContentRef}
+                  style={{ paddingBottom: composerHeight + 16 }}
+                  className="mx-auto flex min-h-full w-full max-w-[680px] flex-col px-6 pt-5"
+                >
+                  {conversation.length === 0 && pendingConfirmations.length === 0 ? (
+                    <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
+                      <MiniOrb size="sm" />
+                      <div className="text-[14px] font-medium text-[var(--ink)] opacity-75">
+                        Ask Eevee anything
                       </div>
-                    ) : null}
-                  </div>
-                )}
+                    </div>
+                  ) : (
+                    <div className="mt-auto flex flex-col">
+                      {conversation.map((entry, idx) => {
+                        const prev = idx > 0 ? conversation[idx - 1] : undefined;
+                        const next = idx + 1 < conversation.length ? conversation[idx + 1] : undefined;
+                        const isRun = prev?.kind === entry.kind && entry.at - prev.at <= TIME_RUN_GAP_MS;
+                        const isLastInRun =
+                          !next || next.kind !== entry.kind || next.at - entry.at > TIME_RUN_GAP_MS;
+
+                        return entry.kind === 'user'
+                          ? renderUserBubble(entry, isRun)
+                          : renderAssistantBubble(entry, isRun, isLastInRun);
+                      })}
+
+                      {pendingConfirmations.length > 0 ? (
+                        <div className="mt-3 flex flex-col gap-2">
+                          {pendingConfirmations.map((req) => (
+                            <div
+                              key={req.id}
+                              className="rounded-[16px] bg-[var(--dork-bubble)] p-3.5"
+                            >
+                              <div className="text-[13.5px] font-medium text-[var(--ink)]">{req.summary}</div>
+                              {req.details ? (
+                                <div className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--muted)]">
+                                  {req.details}
+                                </div>
+                              ) : null}
+                              <div className="mt-2.5 flex justify-end gap-2">
+                                <Button
+                                  onClick={() => {
+                                    setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
+                                    void bridge?.decide(req.id, 'denied');
+                                  }}
+                                >
+                                  Deny
+                                </Button>
+                                <Button
+                                  variant="primary"
+                                  onClick={() => {
+                                    setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
+                                    void bridge?.decide(req.id, 'approved');
+                                  }}
+                                >
+                                  Approve
+                                </Button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
               </div>
 
-              <div className="shrink-0 pt-1 pb-5">
-                <ComposerCard
-                  inputRef={inputRef}
-                  value={draft}
-                  onChange={setDraft}
-                  attachments={attachments}
-                  onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
-                  onPickImages={() => void handlePickImages()}
-                  onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
-                  onSubmit={() => void handleSubmit()}
-                  onStop={() => void bridge?.stopChatStream()}
-                  onFallbackVoice={() => bridge?.toggleTalk()}
-                  isStreaming={state.streamingEntryId !== null}
-                />
+              <div
+                ref={composerWrapRef}
+                style={{
+                  background:
+                    'linear-gradient(to top, var(--canvas-bg) 0%, var(--canvas-bg) calc(100% - 14px), transparent 100%)',
+                }}
+                className="pointer-events-none absolute inset-x-0 bottom-0 z-10 pt-3.5 pb-5"
+              >
+                <div className="pointer-events-auto mx-auto w-full max-w-[680px] px-6">
+                  <ComposerCard
+                    inputRef={inputRef}
+                    value={draft}
+                    onChange={setDraft}
+                    attachments={attachments}
+                    onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+                    onPickImages={() => void handlePickImages()}
+                    onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
+                    onSubmit={() => void handleSubmit()}
+                    onStop={() => void bridge?.stopChatStream()}
+                    onFallbackVoice={() => bridge?.toggleTalk()}
+                    isStreaming={state.streamingEntryId !== null}
+                  />
+                </div>
               </div>
             </div>
           )}
