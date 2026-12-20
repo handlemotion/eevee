@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/handlemotion/eevee/compare/desktop-v0.5.0...desktop-v0.6.0) (2026-12-20)
+
+
+### Features
+
+* **devices:** add TV devices and per-device audio output selection ([60e2011](https://github.com/handlemotion/eevee/commit/60e2011c8ed2a2b00ef636de701adb84ec7ee8f3))
+
+
+### Performance
+
+* **desktop:** minimize idle CPU for wake-word and audio capture ([f637b31](https://github.com/handlemotion/eevee/commit/f637b31150de102bf6dd1cc8390764b7f1d51b20))
+
 ## [0.5.0](https://github.com/handlemotion/eevee/compare/desktop-v0.4.0...desktop-v0.5.0) (2026-12-20)
 
 
