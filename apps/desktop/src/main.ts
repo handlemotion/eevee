@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { hostname } from 'node:os';
+import { hostname, userInfo } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -87,12 +87,10 @@ const SETTINGS_WIDTH = 448;
 const SETTINGS_HEIGHT = 610;
 const ORB_SIZE = 116;
 const ORB_BOTTOM_MARGIN = 22;
-const OVERLAY_WIDTH = 444;
-const OVERLAY_DEFAULT_HEIGHT = 76;
-const OVERLAY_MIN_HEIGHT = 68;
-const OVERLAY_MAX_HEIGHT = 620;
-const OVERLAY_RIGHT_MARGIN = 6;
-const OVERLAY_BOTTOM_MARGIN = 6;
+const CHAT_APP_WIDTH = 1200;
+const CHAT_APP_HEIGHT = 800;
+const CHAT_APP_MIN_WIDTH = 900;
+const CHAT_APP_MIN_HEIGHT = 600;
 const GLOBAL_SHORTCUT = 'CommandOrControl+Shift+G';
 const COMPOSER_SHORTCUT = 'Alt+Space';
 const SHORTCUT_LABEL = process.platform === 'darwin' ? '⌘⇧G' : 'Ctrl+Shift+G';
@@ -140,8 +138,7 @@ let cuaStatus: CuaDriverStatus = {
 let settingsWindow: BrowserWindow | undefined;
 let orbWindow: BrowserWindow | undefined;
 let chatWindow: BrowserWindow | undefined;
-let overlayHeight = OVERLAY_DEFAULT_HEIGHT;
-let overlayHasMessages = false;
+let chatWindowPositioned = false;
 let composerDialogOpen = false;
 let orbVisible = false;
 let orbPhase: OrbUpdatePayload['phase'] = 'hidden';
@@ -202,32 +199,16 @@ function broadcastChatState(snapshot: ChatStateSnapshot): void {
   }
 }
 
-function positionOverlayWindow(
-  win: BrowserWindow,
-  height = overlayHeight,
-  options?: { preserveDisplay?: boolean },
-): void {
-  const display =
-    options?.preserveDisplay && win.isVisible()
-      ? screen.getDisplayMatching(win.getBounds())
-      : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+function positionChatAppWindow(win: BrowserWindow): void {
+  if (chatWindowPositioned) return;
+  chatWindowPositioned = true;
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const workArea = display.workArea;
-  const width = Math.min(OVERLAY_WIDTH, Math.max(340, workArea.width - 16));
-  const maxHeight = Math.min(OVERLAY_MAX_HEIGHT, Math.max(240, workArea.height - 32));
-  const clampedHeight = Math.min(Math.max(Math.round(height), OVERLAY_MIN_HEIGHT), maxHeight);
-  const x = Math.round(workArea.x + workArea.width - width - OVERLAY_RIGHT_MARGIN);
-  const y = Math.round(workArea.y + workArea.height - clampedHeight - OVERLAY_BOTTOM_MARGIN);
-  overlayHeight = clampedHeight;
-
-  const current = win.getBounds();
-  if (
-    current.x !== x ||
-    current.y !== y ||
-    current.width !== width ||
-    current.height !== clampedHeight
-  ) {
-    win.setBounds({ x, y, width, height: clampedHeight }, false);
-  }
+  const width = Math.min(CHAT_APP_WIDTH, Math.max(CHAT_APP_MIN_WIDTH, workArea.width - 80));
+  const height = Math.min(CHAT_APP_HEIGHT, Math.max(CHAT_APP_MIN_HEIGHT, workArea.height - 80));
+  const x = Math.round(workArea.x + (workArea.width - width) / 2);
+  const y = Math.round(workArea.y + (workArea.height - height) / 2);
+  win.setBounds({ x, y, width, height }, false);
 }
 
 function showComposerWindow(): void {
@@ -235,8 +216,7 @@ function showComposerWindow(): void {
   if (chatWindow.isMinimized()) {
     chatWindow.restore();
   }
-  positionOverlayWindow(chatWindow, overlayHeight);
-  chatWindow.setIgnoreMouseEvents(false);
+  positionChatAppWindow(chatWindow);
   if (process.platform === 'darwin') app.focus({ steal: true });
   chatWindow.show();
   chatWindow.focus();
@@ -258,8 +238,7 @@ function showChatWindow(draft?: ComposerDraftTransfer): void {
   if (chatWindow.isMinimized()) {
     chatWindow.restore();
   }
-  positionOverlayWindow(chatWindow, overlayHeight);
-  chatWindow.setIgnoreMouseEvents(false);
+  positionChatAppWindow(chatWindow);
   if (process.platform === 'darwin') app.focus({ steal: true });
   chatWindow.show();
   chatWindow.focus();
@@ -829,7 +808,7 @@ async function createOrbWindow(): Promise<BrowserWindow> {
 
   win.setIgnoreMouseEvents(true, { forward: true });
   win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 
   win.on('close', (event) => {
     if (!isQuitting) {
@@ -844,23 +823,24 @@ async function createOrbWindow(): Promise<BrowserWindow> {
 
 async function createChatWindow(): Promise<BrowserWindow> {
   const iconPath = resolveAppIconPath();
+  const isMac = process.platform === 'darwin';
   const win = new BrowserWindow({
-    width: OVERLAY_WIDTH,
-    height: OVERLAY_DEFAULT_HEIGHT,
+    width: CHAT_APP_WIDTH,
+    height: CHAT_APP_HEIGHT,
+    minWidth: CHAT_APP_MIN_WIDTH,
+    minHeight: CHAT_APP_MIN_HEIGHT,
     show: false,
-    frame: false,
-    transparent: true,
-    hasShadow: false,
-    resizable: false,
-    movable: false,
-    alwaysOnTop: true,
-    fullscreenable: false,
-    maximizable: false,
-    minimizable: false,
-    skipTaskbar: true,
     title: 'Eevee',
     ...(iconPath !== undefined ? { icon: iconPath } : {}),
-    backgroundColor: '#00000000',
+    autoHideMenuBar: !isMac,
+    titleBarStyle: isMac ? 'hiddenInset' : 'default',
+    hasShadow: true,
+    resizable: true,
+    movable: true,
+    fullscreenable: true,
+    maximizable: true,
+    minimizable: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1b1e' : '#f3f3f4',
     webPreferences: {
       preload: join(here, 'preload.cjs'),
       contextIsolation: true,
@@ -869,18 +849,9 @@ async function createChatWindow(): Promise<BrowserWindow> {
     },
   });
 
-  win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-
-  win.on('show', () => {
-    win.setIgnoreMouseEvents(false);
-  });
-
-  win.on('blur', () => {
-    if (!overlayHasMessages && !composerDialogOpen && !isQuitting) {
-      win.hide();
-    }
-  });
+  if (!isMac) {
+    win.setMenuBarVisibility(false);
+  }
 
   win.on('close', (event) => {
     if (!isQuitting) {
@@ -889,7 +860,12 @@ async function createChatWindow(): Promise<BrowserWindow> {
     }
   });
 
-  await win.loadFile(join(here, 'renderer', 'chat.html'));
+  const viteDevUrl = !app.isPackaged ? process.env.EEVEE_VITE_DEV_URL?.trim() : undefined;
+  if (viteDevUrl) {
+    await win.loadURL(`${viteDevUrl.replace(/\/+$/, '')}/chat.html`);
+  } else {
+    await win.loadFile(join(here, 'renderer', 'chat.html'));
+  }
   return win;
 }
 
@@ -952,16 +928,30 @@ async function fetchOptionalMemoryContext(): Promise<string | undefined> {
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('granola:bootstrap', (): DesktopBootstrap => ({
-    settings: store.getSettings(),
-    apiKey: store.getApiKeyStatus(),
-    wakeWord: wakeStatus,
-    mcpServers: mcpManager.listStatuses(),
-    platform: process.platform,
-    shortcutLabel: SHORTCUT_LABEL,
-    appVersion: app.getVersion(),
-    updateStatus: updater?.getStatus() ?? { phase: 'idle', currentVersion: app.getVersion() },
-  }));
+  ipcMain.handle('granola:bootstrap', (): DesktopBootstrap => {
+    const cloudSession = store.getCloudSession();
+    let fallbackName = '';
+    try {
+      fallbackName = userInfo().username || '';
+    } catch {
+      fallbackName = '';
+    }
+    return {
+      settings: store.getSettings(),
+      apiKey: store.getApiKeyStatus(),
+      user: cloudSession
+        ? { name: cloudSession.name, email: cloudSession.email }
+        : fallbackName
+          ? { name: fallbackName, email: '' }
+          : null,
+      wakeWord: wakeStatus,
+      mcpServers: mcpManager.listStatuses(),
+      platform: process.platform,
+      shortcutLabel: SHORTCUT_LABEL,
+      appVersion: app.getVersion(),
+      updateStatus: updater?.getStatus() ?? { phase: 'idle', currentVersion: app.getVersion() },
+    };
+  });
 
   ipcMain.handle('granola:check-for-updates', async (): Promise<UpdateStatus> => {
     if (updater === undefined) {
@@ -1366,28 +1356,12 @@ function registerIpcHandlers(): void {
     chatWindow?.hide();
   });
 
-  ipcMain.on(
-    'granola:resize-composer-window',
-    (_event, payload: number | { height?: number; hasMessages?: boolean }) => {
-      if (chatWindow === undefined || chatWindow.isDestroyed()) return;
-      const height = typeof payload === 'number' ? payload : payload?.height;
-      const hasMessages =
-        typeof payload === 'object' && payload !== null && typeof payload.hasMessages === 'boolean'
-          ? payload.hasMessages
-          : undefined;
-      if (hasMessages !== undefined) {
-        overlayHasMessages = hasMessages;
-      }
-      if (typeof height === 'number' && Number.isFinite(height)) {
-        positionOverlayWindow(chatWindow, height, { preserveDisplay: true });
-      }
-    },
-  );
+  ipcMain.on('granola:resize-composer-window', () => {
+    // Desktop app window is user-resizable; no-op for legacy composer resize calls.
+  });
 
-  ipcMain.on('granola:set-overlay-mouse-passthrough', (_event, ignore: boolean) => {
-    if (chatWindow === undefined || chatWindow.isDestroyed()) return;
-    if (typeof ignore !== 'boolean') return;
-    chatWindow.setIgnoreMouseEvents(ignore, ignore ? { forward: true } : undefined);
+  ipcMain.on('granola:set-overlay-mouse-passthrough', () => {
+    // Desktop app window is a standard window; no-op.
   });
 
   ipcMain.on('granola:append-voice-turn', (_event, payload: { source: 'user' | 'model'; text: string }) => {
@@ -1400,9 +1374,6 @@ function registerIpcHandlers(): void {
     if (!store.getApiKeyStatus().configured) {
       void startCloudSignIn();
       return;
-    }
-    if (!overlayHasMessages) {
-      chatWindow?.hide();
     }
     sendToRenderer('granola:toggle-talk');
   });
@@ -1429,9 +1400,18 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
-    // Menu-bar app on macOS: hide the Dock icon. On Windows: set AppUserModelId for notifications.
+    // Show in macOS Dock as a full desktop app; set AppUserModelId on Windows.
     if (process.platform === 'darwin') {
-      app.dock?.hide();
+      app.setActivationPolicy('regular');
+      await app.dock?.show();
+      const dockIcon = resolveAppIconPath();
+      if (dockIcon !== undefined) {
+        try {
+          app.dock?.setIcon(dockIcon);
+        } catch {
+          // Ignore if Dock icon cannot be overridden.
+        }
+      }
       const micAccess = systemPreferences.getMediaAccessStatus('microphone');
       if (micAccess === 'not-determined') {
         void systemPreferences.askForMediaAccess('microphone').catch(() => undefined);
@@ -1605,38 +1585,66 @@ if (!gotSingleInstanceLock) {
     tray.setAuthState(initialSession !== undefined, initialSession?.email ?? '');
     tray.setStatus(store.getApiKeyStatus().configured ? 'listening' : 'setup');
 
-    if (!app.isPackaged && process.env.EEVEE_SEED_PREVIEW === '1' && chatStore.list().length === 0) {
+    if (!app.isPackaged && process.env.EEVEE_SEED_PREVIEW === '1') {
+      const existing = chatStore.list();
       const now = Date.now();
-      chatStore.append({
-        id: 'preview-u1',
-        kind: 'user',
-        text: 'Did my deploy finish?',
-        at: now - 3 * 60_000,
-        source: 'text',
-        mode: 'chat',
-      });
-      chatStore.append({
-        id: 'preview-a1',
-        kind: 'assistant',
-        text: 'Yes — production deploy **#418** succeeded in `42s` with zero warnings.',
-        at: now - 2.9 * 60_000,
-        source: 'text',
-      });
-      chatStore.append({
-        id: 'preview-u2',
-        kind: 'user',
-        text: 'What port is the local bridge on?',
-        at: now - 60_000,
-        source: 'text',
-        mode: 'chat',
-      });
-      chatStore.append({
-        id: 'preview-a2',
-        kind: 'assistant',
-        text: 'It binds automatically on `127.0.0.1` and syncs the port to your account.',
-        at: now - 55_000,
-        source: 'text',
-      });
+      if (!existing.some((e) => e.kind === 'user' || e.kind === 'assistant')) {
+        chatStore.append({
+          id: 'preview-u1',
+          kind: 'user',
+          text: 'Did my deploy finish?',
+          at: now - 3 * 60_000,
+          source: 'text',
+          mode: 'chat',
+        });
+        chatStore.append({
+          id: 'preview-a1',
+          kind: 'assistant',
+          text: 'Yes — production deploy **#418** succeeded in `42s` with zero warnings.',
+          at: now - 2.9 * 60_000,
+          source: 'text',
+        });
+        chatStore.append({
+          id: 'preview-u2',
+          kind: 'user',
+          text: 'What port is the local bridge on?',
+          at: now - 60_000,
+          source: 'text',
+          mode: 'chat',
+        });
+        chatStore.append({
+          id: 'preview-a2',
+          kind: 'assistant',
+          text: 'It binds automatically on `127.0.0.1` and syncs the port to your account.',
+          at: now - 55_000,
+          source: 'text',
+        });
+      }
+      if (!existing.some((e) => e.kind === 'task')) {
+        chatStore.append({
+          id: 'preview-t1',
+          kind: 'task',
+          taskId: 'task-preview-1',
+          description: 'Sync Intercom MCP credentials',
+          target: 'cloud',
+          status: 'running',
+          output: 'Connecting to workspace and verifying OAuth scopes…',
+          createdAt: now - 2 * 60_000,
+          updatedAt: now - 15_000,
+        });
+        chatStore.append({
+          id: 'preview-t2',
+          kind: 'task',
+          taskId: 'task-preview-2',
+          description: 'Check production deploy logs',
+          target: 'cloud',
+          status: 'completed',
+          output: 'Deploy #418 healthy across all regions. Zero error spikes in the last 15m.',
+          createdAt: now - 45 * 60_000,
+          updatedAt: now - 44 * 60_000,
+          finishedAt: now - 44 * 60_000,
+        });
+      }
     }
 
     settingsWindow = await createSettingsWindow();
@@ -1736,8 +1744,12 @@ if (!gotSingleInstanceLock) {
     }
   });
 
+  app.on('activate', () => {
+    showChatWindow();
+  });
+
   app.on('window-all-closed', () => {
-    // Menu-bar app stays alive with no visible windows.
+    // Stay alive in the menu bar / Dock with no visible windows.
   });
 
   app.on('before-quit', () => {

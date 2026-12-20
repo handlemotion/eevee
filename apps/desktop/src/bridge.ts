@@ -30,6 +30,7 @@ export type WakeWordEngineState =
 export interface DesktopBootstrap {
   settings: UserSettings;
   apiKey: ApiKeyStatus;
+  user?: { name: string; email: string } | null;
   wakeWord: WakeWordEngineState;
   mcpServers: McpServerStatus[];
   platform: string;

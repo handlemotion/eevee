@@ -188,8 +188,8 @@ export function ComposerCard({
           textareaRef.current?.focus();
         }
       }}
-      style={focused ? { boxShadow: 'var(--floating-shadow-focus)' } : undefined}
-      className="relative flex cursor-text flex-col gap-1.5 rounded-[20px] border-0 bg-[var(--floating-surface-solid)] [background-image:var(--floating-surface)] p-1 transition-shadow duration-150 [box-shadow:var(--floating-shadow)]"
+      style={focused ? { borderColor: 'var(--composer-border-focus)' } : undefined}
+      className="relative flex cursor-text flex-col gap-1.5 rounded-[16px] border border-[var(--composer-border)] bg-[var(--composer-bg)] p-1.5 transition-colors duration-150"
     >
       {/* Attachments preview strip (only shown when images are attached) */}
       {attachments.length > 0 ? (
@@ -218,8 +218,8 @@ export function ComposerCard({
         </div>
       ) : null}
 
-      {/* Single-row concentric bar: [ + ] [ Ask Eevee ] [ mic ] [ ↑ ] */}
-      <div className="flex items-end gap-0.5">
+      {/* Single-row compact bar matched to Dorks control sizing: [ + ] [ Ask Eevee ] [ mic ] [ ↑ ] */}
+      <div className="flex items-end gap-1">
         <button
           type="button"
           onClick={onPickImages}
@@ -227,7 +227,7 @@ export function ComposerCard({
           aria-label="Attach image"
           className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <line x1="12" y1="5" x2="12" y2="19" />
             <line x1="5" y1="12" x2="19" y2="12" />
           </svg>
@@ -255,7 +255,7 @@ export function ComposerCard({
           }}
           placeholder={dictating ? 'Listening…' : 'Ask Eevee'}
           aria-label="Ask Eevee"
-          className="min-h-[28px] max-h-[112px] flex-1 cursor-text resize-none overflow-y-auto border-0 bg-transparent px-1 py-[4px] text-[13.5px] leading-[20px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
+          className="min-h-[28px] max-h-[112px] flex-1 cursor-text resize-none overflow-y-auto border-0 bg-transparent px-1 py-[4px] text-[14px] leading-[20px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
         />
 
         <button
@@ -270,17 +270,17 @@ export function ComposerCard({
               : 'bg-transparent text-[var(--tab-icon)] hover:bg-[var(--row-hover)] hover:text-[var(--tab-icon-active)]'
           }`}
         >
-          <IconMicrophone size={16} aria-hidden="true" />
+          <IconMicrophone size={15} aria-hidden="true" />
         </button>
 
-        {/* Black pill send button (wider than tall) */}
+        {/* Compact pill send button */}
         <button
           type="button"
           onClick={handlePrimary}
           disabled={!hasPayload && !isStreaming}
           title={isStreaming && !hasPayload ? 'Stop' : 'Send'}
           aria-label={isStreaming && !hasPayload ? 'Stop' : 'Send'}
-          className="ml-0.5 inline-flex h-7 min-w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:opacity-85"
+          className="ml-0.5 inline-flex h-7 min-w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:opacity-85"
         >
           {isStreaming && !hasPayload ? (
             <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

@@ -61,7 +61,6 @@ mac:
     - from: assets/macos/Assets.car
       to: Assets.car
   extendInfo:
-    LSUIElement: true
     CFBundleIconName: AppIcon
     NSMicrophoneUsageDescription: "Eevee listens locally for 'Hey Eevee' and streams your voice to Gemini Live Duplex when active."
 

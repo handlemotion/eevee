@@ -1,11 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { IconBrain } from '@central-icons-react/round-filled-radius-2-stroke-2/IconBrain';
+import { IconKeyhole2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconKeyhole2';
+import { IconPuzzle } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPuzzle';
+import { IconMagnifyingGlass2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconMagnifyingGlass2';
+import { IconSidebarSimpleLeftSquare } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconSidebarSimpleLeftSquare';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ConfirmationRequest } from '@eevee/shared';
 import { Button, StatusDot } from '../../../../server/src/client/components/SettingsKit';
-import { CopyIcon } from '../../../../server/src/client/icons';
 import type {
   AssistantChatEntry,
   ChatAttachment,
   ChatStateSnapshot,
+  TaskChatEntry,
+  TaskStatus,
   UserChatEntry,
 } from '../../chat/types';
 import { renderChatMarkdown } from '../chat-markdown';
@@ -14,6 +20,57 @@ import { MiniOrb } from './MiniOrb';
 
 function formatTimestamp(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function formatSidebarDate(ms: number): string {
+  const date = new Date(ms);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) return formatTimestamp(ms);
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate()
+  ) {
+    return 'Yesterday';
+  }
+  const diffDays = Math.floor((now.getTime() - date.getTime()) / 86_400_000);
+  if (diffDays < 7) {
+    return date.toLocaleDateString([], { weekday: 'long' });
+  }
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function isTaskActive(status: TaskStatus): boolean {
+  return status === 'queued' || status === 'provisioning' || status === 'running';
+}
+
+function taskStatusLabel(status: TaskStatus): string {
+  switch (status) {
+    case 'queued':
+      return 'Queued';
+    case 'provisioning':
+      return 'Starting';
+    case 'running':
+      return 'Running';
+    case 'completed':
+      return 'Completed';
+    case 'failed':
+      return 'Failed';
+    case 'cancelled':
+      return 'Cancelled';
+  }
+}
+
+function getUserLetter(user: { name: string; email: string } | null): string {
+  const source = user?.name?.trim() || user?.email?.trim() || 'E';
+  return source[0]!.toUpperCase();
 }
 
 function createPreviewState(): ChatStateSnapshot {
@@ -36,40 +93,43 @@ function createPreviewState(): ChatStateSnapshot {
         at: now - 1.4 * 60_000,
         source: 'text',
       },
+      {
+        id: 't1',
+        kind: 'task',
+        taskId: 'task-1',
+        description: 'Sync Intercom MCP credentials',
+        target: 'cloud',
+        status: 'running',
+        output: 'Connecting to workspace and verifying OAuth scopes…',
+        createdAt: now - 2 * 60_000,
+        updatedAt: now - 10_000,
+      },
+      {
+        id: 't2',
+        kind: 'task',
+        taskId: 'task-2',
+        description: 'Check production deploy logs',
+        target: 'cloud',
+        status: 'completed',
+        output: 'Deploy #418 healthy across all regions.',
+        createdAt: now - 50 * 60_000,
+        updatedAt: now - 49 * 60_000,
+        finishedAt: now - 49 * 60_000,
+      },
     ],
     streamingEntryId: null,
-    activeTaskIds: [],
+    activeTaskIds: ['task-1'],
     voicePhase: 'idle',
     voiceMuted: false,
   };
 }
 
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1200);
-        });
-      }}
-      className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] border-0 bg-transparent px-1 py-0.5 text-[11px] text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
-    >
-      <CopyIcon />
-      <span>{copied ? 'Copied' : 'Copy'}</span>
-    </button>
-  );
-}
-
 const TIME_RUN_GAP_MS = 20 * 60_000;
 
 /**
- * Cardless bottom-right floating overlay:
- * - Solid satin-frosted message bubbles floating directly above the composer
- *   with zero outer card, header bar, or empty-state placeholder.
- * - Dynamic window auto-sizing and mouse pass-through on transparent empty pixels.
+ * Clean macOS desktop app shell:
+ * - Left greyish sidebar: traffic lights top-left, Chat row on top, Search, and Tasks list underneath.
+ * - Right inset rounded canvas: user bubble top-right, flat-fill messages thread, and composer docked at bottom.
  */
 export function ChatApp() {
   const bridge = window.granola;
@@ -84,22 +144,17 @@ export function ChatApp() {
         }
       : createPreviewState(),
   );
+  const [user, setUser] = useState<{ name: string; email: string } | null>(null);
   const [pendingConfirmations, setPendingConfirmations] = useState<ConfirmationRequest[]>([]);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [stickToBottom, setStickToBottom] = useState(true);
-  const [isScrolledDown, setIsScrolledDown] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const threadContentRef = useRef<HTMLDivElement | null>(null);
-  const controlsWrapRef = useRef<HTMLDivElement | null>(null);
-  const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const lastMeasuredRef = useRef<{ height: number; hasMessages: boolean }>({
-    height: -1,
-    hasMessages: false,
-  });
-  const lastPassthroughRef = useRef<boolean | null>(null);
 
   const conversation = useMemo(
     () =>
@@ -110,49 +165,37 @@ export function ChatApp() {
     [state.entries],
   );
 
+  const tasks = useMemo(
+    () =>
+      state.entries
+        .filter((entry): entry is TaskChatEntry => entry.kind === 'task')
+        .sort((a, b) => {
+          const aActive = isTaskActive(a.status) ? 1 : 0;
+          const bActive = isTaskActive(b.status) ? 1 : 0;
+          if (aActive !== bActive) return bActive - aActive;
+          return b.createdAt - a.createdAt;
+        }),
+    [state.entries],
+  );
+
+  const filteredTasks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return tasks;
+    return tasks.filter(
+      (task) =>
+        task.description.toLowerCase().includes(q) ||
+        (task.output && task.output.toLowerCase().includes(q)) ||
+        taskStatusLabel(task.status).toLowerCase().includes(q),
+    );
+  }, [tasks, searchQuery]);
+
+  const selectedTask = useMemo(
+    () => (selectedTaskId ? tasks.find((t) => t.id === selectedTaskId) ?? null : null),
+    [tasks, selectedTaskId],
+  );
+
   const voiceActive = state.voicePhase === 'live' || state.voicePhase === 'connecting';
-  const hasThreadContent = conversation.length > 0 || pendingConfirmations.length > 0;
-  const hasAboveContent = hasThreadContent || voiceActive;
-
-  const measureAndResize = useCallback(() => {
-    if (!bridge) return;
-    const controlsH = controlsWrapRef.current ? controlsWrapRef.current.offsetHeight + 8 : 0;
-    const threadH = threadContentRef.current ? threadContentRef.current.offsetHeight + 20 : 0;
-    const composerH = composerWrapRef.current ? composerWrapRef.current.offsetHeight : 40;
-    const gapH = hasAboveContent && !hasThreadContent ? 8 : 0;
-    const outerPad = 28; // pt-3 (12px) + pb-4 (16px)
-    const total = Math.ceil(outerPad + controlsH + threadH + gapH + composerH);
-
-    if (
-      lastMeasuredRef.current.height !== total ||
-      lastMeasuredRef.current.hasMessages !== hasAboveContent
-    ) {
-      lastMeasuredRef.current = { height: total, hasMessages: hasAboveContent };
-      bridge.resizeComposerWindow(total, hasAboveContent);
-    }
-  }, [bridge, hasAboveContent, hasThreadContent]);
-
-  useLayoutEffect(() => {
-    measureAndResize();
-  }, [
-    measureAndResize,
-    conversation,
-    pendingConfirmations,
-    attachments,
-    draft,
-    voiceActive,
-  ]);
-
-  useEffect(() => {
-    if (!bridge) return;
-    const obs = new ResizeObserver(() => {
-      measureAndResize();
-    });
-    if (composerWrapRef.current) obs.observe(composerWrapRef.current);
-    if (controlsWrapRef.current) obs.observe(controlsWrapRef.current);
-    if (threadContentRef.current) obs.observe(threadContentRef.current);
-    return () => obs.disconnect();
-  }, [bridge, measureAndResize, hasAboveContent, hasThreadContent]);
+  const userLetter = useMemo(() => getUserLetter(user), [user]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -160,6 +203,7 @@ export function ChatApp() {
     if (theme === 'dark' || theme === 'light') {
       document.documentElement.dataset.theme = theme;
     }
+
     const focusComposer = () => {
       inputRef.current?.focus();
       requestAnimationFrame(() => {
@@ -175,20 +219,23 @@ export function ChatApp() {
     if (!bridge) {
       cancelAnimationFrame(rafId);
       document.documentElement.classList.add('is-preview');
-      if (params.get('filled') === '1') {
-        setDraft('Can you check logs too?');
-      }
       return () => {
         window.removeEventListener('focus', focusComposer);
       };
     }
+
     void bridge.getChatState().then((snap) => setState(snap));
+    void bridge.bootstrap().then((boot) => {
+      setUser(boot.user ?? null);
+    });
 
     const offChat = bridge.onChatUpdated((next) => setState(next));
     const offFocus = bridge.onComposerFocus(() => {
+      setSelectedTaskId(null);
       focusComposer();
     });
     const offDraft = bridge.onChatDraft((d) => {
+      setSelectedTaskId(null);
       setDraft(d.text);
       setAttachments([...d.attachments]);
       setTimeout(() => inputRef.current?.focus(), 20);
@@ -196,6 +243,12 @@ export function ChatApp() {
     const offConfirm = bridge.onConfirmation((req) => {
       setPendingConfirmations((prev) => (prev.some((x) => x.id === req.id) ? prev : [...prev, req]));
     });
+    const offAuth = bridge.onApiKeyChanged(() => {
+      void bridge.bootstrap().then((boot) => {
+        setUser(boot.user ?? null);
+      });
+    });
+
     return () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener('focus', focusComposer);
@@ -203,61 +256,16 @@ export function ChatApp() {
       offFocus();
       offDraft();
       offConfirm();
+      offAuth();
     };
   }, [bridge]);
 
   useEffect(() => {
-    if (!bridge) return;
-    const onMove = (event: MouseEvent) => {
-      let passthrough: boolean;
-      if (event.buttons !== 0) {
-        passthrough = false;
-      } else {
-        const el = document.elementFromPoint(event.clientX, event.clientY);
-        const hit = Boolean(el?.closest('[data-floating-hit="true"]'));
-        passthrough = !hit;
-      }
-      if (lastPassthroughRef.current !== passthrough) {
-        lastPassthroughRef.current = passthrough;
-        bridge.setOverlayMousePassthrough(passthrough);
-      }
-    };
-    window.addEventListener('mousemove', onMove);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      if (lastPassthroughRef.current !== false) {
-        lastPassthroughRef.current = false;
-        bridge.setOverlayMousePassthrough(false);
-      }
-    };
-  }, [bridge]);
-
-  const updateScrollMask = useCallback(() => {
     const el = viewportRef.current;
-    if (!el) {
-      setIsScrolledDown(false);
-      return;
-    }
-    setIsScrolledDown(el.scrollTop > 4 && el.scrollHeight > el.clientHeight + 2);
-  }, []);
-
-  useEffect(() => {
-    const el = viewportRef.current;
-    if (stickToBottom && el) {
+    if (!selectedTask && stickToBottom && el) {
       el.scrollTop = el.scrollHeight;
     }
-    updateScrollMask();
-  }, [conversation, pendingConfirmations, stickToBottom, updateScrollMask]);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        bridge?.hideChatWindow();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [bridge]);
+  }, [conversation, pendingConfirmations, stickToBottom, selectedTask]);
 
   const handleSubmit = async () => {
     const text = draft.trim();
@@ -304,43 +312,36 @@ export function ChatApp() {
     inputRef.current?.focus();
   };
 
+  const handleSelectChat = useCallback(() => {
+    setSelectedTaskId(null);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
+
   const renderUserBubble = (entry: UserChatEntry, isRun: boolean) => (
     <div
       key={entry.id}
-      className={`group animate-rise-in relative flex flex-col items-end ${isRun ? 'mt-1.5' : 'mt-2.5'}`}
+      className={`animate-rise-in flex flex-col items-end ${isRun ? 'mt-1' : 'mt-3'}`}
     >
       {entry.attachments && entry.attachments.length > 0 ? (
         <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
           {entry.attachments.map((att) => (
             <img
               key={att.id}
-              data-floating-hit="true"
               src={`data:${att.mimeType};base64,${att.dataBase64}`}
               alt={att.name}
-              className="max-h-[150px] max-w-[210px] rounded-[14px] object-cover [box-shadow:var(--floating-bubble-shadow)]"
+              className="max-h-[180px] max-w-[260px] rounded-[12px] object-cover"
             />
           ))}
         </div>
       ) : null}
 
       {entry.text ? (
-        <div className="relative max-w-[84%]">
-          <div
-            data-floating-hit="true"
-            data-selectable
-            title={formatTimestamp(entry.at)}
-            className="whitespace-pre-wrap break-words rounded-[18px] bg-[var(--floating-surface-solid)] [background-image:var(--user-bubble)] px-3.5 py-2 text-[13.5px] leading-[1.42] text-[var(--user-bubble-fg)] [box-shadow:var(--floating-bubble-shadow)]"
-          >
-            {entry.text}
-          </div>
-          <div className="pointer-events-none absolute -top-2.5 left-1 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100">
-            <div
-              data-floating-hit="true"
-              className="rounded-full bg-[var(--floating-surface-solid)] px-1 [box-shadow:var(--floating-pill-shadow)]"
-            >
-              <CopyButton text={entry.text} />
-            </div>
-          </div>
+        <div
+          data-selectable
+          title={formatTimestamp(entry.at)}
+          className="max-w-[80%] whitespace-pre-wrap break-words rounded-[12px] bg-[var(--user-bubble)] px-3.5 py-2 text-[14px] leading-[1.4286] text-[var(--user-bubble-fg)]"
+        >
+          {entry.text}
         </div>
       ) : null}
     </div>
@@ -349,207 +350,378 @@ export function ChatApp() {
   const renderAssistantBubble = (entry: AssistantChatEntry, isRun: boolean, showAvatar: boolean) => (
     <div
       key={entry.id}
-      className={`group animate-rise-in relative flex items-end gap-2 ${isRun ? 'mt-1.5' : 'mt-2.5'}`}
+      className={`animate-rise-in flex items-end gap-2 ${isRun ? 'mt-1' : 'mt-3'}`}
     >
       <div className="flex h-7 w-7 shrink-0 items-center justify-center">
-        {showAvatar ? (
-          <div data-floating-hit="true" className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.12)]">
-            <MiniOrb size="xs" live={entry.streaming} />
-          </div>
-        ) : null}
+        {showAvatar ? <MiniOrb size="xs" live={entry.streaming} /> : null}
       </div>
 
-      <div className="relative max-w-[80%]">
-        <div
-          data-floating-hit="true"
-          data-selectable
-          title={formatTimestamp(entry.at)}
-          style={
-            entry.error
-              ? { boxShadow: '0 0 0 0.5px var(--error-bubble-ring), 0 8px 20px rgba(0, 0, 0, 0.28)' }
-              : undefined
-          }
-          className={`break-words rounded-[18px] px-3.5 py-2 text-[13.5px] leading-[1.42] [box-shadow:var(--floating-bubble-shadow)] ${
-            entry.error
-              ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
-              : 'bg-[var(--floating-surface-solid)] [background-image:var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
-          }`}
-        >
-          {entry.error ? (
-            entry.error
-          ) : entry.streaming && !entry.text ? (
-            <div className="inline-flex items-center gap-1 py-1" aria-label="Thinking">
-              <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)]" />
-              <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:160ms]" />
-              <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:320ms]" />
-            </div>
-          ) : (
-            <div
-              className="eevee-md"
-              onClick={(event) => {
-                const a = (event.target as HTMLElement).closest('a[data-external-href]') as HTMLAnchorElement | null;
-                if (a?.dataset.externalHref) {
-                  event.preventDefault();
-                  void bridge?.openExternal(a.dataset.externalHref);
-                  return;
-                }
-                const btn = (event.target as HTMLElement).closest('button[data-copy-code]') as HTMLButtonElement | null;
-                if (btn) {
-                  const code = btn.closest('.md-code-block')?.querySelector('code')?.textContent ?? '';
-                  void navigator.clipboard?.writeText(code);
-                  const prev = btn.textContent;
-                  btn.textContent = 'Copied';
-                  setTimeout(() => {
-                    btn.textContent = prev;
-                  }, 1200);
-                }
-              }}
-              dangerouslySetInnerHTML={{ __html: renderChatMarkdown(entry.text) }}
-            />
-          )}
-        </div>
-
-        {!entry.streaming && entry.text ? (
-          <div className="pointer-events-none absolute -top-2.5 right-1 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100">
-            <div
-              data-floating-hit="true"
-              className="rounded-full bg-[var(--floating-surface-solid)] px-1 [box-shadow:var(--floating-pill-shadow)]"
-            >
-              <CopyButton text={entry.text} />
-            </div>
+      <div
+        data-selectable
+        title={formatTimestamp(entry.at)}
+        className={`max-w-[80%] break-words rounded-[12px] px-3.5 py-2 text-[14px] leading-[1.4286] ${
+          entry.error
+            ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
+            : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
+        }`}
+      >
+        {entry.error ? (
+          entry.error
+        ) : entry.streaming && !entry.text ? (
+          <div className="inline-flex items-center gap-1 py-1" aria-label="Thinking">
+            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)]" />
+            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:160ms]" />
+            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:320ms]" />
           </div>
-        ) : null}
+        ) : (
+          <div
+            className="eevee-md"
+            onClick={(event) => {
+              const a = (event.target as HTMLElement).closest('a[data-external-href]') as HTMLAnchorElement | null;
+              if (a?.dataset.externalHref) {
+                event.preventDefault();
+                void bridge?.openExternal(a.dataset.externalHref);
+                return;
+              }
+              const btn = (event.target as HTMLElement).closest('button[data-copy-code]') as HTMLButtonElement | null;
+              if (btn) {
+                const code = btn.closest('.md-code-block')?.querySelector('code')?.textContent ?? '';
+                void navigator.clipboard?.writeText(code);
+                const prev = btn.textContent;
+                btn.textContent = 'Copied';
+                setTimeout(() => {
+                  btn.textContent = prev;
+                }, 1200);
+              }
+            }}
+            dangerouslySetInnerHTML={{ __html: renderChatMarkdown(entry.text) }}
+          />
+        )}
       </div>
     </div>
   );
 
   return (
-    <div
-      className={`flex h-full w-full flex-col justify-end px-4 pt-3 pb-4 ${
-        bridge ? '' : 'mx-auto max-w-[444px]'
-      }`}
-    >
-      {/* Floating micro-controls row — only visible when bubbles/voice/confirmations are shown */}
-      {hasAboveContent ? (
-        <div
-          ref={controlsWrapRef}
-          className="mb-2 flex shrink-0 items-center justify-end gap-1.5"
-        >
-          {voiceActive ? (
+    <div className="flex h-full w-full overflow-hidden bg-[var(--shell-bg)] p-1">
+      {/* Left greyish sidebar */}
+      {sidebarOpen ? (
+        <aside className="flex w-[264px] shrink-0 flex-col bg-[var(--shell-bg)] select-none">
+          {/* Top draggable strip: native traffic lights left, collapse sidebar button aligned right */}
+          <div className="app-drag mb-1.5 flex h-8 shrink-0 items-center justify-end pr-1.5 pt-[1px]">
             <button
               type="button"
-              data-floating-hit="true"
-              onClick={() => bridge?.toggleMute()}
-              className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-[var(--floating-surface-solid)] [background-image:var(--floating-surface)] px-2.5 text-[11px] font-medium text-[var(--text)] [box-shadow:var(--floating-pill-shadow)] transition-opacity hover:opacity-90"
+              onClick={() => setSidebarOpen(false)}
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+              className="app-no-drag inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]"
             >
-              <StatusDot tone={state.voiceMuted ? 'signing_in' : 'connected'} />
-              <span>{state.voiceMuted ? 'Muted' : 'Listening'}</span>
+              <IconSidebarSimpleLeftSquare size={15} aria-hidden="true" />
             </button>
-          ) : null}
+          </div>
 
-          <button
-            type="button"
-            data-floating-hit="true"
-            onClick={() => bridge?.hideChatWindow()}
-            title="Close (Esc)"
-            aria-label="Close"
-            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--floating-surface-solid)] [background-image:var(--floating-surface)] text-[var(--muted)] [box-shadow:var(--floating-pill-shadow)] transition-colors hover:text-[var(--text)]"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
+          <div className="flex min-h-0 flex-1 flex-col gap-3 px-1 pb-2">
+            {/* Primary nav link rows */}
+            <nav className="flex flex-col gap-[3px]" aria-label="Primary">
+              <button
+                type="button"
+                onClick={handleSelectChat}
+                className={`flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors ${
+                  selectedTask === null
+                    ? 'bg-[var(--sidebar-item-active)]'
+                    : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
+                }`}
+              >
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
+                  <MiniOrb size="2xs" live={voiceActive && !state.voiceMuted} />
+                </span>
+                <span className="truncate">Eevee</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => bridge?.openSettings()}
+                className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 bg-transparent px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors hover:bg-[var(--sidebar-item-hover)]"
+              >
+                <IconPuzzle size={16} aria-hidden="true" className="shrink-0 text-[var(--sidebar-nav-icon)]" />
+                <span className="truncate">Connections</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => bridge?.openSettings()}
+                className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 bg-transparent px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors hover:bg-[var(--sidebar-item-hover)]"
+              >
+                <IconKeyhole2 size={16} aria-hidden="true" className="shrink-0 text-[var(--sidebar-nav-icon)]" />
+                <span className="truncate">Vault</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => bridge?.openSettings()}
+                className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 bg-transparent px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors hover:bg-[var(--sidebar-item-hover)]"
+              >
+                <IconBrain size={16} aria-hidden="true" className="shrink-0 text-[var(--sidebar-nav-icon)]" />
+                <span className="truncate">Memory</span>
+              </button>
+            </nav>
+
+            {/* Search + Tasks list (no dividers) */}
+            <div className="flex min-h-0 flex-1 flex-col gap-1">
+              <label className="flex h-8 shrink-0 cursor-text items-center gap-2 px-2 text-[14px] text-[var(--sidebar-search)]">
+                <IconMagnifyingGlass2 size={15} aria-hidden="true" className="shrink-0" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search"
+                  aria-label="Search tasks"
+                  className="w-full cursor-text border-0 bg-transparent p-0 text-[14px] text-[var(--ink)] placeholder:text-[var(--sidebar-search)] outline-none"
+                />
+              </label>
+
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+                {filteredTasks.length === 0 ? (
+                  <div className="px-3 py-2.5 text-[12.5px] text-[var(--muted)] opacity-75">
+                    {searchQuery.trim() ? 'No matching tasks' : 'No tasks yet'}
+                  </div>
+                ) : (
+                  filteredTasks.map((task) => {
+                    const active = isTaskActive(task.status);
+                    const selected = selectedTask?.id === task.id;
+                    return (
+                      <button
+                        key={task.id}
+                        type="button"
+                        onClick={() => setSelectedTaskId(task.id)}
+                        className={`flex w-full cursor-pointer flex-col gap-[3px] rounded-[10px] border-0 px-3 py-2.5 text-left transition-colors ${
+                          selected
+                            ? 'bg-[var(--sidebar-item-active)]'
+                            : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-[7px]">
+                          {active ? (
+                            <StatusDot tone="connected" />
+                          ) : task.status === 'failed' ? (
+                            <StatusDot tone="error" />
+                          ) : null}
+                          <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
+                            {task.description}
+                          </span>
+                        </div>
+                        <span className="text-[12.5px] text-[var(--muted)]">
+                          {active
+                            ? `${taskStatusLabel(task.status)} · ${formatSidebarDate(task.createdAt)}`
+                            : formatSidebarDate(task.finishedAt ?? task.updatedAt)}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Bottom-left user pfp */}
+            <div className="flex shrink-0 items-center px-2 pt-1">
+              <button
+                type="button"
+                onClick={() => bridge?.openSettings()}
+                title={user ? `${user.name || user.email} · Settings` : 'Settings'}
+                aria-label={user ? `${user.name || user.email} settings` : 'Account and settings'}
+                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--user-avatar-bg)] text-[11px] font-medium text-[var(--ink)] transition-colors hover:bg-[var(--sidebar-item-hover)]"
+              >
+                <span>{userLetter}</span>
+              </button>
+            </div>
+          </div>
+        </aside>
       ) : null}
 
-      {/* Cardless floating message stack */}
-      {hasThreadContent ? (
-        <div
-          ref={viewportRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            setStickToBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 64);
-            updateScrollMask();
-          }}
-          className={`-mx-4 flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-2 pb-3 ${
-            isScrolledDown ? 'floating-thread-mask' : ''
-          }`}
-        >
-          <div ref={threadContentRef} className="mt-auto flex flex-col">
-            {conversation.map((entry, idx) => {
-              const prev = idx > 0 ? conversation[idx - 1] : undefined;
-              const next = idx + 1 < conversation.length ? conversation[idx + 1] : undefined;
-              const isRun = prev?.kind === entry.kind && entry.at - prev.at <= TIME_RUN_GAP_MS;
-              const isLastInRun =
-                !next || next.kind !== entry.kind || next.at - entry.at > TIME_RUN_GAP_MS;
-
-              return entry.kind === 'user'
-                ? renderUserBubble(entry, isRun)
-                : renderAssistantBubble(entry, isRun, isLastInRun);
-            })}
-
-            {pendingConfirmations.length > 0 ? (
-              <div className="mt-2.5 flex flex-col gap-2">
-                {pendingConfirmations.map((req) => (
-                  <div
-                    key={req.id}
-                    data-floating-hit="true"
-                    className="rounded-[16px] bg-[var(--floating-surface-solid)] [background-image:var(--floating-surface)] p-3 [box-shadow:var(--floating-bubble-shadow)]"
-                  >
-                    <div className="text-[13px] font-medium text-[var(--ink)]">{req.summary}</div>
-                    {req.details ? (
-                      <div className="mt-1 whitespace-pre-wrap text-[12px] text-[var(--muted)]">
-                        {req.details}
-                      </div>
-                    ) : null}
-                    <div className="mt-2.5 flex justify-end gap-2">
-                      <Button
-                        onClick={() => {
-                          setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
-                          void bridge?.decide(req.id, 'denied');
-                        }}
-                      >
-                        Deny
-                      </Button>
-                      <Button
-                        variant="primary"
-                        onClick={() => {
-                          setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
-                          void bridge?.decide(req.id, 'approved');
-                        }}
-                      >
-                        Approve
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+      {/* Right inset rounded content canvas */}
+      <main className={`flex min-w-0 flex-1 ${sidebarOpen ? 'pl-1' : ''}`}>
+        <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[12px] border border-[var(--canvas-border)] bg-[var(--canvas-bg)]">
+          {/* Draggable top strip inside canvas (shows expand sidebar button when collapsed, and voice pill when active) */}
+          <header
+            className={`app-drag flex h-8 shrink-0 items-center justify-between pr-4 pt-[1px] ${
+              sidebarOpen ? 'pl-4' : 'pl-[76px]'
+            }`}
+          >
+            <div className="app-no-drag flex items-center">
+              {!sidebarOpen ? (
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen(true)}
+                  title="Expand sidebar"
+                  aria-label="Expand sidebar"
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
+                >
+                  <IconSidebarSimpleLeftSquare size={15} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+            {voiceActive ? (
+              <div className="app-no-drag flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => bridge?.toggleMute()}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-[var(--dork-bubble)] px-3 text-[12px] font-medium text-[var(--text)] transition-opacity hover:opacity-85"
+                >
+                  <StatusDot tone={state.voiceMuted ? 'signing_in' : 'connected'} />
+                  <span>{state.voiceMuted ? 'Muted' : 'Listening'}</span>
+                </button>
               </div>
             ) : null}
-          </div>
-        </div>
-      ) : null}
+          </header>
 
-      {/* Floating bottom-right composer */}
-      <div
-        ref={composerWrapRef}
-        className={`shrink-0 ${hasAboveContent && !hasThreadContent ? 'mt-2' : ''}`}
-      >
-        <ComposerCard
-          inputRef={inputRef}
-          value={draft}
-          onChange={setDraft}
-          attachments={attachments}
-          onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
-          onPickImages={() => void handlePickImages()}
-          onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
-          onSubmit={() => void handleSubmit()}
-          onStop={() => void bridge?.stopChatStream()}
-          onFallbackVoice={() => bridge?.toggleTalk()}
-          onEscape={() => bridge?.hideChatWindow()}
-          isStreaming={state.streamingEntryId !== null}
-        />
-      </div>
+          {selectedTask ? (
+            /* Selected task detail view */
+            <div className="mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col overflow-y-auto px-6 pb-6">
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <h1 className="m-0 text-[20px] leading-snug font-medium text-[var(--ink)]">
+                    {selectedTask.description}
+                  </h1>
+                  <div className="mt-1 flex items-center gap-2 text-[12.5px] text-[var(--muted)]">
+                    <span>{taskStatusLabel(selectedTask.status)}</span>
+                    <span>·</span>
+                    <span>{formatSidebarDate(selectedTask.createdAt)}</span>
+                    <span>·</span>
+                    <span>{selectedTask.target === 'computer' ? 'This Mac' : 'Cloud'}</span>
+                  </div>
+                </div>
+                {isTaskActive(selectedTask.status) ? (
+                  <Button onClick={() => void bridge?.cancelChatTask(selectedTask.id)}>
+                    Cancel
+                  </Button>
+                ) : null}
+              </div>
+
+              {selectedTask.error ? (
+                <div
+                  data-selectable
+                  className="mt-5 rounded-[12px] bg-[var(--error-bubble-bg)] px-4 py-3 text-[13.5px] text-[var(--err)]"
+                >
+                  {selectedTask.error}
+                </div>
+              ) : null}
+
+              {selectedTask.output ? (
+                <div className="mt-5">
+                  <div className="mb-2 text-[12px] font-medium text-[var(--muted)]">Output</div>
+                  <div
+                    data-selectable
+                    className="whitespace-pre-wrap break-words rounded-[12px] bg-[var(--dork-bubble)] px-4 py-3 text-[13.5px] leading-[1.5] text-[var(--text)]"
+                  >
+                    {selectedTask.output}
+                  </div>
+                </div>
+              ) : isTaskActive(selectedTask.status) ? (
+                <div className="mt-5 text-[13.5px] text-[var(--muted)]">Working on it…</div>
+              ) : null}
+
+              {selectedTask.stderr ? (
+                <div className="mt-4">
+                  <div className="mb-2 text-[12px] font-medium text-[var(--muted)]">Logs</div>
+                  <pre
+                    data-selectable
+                    className="m-0 overflow-x-auto whitespace-pre-wrap break-words rounded-[12px] bg-[var(--dork-bubble)] px-4 py-3 font-mono text-[12px] leading-[1.5] text-[var(--muted)]"
+                  >
+                    {selectedTask.stderr}
+                  </pre>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            /* Centered messages thread + bottom composer */
+            <div className="mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col px-6">
+              <div
+                ref={viewportRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  setStickToBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 64);
+                }}
+                className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 pb-4"
+              >
+                {conversation.length === 0 && pendingConfirmations.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
+                    <MiniOrb size="sm" />
+                    <div className="text-[14px] font-medium text-[var(--ink)] opacity-75">
+                      Ask Eevee anything
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-auto flex flex-col">
+                    {conversation.map((entry, idx) => {
+                      const prev = idx > 0 ? conversation[idx - 1] : undefined;
+                      const next = idx + 1 < conversation.length ? conversation[idx + 1] : undefined;
+                      const isRun = prev?.kind === entry.kind && entry.at - prev.at <= TIME_RUN_GAP_MS;
+                      const isLastInRun =
+                        !next || next.kind !== entry.kind || next.at - entry.at > TIME_RUN_GAP_MS;
+
+                      return entry.kind === 'user'
+                        ? renderUserBubble(entry, isRun)
+                        : renderAssistantBubble(entry, isRun, isLastInRun);
+                    })}
+
+                    {pendingConfirmations.length > 0 ? (
+                      <div className="mt-3 flex flex-col gap-2">
+                        {pendingConfirmations.map((req) => (
+                          <div
+                            key={req.id}
+                            className="rounded-[16px] bg-[var(--dork-bubble)] p-3.5"
+                          >
+                            <div className="text-[13.5px] font-medium text-[var(--ink)]">{req.summary}</div>
+                            {req.details ? (
+                              <div className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--muted)]">
+                                {req.details}
+                              </div>
+                            ) : null}
+                            <div className="mt-2.5 flex justify-end gap-2">
+                              <Button
+                                onClick={() => {
+                                  setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
+                                  void bridge?.decide(req.id, 'denied');
+                                }}
+                              >
+                                Deny
+                              </Button>
+                              <Button
+                                variant="primary"
+                                onClick={() => {
+                                  setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
+                                  void bridge?.decide(req.id, 'approved');
+                                }}
+                              >
+                                Approve
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+
+              <div className="shrink-0 pt-1 pb-5">
+                <ComposerCard
+                  inputRef={inputRef}
+                  value={draft}
+                  onChange={setDraft}
+                  attachments={attachments}
+                  onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+                  onPickImages={() => void handlePickImages()}
+                  onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
+                  onSubmit={() => void handleSubmit()}
+                  onStop={() => void bridge?.stopChatStream()}
+                  onFallbackVoice={() => bridge?.toggleTalk()}
+                  isStreaming={state.streamingEntryId !== null}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </main>
     </div>
   );
 }
