@@ -299,6 +299,7 @@ app.use('/v1/confirmations/*', requireUser);
 app.use('/v1/confirmations', requireUser);
 app.use('/v1/idempotency/*', requireUser);
 app.use('/v1/live/*', requireUser);
+app.use('/v1/chat/*', requireUser);
 app.use('/v1/mcp/connections/*', requireUser);
 app.use('/v1/mcp/connections', requireUser);
 app.use('/v1/tools/*', requireUser);

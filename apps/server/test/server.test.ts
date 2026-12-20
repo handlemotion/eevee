@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { checkCallback, parseAgyModels } from '../src/antigravity/agy.js';
 import { isAllowedRedirectUri } from '../src/auth/device.js';
@@ -231,4 +232,38 @@ test('Vault helpers derive names, refs, and metadata-only task prompt sections',
   assert.match(prompt, /eevee-vault/);
   assert.match(prompt, /stripe_login \(login: Stripe · dashboard\.stripe\.com\)/);
   assert.match(prompt, /personal_visa \(card: Personal Visa\)/);
+});
+
+test("every route reading c.get('user') is protected by requireUser middleware", () => {
+  const src = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  const middlewares = Array.from(
+    src.matchAll(/^app\.use\('([^']+)',\s*requireUser\);/gm),
+    (m) => m[1]!,
+  );
+
+  const lines = src.split('\n');
+  const uncovered: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i]!.match(/^app\.(get|post|put|patch|delete|all)\('([^']+)'/);
+    if (!match) continue;
+    const method = match[1]!.toUpperCase();
+    const path = match[2]!;
+
+    let end = i + 1;
+    while (end < lines.length && !/^(app\.|export default\b)/.test(lines[end]!)) {
+      end++;
+    }
+    const body = lines.slice(i, end).join('\n');
+    if (!body.includes("c.get('user')")) continue;
+
+    const covered = middlewares.some(
+      (mw) => mw === path || (mw.endsWith('/*') && path.startsWith(mw.slice(0, -1))),
+    );
+    if (!covered) {
+      uncovered.push(`${method} ${path}`);
+    }
+  }
+
+  assert.deepEqual(uncovered, []);
 });

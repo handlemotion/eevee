@@ -188,6 +188,7 @@ function positionComposerWindow(win: BrowserWindow, height = composerHeight): vo
 function showComposerWindow(): void {
   if (composerWindow === undefined || composerWindow.isDestroyed()) return;
   positionComposerWindow(composerWindow, composerHeight);
+  if (process.platform === 'darwin') app.focus({ steal: true });
   composerWindow.show();
   composerWindow.focus();
   composerWindow.webContents.send('granola:composer-focus');
@@ -195,7 +196,7 @@ function showComposerWindow(): void {
 
 function toggleComposerWindow(): void {
   if (composerWindow === undefined || composerWindow.isDestroyed()) return;
-  if (composerWindow.isVisible() && composerWindow.isFocused()) {
+  if (composerWindow.isVisible()) {
     composerWindow.hide();
     return;
   }
@@ -220,6 +221,7 @@ function showChatWindow(draft?: ComposerDraftTransfer): void {
     chatWindow.restore();
   }
   positionChatWindow(chatWindow);
+  if (process.platform === 'darwin') app.focus({ steal: true });
   chatWindow.show();
   chatWindow.focus();
   if (draft !== undefined) {
@@ -822,7 +824,7 @@ async function createComposerWindow(): Promise<BrowserWindow> {
   });
 
   win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 
   win.on('blur', () => {
     if (!composerDialogOpen && !isQuitting) {
@@ -869,7 +871,7 @@ async function createChatWindow(): Promise<BrowserWindow> {
   });
 
   win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 
   win.on('close', (event) => {
     if (!isQuitting) {
@@ -1563,9 +1565,12 @@ if (!gotSingleInstanceLock) {
     });
 
     // Global shortcut for the floating bottom-center composer (Alt+Space / Option+Space).
-    globalShortcut.register(COMPOSER_SHORTCUT, () => {
+    const composerShortcutOk = globalShortcut.register(COMPOSER_SHORTCUT, () => {
       toggleComposerWindow();
     });
+    if (!composerShortcutOk) {
+      console.warn(`[eevee] Global shortcut ${COMPOSER_SHORTCUT} could not be registered (likely claimed by another app).`);
+    }
 
     // Boot offline wake-word engine in the background (downloads once if missing).
     void initWakeWordEngine(true);
