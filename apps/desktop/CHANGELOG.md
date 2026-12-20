@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/handlemotion/eevee/compare/desktop-v0.4.0...desktop-v0.5.0) (2026-12-20)
+
+
+### Features
+
+* **voice,imessage:** add ambient location/weather cache, iMessage tapback reactions, and silent tool calls ([f55274e](https://github.com/handlemotion/eevee/commit/f55274e5cd455fd7a072b07f7a337d0f9d70d9a6))
+
+
+### Fixes
+
+* **desktop:** stage @granola/shared in packaged app ([22b9021](https://github.com/handlemotion/eevee/commit/22b90213e9ab610d2f988be503c654ec01cea961))
+
 ## [0.4.0](https://github.com/handlemotion/eevee/compare/desktop-v0.3.0...desktop-v0.4.0) (2026-12-20)
 
 
