@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.9.0](https://github.com/handlemotion/eevee/compare/desktop-v0.8.0...desktop-v0.9.0) (2026-12-20)
+
+
+### Features
+
+* **cua:** integrate Cua Driver desktop & cloud MCP, overlay polish, and chat auth guard ([f34a1c0](https://github.com/handlemotion/eevee/commit/f34a1c0e2eed65edee8f1740b0fd414bc018db70))
+* **desktop:** redesign desktop app shell with sidebar, Dorks chat styling, Dock icon, Electron 45, and Vite HMR ([0985084](https://github.com/handlemotion/eevee/commit/0985084fb3e9b4443b08684b76b393aaf441a28f))
+* **desktop:** remove fresh context and topic switching from floating chat ([7785057](https://github.com/handlemotion/eevee/commit/7785057eb81af8c7ced7d840c98fcdf2e1c88b8a))
+
+
+### Fixes
+
+* **chat:** require auth on /v1/chat/stream and improve macOS composer focus ([cdb2a60](https://github.com/handlemotion/eevee/commit/cdb2a60959f6fb9c97fa9b4bcf9d809da047b8e9))
+
 ## [0.8.0](https://github.com/handlemotion/eevee/compare/desktop-v0.7.0...desktop-v0.8.0) (2026-12-20)
 
 
