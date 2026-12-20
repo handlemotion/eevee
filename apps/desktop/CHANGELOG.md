@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/handlemotion/eevee/compare/desktop-v0.7.0...desktop-v0.8.0) (2026-12-20)
+
+
+### Features
+
+* **desktop:** add floating composer and chat UI with streaming endpoint ([3a74d33](https://github.com/handlemotion/eevee/commit/3a74d33a35d31671bb2ddc0daefdf2a5d3b55562))
+
 ## [0.7.0](https://github.com/handlemotion/eevee/compare/desktop-v0.6.0...desktop-v0.7.0) (2026-12-20)
 
 
