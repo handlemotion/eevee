@@ -6,7 +6,17 @@ import { IconLock } from '@central-icons-react/round-filled-radius-2-stroke-2/Ic
 import { IconNoteText } from '@central-icons-react/round-filled-radius-2-stroke-2/IconNoteText';
 import { IconPlugin1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPlugin1';
 import { IconSettingsGear2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconSettingsGear2';
+import { IconTelevision } from '@central-icons-react/round-filled-radius-2-stroke-2/IconTelevision';
+import { IconArrowBoxRight } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowBoxRight';
+import { IconArrowRotateClockwise } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowRotateClockwise';
+import { IconCheckmark2Small } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCheckmark2Small';
+import { IconPause } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconPause';
+import { IconPencil } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconPencil';
+import { IconPlay } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconPlay';
 import { IconPlusMedium } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconPlusMedium';
+import { IconSquareArrowTopRight } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconSquareArrowTopRight';
+import { IconSquareBehindSquare1 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconSquareBehindSquare1';
+import { IconTrashCanSimple } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconTrashCanSimple';
 import { ICON_BOAT_APP, ICON_GEMINI, ICON_GOOGLE } from '../ui/brand-icons.js';
 import { ICON_CHEVRON_GRABBER_VERTICAL } from '../ui/icons.js';
 import {
@@ -87,32 +97,7 @@ export function MacbookIcon() {
 }
 
 export function TvIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
-      <rect
-        x="2.5"
-        y="4.5"
-        width="19"
-        height="13"
-        rx="2.5"
-        stroke="currentColor"
-        strokeWidth="2"
-      />
-      <path
-        d="M8 20.5h8"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
+  return <IconTelevision size={16} aria-hidden="true" className={className} />;
 }
 
 export function MoonIcon() {
@@ -132,108 +117,35 @@ export function ChevronGrabberVerticalIcon() {
 }
 
 export function CheckIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
-      <path
-        d="M5 13L9.5 17.5L19 7"
-        stroke="currentColor"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <IconCheckmark2Small size={14} aria-hidden="true" className={className} />;
 }
 
 export function CopyIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
-      <rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" strokeWidth="2" />
-      <path
-        d="M6 15H5C3.89543 15 3 14.1046 3 13V5C3 3.89543 3.89543 3 5 3H13C14.1046 3 15 3.89543 15 5V6"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
+  return <IconSquareBehindSquare1 size={14} aria-hidden="true" className={className} />;
 }
 
 export function ExternalLinkIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
-      <path
-        d="M14 5H19V10M19 5L11 13M10 6H7C5.89543 6 5 6.89543 5 8V17C5 18.1046 5.89543 19 7 19H16C17.1046 19 18 18.1046 18 17V14"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <IconSquareArrowTopRight size={14} aria-hidden="true" className={className} />;
 }
 
 export function PencilIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
-      <path
-        d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <IconPencil size={14} aria-hidden="true" className={className} />;
 }
 
 export function TrashIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
-      <path
-        d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <IconTrashCanSimple size={14} aria-hidden="true" className={className} />;
+}
+
+export function PauseIcon({ className }: { className?: string }) {
+  return <IconPause size={14} aria-hidden="true" className={className} />;
+}
+
+export function PlayIcon({ className }: { className?: string }) {
+  return <IconPlay size={14} aria-hidden="true" className={className} />;
+}
+
+export function SignOutIcon({ className }: { className?: string }) {
+  return <IconArrowBoxRight size={14} aria-hidden="true" className={className} />;
 }
 
 export function SlidersIcon({ className }: { className?: string }) {
@@ -273,22 +185,5 @@ export function PlusIcon({ className }: { className?: string }) {
 }
 
 export function RefreshIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
-      <path
-        d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <IconArrowRotateClockwise size={14} aria-hidden="true" className={className} />;
 }

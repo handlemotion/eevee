@@ -2,9 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, type McpAuthMode, type McpConnection } from '../api.js';
 import {
   EllipsisIcon,
+  PauseIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
   RefreshIcon,
+  SignOutIcon,
   TrashIcon,
 } from '../icons.js';
 import { notify } from './Toast.js';
@@ -653,14 +656,24 @@ export function ConnectionsSection() {
                     onClick={() => void handleToggleEnabled(conn, !conn.enabled)}
                     className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
                   >
-                    <span>{conn.enabled ? 'Disable' : 'Enable'}</span>
+                    <span className="inline-flex items-center gap-2">
+                      <span className="text-[var(--muted)]">
+                        {conn.enabled ? <PauseIcon /> : <PlayIcon />}
+                      </span>
+                      <span>{conn.enabled ? 'Disable' : 'Enable'}</span>
+                    </span>
                   </Menu.Item>
                   {conn.oauthStatus.authenticated ? (
                     <Menu.Item
                       onClick={() => void handleOAuthSignOut(conn)}
                       className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
                     >
-                      <span>Sign out OAuth</span>
+                      <span className="inline-flex items-center gap-2">
+                        <span className="text-[var(--muted)]">
+                          <SignOutIcon />
+                        </span>
+                        <span>Sign out OAuth</span>
+                      </span>
                     </Menu.Item>
                   ) : null}
                   <div className="my-1 h-px bg-[var(--row-divider)]" />
