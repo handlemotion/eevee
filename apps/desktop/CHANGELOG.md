@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/handlemotion/eevee/compare/desktop-v0.6.0...desktop-v0.7.0) (2026-12-20)
+
+
+### Features
+
+* **tv:** add LG webOS auto-discovery and local scan/pair bridge ([d21b164](https://github.com/handlemotion/eevee/commit/d21b1643e4d93f171a18f1319ead048f708011cb))
+
 ## [0.6.0](https://github.com/handlemotion/eevee/compare/desktop-v0.5.0...desktop-v0.6.0) (2026-12-20)
 
 
