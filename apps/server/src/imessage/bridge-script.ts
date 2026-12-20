@@ -501,6 +501,22 @@ const TOOLS = [
     },
   },
   {
+    name: 'react_message',
+    description: 'Send an iMessage tapback reaction (love, like, dislike, laugh, emphasize, question) to a user message. If the reaction alone is the best response, return [NO_REPLY] as your text output.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        messageId: { type: 'string', description: 'The messageId of the incoming iMessage to react to' },
+        reaction: {
+          type: 'string',
+          enum: ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question'],
+          description: 'Tapback reaction type',
+        },
+      },
+      required: ['messageId', 'reaction'],
+    },
+  },
+  {
     name: 'request_confirmation',
     description: 'Park an irreversible action behind Eevee ConfirmationGate before executing it.',
     inputSchema: {

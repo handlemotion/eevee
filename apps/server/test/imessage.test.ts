@@ -11,13 +11,15 @@ import {
 } from '../src/imessage/bridge-script.js';
 import { COALESCE_MS, DEFAULT_CHAT_MODEL } from '../src/imessage/constants.js';
 import {
+  InkboxClient,
   formatPlainTextReply,
   normalizeE164,
+  normalizeInkboxReaction,
   parseInkboxWebhook,
   signInkboxPayload,
   verifyInkboxSignature,
 } from '../src/imessage/inkbox.js';
-import { buildChatTurnPrompt, formatTaskCompletionText } from '../src/imessage/persona.js';
+import { buildChatTurnPrompt, formatTaskCompletionText, isNoReplySentinel } from '../src/imessage/persona.js';
 
 test('normalizeE164 validates and normalizes E.164 phone numbers', () => {
   assert.equal(normalizeE164('+1 (555) 123-4567'), '+15551234567');
@@ -213,9 +215,10 @@ test('in-box bridge script includes WebSocket push, HTTP fallback, orphan-proces
   assert.match(EEVEE_BRIDGE_JS, /process\.kill\(-child\.pid, signal\)/);
   assert.match(EEVEE_BRIDGE_JS, /SELF_EXIT_IDLE_MS = 12 \* 60_000/);
   assert.match(EEVEE_BRIDGE_JS, /process\.on\('SIGTERM'/);
-  // MCP server exposes shared memory + task delegation tools
+  // MCP server exposes shared memory, reactions, + task delegation tools
   assert.match(EEVEE_MCP_JS, /search_memory/);
   assert.match(EEVEE_MCP_JS, /save_memory/);
+  assert.match(EEVEE_MCP_JS, /react_message/);
   assert.match(EEVEE_MCP_JS, /delegate_task/);
   assert.match(EEVEE_MCP_JS, /request_confirmation/);
   // Launch & drain scripts
@@ -257,4 +260,55 @@ test('authenticateBridgeRequest accepts Bearer header or WebSocket ?token query 
 
   const staleToken = await mintBridgeToken(secret, 'user_ws', 1);
   assert.equal(await authenticateBridgeRequest(fakeEnv, undefined, staleToken), null);
+});
+
+test('iMessage reactions normalize tapbacks, send Inkbox POST /reactions with Idempotency-Key, and support [NO_REPLY]', async () => {
+  assert.equal(normalizeInkboxReaction('love'), 'love');
+  assert.equal(normalizeInkboxReaction('❤️'), 'love');
+  assert.equal(normalizeInkboxReaction('👍'), 'like');
+  assert.equal(normalizeInkboxReaction('haha'), 'laugh');
+  assert.equal(normalizeInkboxReaction('‼️'), 'emphasize');
+  assert.equal(normalizeInkboxReaction('?'), 'question');
+  assert.equal(normalizeInkboxReaction('unknown_emoji'), null);
+
+  assert.equal(isNoReplySentinel('[NO_REPLY]'), true);
+  assert.equal(isNoReplySentinel('  NO_REPLY  '), true);
+  assert.equal(isNoReplySentinel(''), true);
+  assert.equal(isNoReplySentinel('on it'), false);
+
+  const prompt = buildChatTurnPrompt({
+    userText: 'sounds good thanks',
+    messageId: 'msg_react_1',
+    ambientContext: 'Approximate user location: Mexico City, CMX, MX.',
+  });
+  assert.match(prompt, /messageId: msg_react_1/);
+  assert.match(prompt, /react_message/);
+  assert.match(prompt, /Mexico City/);
+
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({ id: 'react_99' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as unknown as typeof fetch;
+
+  try {
+    const client = new InkboxClient('key_123', 'id_eevee', 'https://api.inkbox.ai');
+    const res = await client.sendReaction('msg_react_1', 'like');
+    assert.deepEqual(res, { reactionId: 'react_99' });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.url, 'https://api.inkbox.ai/api/v1/imessage/reactions?agent_identity_id=id_eevee');
+    const headers = calls[0]?.init?.headers as Record<string, string>;
+    assert.equal(headers['x-api-key'], 'key_123');
+    assert.equal(headers['Idempotency-Key'], 'react-msg_react_1-like');
+    assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), {
+      message_id: 'msg_react_1',
+      reaction: 'like',
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

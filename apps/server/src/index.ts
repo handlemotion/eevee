@@ -21,6 +21,11 @@ import {
   getBoatAuthStatus,
   takeBoatState,
 } from './boat/auth.js';
+import {
+  extractLocationFromRequest,
+  fetchFastWeather,
+  saveUserLocation,
+} from './context/ambient.js';
 import { type Env } from './env.js';
 import {
   createCloudLiveInteraction,
@@ -72,7 +77,13 @@ import {
 } from './settings.js';
 import { mintEphemeralToken, TokenNotConfiguredError } from './token.js';
 import { authenticateBridgeRequest } from './imessage/bridge-auth.js';
-import { normalizeE164, parseInkboxWebhook, verifyInkboxSignature } from './imessage/inkbox.js';
+import {
+  InkboxClient,
+  normalizeE164,
+  normalizeInkboxReaction,
+  parseInkboxWebhook,
+  verifyInkboxSignature,
+} from './imessage/inkbox.js';
 
 export { ConfirmationStoreObject } from './do/confirmation-object.js';
 export { TaskCoordinator } from './do/task-coordinator.js';
@@ -326,17 +337,55 @@ app.get('/v1/settings', async (c) => {
   return c.json({ settings: await loadAccountSettings(c.env, user.id) });
 });
 
+function scheduleWaitUntil(
+  c: { executionCtx: { waitUntil(promise: Promise<unknown>): void } },
+  promise: Promise<unknown>,
+): void {
+  try {
+    c.executionCtx.waitUntil(promise.catch(() => {}));
+  } catch {
+    void promise.catch(() => {});
+  }
+}
+
+/**
+ * Captures the user's approximate Cloudflare location and pre-warms the 15-minute
+ * edge weather cache in the background so voice & iMessage always respond instantly.
+ */
+function warmAmbientFromRequest(
+  c: { env: Env; req: { raw: Request }; executionCtx: { waitUntil(promise: Promise<unknown>): void } },
+  userId: string,
+): void {
+  const loc = extractLocationFromRequest(c.req.raw);
+  if (!loc) return;
+  scheduleWaitUntil(
+    c,
+    Promise.all([
+      saveUserLocation(c.env.DB, userId, loc).catch(() => {}),
+      fetchFastWeather(loc).catch(() => null),
+    ]),
+  );
+}
+
 app.patch('/v1/settings', async (c) => {
   const user = c.get('user');
   const body = await readBody<Partial<AccountSettings>>(c);
-  const current = await loadAccountSettings(c.env, user.id);
+  const existingRow = await c.env.DB.prepare('select settings_json as settingsJson from user_settings where user_id = ?')
+    .bind(user.id)
+    .first<{ settingsJson: string }>();
+  const existingParsed = parseSettingsJson(existingRow?.settingsJson);
+  const current = normalizeAccountSettings(existingParsed);
   const next = normalizeAccountSettings(body, current);
+  const mergedJson = JSON.stringify({
+    ...(existingParsed.lastLocation ? { lastLocation: existingParsed.lastLocation } : {}),
+    ...next,
+  });
   const now = Date.now();
   await c.env.DB.prepare(
     'insert into user_settings (user_id, settings_json, updated_at) values (?, ?, ?) ' +
       'on conflict (user_id) do update set settings_json = excluded.settings_json, updated_at = excluded.updated_at',
   )
-    .bind(user.id, JSON.stringify(next), now)
+    .bind(user.id, mergedJson, now)
     .run();
   return c.json({ settings: next });
 });
@@ -404,6 +453,7 @@ app.post('/v1/computers/register', async (c) => {
     .run();
 
   const account = await loadAccountSettings(c.env, user.id);
+  warmAmbientFromRequest(c, user.id);
   return c.json({
     computer: { id, name: effectiveName, platform, lastSeenAt: now, kind: 'computer', settings: effectiveSettings },
     account,
@@ -413,6 +463,7 @@ app.post('/v1/computers/register', async (c) => {
 app.get('/v1/computers/:id/config', async (c) => {
   const user = c.get('user');
   const computerId = c.req.param('id');
+  warmAmbientFromRequest(c, user.id);
   const row = await c.env.DB.prepare(
     'select id, name, platform, settings_json as settingsJson, last_seen_at as lastSeenAt, created_at as createdAt from computers where id = ? and user_id = ?',
   )
@@ -982,8 +1033,19 @@ app.get('/v1/live/status', async (c) => {
 });
 
 app.post('/v1/live/interactions', async (c) => {
+  const user = c.get('user');
   const body = await readBody<CloudLiveInteractionInput & Record<string, unknown>>(c);
-  return c.json(await createCloudLiveInteraction(c.env, c.get('user').id, body));
+  const location = extractLocationFromRequest(c.req.raw);
+  if (location) {
+    scheduleWaitUntil(c, saveUserLocation(c.env.DB, user.id, location));
+  }
+  return c.json(
+    await createCloudLiveInteraction(c.env, user.id, {
+      ...body,
+      ...(location ? { location } : {}),
+      waitUntil: (p) => scheduleWaitUntil(c, p),
+    }),
+  );
 });
 
 app.post('/v1/live/interactions/:id/revoke', async (c) => {
@@ -1536,6 +1598,31 @@ app.post('/v1/imessage/bridge/mcp', async (c) => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ userId: auth.userId, taskId }),
     });
+  }
+
+  if (tool === 'react_message') {
+    const messageId = typeof args.messageId === 'string' ? args.messageId.trim() : '';
+    const reaction = normalizeInkboxReaction(args.reaction);
+    if (!messageId || !reaction) {
+      return c.json(
+        {
+          error: 'invalid_request',
+          message: 'messageId and a valid reaction (love, like, dislike, laugh, emphasize, question) are required',
+        },
+        400,
+      );
+    }
+    const channel = await c.env.DB.prepare('select identity_id as identityId from imessage_channels where user_id = ?')
+      .bind(auth.userId)
+      .first<{ identityId: string }>();
+    const apiKey =
+      (await getSecret(c.env, auth.userId, 'INKBOX_API_KEY').catch(() => undefined)) ?? c.env.INKBOX_API_KEY?.trim();
+    if (!channel || !apiKey) {
+      return c.json({ error: 'imessage_not_configured', message: 'iMessage channel is not configured.' }, 400);
+    }
+    const inkbox = new InkboxClient(apiKey, channel.identityId, c.env.INKBOX_API_URL?.trim() || undefined);
+    const result = await inkbox.sendReaction(messageId, reaction);
+    return c.json({ ok: true, messageId, reaction, ...result });
   }
 
   if (tool === 'request_confirmation') {

@@ -17,12 +17,13 @@ import { DurableObject } from 'cloudflare:workers';
 import { ANTIGRAVITY_TOKEN } from '../antigravity/sign-in.js';
 import { userBoatKey } from '../boat/auth.js';
 import { BOAT_READY_STATES, BoatClient } from '../boat/client.js';
+import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
 import { mintBridgeToken } from '../imessage/bridge-auth.js';
 import { buildChatBridgeLaunchScript, EEVEE_BRIDGE_DRAIN_SCRIPT } from '../imessage/bridge-script.js';
 import { COALESCE_MS, DEFAULT_CHAT_MODEL } from '../imessage/constants.js';
 import { InkboxClient } from '../imessage/inkbox.js';
-import { buildChatTurnPrompt, formatCurrentTimeContext, formatTaskCompletionText } from '../imessage/persona.js';
+import { buildChatTurnPrompt, formatTaskCompletionText, isNoReplySentinel } from '../imessage/persona.js';
 import { resolveVoiceKey } from '../live/interactions.js';
 import { buildTaskMcpConfig } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
@@ -388,9 +389,10 @@ export class TextSession extends DurableObject<Env> {
 
     const channel = await this.loadChannel(st.userId);
     const isColdWake = st.state === 'sleeping';
+    const lastMessageId = rows[rows.length - 1]?.id;
 
-    // Load shared MemoryEngine context + currently running background tasks.
-    const [memoryContext, runningTasks] = await Promise.all([
+    // Load shared MemoryEngine context, running tasks, and last-known location + edge-cached weather in parallel.
+    const [memoryContext, runningTasks, location] = await Promise.all([
       new MemoryEngine(this.env.DB, st.userId).buildSessionMemoryContext({ maxRecentItems: 10 }).catch(() => ''),
       this.env.DB.prepare(
         "select id, description, status from tasks where user_id = ? and status in ('queued', 'provisioning', 'running') order by created_at desc limit 5",
@@ -399,15 +401,26 @@ export class TextSession extends DurableObject<Env> {
         .all<{ id: string; description: string; status: string }>()
         .then((r) => r.results)
         .catch(() => []),
+      loadUserLocation(this.env.DB, st.userId).catch(() => null),
     ]);
 
+    const weather = location
+      ? await fetchFastWeather(location, {
+          timeoutMs: 350,
+          waitUntil: (p) => this.ctx.waitUntil(p),
+        }).catch(() => null)
+      : null;
+
+    const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
     const activeTasksSummary = runningTasks.map((t) => `- [${t.status}] ${t.description} (${t.id})`).join('\n');
     const prompt = buildChatTurnPrompt({
       userText: userText || '(attachment)',
+      ...(lastMessageId ? { messageId: lastMessageId } : {}),
       mediaUrls,
       memoryContext,
       activeTasksSummary,
-      timeContext: formatCurrentTimeContext(),
+      timeContext,
+      ...(ambientContext ? { ambientContext } : {}),
       isColdWake,
     });
 
@@ -759,9 +772,11 @@ export class TextSession extends DurableObject<Env> {
       input.turnId,
     );
 
-    const replyText =
-      (input.reply ?? '').trim() ||
-      (input.ok ? '' : `hit an error: ${(input.error ?? 'unknown error').slice(0, 140)}`);
+    const rawReply = (input.reply ?? '').trim();
+    const suppressed = input.ok && isNoReplySentinel(rawReply);
+    const replyText = suppressed
+      ? ''
+      : rawReply || (input.ok ? '' : `hit an error: ${(input.error ?? 'unknown error').slice(0, 140)}`);
 
     const channel = await this.loadChannel(input.userId);
     if (channel && st.conversationId && replyText) {

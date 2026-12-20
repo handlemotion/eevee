@@ -54,25 +54,89 @@ export const END_CALL_TOOL: LiveInteractionTool = {
 
 export const DEFAULT_LIVE_TOOLS: LiveInteractionTool[] = [{ type: 'google_search' }, END_CALL_TOOL];
 
+export interface UserLocation {
+  city?: string;
+  region?: string;
+  country?: string;
+  timezone?: string;
+  latitude?: number;
+  longitude?: number;
+  postalCode?: string;
+  updatedAt?: number;
+}
+
+export interface AmbientWeather {
+  temperatureC: number;
+  apparentTemperatureC: number;
+  condition: string;
+  highC?: number;
+  lowC?: number;
+  rainChancePct?: number;
+  fetchedAt: number;
+}
+
+/**
+ * Formats a concise, zero-latency ambient context line (location + local weather)
+ * so Eevee can answer local weather, location, and nearby questions directly.
+ */
+export function formatLocationAndWeatherContext(opts: {
+  location?: UserLocation | null;
+  weather?: AmbientWeather | null;
+}): string {
+  const lines: string[] = [];
+  const loc = opts.location;
+  if (loc) {
+    const place = [loc.city, loc.region, loc.country].filter((p) => typeof p === 'string' && p.trim() !== '').join(', ');
+    if (place) {
+      const coords =
+        typeof loc.latitude === 'number' &&
+        Number.isFinite(loc.latitude) &&
+        typeof loc.longitude === 'number' &&
+        Number.isFinite(loc.longitude)
+          ? ` (${loc.latitude.toFixed(2)}, ${loc.longitude.toFixed(2)})`
+          : '';
+      lines.push(`Approximate user location: ${place}${coords}.`);
+    }
+  }
+  const w = opts.weather;
+  if (w) {
+    const tempF = Math.round((w.temperatureC * 9) / 5 + 32);
+    const feelsF = Math.round((w.apparentTemperatureC * 9) / 5 + 32);
+    const parts = [
+      `${Math.round(w.temperatureC)}°C (${tempF}°F), feels like ${Math.round(w.apparentTemperatureC)}°C (${feelsF}°F), ${w.condition}`,
+    ];
+    if (typeof w.highC === 'number' && typeof w.lowC === 'number') {
+      parts.push(`high ${Math.round(w.highC)}°C / low ${Math.round(w.lowC)}°C`);
+    }
+    if (typeof w.rainChancePct === 'number') {
+      parts.push(`${Math.round(w.rainChancePct)}% rain chance`);
+    }
+    lines.push(
+      `Current local weather: ${parts.join(', ')}. Answer local weather questions directly from this without calling search.`,
+    );
+  }
+  return lines.join(' ');
+}
+
 /**
  * Shared behavioral rules across Voice and iMessage so Eevee feels like one fast,
  * direct assistant everywhere.
  */
 export const EEVEE_CORE_STYLE_RULES = [
   'Be brief and fast: default to 1 to 2 crisp sentences and lead directly with the answer. Only elaborate if asked.',
-  'Zero filler or stalling: never say "umm", "uhh", "hmm", "yeah let me see", "let me check", "checking now", "hold on", "one second", "sure!", "of course!", or "great question!", never repeat the user\'s question back, and never end with "let me know if you need anything else."',
-  'Answer directly from context when you already know it (such as current date/time/timezone or memory) with zero tool calls.',
-  'Keep lookups fast: run one direct query for simple info (weather, directions, traffic, hours, news, facts) instead of chaining exploratory searches.',
+  'Zero filler or stalling: never say "umm", "uhh", "hmm", "yeah let me see", "let me check", "let me look that up", "checking now", "hold on", "one second", "déjame ver", "déjame checar", "un segundo", "sure!", "of course!", or "great question!", never repeat the user\'s question back, and never end with "let me know if you need anything else."',
+  'Answer directly from context when you already know it (such as current date/time/timezone, approximate location, current local weather, or memory) with zero tool calls.',
+  'Keep lookups fast: run one direct query for simple info (directions, traffic, hours, news, facts) instead of chaining exploratory searches.',
   'Match the user\'s language naturally (English, Spanish, etc.).',
 ].join(' ');
 
 export const EEVEE_VOICE_SYSTEM_INSTRUCTION = [
   'You are Eevee, the user\'s sharp, fast personal voice assistant living in their macOS menu bar.',
   EEVEE_CORE_STYLE_RULES,
-  'Stay silent while a search or tool runs — NEVER fill silence with "umm", "let me see", "checking now", or "hold on"; deliver the answer as soon as it returns.',
+  'When calling Google Search or any tool, speak ZERO words beforehand — stay completely silent until the result returns, then deliver the answer directly. NEVER fill silence with "let me check", "checking now", "umm", "hold on", or "déjame ver".',
   'Never read markdown, URLs, or bullet lists aloud.',
   'If the user is already speaking as the session opens, answer directly with no greeting; otherwise say a 1–2 word cue ("Yeah?" or "Listening.").',
-  'Use Google Search directly for quick real-time lookups (weather, directions, traffic, hours, news, facts). Only use delegate_task for heavy, multi-step, or long-running background work.',
+  'Use Google Search directly for quick real-time lookups not already in context (directions, traffic, hours, news, facts). Only use delegate_task for heavy, multi-step, or long-running background work.',
   'You CAN and MUST end the call with the end_call tool — never claim you cannot end or hang up calls. Saying goodbye alone does not close the call; treat standalone "thanks", "thank you", "gracias", or "muchas gracias" as meaning we are done — whenever the conversation is finished, the user thanks you to wrap up, asks to hang up in any language ("hang up", "colgar", "cuelga", "ya es todo", "bye", "adiós", "nos vemos", "that is all"), or you say a farewell, say at most 1–2 words and call end_call immediately in the same turn.',
 ].join(' ');
 
@@ -82,6 +146,11 @@ export const EEVEE_TEXT_SYSTEM_INSTRUCTION = [
   `- ${EEVEE_CORE_STYLE_RULES}`,
   '- Plain text only. Never use Markdown headings, tables, bullet walls, or raw code fences unless explicitly asked.',
   '- Match casual, clear texting cadence — direct, grounded, zero fluff.',
+  '',
+  'Reactions (iMessage tapbacks):',
+  '- You have react_message(messageId, reaction) supporting: love, like, dislike, laugh, emphasize, question.',
+  '- When a tapback reaction is cleaner than a text bubble (e.g. quick acknowledgments like "thanks", "got it", "sounds good", "on my way", funny remarks, or confirming you saw an update), call react_message on the user\'s messageId and reply with exactly [NO_REPLY] so no extra text bubble is sent.',
+  '- You may also react AND send a short reply when both fit naturally. Use reactions tastefully, like a human friend — not on every message.',
   '',
   'Memory:',
   '- You share the same memory engine as voice Eevee. Use search_memory when recalling personal facts/preferences, and proactively call save_memory whenever the user shares durable personal facts (home/work location, neighborhood, name, family, job, preferences, or explicit "remember X") even if mentioned casually during another request.',
@@ -94,8 +163,8 @@ export const EEVEE_TEXT_SYSTEM_INSTRUCTION = [
 ].join('\n');
 
 const VOICE_SPEED_AND_NO_FILLER_ADDENDUM =
-  'Be brief and fast: default to 1 to 2 crisp spoken sentences, lead directly with the answer, and never use filler or stalling phrases ("umm", "uhh", "let me see", "checking now", "hold on", "sure!", "of course!"). ' +
-  'Stay silent while tools or Google Search run, and answer date/time or known facts directly without searching.';
+  'Be brief and fast: default to 1 to 2 crisp spoken sentences, lead directly with the answer, and never use filler or stalling phrases ("umm", "uhh", "let me see", "let me check", "checking now", "hold on", "déjame ver", "sure!", "of course!"). ' +
+  'When calling Google Search or any tool, speak ZERO words beforehand — stay completely silent until the result returns, and answer date/time, location, or local weather directly from context without searching.';
 
 const VOICE_END_CALL_ADDENDUM =
   'If the user is already speaking or asking a question as the session opens, answer directly without a filler greeting. ' +
@@ -134,13 +203,15 @@ export function formatCurrentTimeContext(opts?: {
 export interface BuildVoiceInstructionOptions {
   toolContextHint?: string;
   timeContext?: string;
+  ambientContext?: string;
   memoryGuidance?: string;
 }
 
 /**
  * Composes the effective voice system instruction, upgrading any legacy saved
- * prompt so zero-filler speed rules, end_call capability, current time, memory
- * guidance, and MCP tool hints are always present without duplication.
+ * prompt so zero-filler speed rules, end_call capability, current time, ambient
+ * location/weather, memory guidance, and MCP tool hints are always present
+ * without duplication.
  */
 export function buildEffectiveVoiceSystemInstruction(
   baseInstruction: string,
@@ -155,7 +226,7 @@ export function buildEffectiveVoiceSystemInstruction(
   if (trimmed !== '') {
     parts.push(trimmed);
   }
-  if (!trimmed.includes('Stay silent while') && !trimmed.includes('checking now')) {
+  if (!trimmed.includes('speak ZERO words beforehand') && !trimmed.includes('Stay silent while')) {
     parts.push(VOICE_SPEED_AND_NO_FILLER_ADDENDUM);
   }
   const hasEndCallTool = tools.some((tool) => tool.type === 'function' && tool.name === END_CALL_TOOL_NAME);
@@ -165,6 +236,10 @@ export function buildEffectiveVoiceSystemInstruction(
   const trimmedTime = opts.timeContext?.trim() ?? '';
   if (trimmedTime !== '' && !trimmed.includes('Current local time:')) {
     parts.push(trimmedTime);
+  }
+  const trimmedAmbient = opts.ambientContext?.trim() ?? '';
+  if (trimmedAmbient !== '' && !trimmed.includes('Approximate user location:')) {
+    parts.push(trimmedAmbient);
   }
   const trimmedMemory = opts.memoryGuidance?.trim() ?? '';
   if (trimmedMemory !== '' && !trimmed.includes('recall_memory')) {

@@ -66,7 +66,7 @@ test('createLiveInteraction creates a gemini-live-duplex-1 interaction and mints
   assert.match(String(createBody.system_instruction), /end_call/);
   assert.match(String(createBody.system_instruction), /Current local time:/);
   assert.match(String(createBody.system_instruction), /America\/Mexico_City/);
-  assert.match(String(createBody.system_instruction), /Stay silent while/i);
+  assert.match(String(createBody.system_instruction), /stay completely silent/i);
   assert.ok(
     Array.isArray(createBody.tools) &&
       createBody.tools.some((t) => (t as { type?: string }).type === 'google_search') &&
@@ -122,5 +122,5 @@ test('buildEffectiveSystemInstruction upgrades legacy saved prompts with end_cal
   assert.match(effective, /never claim you cannot end/i);
   assert.match(effective, /MUST call the end_call tool/i);
   assert.match(effective, /colgar/i);
-  assert.match(effective, /Stay silent while/i);
+  assert.match(effective, /stay completely silent/i);
 });

@@ -15,6 +15,24 @@
 export const DEFAULT_INKBOX_BASE_URL = 'https://api.inkbox.ai';
 export const DEFAULT_WEBHOOK_MAX_SKEW_SECONDS = 300; // 5 minutes
 
+export const INKBOX_REACTIONS = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question'] as const;
+export type InkboxReaction = (typeof INKBOX_REACTIONS)[number];
+
+export function normalizeInkboxReaction(raw: unknown): InkboxReaction | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if ((INKBOX_REACTIONS as readonly string[]).includes(cleaned)) {
+    return cleaned as InkboxReaction;
+  }
+  if (cleaned === 'heart' || cleaned === '❤️' || cleaned === '❤' || cleaned === '♥') return 'love';
+  if (cleaned === 'thumbs_up' || cleaned === 'thumbsup' || cleaned === '👍') return 'like';
+  if (cleaned === 'thumbs_down' || cleaned === 'thumbsdown' || cleaned === '👎') return 'dislike';
+  if (cleaned === 'haha' || cleaned === 'lol' || cleaned === '😂' || cleaned === '🤣') return 'laugh';
+  if (cleaned === 'exclamation' || cleaned === '!!' || cleaned === '!' || cleaned === '‼️') return 'emphasize';
+  if (cleaned === '?' || cleaned === '❓') return 'question';
+  return null;
+}
+
 export interface InkboxInboundMessage {
   eventId: string;
   eventType: 'imessage.received';
@@ -288,12 +306,17 @@ export class InkboxClient {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
   }
 
-  private async post(path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async post(
+    path: string,
+    body: Record<string, unknown>,
+    extraHeaders?: Record<string, string>,
+  ): Promise<Record<string, unknown>> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         'x-api-key': this.apiKey,
+        ...(extraHeaders ?? {}),
       },
       body: JSON.stringify(body),
     });
@@ -329,6 +352,29 @@ export class InkboxClient {
     });
     return {
       ...(typeof res.id === 'string' ? { messageId: res.id } : {}),
+    };
+  }
+
+  /** Sends an iMessage tapback reaction to a received message. */
+  async sendReaction(
+    messageId: string,
+    reaction: InkboxReaction,
+    idempotencyKey?: string,
+  ): Promise<{ reactionId?: string }> {
+    const targetId = messageId.trim();
+    if (!targetId) throw new InkboxApiError(400, 'messageId is required');
+    const qs = this.identityId ? `?agent_identity_id=${encodeURIComponent(this.identityId)}` : '';
+    const key = idempotencyKey?.trim() || `react-${targetId}-${reaction}`;
+    const res = await this.post(
+      `/api/v1/imessage/reactions${qs}`,
+      {
+        message_id: targetId,
+        reaction,
+      },
+      { 'Idempotency-Key': key },
+    );
+    return {
+      ...(typeof res.id === 'string' ? { reactionId: res.id } : {}),
     };
   }
 

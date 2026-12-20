@@ -11,9 +11,14 @@ import {
   EEVEE_VOICE_SYSTEM_INSTRUCTION,
   LIVE_INTERACTIONS_API_BASE,
   buildEffectiveVoiceSystemInstruction,
-  formatCurrentTimeContext,
   type ThinkingLevel,
+  type UserLocation,
 } from '@granola/shared';
+import {
+  buildAmbientContextStrings,
+  fetchFastWeather,
+  loadUserLocation,
+} from '../context/ambient.js';
 import type { Env } from '../env.js';
 import { getCloudMcpLiveToolset } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
@@ -48,6 +53,8 @@ export interface CloudLiveInteractionInput {
   voice?: string;
   language?: string;
   timeZone?: string;
+  location?: UserLocation | null;
+  waitUntil?: (promise: Promise<unknown>) => void;
   thinkingLevel?: ThinkingLevel;
   systemInstruction?: string;
   memoryContext?: string;
@@ -92,7 +99,7 @@ export async function createCloudLiveInteraction(
 
   const memoryEngine = new MemoryEngine(env.DB, userId);
 
-  const [mcpToolset, memorySeed] = await Promise.all([
+  const [mcpToolset, memorySeed, resolvedLocation] = await Promise.all([
     getCloudMcpLiveToolset(env, userId).catch(() => ({
       declarations: [],
       contextHint: '',
@@ -107,10 +114,20 @@ export async function createCloudLiveInteraction(
         return { enabled: true, context };
       })().catch(() => ({ enabled: false, context: '' })),
       new Promise<{ enabled: boolean; context: string }>((resolve) =>
-        setTimeout(() => resolve({ enabled: true, context: '' }), 450),
+        setTimeout(() => resolve({ enabled: true, context: '' }), 350),
       ),
     ]),
+    input.location !== undefined
+      ? Promise.resolve(input.location)
+      : loadUserLocation(env.DB, userId).catch(() => null),
   ]);
+
+  const weather = resolvedLocation
+    ? await fetchFastWeather(resolvedLocation, {
+        timeoutMs: 280,
+        ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+      }).catch(() => null)
+    : null;
 
   const mergedTools: Array<Record<string, unknown>> = [];
   const seenNames = new Set<string>();
@@ -158,11 +175,14 @@ export async function createCloudLiveInteraction(
   const toolContextHint =
     mcpToolset.contextHint ||
     'For complex, multi-step, or long-running work, call delegate_task to hand it off to a background task.';
-  const timeContext = formatCurrentTimeContext({
+  const { timeContext, ambientContext } = buildAmbientContextStrings({
+    location: resolvedLocation,
+    weather,
     ...(input.timeZone ? { timeZone: input.timeZone } : {}),
   });
   const effectiveSystemInstruction = buildEffectiveVoiceSystemInstruction(baseInstruction, mergedTools, {
     timeContext,
+    ...(ambientContext ? { ambientContext } : {}),
     ...(memorySeed.enabled ? { memoryGuidance: SOFT_MEMORY_GUIDANCE_INSTRUCTION } : {}),
     toolContextHint,
   });

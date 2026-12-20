@@ -9,12 +9,22 @@ import { EEVEE_TEXT_SYSTEM_INSTRUCTION, formatCurrentTimeContext } from '@granol
 
 export { EEVEE_TEXT_SYSTEM_INSTRUCTION, formatCurrentTimeContext };
 
+export const NO_REPLY_SENTINEL = '[NO_REPLY]';
+
+/** Returns true when the model intentionally suppressed a text bubble (e.g. sent a tapback reaction only). */
+export function isNoReplySentinel(text: string): boolean {
+  const cleaned = text.trim();
+  return cleaned === '' || /^\[?NO_REPLY\]?$/i.test(cleaned);
+}
+
 export interface ChatTurnPromptInput {
   userText: string;
+  messageId?: string;
   mediaUrls?: string[];
   memoryContext?: string;
   activeTasksSummary?: string;
   timeContext?: string;
+  ambientContext?: string;
   isColdWake?: boolean;
 }
 
@@ -23,6 +33,9 @@ export function buildChatTurnPrompt(input: ChatTurnPromptInput): string {
 
   if (input.timeContext?.trim()) {
     sections.push(input.timeContext.trim());
+  }
+  if (input.ambientContext?.trim()) {
+    sections.push(input.ambientContext.trim());
   }
   if (input.memoryContext?.trim()) {
     sections.push(`Relevant memory:\n${input.memoryContext.trim()}`);
@@ -34,7 +47,10 @@ export function buildChatTurnPrompt(input: ChatTurnPromptInput): string {
     sections.push(`Attached media URLs:\n${input.mediaUrls.join('\n')}`);
   }
 
-  sections.push(`Incoming iMessage from user:\n${input.userText.trim()}`);
+  const msgHeader = input.messageId?.trim()
+    ? `Incoming iMessage from user (messageId: ${input.messageId.trim()}):`
+    : 'Incoming iMessage from user:';
+  sections.push(`${msgHeader}\n${input.userText.trim()}`);
   return sections.join('\n\n');
 }
 
