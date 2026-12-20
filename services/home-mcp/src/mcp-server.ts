@@ -1,5 +1,6 @@
 import type { HomeMcpConfig, MediaTarget } from './config.js';
 import { LgTvClient } from './lgtv/client.js';
+import { discoverLgTvs, type DiscoveredTv } from './lgtv/discover.js';
 import { MusicController } from './music/index.js';
 import type { SpeakerMediaAction } from './music/cider.js';
 
@@ -128,13 +129,14 @@ const TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: 'tv_control',
     description:
-      'Control the LG webOS TV: power on (Wake-on-LAN), power off, launch apps (netflix, youtube, apple_music, spotify, prime, disney, max, plex, twitch, etc.), list installed apps, switch HDMI inputs, adjust volume/mute, or show a toast notification on screen.',
+      'Control the LG webOS TV: discover TVs on local Wi-Fi, power on (Wake-on-LAN), power off, launch apps (netflix, youtube, apple_music, spotify, prime, disney, max, plex, twitch, etc.), list installed apps, switch HDMI inputs, adjust volume/mute, or show a toast notification on screen.',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
           enum: [
+            'discover',
             'power_on',
             'power_off',
             'launch_app',
@@ -208,13 +210,15 @@ function toolError(message: string): Record<string, unknown> {
 export class HomeMcpServer {
   private readonly tv: LgTvClient;
   private readonly music: MusicController;
+  private readonly discoverTvs: () => Promise<DiscoveredTv[]>;
 
   constructor(
     private readonly config: HomeMcpConfig,
-    deps?: { tv?: LgTvClient; music?: MusicController },
+    deps?: { tv?: LgTvClient; music?: MusicController; discoverTvs?: () => Promise<DiscoveredTv[]> },
   ) {
     this.tv = deps?.tv ?? new LgTvClient(config.tv);
     this.music = deps?.music ?? new MusicController(config.music);
+    this.discoverTvs = deps?.discoverTvs ?? (() => discoverLgTvs());
   }
 
   getToolDefinitions(): McpToolDefinition[] {
@@ -428,6 +432,11 @@ export class HomeMcpServer {
     const action = typeof args.action === 'string' ? args.action : '';
 
     switch (action) {
+      case 'discover': {
+        const tvs = await this.discoverTvs();
+        return { count: tvs.length, tvs };
+      }
+
       case 'power_on':
         return this.tv.powerOn(true);
 

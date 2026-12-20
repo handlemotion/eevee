@@ -503,13 +503,22 @@ app.post('/v1/computers/register', async (c) => {
   const existingSettings = existing
     ? normalizeDeviceSettings(parseSettingsJson(existing.settingsJson))
     : undefined;
+  const registerPatch: Partial<DeviceSettings> = {
+    ...(body.settings?.availableOutputs
+      ? { availableOutputs: body.settings.availableOutputs }
+      : {}),
+    ...(body.settings?.discoveredTvs
+      ? { discoveredTvs: body.settings.discoveredTvs }
+      : {}),
+    ...(body.settings?.localBridgePort !== undefined
+      ? { localBridgePort: body.settings.localBridgePort }
+      : {}),
+    ...(kind === 'tv' && body.settings?.tvIp !== undefined ? { tvIp: body.settings.tvIp } : {}),
+    ...(kind === 'tv' && body.settings?.tvMac !== undefined ? { tvMac: body.settings.tvMac } : {}),
+    ...(kind === 'tv' && body.settings?.tvUdn !== undefined ? { tvUdn: body.settings.tvUdn } : {}),
+  };
   const effectiveSettings = existingSettings
-    ? normalizeDeviceSettings(
-        body.settings?.availableOutputs
-          ? { availableOutputs: body.settings.availableOutputs }
-          : {},
-        existingSettings,
-      )
+    ? normalizeDeviceSettings(registerPatch, existingSettings)
     : normalizeDeviceSettings(body.settings);
 
   await c.env.DB.prepare(

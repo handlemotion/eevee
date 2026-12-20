@@ -127,6 +127,46 @@ test('normalizeDeviceSettings validates and clamps per-device overrides', () => 
   assert.deepEqual(parseSettingsJson('{"soundEffects":false}'), { soundEffects: false });
 });
 
+test('normalizeDeviceSettings validates discoveredTvs, localBridgePort, tvMac, and tvUdn', () => {
+  const normalized = normalizeDeviceSettings({
+    tvIp: '192.168.1.245',
+    tvMac: '34-e6-e6-b-75-32',
+    tvUdn: 'uuid:lg-tv-123',
+    localBridgePort: 47821,
+    discoveredTvs: [
+      {
+        name: 'Living Room TV',
+        ip: '192.168.1.245',
+        mac: '34:e6:e6:b:75:32',
+        model: 'OLED65C3',
+        udn: 'uuid:lg-tv-123',
+        seenAt: 1700000000000,
+      },
+      // Duplicate IP should be ignored
+      { name: 'Duplicate', ip: '192.168.1.245' },
+      // Public IP should be dropped
+      { name: 'Bad', ip: '8.8.8.8' },
+    ],
+  });
+
+  assert.equal(normalized.tvMac, '34:E6:E6:0B:75:32');
+  assert.equal(normalized.tvUdn, 'uuid:lg-tv-123');
+  assert.equal(normalized.localBridgePort, 47821);
+  assert.deepEqual(normalized.discoveredTvs, [
+    {
+      name: 'Living Room TV',
+      ip: '192.168.1.245',
+      mac: '34:E6:E6:0B:75:32',
+      model: 'OLED65C3',
+      udn: 'uuid:lg-tv-123',
+      seenAt: 1700000000000,
+    },
+  ]);
+
+  const badPort = normalizeDeviceSettings({ localBridgePort: 80 }, normalized);
+  assert.equal(badPort.localBridgePort, 47821);
+});
+
 test('1Password helpers validate service account tokens, API origins, and task prompts', () => {
   const validToken = 'ops_eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9_valid_token';
   assert.equal(validateServiceAccountToken(`  ${validToken}  `), validToken);

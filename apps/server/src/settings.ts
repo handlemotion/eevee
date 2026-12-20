@@ -4,11 +4,14 @@ import {
   DEFAULT_LIVE_MODEL,
   DEFAULT_THINKING_LEVEL,
   DEFAULT_VOICE,
+  isPrivateLanIpv4,
+  normalizeMacAddress,
+  type DiscoveredTv,
   type LiveModelId,
   type ThinkingLevel,
 } from '@eevee/shared';
 
-export { AVAILABLE_VOICES, type LiveModelId, type ThinkingLevel };
+export { AVAILABLE_VOICES, type DiscoveredTv, type LiveModelId, type ThinkingLevel };
 
 export interface AccountSettings {
   model: LiveModelId;
@@ -32,6 +35,9 @@ export interface DeviceSettings {
   audioAlias?: string;
   tvIp?: string;
   tvMac?: string;
+  tvUdn?: string;
+  discoveredTvs?: DiscoveredTv[];
+  localBridgePort?: number;
 }
 
 export const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
@@ -102,6 +108,53 @@ function normalizeOutputs(raw: unknown): AudioOutputOption[] | undefined {
   return out;
 }
 
+function normalizeDiscoveredTvs(raw: unknown): DiscoveredTv[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: DiscoveredTv[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const ip = typeof rec.ip === 'string' ? rec.ip.trim() : '';
+    if (!isPrivateLanIpv4(ip) || seen.has(ip)) continue;
+    seen.add(ip);
+
+    const nameRaw = typeof rec.name === 'string' ? rec.name.trim().slice(0, 80) : '';
+    const name = nameRaw || 'LG webOS TV';
+    const mac = typeof rec.mac === 'string' ? normalizeMacAddress(rec.mac) : undefined;
+    const model = typeof rec.model === 'string' ? rec.model.trim().slice(0, 80) : '';
+    const udn = typeof rec.udn === 'string' ? rec.udn.trim().slice(0, 120) : '';
+    const seenAt =
+      typeof rec.seenAt === 'number' && Number.isFinite(rec.seenAt) && rec.seenAt > 0
+        ? Math.round(rec.seenAt)
+        : undefined;
+
+    out.push({
+      name,
+      ip,
+      ...(mac ? { mac } : {}),
+      ...(model ? { model } : {}),
+      ...(udn ? { udn } : {}),
+      ...(seenAt !== undefined ? { seenAt } : {}),
+    });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function normalizeOptionalPort(
+  input: Record<string, unknown>,
+  key: string,
+  fallback: number | undefined,
+): number | undefined {
+  if (!(key in input)) return fallback;
+  const raw = input[key];
+  if (raw === null || raw === '') return undefined;
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isInteger(num) || num < 1024 || num > 65535) return fallback;
+  return num;
+}
+
 function normalizeOptionalString(
   input: Record<string, unknown>,
   key: string,
@@ -141,7 +194,14 @@ export function normalizeDeviceSettings(
       : base.availableOutputs;
   const audioAlias = normalizeOptionalString(input, 'audioAlias', base.audioAlias, 60);
   const tvIp = normalizeOptionalString(input, 'tvIp', base.tvIp, 64);
-  const tvMac = normalizeOptionalString(input, 'tvMac', base.tvMac, 32);
+  const rawTvMac = normalizeOptionalString(input, 'tvMac', base.tvMac, 32);
+  const tvMac = rawTvMac ? normalizeMacAddress(rawTvMac) ?? rawTvMac : undefined;
+  const tvUdn = normalizeOptionalString(input, 'tvUdn', base.tvUdn, 120);
+  const discoveredTvs =
+    'discoveredTvs' in input
+      ? normalizeDiscoveredTvs(input.discoveredTvs) ?? base.discoveredTvs
+      : base.discoveredTvs;
+  const localBridgePort = normalizeOptionalPort(input, 'localBridgePort', base.localBridgePort);
 
   return {
     wakeWordEnabled,
@@ -153,5 +213,8 @@ export function normalizeDeviceSettings(
     ...(audioAlias ? { audioAlias } : {}),
     ...(tvIp ? { tvIp } : {}),
     ...(tvMac ? { tvMac } : {}),
+    ...(tvUdn ? { tvUdn } : {}),
+    ...(discoveredTvs && discoveredTvs.length > 0 ? { discoveredTvs } : {}),
+    ...(localBridgePort !== undefined ? { localBridgePort } : {}),
   };
 }

@@ -18,6 +18,7 @@ import {
   shell,
   systemPreferences,
 } from 'electron';
+import type { DiscoveredTv } from '@eevee/shared';
 import { BackendClient, BackendHttpError, type CloudComputerConfig } from './backend-client.js';
 import type {
   BackendHealthStatus,
@@ -27,6 +28,8 @@ import type {
   WakeWordEngineState,
 } from './bridge.js';
 import { loadDesktopConfig } from './config.js';
+import { discoverLgTvs } from './lgtv/discover.js';
+import { LocalBridgeServer } from './local-bridge.js';
 import {
   DEFAULT_LIVE_TOOLS,
   buildEffectiveSystemInstruction,
@@ -69,12 +72,15 @@ const GLOBAL_SHORTCUT = 'CommandOrControl+Shift+G';
 const SHORTCUT_LABEL = process.platform === 'darwin' ? '⌘⇧G' : 'Ctrl+Shift+G';
 
 const CLOUD_SYNC_INTERVAL_MS = 30_000;
+const TV_DISCOVERY_INITIAL_DELAY_MS = 5_000;
+const TV_DISCOVERY_INTERVAL_MS = 5 * 60_000;
 
 let store: DesktopStore;
 let mcpManager: McpManager;
 let backend: BackendClient;
 let tray: TrayController;
 let updater: UpdateController | undefined;
+let localBridge: LocalBridgeServer | undefined;
 let settingsWindow: BrowserWindow | undefined;
 let orbWindow: BrowserWindow | undefined;
 let orbVisible = false;
@@ -85,6 +91,10 @@ let wakeStatus: WakeWordEngineState = { status: 'loading', detail: 'Initializing
 let wakeDownloadInFlight: Promise<WakeWordEngineState> | undefined;
 let confirmationPoll: NodeJS.Timeout | undefined;
 let cloudSyncTimer: NodeJS.Timeout | undefined;
+let tvDiscoveryTimer: NodeJS.Timeout | undefined;
+let tvDiscoveryInitialTimer: NodeJS.Timeout | undefined;
+let cachedDiscoveredTvs: DiscoveredTv[] = [];
+let lastSyncedTvsKey = '';
 let signInInFlight: Promise<{ ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }> | undefined;
 let isQuitting = false;
 let pendingCache: Awaited<ReturnType<BackendClient['pendingConfirmations']>>['confirmations'] = [];
@@ -193,9 +203,52 @@ function applyRemoteConfig(config: CloudComputerConfig): void {
   }
 }
 
+function buildAllowedBridgeOrigins(): Set<string> {
+  const origins = new Set<string>([
+    'http://localhost:8787',
+    'http://127.0.0.1:8787',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+  ]);
+  try {
+    origins.add(new URL(store.getSettings().backendUrl).origin);
+  } catch {
+    // Ignore malformed backendUrl.
+  }
+  return origins;
+}
+
+function discoveredTvsKey(tvs: DiscoveredTv[], bridgePort?: number): string {
+  const sorted = [...tvs]
+    .sort((a, b) => a.ip.localeCompare(b.ip))
+    .map((tv) => `${tv.ip}|${tv.name}|${tv.mac ?? ''}|${tv.udn ?? ''}`)
+    .join(';');
+  return `${bridgePort ?? ''}::${sorted}`;
+}
+
+async function pushDiscoveredTvsToCloud(tvs: DiscoveredTv[]): Promise<void> {
+  cachedDiscoveredTvs = tvs;
+  const bridgePort = localBridge?.getPort();
+  const key = discoveredTvsKey(tvs, bridgePort);
+  if (key === lastSyncedTvsKey) return;
+  if (store.getCloudSession() === undefined) return;
+  try {
+    await backend.updateComputer(store.getOrCreateDeviceId(), {
+      settings: {
+        discoveredTvs: tvs,
+        ...(bridgePort ? { localBridgePort: bridgePort } : {}),
+      },
+    });
+    lastSyncedTvsKey = key;
+  } catch {
+    // Best effort; next scan or sync will retry.
+  }
+}
+
 async function registerAndSyncCloudConfig(): Promise<void> {
   if (store.getCloudSession() === undefined) return;
   const settings = store.getSettings();
+  const bridgePort = localBridge?.getPort();
   try {
     const config = await backend.registerComputer({
       id: store.getOrCreateDeviceId(),
@@ -212,9 +265,12 @@ async function registerAndSyncCloudConfig(): Promise<void> {
           ? { availableOutputs: settings.availableOutputs }
           : {}),
         ...(settings.audioAlias ? { audioAlias: settings.audioAlias } : {}),
+        ...(cachedDiscoveredTvs.length > 0 ? { discoveredTvs: cachedDiscoveredTvs } : {}),
+        ...(bridgePort ? { localBridgePort: bridgePort } : {}),
       },
     });
     applyRemoteConfig(config);
+    lastSyncedTvsKey = discoveredTvsKey(cachedDiscoveredTvs, bridgePort);
   } catch {
     // Best effort; periodic sync will retry.
   }
@@ -1108,6 +1164,29 @@ if (!gotSingleInstanceLock) {
     startCloudSyncPolling();
     updater.start();
 
+    localBridge = new LocalBridgeServer({
+      getAllowedOrigins: () => buildAllowedBridgeOrigins(),
+      getDeviceId: () => store.getOrCreateDeviceId(),
+      onTvsDiscovered: (tvs) => {
+        void pushDiscoveredTvsToCloud(tvs);
+      },
+    });
+    await localBridge.start().catch(() => undefined);
+
+    tvDiscoveryInitialTimer = setTimeout(() => {
+      void discoverLgTvs({ timeoutMs: 2_200 })
+        .then((tvs) => pushDiscoveredTvsToCloud(tvs))
+        .catch(() => undefined);
+    }, TV_DISCOVERY_INITIAL_DELAY_MS);
+    tvDiscoveryInitialTimer.unref();
+
+    tvDiscoveryTimer = setInterval(() => {
+      void discoverLgTvs({ timeoutMs: 2_200 })
+        .then((tvs) => pushDiscoveredTvsToCloud(tvs))
+        .catch(() => undefined);
+    }, TV_DISCOVERY_INTERVAL_MS);
+    tvDiscoveryTimer.unref();
+
     if (initialSession !== undefined) {
       void registerAndSyncCloudConfig();
     }
@@ -1146,7 +1225,10 @@ if (!gotSingleInstanceLock) {
     globalShortcut.unregisterAll();
     if (confirmationPoll !== undefined) clearTimeout(confirmationPoll);
     if (cloudSyncTimer !== undefined) clearInterval(cloudSyncTimer);
+    if (tvDiscoveryInitialTimer !== undefined) clearTimeout(tvDiscoveryInitialTimer);
+    if (tvDiscoveryTimer !== undefined) clearInterval(tvDiscoveryTimer);
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
+    void localBridge?.close();
     wakeEngine?.dispose();
     updater?.dispose();
     void mcpManager?.dispose();

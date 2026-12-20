@@ -10,12 +10,14 @@ import {
   type SecretItem,
   type SessionUser,
 } from '../api.js';
+import { AddTvDialog } from '../components/AddTvDialog.js';
 import { ConnectionsSection } from '../components/ConnectionsSection.js';
 import { IMessageRow } from '../components/IMessageSection.js';
 import { MemorySection } from '../components/MemorySection.js';
 import { VaultSection } from '../components/VaultSection.js';
 import { DormantOrb, EeveeOrb } from '../components/Orb.js';
 import { notify } from '../components/Toast.js';
+import { pairLocalTv, probeLocalBridge, syncLocalTvConfig } from '../local-tv.js';
 import {
   Button,
   IconBadge,
@@ -290,11 +292,9 @@ export function SettingsPage({
 
   // Add TV dialog state
   const [addTvOpen, setAddTvOpen] = useState(false);
-  const [newTvName, setNewTvName] = useState('Living Room TV');
-  const [newTvIp, setNewTvIp] = useState('');
-  const [newTvMac, setNewTvMac] = useState('');
-  const [addTvSaving, setAddTvSaving] = useState(false);
-  const [addTvError, setAddTvError] = useState('');
+
+  // Edit TV pairing state
+  const [editTvPairing, setEditTvPairing] = useState(false);
 
   useEffect(() => {
     document.title = 'Eevee';
@@ -311,6 +311,7 @@ export function SettingsPage({
     setEditAudioAlias(s.audioAlias ?? '');
     setEditTvIp(s.tvIp ?? '');
     setEditTvMac(s.tvMac ?? '');
+    setEditTvPairing(false);
     setDeviceError('');
   }, []);
 
@@ -496,6 +497,16 @@ export function SettingsPage({
       setComputers((prev) =>
         prev ? prev.map((c) => (c.id === computer.id ? computer : c)) : prev,
       );
+      if (isTv && editTvIp.trim()) {
+        const preferredPorts = (computers ?? [])
+          .map((c) => c.settings?.localBridgePort)
+          .filter((p): p is number => typeof p === 'number' && Number.isInteger(p));
+        void syncLocalTvConfig(preferredPorts, {
+          name: trimmedName,
+          ip: editTvIp.trim(),
+          ...(editTvMac.trim() ? { mac: editTvMac.trim() } : {}),
+        });
+      }
       setEditingDevice(null);
       notify.success('Device settings saved', {
         description: `${computer.name} will sync automatically.`,
@@ -509,43 +520,44 @@ export function SettingsPage({
     }
   }
 
-  async function handleAddTv(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmedName = newTvName.trim();
-    const trimmedIp = newTvIp.trim();
-    if (!trimmedName || !trimmedIp) {
-      setAddTvError('Enter a name and IP address for the TV.');
+  async function handlePairEditingTv() {
+    if (!editingDevice || editingDevice.kind !== 'tv') return;
+    const ip = editTvIp.trim();
+    if (!ip) {
+      setDeviceError('Enter the TV IP address first.');
       return;
     }
-    setAddTvSaving(true);
-    setAddTvError('');
+    setEditTvPairing(true);
+    setDeviceError('');
     try {
-      const { computer } = await api<{ computer: Computer }>('/v1/computers/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: trimmedName,
-          platform: 'webos',
-          capabilities: ['tv', 'apps', 'wol', 'media'],
-          settings: {
-            tvIp: trimmedIp,
-            ...(newTvMac.trim() ? { tvMac: newTvMac.trim() } : {}),
-          },
-        }),
+      const preferredPorts = (computers ?? [])
+        .map((c) => c.settings?.localBridgePort)
+        .filter((p): p is number => typeof p === 'number' && Number.isInteger(p));
+      const port = await probeLocalBridge(preferredPorts);
+      if (port === null) {
+        setDeviceError(
+          'Open Eevee Desktop on this computer and allow local network access to pair this TV.',
+        );
+        return;
+      }
+      const paired = await pairLocalTv(port, {
+        ip,
+        name: editName.trim() || editingDevice.name,
+        mac: editTvMac.trim() || undefined,
+        udn: editingDevice.settings?.tvUdn,
       });
-      setComputers((prev) => (prev ? [computer, ...prev.filter((c) => c.id !== computer.id)] : [computer]));
-      setAddTvOpen(false);
-      setNewTvName('Living Room TV');
-      setNewTvIp('');
-      setNewTvMac('');
-      notify.success('TV added', {
-        description: `${computer.name} (${trimmedIp})`,
+      if (paired.mac && !editTvMac.trim()) {
+        setEditTvMac(paired.mac);
+      }
+      notify.success('TV paired', {
+        description: `${paired.name} (${paired.ip}) is ready to control.`,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not add TV';
-      setAddTvError(msg);
-      notify.error('Could not add TV', { description: msg });
+      const msg = err instanceof Error ? err.message : 'Could not pair TV';
+      setDeviceError(msg);
+      notify.error('Could not pair TV', { description: msg });
     } finally {
-      setAddTvSaving(false);
+      setEditTvPairing(false);
     }
   }
 
@@ -1131,10 +1143,7 @@ export function SettingsPage({
           action={
             <button
               type="button"
-              onClick={() => {
-                setAddTvError('');
-                setAddTvOpen(true);
-              }}
+              onClick={() => setAddTvOpen(true)}
               className="inline-flex items-center gap-1 h-6 px-2 rounded-[6px] border-0 bg-transparent text-[12px] text-[var(--muted)] cursor-pointer select-none transition-[background-color,color] duration-150 ease-out hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
             >
               <span>+ Add TV</span>
@@ -1481,9 +1490,24 @@ export function SettingsPage({
                     setDeviceError('');
                   }}
                   placeholder="34:E6:E6:0B:75:32"
-                  disabled={deviceSaving}
+                  disabled={deviceSaving || editTvPairing}
                 />
               </label>
+              {editTvIp.trim() ? (
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[12px] text-[var(--muted)] px-0.5">
+                    {editTvPairing
+                      ? 'Press Accept on your LG TV screen.'
+                      : 'Re-pair or auto-fill MAC via Eevee Desktop.'}
+                  </span>
+                  <Button
+                    disabled={deviceSaving || editTvPairing}
+                    onClick={() => void handlePairEditingTv()}
+                  >
+                    {editTvPairing ? 'Accept on TV…' : 'Pair TV'}
+                  </Button>
+                </div>
+              ) : null}
             </div>
           ) : (
             <>
@@ -1739,68 +1763,16 @@ export function SettingsPage({
       </SettingsDialog>
 
       {/* Add LG webOS TV Dialog */}
-      <SettingsDialog
+      <AddTvDialog
         open={addTvOpen}
         onOpenChange={setAddTvOpen}
-        title="Add LG webOS TV"
-        description="Register your LG TV so Eevee can wake it, launch apps, and route music to it over your Wi-Fi."
-      >
-        <form onSubmit={handleAddTv} className="flex flex-col gap-3">
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-[var(--muted)] px-0.5">Name</span>
-            <TextInput
-              value={newTvName}
-              onChange={(e) => {
-                setNewTvName(e.target.value);
-                setAddTvError('');
-              }}
-              placeholder="Living Room TV"
-              maxLength={80}
-              disabled={addTvSaving}
-              required
-            />
-          </label>
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-[var(--muted)] px-0.5">TV IP address</span>
-            <TextInput
-              value={newTvIp}
-              onChange={(e) => {
-                setNewTvIp(e.target.value);
-                setAddTvError('');
-              }}
-              placeholder="192.168.1.245"
-              disabled={addTvSaving}
-              required
-            />
-          </label>
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-[var(--muted)] px-0.5">
-              MAC address (optional, for Wake-on-LAN)
-            </span>
-            <TextInput
-              value={newTvMac}
-              onChange={(e) => setNewTvMac(e.target.value)}
-              placeholder="34:E6:E6:0B:75:32"
-              disabled={addTvSaving}
-            />
-          </label>
-
-          {addTvError ? (
-            <div role="alert" className="text-[12.5px] text-[var(--err)]">
-              {addTvError}
-            </div>
-          ) : null}
-
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <Button disabled={addTvSaving} onClick={() => setAddTvOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" disabled={addTvSaving}>
-              {addTvSaving ? 'Adding…' : 'Add TV'}
-            </Button>
-          </div>
-        </form>
-      </SettingsDialog>
+        computers={computers ?? []}
+        onTvAdded={(computer) => {
+          setComputers((prev) =>
+            prev ? [computer, ...prev.filter((c) => c.id !== computer.id)] : [computer],
+          );
+        }}
+      />
 
       {/* Gemini API Key Dialog */}
       <SettingsDialog

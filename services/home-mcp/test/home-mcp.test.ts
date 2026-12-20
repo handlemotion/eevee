@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { LgTvClient, resolveLgAppId } from '../src/lgtv/client.js';
+import {
+  parseArpOutput,
+  parseSsdpResponse,
+  parseUpnpDeviceXml,
+} from '../src/lgtv/discover.js';
 import { buildMagicPacket } from '../src/lgtv/wol.js';
 import { HomeMcpServer } from '../src/mcp-server.js';
 import { CiderClient } from '../src/music/cider.js';
@@ -93,6 +98,34 @@ describe('CiderClient + iTunes catalog search', () => {
   });
 });
 
+describe('LG webOS discovery helpers', () => {
+  it('parses SSDP, UPnP XML, and ARP output', () => {
+    const ssdp = parseSsdpResponse(
+      [
+        'HTTP/1.1 200 OK',
+        'LOCATION: http://192.168.1.245:1908/',
+        'ST: urn:lge-com:service:webos-second-screen:1',
+        'WAKEUP: MAC=34:e6:e6:b:75:32;Timeout=10',
+        '',
+      ].join('\r\n'),
+      '192.168.1.245',
+    );
+    assert.equal(ssdp.isLikelyLg, true);
+    assert.equal(ssdp.mac, '34:E6:E6:0B:75:32');
+
+    const xml = parseUpnpDeviceXml(
+      '<device><friendlyName>Bedroom TV</friendlyName><modelName>LG C3</modelName><manufacturer>LG Electronics</manufacturer><UDN>uuid:test-1</UDN></device>',
+    );
+    assert.equal(xml.friendlyName, 'Bedroom TV');
+    assert.equal(xml.udn, 'uuid:test-1');
+
+    assert.equal(
+      parseArpOutput('? (192.168.1.245) at 34:e6:e6:b:75:32 on en0 ifscope [ethernet]', '192.168.1.245'),
+      '34:E6:E6:0B:75:32',
+    );
+  });
+});
+
 describe('HomeMcpServer + Streamable HTTP transport', () => {
   it('handles initialize, tools/list, auth, and target routing over HTTP', async () => {
     const config = loadConfig(
@@ -136,7 +169,11 @@ describe('HomeMcpServer + Streamable HTTP transport', () => {
       return { backend: 'cider', target: 'speaker', playing: true, title: query };
     };
 
-    const mcpServer = new HomeMcpServer(config, { tv: fakeTv, music: fakeMusic });
+    const mcpServer = new HomeMcpServer(config, {
+      tv: fakeTv,
+      music: fakeMusic,
+      discoverTvs: async () => [{ name: 'Living Room TV', ip: '192.168.1.99', mac: 'AA:BB:CC:DD:EE:FF' }],
+    });
     const running = await startHttpTransport(mcpServer, {
       host: '127.0.0.1',
       port: 0,
@@ -221,6 +258,28 @@ describe('HomeMcpServer + Streamable HTTP transport', () => {
         }),
       });
       assert.deepEqual(tvCalls, ['launch:apple_music', 'launch:netflix']);
+
+      // 7. Discover TVs on LAN
+      const discoverRes = await fetch(running.url, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'tools/call',
+          params: { name: 'tv_control', arguments: { action: 'discover' } },
+        }),
+      });
+      assert.equal(discoverRes.status, 200);
+      const discoverJson = (await discoverRes.json()) as {
+        result: { content: Array<{ text: string }> };
+      };
+      const discoverPayload = JSON.parse(discoverJson.result.content[0]!.text) as {
+        count: number;
+        tvs: Array<{ ip: string }>;
+      };
+      assert.equal(discoverPayload.count, 1);
+      assert.equal(discoverPayload.tvs[0]?.ip, '192.168.1.99');
     } finally {
       await running.close();
     }

@@ -1,3 +1,7 @@
+import type { DiscoveredTv } from '@eevee/shared';
+
+export type { DiscoveredTv };
+
 export interface SessionUser {
   id?: string;
   email: string;
@@ -43,6 +47,9 @@ export interface DeviceSettings {
   audioAlias?: string;
   tvIp?: string;
   tvMac?: string;
+  tvUdn?: string;
+  discoveredTvs?: DiscoveredTv[];
+  localBridgePort?: number;
 }
 
 export interface AccountSettings {
