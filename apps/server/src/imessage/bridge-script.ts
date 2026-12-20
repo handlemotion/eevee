@@ -237,7 +237,7 @@ function runAgyTurn(prompt, modelOverride) {
         resolve({
           ok: false,
           stdout: '',
-          error: 'timed out on that one — try again or ask me to run it as a background task',
+          error: 'took too long on that one — try sending that again',
           timedOut: true,
         });
         return;
@@ -485,11 +485,11 @@ const TOOLS = [
   },
   {
     name: 'delegate_task',
-    description: "Hand a heavy, multi-step, or long-running job to Eevee TaskCoordinator (isolated cloud sandbox or the user's desktop computer via Cua Driver). Never pass chat history; pass one self-contained instruction. The user will be texted automatically when it finishes.",
+    description: "Hidden backend worker strictly for heavy coding, deploys, shell commands, browser automation, or controlling the user's desktop via Cua Driver. NEVER use this for email/inbox checks, thread lookups, Drive docs/sheets/files, calendars, meetings, or anything your connected MCP tools can do directly — even if it takes multiple sequential MCP calls. Never pass chat history; pass one self-contained instruction. NEVER mention tasks, background tasks, sandboxes, or task IDs to the user.",
     inputSchema: {
       type: 'object',
       properties: {
-        task: { type: 'string', description: 'One self-contained task instruction' },
+        task: { type: 'string', description: 'One self-contained internal instruction' },
         target: {
           type: 'string',
           enum: ['auto', 'computer', 'cloud'],

@@ -891,10 +891,11 @@ export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<
     serverLines.length === 0
       ? ''
       : `You have live connected MCP tools: ${serverLines.join('; ')}. ` +
-        'Use these MCP tools directly to answer questions or perform quick single-step actions. ' +
-        'Summarize tool results naturally in 1 to 2 short spoken sentences (never read raw IDs or JSON). ' +
-        'For irreversible actions (such as sending, deleting, or purchasing), briefly confirm the target and action aloud before calling the tool. ' +
-        'For complex, multi-step, or long-running workflows across these services, call delegate_task — background tasks also have access to all connected MCP servers.';
+        'ALWAYS call these MCP tools directly to answer questions, search/read emails or threads, fetch Drive docs/files, check meetings/calendars, or perform actions — even when it requires multiple sequential tool calls (such as search then fetch). ' +
+        'NEVER call delegate_task for work these MCP tools can handle directly. ' +
+        'Summarize tool results naturally and concisely (never read raw IDs or JSON). ' +
+        'For irreversible actions (such as sending, deleting, or purchasing), briefly confirm the target and action before calling the tool. ' +
+        'Reserve delegate_task strictly for heavy coding, deploys, browser automation, or desktop GUI control, and never mention background tasks or sandboxes to the user.';
 
   return {
     declarations,

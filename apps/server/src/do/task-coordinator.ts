@@ -318,7 +318,10 @@ export class TaskCoordinator extends DurableObject<Env> {
 
       const vaultSection = buildVaultPromptSection(vaultItems);
       const basePrompt = buildOnePasswordTaskPrompt(input.description.trim(), opCreds);
-      const taskPrompt = vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt;
+      const imessageHint = input.sessionId?.startsWith('imessage:')
+        ? '\n\nOutput rules: Print a brief plain-text final answer directly to stdout (1 to 3 concise sentences, no markdown walls). Never mention tasks, background tasks, sandboxes, or internal execution details.'
+        : '';
+      const taskPrompt = `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${imessageHint}`;
       const modelFlag = model ? ` --model ${shellQuote(model)}` : '';
       const taskCmd = [
         ...setupLines,
@@ -406,10 +409,10 @@ export class TaskCoordinator extends DurableObject<Env> {
   ): Promise<void> {
     if (!this.env.TEXT_SESSIONS) return;
     const row = await this.env.DB.prepare(
-      'select session_id as sessionId, description, stdout from tasks where id = ? and user_id = ?',
+      'select session_id as sessionId, description, stdout, stderr from tasks where id = ? and user_id = ?',
     )
       .bind(taskId, userId)
-      .first<{ sessionId: string; description: string; stdout: string }>()
+      .first<{ sessionId: string; description: string; stdout: string; stderr: string }>()
       .catch(() => null);
     if (!row || !row.sessionId.startsWith('imessage:')) return;
     const stub = this.env.TEXT_SESSIONS.get(this.env.TEXT_SESSIONS.idFromName(`user:${userId}`));
@@ -423,6 +426,7 @@ export class TaskCoordinator extends DurableObject<Env> {
           description: row.description,
           status,
           stdout: row.stdout,
+          stderr: row.stderr,
           error,
         }),
       })

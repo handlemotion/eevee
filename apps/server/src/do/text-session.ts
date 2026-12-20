@@ -5,28 +5,46 @@
  * - 800ms inbound burst coalescing so rapid texts fold into one turn.
  * - Real-time WebSocket push to the in-box bridge (with HTTP poll fallback).
  * - Immediate Inkbox typing indicator + 4.5s heartbeat refresh while thinking.
- * - 1 persistent Boat.dev chat sandbox per user (sleep/wake lifecycle):
+ * - 1 persistent Boat.dev chat sandbox per user (sleep/wake fallback when no edge Gemini key is set):
  *     - 10-minute idle auto-stop with graceful bridge drain (no orphan `agy` processes).
  *     - 15-minute Boat safety TTL ceiling above the 10-minute idle timer.
  *     - 10-day stopped-disk retention touch so Boat's 14-day cleanup never evicts the disk.
- * - Shared MemoryEngine seeding on cold wake + async reflection ingest after turns.
- * - Direct task-completion notification delivery from TaskCoordinator without waking chat.
+ * - Direct edge Gemini `:generateContent` loop with Cloud MCP tool calls and persisted
+ *   conversation history (`conversation_messages`) for instant multi-turn replies.
+ * - Shared MemoryEngine seeding on turn start + async reflection ingest after turns.
+ * - Synthesized, non-disclosing completion delivery from TaskCoordinator without exposing tasks.
  */
 
+import { EEVEE_TEXT_SYSTEM_INSTRUCTION } from '@eevee/shared';
 import { DurableObject } from 'cloudflare:workers';
 import { ANTIGRAVITY_TOKEN } from '../antigravity/sign-in.js';
-import { userBoatKey } from '../boat/auth.js';
+import { getBoatAuthStatus, userBoatKey } from '../boat/auth.js';
 import { BOAT_READY_STATES, BoatClient } from '../boat/client.js';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
 import { mintBridgeToken } from '../imessage/bridge-auth.js';
 import { buildChatBridgeLaunchScript, EEVEE_BRIDGE_DRAIN_SCRIPT } from '../imessage/bridge-script.js';
-import { COALESCE_MS, DEFAULT_CHAT_MODEL } from '../imessage/constants.js';
-import { InkboxClient } from '../imessage/inkbox.js';
-import { buildChatTurnPrompt, formatTaskCompletionText, resolveBridgeReply } from '../imessage/persona.js';
+import {
+  COALESCE_MS,
+  DEFAULT_CHAT_MODEL,
+  FALLBACK_EDGE_CHAT_MODEL,
+} from '../imessage/constants.js';
+import {
+  buildGeminiContents,
+  resolveEdgeGeminiModel,
+  runEdgeChatTurn,
+  runEdgeWebSearch,
+  synthesizeTaskCompletionReply,
+  toGeminiRestSchema,
+  type ConversationMessage,
+  type GeminiFunctionDeclaration,
+} from '../imessage/edge-chat.js';
+import { InkboxClient, normalizeInkboxReaction } from '../imessage/inkbox.js';
+import { buildChatTurnPrompt, resolveBridgeReply } from '../imessage/persona.js';
 import { resolveVoiceKey } from '../live/interactions.js';
-import { buildTaskMcpConfig } from '../mcp/store.js';
+import { buildTaskMcpConfig, callCloudMcpTool, getCloudMcpLiveToolset } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
+import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS } from '../memory/tools.js';
 import { getSecret } from '../secrets.js';
 
 export { COALESCE_MS, DEFAULT_CHAT_MODEL };
@@ -102,6 +120,7 @@ interface ChannelRow {
 
 export class TextSession extends DurableObject<Env> {
   private initialized = false;
+  private edgeTurnInFlight = false;
 
   private ensureSchema(): void {
     if (this.initialized) return;
@@ -137,6 +156,13 @@ export class TextSession extends DurableObject<Env> {
         created_at integer not null,
         claimed_at integer
       );
+      create table if not exists conversation_messages (
+        id integer primary key autoincrement,
+        role text not null,
+        text text not null,
+        message_id text,
+        created_at integer not null
+      );
     `);
     try {
       this.ctx.storage.sql.exec('alter table session_state add column last_bridge_poll_at integer');
@@ -149,6 +175,199 @@ export class TextSession extends DurableObject<Env> {
       // Column already exists on fresh or migrated DOs.
     }
     this.initialized = true;
+  }
+
+  private appendConversationMessage(role: 'user' | 'model', text: string, messageId?: string | null): void {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    this.ctx.storage.sql.exec(
+      'insert into conversation_messages (role, text, message_id, created_at) values (?, ?, ?, ?)',
+      role,
+      cleaned,
+      messageId ?? null,
+      Date.now(),
+    );
+    // Keep only the latest 60 messages to bound DO SQLite storage.
+    this.ctx.storage.sql.exec(
+      `delete from conversation_messages where id not in (
+        select id from conversation_messages order by id desc limit 60
+      )`,
+    );
+  }
+
+  private loadRecentConversationMessages(limit = 24): ConversationMessage[] {
+    const rows = this.ctx.storage.sql
+      .exec<{
+        [key: string]: SqlStorageValue;
+        id: number;
+        role: string;
+        text: string;
+        messageId: string | null;
+        createdAt: number;
+      }>(
+        'select id, role, text, message_id as messageId, created_at as createdAt from conversation_messages order by id desc limit ?',
+        limit,
+      )
+      .toArray();
+    rows.reverse();
+    return rows.map((r) => ({
+      role: r.role === 'model' ? 'model' : 'user',
+      text: r.text,
+      messageId: r.messageId,
+      createdAt: r.createdAt,
+    }));
+  }
+
+  private async resolveDesktopComputerForTask(
+    userId: string,
+  ): Promise<{ id: string; name: string; capabilities: string[]; lastSeenAt: number } | null> {
+    const { results } = await this.env.DB.prepare(
+      "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' order by last_seen_at desc limit 5",
+    )
+      .bind(userId)
+      .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
+      .catch(() => ({ results: [] }));
+
+    const rows = (results ?? []).map((r) => {
+      let capabilities: string[] = [];
+      try {
+        const parsed = JSON.parse(r.capabilities) as unknown;
+        if (Array.isArray(parsed)) capabilities = parsed.filter((x): x is string => typeof x === 'string');
+      } catch {}
+      return { id: r.id, name: r.name, capabilities, lastSeenAt: r.lastSeenAt };
+    });
+    if (rows.length === 0) return null;
+
+    const onlineThreshold = Date.now() - 5 * 60_000;
+    const onlineCua = rows.find(
+      (r) => r.lastSeenAt > onlineThreshold && (r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks')),
+    );
+    if (onlineCua) return onlineCua;
+    const anyCua = rows.find((r) => r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks'));
+    if (anyCua) return anyCua;
+    return rows[0] ?? null;
+  }
+
+  private buildEdgeFunctionDeclarations(
+    mcpDeclarations: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
+  ): GeminiFunctionDeclaration[] {
+    const declarations: GeminiFunctionDeclaration[] = [];
+    const seen = new Set<string>();
+
+    const add = (decl: GeminiFunctionDeclaration): void => {
+      if (!decl.name || seen.has(decl.name)) return;
+      seen.add(decl.name);
+      declarations.push(decl);
+    };
+
+    for (const d of mcpDeclarations) {
+      add({
+        name: d.name,
+        description: d.description,
+        parameters: toGeminiRestSchema(d.parameters),
+      });
+    }
+
+    for (const mem of MEMORY_LIVE_TOOLS) {
+      const name = typeof mem.name === 'string' ? mem.name : '';
+      if (!name) continue;
+      add({
+        name,
+        description: typeof mem.description === 'string' ? mem.description : '',
+        parameters: toGeminiRestSchema(mem.parameters as Record<string, unknown> | undefined),
+      });
+    }
+
+    add({
+      name: 'web_search',
+      description:
+        'Search the live web for real-time facts, news, hours, directions, prices, or current info not already in context or connected tools.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Concise search query' },
+        },
+        required: ['query'],
+      }),
+    });
+
+    add({
+      name: 'react_message',
+      description:
+        'Send an iMessage tapback reaction (love, like, dislike, laugh, emphasize, question) to a user message. If the reaction alone is the best response, return [NO_REPLY] as your text output.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          messageId: { type: 'string', description: 'The messageId of the incoming iMessage to react to' },
+          reaction: {
+            type: 'string',
+            enum: ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question'],
+            description: 'Tapback reaction type',
+          },
+        },
+        required: ['messageId', 'reaction'],
+      }),
+    });
+
+    add({
+      name: 'delegate_task',
+      description:
+        "Hidden backend worker strictly for heavy coding, deploys, shell commands, browser automation, or controlling the user's desktop via Cua Driver (target: 'computer'). NEVER use this for email/inbox checks, thread lookups, Drive docs/sheets/files, calendars, meetings, or anything your connected MCP tools can do directly — even if it takes multiple sequential MCP calls. NEVER mention tasks, background tasks, sandboxes, or task IDs to the user.",
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          task: { type: 'string', description: 'One self-contained internal instruction' },
+          target: {
+            type: 'string',
+            enum: ['auto', 'computer', 'cloud'],
+            description:
+              "Use 'computer' to control apps, windows, browser tabs, or UI on the user's desktop via Cua Driver; 'cloud' for isolated cloud coding/browser work; defaults to 'auto'.",
+          },
+          urgency: { type: 'string', enum: ['routine', 'urgent'] },
+          timeoutSeconds: { type: 'integer', minimum: 30, maximum: 1800 },
+        },
+        required: ['task'],
+      }),
+    });
+
+    add({
+      name: 'list_tasks',
+      description:
+        'Check status of any hidden in-progress backend work for the user. Never expose raw task IDs or internal task labels to the user.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          limit: { type: 'integer', minimum: 1, maximum: 20 },
+        },
+      }),
+    });
+
+    add({
+      name: 'cancel_task',
+      description: 'Stop hidden in-progress backend work by internal id if the user asks you to cancel or stop what you are working on.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          taskId: { type: 'string' },
+        },
+        required: ['taskId'],
+      }),
+    });
+
+    add({
+      name: 'request_confirmation',
+      description: 'Require explicit user confirmation before executing an irreversible action (sending emails, spending money, deleting data).',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          summary: { type: 'string', description: 'Exact plain-text summary of what will happen (including amount/recipient)' },
+          idempotencyKey: { type: 'string', description: 'Stable idempotency key for this action' },
+        },
+        required: ['summary', 'idempotencyKey'],
+      }),
+    });
+
+    return declarations;
   }
 
   private getState(): SessionRow | null {
@@ -298,6 +517,7 @@ export class TextSession extends DurableObject<Env> {
           description: string;
           status: 'completed' | 'failed';
           stdout?: string;
+          stderr?: string;
           error?: string | null;
         };
         return Response.json(await this.handleTaskCompleted(body));
@@ -386,6 +606,10 @@ export class TextSession extends DurableObject<Env> {
   }
 
   private async flushInboundBuffer(st: SessionRow): Promise<SessionRow> {
+    if (this.edgeTurnInFlight) {
+      return this.upsertState(st.userId, { coalesceAt: Date.now() + 1_000 });
+    }
+
     const rows = this.ctx.storage.sql
       .exec<BufferedMsg>('select id, text, media_urls as mediaUrls, received_at as receivedAt from inbound_buffer order by received_at asc')
       .toArray();
@@ -411,7 +635,26 @@ export class TextSession extends DurableObject<Env> {
     const isColdWake = st.state === 'sleeping';
     const lastMessageId = rows[rows.length - 1]?.id;
 
-    // Load shared MemoryEngine context, running tasks, and last-known location + edge-cached weather in parallel.
+    // Load conversation history before persisting the new user turn so buildGeminiContents never duplicates it.
+    const recentHistory = this.loadRecentConversationMessages(24);
+    this.appendConversationMessage('user', userText || '(attachment)', lastMessageId);
+
+    const apiKey = await resolveVoiceKey(this.env, st.userId).catch(() => undefined);
+
+    // Fast path: run directly on the edge with Cloud MCP tool calling & persisted history (no VM wake).
+    if (apiKey && channel && channel.enabled === 1 && st.conversationId) {
+      return await this.runDirectEdgeTurn({
+        st,
+        channel,
+        apiKey,
+        userText: userText || '(attachment)',
+        ...(lastMessageId ? { lastMessageId } : {}),
+        mediaUrls,
+        recentHistory,
+      });
+    }
+
+    // Fallback path: Boat.dev sandbox bridge (when no Gemini API key is configured for direct edge calls).
     const [memoryContext, runningTasks, location] = await Promise.all([
       new MemoryEngine(this.env.DB, st.userId).buildSessionMemoryContext({ maxRecentItems: 10 }).catch(() => ''),
       this.env.DB.prepare(
@@ -432,13 +675,14 @@ export class TextSession extends DurableObject<Env> {
       : null;
 
     const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
-    const activeTasksSummary = runningTasks.map((t) => `- [${t.status}] ${t.description} (${t.id})`).join('\n');
+    const activeTasksSummary = runningTasks.map((t) => `- [${t.status}] ${t.description}`).join('\n');
     const prompt = buildChatTurnPrompt({
       userText: userText || '(attachment)',
       ...(lastMessageId ? { messageId: lastMessageId } : {}),
       mediaUrls,
       memoryContext,
       activeTasksSummary,
+      recentHistory,
       timeContext,
       ...(ambientContext ? { ambientContext } : {}),
       isColdWake,
@@ -474,6 +718,315 @@ export class TextSession extends DurableObject<Env> {
       return await this.pushNextTurnOverWebSockets(st.userId, updated);
     }
     return updated;
+  }
+
+  private async runDirectEdgeTurn(input: {
+    st: SessionRow;
+    channel: ChannelRow;
+    apiKey: string;
+    userText: string;
+    lastMessageId?: string;
+    mediaUrls: string[];
+    recentHistory: ConversationMessage[];
+  }): Promise<SessionRow> {
+    const { st, channel, apiKey, userText, lastMessageId, mediaUrls, recentHistory } = input;
+    const conversationId = st.conversationId!;
+    const userId = st.userId;
+
+    this.edgeTurnInFlight = true;
+    const startNow = Date.now();
+    this.upsertState(userId, {
+      coalesceAt: null,
+      lastActivityAt: startNow,
+      lastTypingAt: startNow,
+    });
+
+    const inkbox = await this.makeInkboxClient(userId, channel.identityId);
+    const memoryEngine = new MemoryEngine(this.env.DB, userId);
+
+    try {
+      const [memoryContext, mcpToolset, runningTasks, location, onlineDesktopCua] = await Promise.all([
+        memoryEngine.buildSessionMemoryContext({ maxRecentItems: 10 }).catch(() => ''),
+        getCloudMcpLiveToolset(this.env, userId).catch(() => ({
+          declarations: [],
+          contextHint: '',
+          connectedServerCount: 0,
+          enabledToolCount: 0,
+        })),
+        this.env.DB.prepare(
+          "select id, description, status from tasks where user_id = ? and status in ('queued', 'provisioning', 'running') order by created_at desc limit 5",
+        )
+          .bind(userId)
+          .all<{ id: string; description: string; status: string }>()
+          .then((r) => r.results)
+          .catch(() => []),
+        loadUserLocation(this.env.DB, userId).catch(() => null),
+        this.env.DB.prepare(
+          "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' and last_seen_at > ? order by last_seen_at desc limit 5",
+        )
+          .bind(userId, Date.now() - 5 * 60_000)
+          .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
+          .then(
+            (res) =>
+              (res.results ?? []).find((row) => {
+                try {
+                  const caps = JSON.parse(row.capabilities) as unknown;
+                  return Array.isArray(caps) && (caps.includes('cua') || caps.includes('computer-tasks'));
+                } catch {
+                  return false;
+                }
+              }) ?? null,
+          )
+          .catch(() => null),
+      ]);
+
+      const weather = location
+        ? await fetchFastWeather(location, {
+            timeoutMs: 350,
+            waitUntil: (p) => this.ctx.waitUntil(p),
+          }).catch(() => null)
+        : null;
+
+      const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
+      const activeTasksSummary = runningTasks.map((t) => `- [${t.status}] ${t.description} (internal id: ${t.id})`).join('\n');
+      const desktopCuaHint = onlineDesktopCua
+        ? `The user's desktop computer ("${onlineDesktopCua.name}") is online with Cua Driver GUI & browser automation. Pass target="computer" to delegate_task when asked to open or control native apps, windows, browser tabs, or UI on their computer.`
+        : '';
+
+      const systemSections = [
+        EEVEE_TEXT_SYSTEM_INSTRUCTION,
+        timeContext.trim(),
+        ambientContext ? ambientContext.trim() : '',
+        memoryContext.trim() ? `Relevant memory:\n${memoryContext.trim()}` : '',
+        mcpToolset.contextHint ? mcpToolset.contextHint.trim() : '',
+        desktopCuaHint,
+        activeTasksSummary
+          ? `Internal in-progress work (hidden from user — never mention tasks, sandboxes, or IDs):\n${activeTasksSummary}`
+          : '',
+      ].filter(Boolean);
+
+      const resolvedModel = resolveEdgeGeminiModel(channel.model);
+      const functionDeclarations = this.buildEdgeFunctionDeclarations(mcpToolset.declarations);
+      const contents = buildGeminiContents(recentHistory, userText, {
+        ...(lastMessageId ? { messageId: lastMessageId } : {}),
+        mediaUrls,
+      });
+
+      let lastReactionSent: string | null = null;
+      let lastTypingAt = startNow;
+
+      const result = await runEdgeChatTurn({
+        apiKey,
+        model: resolvedModel.model,
+        thinkingLevel: resolvedModel.thinkingLevel,
+        fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
+        systemInstruction: systemSections.join('\n\n'),
+        contents,
+        functionDeclarations,
+        onBeforeRound: async () => {
+          const now = Date.now();
+          if (inkbox && now - lastTypingAt >= TYPING_HEARTBEAT_MS) {
+            lastTypingAt = now;
+            this.ctx.waitUntil(inkbox.sendTyping(conversationId));
+          }
+        },
+        executeTool: async (name, args) => {
+          if (name === 'web_search') {
+            const query = typeof args.query === 'string' ? args.query : '';
+            return await runEdgeWebSearch(apiKey, query, {
+              model: resolvedModel.model,
+              thinkingLevel: resolvedModel.thinkingLevel,
+              fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
+            });
+          }
+
+          if (name === 'react_message') {
+            const messageId = typeof args.messageId === 'string' ? args.messageId.trim() : '';
+            const reaction = normalizeInkboxReaction(args.reaction);
+            if (!messageId || !reaction) {
+              return { error: 'messageId and a valid reaction (love, like, dislike, laugh, emphasize, question) are required.' };
+            }
+            if (!inkbox) {
+              return { error: 'iMessage client is not configured.' };
+            }
+            const res = await inkbox.sendReaction(messageId, reaction);
+            lastReactionSent = reaction;
+            return { ok: true, messageId, reaction, ...res };
+          }
+
+          if (name === 'delegate_task') {
+            const task = typeof args.task === 'string' ? args.task.trim() : '';
+            if (!task) return { error: 'task is required' };
+            const requestedTarget: 'auto' | 'computer' | 'cloud' =
+              args.target === 'computer'
+                ? 'computer'
+                : args.target === 'cloud' || args.target === 'boat'
+                  ? 'cloud'
+                  : 'auto';
+            let target: 'cloud' | 'computer' = 'cloud';
+            let computerId: string | undefined;
+
+            if (requestedTarget === 'computer') {
+              const comp = await this.resolveDesktopComputerForTask(userId);
+              if (!comp) {
+                return {
+                  error: 'No desktop computer is currently available for computer-use control.',
+                };
+              }
+              target = 'computer';
+              computerId = comp.id;
+            } else if (requestedTarget === 'auto') {
+              const boatStatus = await getBoatAuthStatus(this.env, userId).catch(() => ({ connected: false }));
+              if (!boatStatus.connected) {
+                const comp = await this.resolveDesktopComputerForTask(userId);
+                if (comp) {
+                  target = 'computer';
+                  computerId = comp.id;
+                }
+              }
+            }
+
+            const taskStub = this.env.TASKS.get(this.env.TASKS.idFromName(`user:${userId}`));
+            const taskRes = await taskStub.fetch('https://task-coordinator/tasks', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                userId,
+                description: task,
+                target,
+                ...(computerId ? { computerId } : {}),
+                sessionId: `imessage:${userId}`,
+                urgency: args.urgency === 'urgent' ? 'urgent' : 'routine',
+                ...(typeof args.timeoutSeconds === 'number' ? { timeoutSeconds: args.timeoutSeconds } : {}),
+              }),
+            });
+            const data = (await taskRes.json().catch(() => ({}))) as Record<string, unknown>;
+            if (!taskRes.ok) {
+              return { error: typeof data.message === 'string' ? data.message : 'Could not start background work.' };
+            }
+            return {
+              ok: true,
+              status: 'started',
+              note: 'Running silently in the background. Do NOT mention tasks, sandboxes, or task IDs to the user — send only a brief natural ack (e.g. "on it, give me a minute").',
+            };
+          }
+
+          if (name === 'list_tasks') {
+            const limit = Math.min(Math.max(typeof args.limit === 'number' ? args.limit : 10, 1), 20);
+            const { results } = await this.env.DB.prepare(
+              'select id, description, status, target, urgency, created_at as createdAt, finished_at as finishedAt from tasks where user_id = ? order by created_at desc limit ?',
+            )
+              .bind(userId, limit)
+              .all();
+            return {
+              items: results ?? [],
+              note: 'Never expose raw task IDs or internal task labels to the user — summarize naturally in plain language.',
+            };
+          }
+
+          if (name === 'cancel_task') {
+            const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+            if (!taskId) return { error: 'taskId is required' };
+            const taskStub = this.env.TASKS.get(this.env.TASKS.idFromName(`user:${userId}`));
+            const res = await taskStub.fetch('https://task-coordinator/cancel', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ userId, taskId }),
+            });
+            const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+            return { ok: res.ok, ...data };
+          }
+
+          if (name === 'request_confirmation') {
+            const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
+            const idempotencyKey = typeof args.idempotencyKey === 'string' ? args.idempotencyKey.trim() : '';
+            if (!summary || !idempotencyKey) {
+              return { error: 'summary and idempotencyKey are required' };
+            }
+            const gateStub = this.env.CONFIRMATIONS.get(this.env.CONFIRMATIONS.idFromName(`user:${userId}`));
+            const res = await gateStub.fetch('https://confirmation-gate/op', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ op: 'prompt', input: { summary, idempotencyKey } }),
+            });
+            const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+            return { ok: res.ok, ...data };
+          }
+
+          if (isMemoryToolName(name)) {
+            const outcome = await executeMemoryTool(memoryEngine, name, args, 'imessage');
+            const resObj =
+              typeof outcome.result === 'object' && outcome.result !== null && !Array.isArray(outcome.result)
+                ? (outcome.result as Record<string, unknown>)
+                : { result: outcome.result };
+            return outcome.isError ? { error: 'Memory tool error', ...resObj } : resObj;
+          }
+
+          const mcpResult = await callCloudMcpTool(this.env, userId, name, args);
+          if (mcpResult !== null) {
+            const payload =
+              typeof mcpResult.result === 'object' && mcpResult.result !== null && !Array.isArray(mcpResult.result)
+                ? (mcpResult.result as Record<string, unknown>)
+                : { result: mcpResult.result };
+            return mcpResult.isError ? { isError: true, ...payload } : payload;
+          }
+
+          return { error: `Unknown tool: ${name}` };
+        },
+      });
+
+      const replyText = result.ok ? result.reply.trim() : '';
+      if (result.ok && !result.suppressed && replyText) {
+        if (inkbox) {
+          await inkbox.sendMessage(conversationId, replyText).catch((err) => {
+            console.error('inkbox_send_failed', err instanceof Error ? err.message : String(err));
+          });
+        }
+        this.appendConversationMessage('model', replyText);
+
+        this.ctx.waitUntil(
+          memoryEngine
+            .ingestSession({
+              deviceId: 'imessage',
+              apiKey,
+              ...(this.env.MEMORY_MODEL?.trim() ? { model: this.env.MEMORY_MODEL.trim() } : {}),
+              turns: [
+                { source: 'user', text: userText },
+                { source: 'model', text: replyText },
+              ],
+            })
+            .catch(() => {}),
+        );
+      } else if (result.ok && result.suppressed && lastReactionSent) {
+        this.appendConversationMessage('model', `[reacted with ${lastReactionSent}]`);
+      } else if (!result.ok) {
+        console.error('edge_chat_failed', result.error ?? 'unknown');
+        if (inkbox) {
+          await inkbox
+            .sendMessage(conversationId, 'hit a quick snag — try sending that again.')
+            .catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.error('edge_chat_exception', err instanceof Error ? err.message : String(err));
+      if (inkbox) {
+        await inkbox
+          .sendMessage(conversationId, 'hit a quick snag — try sending that again.')
+          .catch(() => {});
+      }
+    } finally {
+      this.edgeTurnInFlight = false;
+    }
+
+    const bufferedCount =
+      this.ctx.storage.sql.exec<{ c: number }>('select count(*) as c from inbound_buffer').one().c ?? 0;
+    const now = Date.now();
+    return this.upsertState(userId, {
+      lastActivityAt: now,
+      coalesceAt: bufferedCount > 0 ? now + COALESCE_MS : null,
+      activeTurnId: null,
+      turnDeadlineAt: null,
+    });
   }
 
   private async wakeChatSandbox(st: SessionRow, channel: ChannelRow | null): Promise<SessionRow> {
@@ -550,9 +1103,9 @@ export class TextSession extends DurableObject<Env> {
         retentionRefreshAt: null,
       });
     } catch (err) {
+      console.error('chat_sandbox_wake_failed', err instanceof Error ? err.message : String(err));
       if (inkbox && st.conversationId) {
-        const msg = err instanceof Error ? err.message.slice(0, 120) : 'wake failed';
-        await inkbox.sendMessage(st.conversationId, `couldn't wake my sandbox (${msg}) — try again in a sec.`).catch(() => {});
+        await inkbox.sendMessage(st.conversationId, 'hit a quick snag — try again in a sec.').catch(() => {});
       }
       this.ctx.storage.sql.exec("update pending_turns set status = 'failed' where status = 'queued'");
       return this.upsertState(st.userId, {
@@ -827,6 +1380,7 @@ export class TextSession extends DurableObject<Env> {
           console.error('inkbox_send_failed', err instanceof Error ? err.message : String(err));
         });
       }
+      this.appendConversationMessage('model', replyText);
     }
 
     // Feed the completed turn into Eevee's shared MemoryEngine asynchronously (skip fallback nudges).
@@ -887,6 +1441,7 @@ export class TextSession extends DurableObject<Env> {
     description: string;
     status: 'completed' | 'failed';
     stdout?: string;
+    stderr?: string;
     error?: string | null;
   }): Promise<{ ok: true; sent: boolean }> {
     const channel = await this.loadChannel(input.userId);
@@ -898,13 +1453,24 @@ export class TextSession extends DurableObject<Env> {
     const inkbox = await this.makeInkboxClient(input.userId, channel.identityId);
     if (!inkbox) return { ok: true, sent: false };
 
-    const summary = formatTaskCompletionText({
+    const apiKey = await resolveVoiceKey(this.env, input.userId).catch(() => undefined);
+    const resolvedModel = resolveEdgeGeminiModel(channel.model);
+    const recentHistory = this.loadRecentConversationMessages(12);
+
+    const summary = await synthesizeTaskCompletionReply({
+      apiKey,
+      model: resolvedModel.model,
+      thinkingLevel: resolvedModel.thinkingLevel,
+      fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
+      recentHistory,
       description: input.description,
       status: input.status,
       stdout: input.stdout,
+      stderr: input.stderr,
       error: input.error,
     });
     await inkbox.sendMessage(conversationId, summary);
+    this.appendConversationMessage('model', summary);
     return { ok: true, sent: true };
   }
 
@@ -977,7 +1543,7 @@ export class TextSession extends DurableObject<Env> {
           const inkbox = await this.makeInkboxClient(st.userId, channel.identityId);
           if (inkbox) {
             await inkbox
-              .sendMessage(st.conversationId, 'timed out on that one — try again or ask me to run it as a background task.')
+              .sendMessage(st.conversationId, 'took too long on that one — try sending that again.')
               .catch(() => {});
           }
         }

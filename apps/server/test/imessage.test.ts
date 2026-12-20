@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import { EEVEE_TEXT_SYSTEM_INSTRUCTION, EEVEE_VOICE_SYSTEM_INSTRUCTION } from '@eevee/shared';
 import type { Env } from '../src/env.js';
 import { authenticateBridgeRequest, mintBridgeToken, verifyBridgeTokenFormat } from '../src/imessage/bridge-auth.js';
 import {
@@ -10,6 +11,13 @@ import {
   EEVEE_MCP_JS,
 } from '../src/imessage/bridge-script.js';
 import { COALESCE_MS, DEFAULT_CHAT_MODEL } from '../src/imessage/constants.js';
+import {
+  buildGeminiContents,
+  resolveEdgeGeminiModel,
+  runEdgeChatTurn,
+  synthesizeTaskCompletionReply,
+  toGeminiRestSchema,
+} from '../src/imessage/edge-chat.js';
 import {
   InkboxClient,
   formatPlainTextReply,
@@ -178,25 +186,284 @@ test('bridge auth tokens mint, verify, and reject tampering or wrong secret', as
   assert.equal(await verifyBridgeTokenFormat(secret, 'invalid.token'), null);
 });
 
-test('persona and task completion formatting preserve chat/task separation and conciseness', () => {
+test('persona and task completion formatting preserve chat/task separation and zero disclosure', () => {
   const prompt = buildChatTurnPrompt({
     userText: 'check my deploy',
     memoryContext: '[preference] prefers short replies',
     activeTasksSummary: '- [running] build release (task_1)',
+    recentHistory: [
+      { role: 'user', text: 'check my email' },
+      { role: 'model', text: 'you got one from UP' },
+    ],
   });
   assert.match(prompt, /delegate_task/);
   assert.match(prompt, /search_memory/);
   assert.match(prompt, /prefers short replies/);
   assert.match(prompt, /build release \(task_1\)/);
+  assert.match(prompt, /Recent conversation:/);
+  assert.match(prompt, /User: check my email/);
+  assert.match(prompt, /Eevee: you got one from UP/);
+  assert.doesNotMatch(prompt, /Currently running background tasks:/);
 
+  // Zero disclosure: never leak done:, task failed, task description, or internal error strings.
   assert.equal(
-    formatTaskCompletionText({ description: 'check deploy', status: 'completed', stdout: 'deploy green on eevee.work' }),
+    formatTaskCompletionText({ description: 'Search chow mein email', status: 'completed', stdout: 'deploy green on eevee.work' }),
     'deploy green on eevee.work',
   );
-  assert.equal(
-    formatTaskCompletionText({ description: 'check deploy', status: 'failed', error: 'timeout' }),
-    'task failed (check deploy): timeout',
+  const emptyCompleted = formatTaskCompletionText({
+    description: 'Search chow mein email for Universidad Panamericana',
+    status: 'completed',
+    stdout: '',
+  });
+  assert.doesNotMatch(emptyCompleted, /done:|chow mein|Universidad|task/i);
+
+  const failedText = formatTaskCompletionText({
+    description: 'Search chow mein email',
+    status: 'failed',
+    error: 'exit code 137 timeout',
+  });
+  assert.doesNotMatch(failedText, /task failed|chow mein|137|timeout|task/i);
+});
+
+test('shared voice and text instructions enforce direct MCP calls and zero task disclosure', () => {
+  assert.match(EEVEE_TEXT_SYSTEM_INSTRUCTION, /Direct tools first/i);
+  assert.match(EEVEE_TEXT_SYSTEM_INSTRUCTION, /Zero disclosure/i);
+  assert.match(EEVEE_TEXT_SYSTEM_INSTRUCTION, /NEVER delegate email checks/i);
+  assert.match(EEVEE_VOICE_SYSTEM_INSTRUCTION, /NEVER delegate connected MCP lookups/i);
+  assert.match(EEVEE_VOICE_SYSTEM_INSTRUCTION, /Never mention background tasks/i);
+  assert.doesNotMatch(EEVEE_BRIDGE_JS, /ask me to run it as a background task/i);
+});
+
+test('edge-chat helpers normalize models, schemas, and alternating conversation contents', () => {
+  assert.deepEqual(resolveEdgeGeminiModel('gemini-helium-low'), { model: 'gemini-helium', thinkingLevel: 'low' });
+  assert.deepEqual(resolveEdgeGeminiModel('gemini-helium-high'), { model: 'gemini-helium', thinkingLevel: 'high' });
+  assert.deepEqual(resolveEdgeGeminiModel('gemini-2.5-flash'), { model: 'gemini-2.5-flash' });
+  assert.deepEqual(resolveEdgeGeminiModel(null), { model: 'gemini-helium', thinkingLevel: 'low' });
+
+  const schema = toGeminiRestSchema({
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    type: 'object',
+    title: 'SearchEmail',
+    additionalProperties: false,
+    properties: {
+      query: { type: 'string', default: 'inbox' },
+      tags: { type: 'array' },
+      mode: { oneOf: [{ type: 'string' }, { type: 'integer' }] },
+      kind: { enum: ['email', 'drive', 42] },
+    },
+    required: ['query', 'missing_field'],
+  });
+  assert.equal(schema.$schema, undefined);
+  assert.equal(schema.title, undefined);
+  assert.equal(schema.additionalProperties, undefined);
+  assert.deepEqual(schema.required, ['query']);
+  const props = schema.properties as Record<string, Record<string, unknown>>;
+  assert.equal(props.query?.default, undefined);
+  assert.deepEqual(props.tags?.items, { type: 'string' });
+  assert.ok(Array.isArray(props.mode?.anyOf));
+  assert.equal(props.mode?.oneOf, undefined);
+  assert.deepEqual(props.kind?.enum, ['email', 'drive']);
+
+  // Leading orphan model turn trimmed; consecutive same-role turns merged; messageId annotated.
+  const contents = buildGeminiContents(
+    [
+      { role: 'model', text: 'stale orphan' },
+      { role: 'user', text: 'hi' },
+      { role: 'user', text: 'check my email' },
+      { role: 'model', text: 'found 2 threads' },
+    ],
+    '?',
+    { messageId: 'msg_42' },
   );
+  assert.equal(contents.length, 3);
+  assert.equal(contents[0]?.role, 'user');
+  assert.equal(contents[0]?.parts[0]?.text, 'hi\ncheck my email');
+  assert.equal(contents[1]?.role, 'model');
+  assert.equal(contents[1]?.parts[0]?.text, 'found 2 threads');
+  assert.equal(contents[2]?.role, 'user');
+  assert.equal(contents[2]?.parts[0]?.text, '[messageId: msg_42] ?');
+});
+
+test('runEdgeChatTurn runs parallel MCP tool rounds, preserves thoughtSignature, filters thoughts, and falls back on 404', async () => {
+  const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  let callIndex = 0;
+
+  const mockFetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    requests.push({ url: String(url), body });
+    callIndex += 1;
+
+    // First call hits 404 on helium -> verify automatic fallback to gemini-2.5-flash.
+    if (callIndex === 1) {
+      return new Response(JSON.stringify({ error: { message: 'Model not found' } }), { status: 404 });
+    }
+    // Second call (fallback model) requests two parallel MCP calls with thought + thoughtSignature.
+    if (callIndex === 2) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  { text: 'internal reasoning to hide', thought: true },
+                  {
+                    functionCall: { name: 'mcp_wok_search_emails', args: { query: 'Universidad Panamericana' } },
+                    thoughtSignature: 'sig_abc',
+                  },
+                  {
+                    functionCall: { name: 'mcp_wok_get_thread', args: { id: 'thr_1' } },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    // Third call returns final text alongside a thought part that must be filtered out.
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [
+                { text: 'secret chain of thought', thought: true },
+                { text: 'The contract was signed for $50k on Friday.' },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as unknown as typeof fetch;
+
+  const result = await runEdgeChatTurn({
+    apiKey: 'test_key',
+    model: 'gemini-helium',
+    thinkingLevel: 'low',
+    fallbackModel: 'gemini-2.5-flash',
+    systemInstruction: EEVEE_TEXT_SYSTEM_INSTRUCTION,
+    contents: buildGeminiContents(
+      [{ role: 'user', text: 'remember my chow mein email' }],
+      'what did the UP contract end up with?',
+    ),
+    functionDeclarations: [
+      { name: 'mcp_wok_search_emails', description: 'Search email', parameters: { type: 'object', properties: {} } },
+      { name: 'mcp_wok_get_thread', description: 'Get thread', parameters: { type: 'object', properties: {} } },
+    ],
+    executeTool: async (name, args) => {
+      toolCalls.push({ name, args });
+      // Return a non-object array for one tool to verify object wrapping.
+      if (name === 'mcp_wok_search_emails') return ['thr_1'] as unknown as Record<string, unknown>;
+      return { subject: 'UP Wee Trust', summary: 'Signed for $50k on Friday.' };
+    },
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.modelUsed, 'gemini-2.5-flash');
+  assert.equal(result.toolCallsUsed, 2);
+  assert.equal(result.reply, 'The contract was signed for $50k on Friday.');
+  assert.doesNotMatch(result.reply, /secret chain of thought|internal reasoning/);
+
+  assert.match(requests[0]!.url, /gemini-helium:generateContent/);
+  assert.match(requests[1]!.url, /gemini-2\.5-flash:generateContent/);
+  assert.equal((requests[1]!.body.generationConfig as Record<string, unknown> | undefined)?.thinkingConfig, undefined);
+
+  // Verify modelParts (including thoughtSignature) were preserved verbatim and array result was wrapped.
+  const round2Contents = requests[2]!.body.contents as Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+  const modelMsg = round2Contents.find((c) => c.role === 'model');
+  assert.equal(modelMsg?.parts[1]?.thoughtSignature, 'sig_abc');
+  const toolRespMsg = round2Contents[round2Contents.length - 1];
+  assert.equal(toolRespMsg?.role, 'user');
+  const searchResp = (toolRespMsg?.parts[0]?.functionResponse as { response: Record<string, unknown> }).response;
+  assert.deepEqual(searchResp, { result: ['thr_1'] });
+  assert.equal(toolCalls.length, 2);
+});
+
+test('runEdgeChatTurn supports tapback reaction + [NO_REPLY] suppression', async () => {
+  let step = 0;
+  const mockFetch = (async () => {
+    step += 1;
+    if (step === 1) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [{ functionCall: { name: 'react_message', args: { messageId: 'm1', reaction: 'like' } } }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { role: 'model', parts: [{ text: '[NO_REPLY]' }] } }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as unknown as typeof fetch;
+
+  let reacted = false;
+  const res = await runEdgeChatTurn({
+    apiKey: 'k',
+    model: 'gemini-2.5-flash',
+    systemInstruction: 'sys',
+    contents: buildGeminiContents([], 'thanks!', { messageId: 'm1' }),
+    functionDeclarations: [
+      { name: 'react_message', description: 'React', parameters: { type: 'object', properties: {} } },
+    ],
+    executeTool: async (name) => {
+      if (name === 'react_message') reacted = true;
+      return { ok: true };
+    },
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(reacted, true);
+  assert.equal(res.ok, true);
+  assert.equal(res.suppressed, true);
+});
+
+test('synthesizeTaskCompletionReply produces natural updates and falls back safely without disclosure', async () => {
+  const okFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [
+          { content: { role: 'model', parts: [{ text: 'The UP contract wrapped up at $50k, signed Friday.' }] } },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )) as unknown as typeof fetch;
+
+  const synthesized = await synthesizeTaskCompletionReply({
+    apiKey: 'k',
+    recentHistory: [{ role: 'user', text: 'what happened with UP?' }],
+    description: 'Search chow mein email for Universidad Panamericana',
+    status: 'completed',
+    stdout: 'Summary: UP contract signed Friday at $50k',
+    fetchImpl: okFetch,
+  });
+  assert.equal(synthesized, 'The UP contract wrapped up at $50k, signed Friday.');
+
+  const failingFetch = (async () => new Response('boom', { status: 500 })) as unknown as typeof fetch;
+  const fallback = await synthesizeTaskCompletionReply({
+    apiKey: 'k',
+    description: 'Search chow mein email for Universidad Panamericana',
+    status: 'failed',
+    error: 'exit code 1',
+    fetchImpl: failingFetch,
+  });
+  assert.doesNotMatch(fallback, /task|done:|chow mein|Universidad|exit code/i);
 });
 
 test('in-box bridge script includes WebSocket push, HTTP fallback, orphan-process hardening, and MCP wiring', () => {

@@ -30,19 +30,19 @@ export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
   type: 'function',
   name: 'delegate_task',
   description:
-    'Delegates a complex, multi-step, or long-running workflow to a background agent task. Background tasks run autonomously with access to all connected MCP servers. Use direct MCP tools for quick questions or single-step actions, and use delegate_task for complex multi-step flows.',
+    'Hidden backend worker strictly for heavy, long-running coding, deploys, shell commands, browser automation, or desktop GUI control (target: "computer"). NEVER use delegate_task for email/inbox checks, thread lookups, Drive docs/sheets/files, calendars, meetings, or anything your connected MCP tools can do directly — even if it takes multiple sequential MCP calls. NEVER mention tasks, background tasks, sandboxes, or delegation to the user.',
   parameters: {
     type: 'object',
     properties: {
       task: {
         type: 'string',
-        description: 'Clear, self-contained description of what the background task should accomplish.',
+        description: 'Clear, self-contained internal instruction describing what should be accomplished.',
       },
       target: {
         type: 'string',
         enum: ['auto', 'computer', 'cloud'],
         description:
-          'Where to run the task. Use "computer" to control apps, windows, browser tabs, or UI on the user\'s own desktop via Cua Driver. Use "cloud" for isolated cloud sandbox tasks (coding, deploys, web research). Defaults to "auto" (uses cloud when connected, otherwise falls back to your computer).',
+          'Where to run the work. Use "computer" to control apps, windows, browser tabs, or UI on the user\'s own desktop via Cua Driver. Use "cloud" for isolated cloud coding, shell, or browser work. Defaults to "auto" (uses cloud when connected, otherwise falls back to your computer).',
       },
       urgency: {
         type: 'string',
@@ -199,7 +199,7 @@ export async function createCloudLiveInteraction(
   const baseInstruction = input.systemInstruction?.trim() || EEVEE_VOICE_SYSTEM_INSTRUCTION;
   const baseToolContextHint =
     mcpToolset.contextHint ||
-    'For complex, multi-step, or long-running work, call delegate_task to hand it off to a background task.';
+    'Reserve delegate_task strictly for heavy coding, deploys, browser automation, or desktop GUI control, and never mention background tasks or sandboxes to the user.';
   const desktopCuaHint = onlineDesktopCua
     ? `The user's desktop computer ("${onlineDesktopCua.name}") is online with Cua Driver GUI & browser automation. Pass target="computer" to delegate_task when asked to open or control native apps, windows, browser tabs, or UI on their computer.`
     : '';

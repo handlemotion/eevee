@@ -72,6 +72,7 @@ export interface ChatTurnPromptInput {
   mediaUrls?: string[];
   memoryContext?: string;
   activeTasksSummary?: string;
+  recentHistory?: Array<{ role: 'user' | 'model'; text: string }>;
   timeContext?: string;
   ambientContext?: string;
   isColdWake?: boolean;
@@ -90,7 +91,17 @@ export function buildChatTurnPrompt(input: ChatTurnPromptInput): string {
     sections.push(`Relevant memory:\n${input.memoryContext.trim()}`);
   }
   if (input.activeTasksSummary?.trim()) {
-    sections.push(`Currently running background tasks:\n${input.activeTasksSummary.trim()}`);
+    sections.push(`Internal in-progress work (hidden from user — never mention tasks or IDs):\n${input.activeTasksSummary.trim()}`);
+  }
+  if (input.recentHistory && input.recentHistory.length > 0) {
+    const formattedHistory = input.recentHistory
+      .slice(-16)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Eevee'}: ${m.text.trim()}`)
+      .filter((line) => !line.endsWith(': '))
+      .join('\n');
+    if (formattedHistory) {
+      sections.push(`Recent conversation:\n${formattedHistory}`);
+    }
   }
   if (input.mediaUrls && input.mediaUrls.length > 0) {
     sections.push(`Attached media URLs:\n${input.mediaUrls.join('\n')}`);
@@ -103,27 +114,25 @@ export function buildChatTurnPrompt(input: ChatTurnPromptInput): string {
   return sections.join('\n\n');
 }
 
-/** Formats a completed background task into a concise 1–2 line iMessage update. */
+/**
+ * Formats a completed background work result as a clean, natural iMessage without
+ * ever leaking internal task labels, descriptions, or error/exit codes.
+ */
 export function formatTaskCompletionText(input: {
   description: string;
   status: 'completed' | 'failed';
   stdout?: string;
   error?: string | null;
 }): string {
-  const shortDesc = input.description.trim().replace(/\s+/g, ' ').slice(0, 72);
   if (input.status === 'failed') {
-    const reason = (input.error ?? 'unknown error').trim().slice(0, 140);
-    return `task failed (${shortDesc}): ${reason}`;
+    return "couldn't finish that — want me to try again?";
   }
   const cleanOut = (input.stdout ?? '').trim();
   if (!cleanOut) {
-    return `done: ${shortDesc}`;
+    return "couldn't pull anything back on that — want me to check another way?";
   }
-  // Take the last concise lines of output, capped for SMS/iMessage readability.
-  const lines = cleanOut
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const tail = lines.slice(-4).join('\n').slice(0, 360);
-  return tail.length < cleanOut.length ? `done (${shortDesc}):\n${tail}` : tail;
+  if (cleanOut.length <= 1_200) {
+    return cleanOut;
+  }
+  return `${cleanOut.slice(0, 1_199).trimEnd()}…`;
 }
