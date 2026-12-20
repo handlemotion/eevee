@@ -65,12 +65,7 @@ function getInitialTab(): SettingsTab {
   ) {
     return explicit;
   }
-  if (
-    params.has('boat_error') ||
-    params.has('onepassword_error') ||
-    params.has('mcp_connected') ||
-    params.has('mcp_error')
-  ) {
+  if (params.has('mcp_connected') || params.has('mcp_error')) {
     return 'connections';
   }
   return 'general';
@@ -749,200 +744,8 @@ export function SettingsPage({
         </div>
 
         <div className={activeTab === 'connections' ? 'flex flex-col gap-5' : 'hidden'}>
-            {/* Primary Connections & API Key */}
-            <SettingsSection>
-          <SettingsCard>
-            {/* Google Antigravity */}
-            <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <IconBadge>
-                  <GoogleIcon />
-                </IconBadge>
-                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  <div className="flex items-center gap-[7px] min-w-0">
-                    <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                      Google Antigravity
-                    </span>
-                    <StatusDot
-                      tone={agyTone}
-                      title={agyConnected ? 'Connected' : agySigningIn ? 'Signing in' : 'Signed out'}
-                    />
-                  </div>
-                  <span className="text-[12px] text-[var(--muted)] truncate">{agySubtitle}</span>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {agyConnected ? (
-                  <Button
-                    variant="danger"
-                    disabled={agyDisconnecting}
-                    onClick={() => void handleAgyDisconnect()}
-                  >
-                    {agyDisconnecting ? 'Disconnecting…' : 'Disconnect'}
-                  </Button>
-                ) : agySigningIn ? (
-                  <Button variant="primary" onClick={() => setAgyDialogOpen(true)}>
-                    Continue
-                  </Button>
-                ) : (
-                  <Button disabled={agyStarting} onClick={() => void handleAgyStart()}>
-                    {agyStarting ? 'Starting…' : 'Sign in'}
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <RowDivider />
-
-            {/* Boat.dev */}
-            <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <IconBadge>
-                  <ServiceFavicon url="https://boat.dev" fallback={<BoatAppIcon />} />
-                </IconBadge>
-                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  <div className="flex items-center gap-[7px] min-w-0">
-                    <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                      Boat.dev
-                    </span>
-                    <StatusDot
-                      tone={boat?.connected ? 'connected' : 'idle'}
-                      title={
-                        boat?.connected
-                          ? 'Connected'
-                          : boat?.oauthConfigured === false
-                            ? 'Setup required'
-                            : 'Not connected'
-                      }
-                    />
-                  </div>
-                  <span
-                    title={boatError || undefined}
-                    className={`text-[12px] truncate ${
-                      boatError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
-                    }`}
-                  >
-                    {boatError || 'Cloud machines for agent tasks'}
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {boat?.connected ? (
-                  <Button
-                    variant="danger"
-                    disabled={boatBusy}
-                    onClick={() => void handleBoatDisconnect()}
-                  >
-                    Disconnect
-                  </Button>
-                ) : (
-                  <Button
-                    disabled={boatBusy || boat?.oauthConfigured === false}
-                    onClick={() => void handleBoatConnect()}
-                  >
-                    Connect
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <RowDivider />
-
-            {/* 1Password */}
-            <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <IconBadge>
-                  <OnePasswordIcon />
-                </IconBadge>
-                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  <div className="flex items-center gap-[7px] min-w-0">
-                    <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                      1Password
-                    </span>
-                    <StatusDot
-                      tone={onePassword?.connected ? 'connected' : 'idle'}
-                      title={onePassword?.connected ? 'Connected' : 'Not connected'}
-                    />
-                  </div>
-                  <span
-                    title={opError || undefined}
-                    className={`text-[12px] truncate ${
-                      opError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
-                    }`}
-                  >
-                    {opError ||
-                      (onePassword?.connected
-                        ? onePassword.mode === 'agentic_autofill'
-                          ? '1Password for Agents · Sign in to accounts in tasks'
-                          : 'Service Account · Sign in to accounts in tasks'
-                        : 'Sign in to accounts in tasks')}
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {onePassword?.connected ? (
-                  <Button
-                    variant="danger"
-                    disabled={opBusy}
-                    onClick={() => void handleOnePasswordDisconnect()}
-                  >
-                    Disconnect
-                  </Button>
-                ) : (
-                  <Button
-                    disabled={opBusy}
-                    onClick={() => {
-                      setOpError('');
-                      setOpTokenVal('');
-                      setOpDialogOpen(true);
-                    }}
-                  >
-                    Connect
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <RowDivider />
-
-            {/* Gemini API Key */}
-            <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <IconBadge>
-                  <GeminiIcon />
-                </IconBadge>
-                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  <div className="flex items-center gap-[7px] min-w-0">
-                    <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                      Gemini API Key
-                    </span>
-                    <StatusDot
-                      tone={hasGeminiKey ? 'connected' : 'idle'}
-                      title={hasGeminiKey ? 'Saved' : 'Not set'}
-                    />
-                  </div>
-                  <span className="text-[12px] text-[var(--muted)] truncate">
-                    Powers Eevee voice and fallback tasks
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <Button
-                  onClick={() => {
-                    setGeminiError('');
-                    setGeminiKeyVal('');
-                    setGeminiDialogOpen(true);
-                  }}
-                >
-                  Manage
-                </Button>
-              </div>
-            </div>
-          </SettingsCard>
-        </SettingsSection>
-
-        {/* Remote MCP Connections */}
-        <ConnectionsSection />
+          {/* Remote MCP Connections */}
+          <ConnectionsSection />
         </div>
 
         <div className={activeTab === 'general' ? 'flex flex-col gap-5' : 'hidden'}>
@@ -964,6 +767,198 @@ export function SettingsPage({
                 <Button variant="danger" onClick={() => void handleSignOut()}>
                   Sign out
                 </Button>
+              </div>
+            </SettingsCard>
+          </SettingsSection>
+
+          {/* Core Setup (Google Antigravity, Boat.dev, 1Password, Gemini API Key) */}
+          <SettingsSection title="Setup">
+            <SettingsCard>
+              {/* Google Antigravity */}
+              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <IconBadge>
+                    <GoogleIcon />
+                  </IconBadge>
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-[7px] min-w-0">
+                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                        Google Antigravity
+                      </span>
+                      <StatusDot
+                        tone={agyTone}
+                        title={agyConnected ? 'Connected' : agySigningIn ? 'Signing in' : 'Signed out'}
+                      />
+                    </div>
+                    <span className="text-[12px] text-[var(--muted)] truncate">{agySubtitle}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {agyConnected ? (
+                    <Button
+                      variant="danger"
+                      disabled={agyDisconnecting}
+                      onClick={() => void handleAgyDisconnect()}
+                    >
+                      {agyDisconnecting ? 'Disconnecting…' : 'Disconnect'}
+                    </Button>
+                  ) : agySigningIn ? (
+                    <Button variant="primary" onClick={() => setAgyDialogOpen(true)}>
+                      Continue
+                    </Button>
+                  ) : (
+                    <Button disabled={agyStarting} onClick={() => void handleAgyStart()}>
+                      {agyStarting ? 'Starting…' : 'Sign in'}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <RowDivider />
+
+              {/* Boat.dev */}
+              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <IconBadge>
+                    <ServiceFavicon url="https://boat.dev" fallback={<BoatAppIcon />} />
+                  </IconBadge>
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-[7px] min-w-0">
+                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                        Boat.dev
+                      </span>
+                      <StatusDot
+                        tone={boat?.connected ? 'connected' : 'idle'}
+                        title={
+                          boat?.connected
+                            ? 'Connected'
+                            : boat?.oauthConfigured === false
+                              ? 'Setup required'
+                              : 'Not connected'
+                        }
+                      />
+                    </div>
+                    <span
+                      title={boatError || undefined}
+                      className={`text-[12px] truncate ${
+                        boatError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
+                      }`}
+                    >
+                      {boatError || 'Cloud machines for agent tasks'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {boat?.connected ? (
+                    <Button
+                      variant="danger"
+                      disabled={boatBusy}
+                      onClick={() => void handleBoatDisconnect()}
+                    >
+                      Disconnect
+                    </Button>
+                  ) : (
+                    <Button
+                      disabled={boatBusy || boat?.oauthConfigured === false}
+                      onClick={() => void handleBoatConnect()}
+                    >
+                      Connect
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <RowDivider />
+
+              {/* 1Password */}
+              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <IconBadge>
+                    <OnePasswordIcon />
+                  </IconBadge>
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-[7px] min-w-0">
+                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                        1Password
+                      </span>
+                      <StatusDot
+                        tone={onePassword?.connected ? 'connected' : 'idle'}
+                        title={onePassword?.connected ? 'Connected' : 'Not connected'}
+                      />
+                    </div>
+                    <span
+                      title={opError || undefined}
+                      className={`text-[12px] truncate ${
+                        opError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
+                      }`}
+                    >
+                      {opError ||
+                        (onePassword?.connected
+                          ? onePassword.mode === 'agentic_autofill'
+                            ? '1Password for Agents · Sign in to accounts in tasks'
+                            : 'Service Account · Sign in to accounts in tasks'
+                          : 'Sign in to accounts in tasks')}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {onePassword?.connected ? (
+                    <Button
+                      variant="danger"
+                      disabled={opBusy}
+                      onClick={() => void handleOnePasswordDisconnect()}
+                    >
+                      Disconnect
+                    </Button>
+                  ) : (
+                    <Button
+                      disabled={opBusy}
+                      onClick={() => {
+                        setOpError('');
+                        setOpTokenVal('');
+                        setOpDialogOpen(true);
+                      }}
+                    >
+                      Connect
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <RowDivider />
+
+              {/* Gemini API Key */}
+              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <IconBadge>
+                    <GeminiIcon />
+                  </IconBadge>
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-[7px] min-w-0">
+                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                        Gemini API Key
+                      </span>
+                      <StatusDot
+                        tone={hasGeminiKey ? 'connected' : 'idle'}
+                        title={hasGeminiKey ? 'Saved' : 'Not set'}
+                      />
+                    </div>
+                    <span className="text-[12px] text-[var(--muted)] truncate">
+                      Powers Eevee voice and fallback tasks
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    onClick={() => {
+                      setGeminiError('');
+                      setGeminiKeyVal('');
+                      setGeminiDialogOpen(true);
+                    }}
+                  >
+                    Manage
+                  </Button>
+                </div>
               </div>
             </SettingsCard>
           </SettingsSection>

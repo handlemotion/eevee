@@ -30,6 +30,152 @@ const AUTH_MODE_OPTIONS: Array<{ value: McpAuthMode; label: string }> = [
   { value: 'none', label: 'None' },
 ];
 
+type RecommendedCategory = 'productivity' | 'developer' | 'product';
+
+interface RecommendedMcp {
+  id: string;
+  category: RecommendedCategory;
+  name: string;
+  url: string;
+  faviconUrl: string;
+  description: string;
+  authMode: McpAuthMode;
+  requiresOAuthClient?: boolean;
+}
+
+const RECOMMENDED_SECTIONS: ReadonlyArray<{ id: RecommendedCategory; title: string }> = [
+  { id: 'productivity', title: 'Productivity' },
+  { id: 'developer', title: 'Developer' },
+  { id: 'product', title: 'Design & Payments' },
+];
+
+const RECOMMENDED_MCPS: readonly RecommendedMcp[] = [
+  // Productivity
+  {
+    id: 'gmail',
+    category: 'productivity',
+    name: 'Gmail',
+    url: 'https://gmailmcp.googleapis.com/mcp/v1',
+    faviconUrl: 'https://mail.google.com',
+    description: 'Search, read, and send email',
+    authMode: 'oauth',
+    requiresOAuthClient: true,
+  },
+  {
+    id: 'google-calendar',
+    category: 'productivity',
+    name: 'Google Calendar',
+    url: 'https://calendarmcp.googleapis.com/mcp/v1',
+    faviconUrl: 'https://calendar.google.com',
+    description: 'Check schedule and manage events',
+    authMode: 'oauth',
+    requiresOAuthClient: true,
+  },
+  {
+    id: 'google-drive',
+    category: 'productivity',
+    name: 'Google Drive',
+    url: 'https://drivemcp.googleapis.com/mcp/v1',
+    faviconUrl: 'https://drive.google.com',
+    description: 'Search and read Drive files',
+    authMode: 'oauth',
+    requiresOAuthClient: true,
+  },
+  {
+    id: 'linear',
+    category: 'productivity',
+    name: 'Linear',
+    url: 'https://mcp.linear.app/mcp',
+    faviconUrl: 'https://linear.app',
+    description: 'Issues, projects, and cycles',
+    authMode: 'auto',
+  },
+  {
+    id: 'notion',
+    category: 'productivity',
+    name: 'Notion',
+    url: 'https://mcp.notion.com/mcp',
+    faviconUrl: 'https://notion.so',
+    description: 'Pages, docs, and databases',
+    authMode: 'auto',
+  },
+  // Developer
+  {
+    id: 'vercel',
+    category: 'developer',
+    name: 'Vercel',
+    url: 'https://mcp.vercel.com',
+    faviconUrl: 'https://vercel.com',
+    description: 'Deployments, logs, and projects',
+    authMode: 'auto',
+  },
+  {
+    id: 'cloudflare',
+    category: 'developer',
+    name: 'Cloudflare',
+    url: 'https://mcp.cloudflare.com/mcp',
+    faviconUrl: 'https://cloudflare.com',
+    description: 'Workers, D1, KV, R2, and DNS',
+    authMode: 'auto',
+  },
+  {
+    id: 'github',
+    category: 'developer',
+    name: 'GitHub',
+    url: 'https://api.githubcopilot.com/mcp/',
+    faviconUrl: 'https://github.com',
+    description: 'Repositories, issues, and pull requests',
+    authMode: 'auto',
+  },
+  {
+    id: 'supabase',
+    category: 'developer',
+    name: 'Supabase',
+    url: 'https://mcp.supabase.com/mcp',
+    faviconUrl: 'https://supabase.com',
+    description: 'Postgres, auth, and edge functions',
+    authMode: 'auto',
+  },
+  {
+    id: 'sentry',
+    category: 'developer',
+    name: 'Sentry',
+    url: 'https://mcp.sentry.dev/mcp',
+    faviconUrl: 'https://sentry.io',
+    description: 'Errors, issues, and traces',
+    authMode: 'auto',
+  },
+  // Design & Payments
+  {
+    id: 'figma',
+    category: 'product',
+    name: 'Figma',
+    url: 'https://mcp.figma.com/mcp',
+    faviconUrl: 'https://figma.com',
+    description: 'Files, frames, and design tokens',
+    authMode: 'auto',
+  },
+  {
+    id: 'stripe',
+    category: 'product',
+    name: 'Stripe',
+    url: 'https://mcp.stripe.com',
+    faviconUrl: 'https://stripe.com',
+    description: 'Customers, invoices, and payments',
+    authMode: 'auto',
+  },
+];
+
+function normalizeMcpUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl.trim());
+    const pathname = u.pathname.replace(/\/+$/, '');
+    return `${u.protocol}//${u.host.toLowerCase()}${pathname}`;
+  } catch {
+    return rawUrl.trim().replace(/\/+$/, '').toLowerCase();
+  }
+}
+
 function hostOf(rawUrl: string): string {
   try {
     return new URL(rawUrl).host;
@@ -132,18 +278,18 @@ export function ConnectionsSection() {
     }
   }, []);
 
-  function openAddDialog() {
+  function openAddDialog(preset?: RecommendedMcp) {
     setEditing(null);
-    setName('');
-    setUrl('');
-    setAuthMode('auto');
+    setName(preset?.name ?? '');
+    setUrl(preset?.url ?? '');
+    setAuthMode(preset?.authMode ?? 'auto');
     setAuthToken('');
     setAuthHeaderName('');
     setOauthClientId('');
     setOauthClientSecret('');
     setOauthScopes('');
     setEnabled(true);
-    setShowAdvanced(false);
+    setShowAdvanced(Boolean(preset?.requiresOAuthClient));
     setFormError('');
     setDialogOpen(true);
   }
@@ -180,6 +326,54 @@ export function ConnectionsSection() {
       notify.error('OAuth sign-in failed', { description: msg });
       setFormError(msg);
       setBusyId(null);
+    }
+  }
+
+  async function handleConnectPreset(preset: RecommendedMcp) {
+    if (preset.requiresOAuthClient) {
+      openAddDialog(preset);
+      return;
+    }
+
+    const busyKey = `preset:${preset.id}`;
+    setBusyId(busyKey);
+    try {
+      const { connection } = await api<{ connection: McpConnection }>('/v1/mcp/connections', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: preset.name,
+          url: preset.url,
+          authMode: preset.authMode,
+          enabled: true,
+        }),
+      });
+
+      setConnections((prev) => {
+        if (!prev) return [connection];
+        const exists = prev.some((c) => c.id === connection.id);
+        return exists ? prev.map((c) => (c.id === connection.id ? connection : c)) : [...prev, connection];
+      });
+
+      if (connection.enabled && connection.state === 'auth_required') {
+        await startOAuthRedirect(connection.id);
+        return;
+      }
+
+      if (connection.state === 'connected') {
+        notify.success(`${connection.name} connected`, {
+          description: `${connection.tools.length} tool${connection.tools.length === 1 ? '' : 's'} ready for Eevee and tasks.`,
+        });
+      } else if (connection.state === 'error' && connection.error) {
+        notify.error(`Could not connect ${connection.name}`, { description: connection.error });
+        openEditDialog(connection);
+      } else {
+        notify.success(`${connection.name} added`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Could not connect ${preset.name}`;
+      notify.error(`Could not connect ${preset.name}`, { description: msg });
+    } finally {
+      setBusyId((cur) => (cur === busyKey ? null : cur));
     }
   }
 
@@ -379,136 +573,167 @@ export function ConnectionsSection() {
     }
   }
 
+  function renderConnectionRow(conn: McpConnection, faviconUrl?: string) {
+    const sub = connectionSubtitle(conn);
+    const isBusy = busyId === conn.id;
+    const needsSignIn =
+      conn.enabled && (conn.state === 'auth_required' || conn.state === 'authorizing');
+
+    return (
+      <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <IconBadge>
+            <ServiceFavicon url={faviconUrl ?? conn.url} />
+          </IconBadge>
+          <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+            <div className="flex items-center gap-[7px] min-w-0">
+              <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                {conn.name}
+              </span>
+              <StatusDot tone={statusTone(conn)} title={statusTitle(conn)} />
+            </div>
+            <span
+              title={sub.text}
+              className={`text-[12px] truncate ${
+                sub.isError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
+              }`}
+            >
+              {sub.text}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {needsSignIn ? (
+            <Button
+              variant="primary"
+              disabled={isBusy}
+              onClick={() => void startOAuthRedirect(conn.id)}
+            >
+              {isBusy ? 'Opening…' : 'Sign in'}
+            </Button>
+          ) : null}
+
+          <Menu.Root>
+            <Menu.Trigger
+              aria-label={`Options for ${conn.name}`}
+              disabled={isBusy}
+              className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-[7px] bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)] disabled:opacity-45"
+            >
+              <EllipsisIcon />
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Positioner sideOffset={6} align="end" className="z-50">
+                <Menu.Popup className="ui-popup min-w-[176px] rounded-[10px] p-1 outline-none">
+                  <Menu.Item
+                    onClick={() => openEditDialog(conn)}
+                    className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <span className="text-[var(--muted)]">
+                        <PencilIcon />
+                      </span>
+                      <span>Manage</span>
+                    </span>
+                  </Menu.Item>
+                  {conn.enabled ? (
+                    <Menu.Item
+                      onClick={() => void handleRefresh(conn)}
+                      className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <span className="text-[var(--muted)]">
+                          <RefreshIcon />
+                        </span>
+                        <span>Refresh tools</span>
+                      </span>
+                    </Menu.Item>
+                  ) : null}
+                  <Menu.Item
+                    onClick={() => void handleToggleEnabled(conn, !conn.enabled)}
+                    className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                  >
+                    <span>{conn.enabled ? 'Disable' : 'Enable'}</span>
+                  </Menu.Item>
+                  {conn.oauthStatus.authenticated ? (
+                    <Menu.Item
+                      onClick={() => void handleOAuthSignOut(conn)}
+                      className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                    >
+                      <span>Sign out OAuth</span>
+                    </Menu.Item>
+                  ) : null}
+                  <div className="my-1 h-px bg-[var(--row-divider)]" />
+                  <Menu.Item
+                    onClick={() => void handleRemove(conn)}
+                    className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--err)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <TrashIcon />
+                      <span>Remove</span>
+                    </span>
+                  </Menu.Item>
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
+        </div>
+      </div>
+    );
+  }
+
+  const presetByUrl = new Map<string, RecommendedMcp>(
+    RECOMMENDED_MCPS.map((p) => [normalizeMcpUrl(p.url), p]),
+  );
+
+  const connectionByPresetId = new Map<string, McpConnection>();
+  const customConnections: McpConnection[] = [];
+
+  for (const conn of connections ?? []) {
+    const matched = presetByUrl.get(normalizeMcpUrl(conn.url));
+    if (matched && !connectionByPresetId.has(matched.id)) {
+      connectionByPresetId.set(matched.id, conn);
+    } else {
+      customConnections.push(conn);
+    }
+  }
+
   return (
     <>
-      <SettingsSection title="MCP Servers">
-        <SettingsCard>
-          {connections === null ? (
+      {connections === null ? (
+        <SettingsSection title="Connections">
+          <SettingsCard>
             <div className="min-h-[52px] flex items-center px-3 py-3 text-[12.5px] text-[var(--muted)]">
               Loading…
             </div>
-          ) : loadError ? (
-            <div className="min-h-[52px] flex items-center px-3 py-3 text-[12.5px] text-[var(--err)]">
-              {loadError}
+          </SettingsCard>
+        </SettingsSection>
+      ) : loadError ? (
+        <SettingsSection title="Connections">
+          <SettingsCard>
+            <div className="min-h-[52px] flex items-center justify-between gap-3 px-3 py-3">
+              <span className="text-[12.5px] text-[var(--err)]">{loadError}</span>
+              <Button onClick={() => void loadConnections()}>Retry</Button>
             </div>
-          ) : (
-            <>
-              {connections.map((conn, idx) => {
-              const sub = connectionSubtitle(conn);
-              const isBusy = busyId === conn.id;
-              const needsSignIn =
-                conn.enabled && (conn.state === 'auth_required' || conn.state === 'authorizing');
-
-              return (
-                <div key={conn.id}>
-                  {idx > 0 ? <RowDivider /> : null}
-                  <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <IconBadge>
-                        <ServiceFavicon url={conn.url} />
-                      </IconBadge>
-                      <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                        <div className="flex items-center gap-[7px] min-w-0">
-                          <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                            {conn.name}
-                          </span>
-                          <StatusDot tone={statusTone(conn)} title={statusTitle(conn)} />
-                        </div>
-                        <span
-                          title={sub.text}
-                          className={`text-[12px] truncate ${
-                            sub.isError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
-                          }`}
-                        >
-                          {sub.text}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {needsSignIn ? (
-                        <Button
-                          variant="primary"
-                          disabled={isBusy}
-                          onClick={() => void startOAuthRedirect(conn.id)}
-                        >
-                          {isBusy ? 'Opening…' : 'Sign in'}
-                        </Button>
-                      ) : null}
-
-                      <Menu.Root>
-                        <Menu.Trigger
-                          aria-label={`Options for ${conn.name}`}
-                          disabled={isBusy}
-                          className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-[7px] bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)] disabled:opacity-45"
-                        >
-                          <EllipsisIcon />
-                        </Menu.Trigger>
-                        <Menu.Portal>
-                          <Menu.Positioner sideOffset={6} align="end" className="z-50">
-                            <Menu.Popup className="ui-popup min-w-[176px] rounded-[10px] p-1 outline-none">
-                              <Menu.Item
-                                onClick={() => openEditDialog(conn)}
-                                className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
-                              >
-                                <span className="inline-flex items-center gap-2">
-                                  <span className="text-[var(--muted)]">
-                                    <PencilIcon />
-                                  </span>
-                                  <span>Manage</span>
-                                </span>
-                              </Menu.Item>
-                              {conn.enabled ? (
-                                <Menu.Item
-                                  onClick={() => void handleRefresh(conn)}
-                                  className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
-                                >
-                                  <span className="inline-flex items-center gap-2">
-                                    <span className="text-[var(--muted)]">
-                                      <RefreshIcon />
-                                    </span>
-                                    <span>Refresh tools</span>
-                                  </span>
-                                </Menu.Item>
-                              ) : null}
-                              <Menu.Item
-                                onClick={() => void handleToggleEnabled(conn, !conn.enabled)}
-                                className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
-                              >
-                                <span>{conn.enabled ? 'Disable' : 'Enable'}</span>
-                              </Menu.Item>
-                              {conn.oauthStatus.authenticated ? (
-                                <Menu.Item
-                                  onClick={() => void handleOAuthSignOut(conn)}
-                                  className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
-                                >
-                                  <span>Sign out OAuth</span>
-                                </Menu.Item>
-                              ) : null}
-                              <div className="my-1 h-px bg-[var(--row-divider)]" />
-                              <Menu.Item
-                                onClick={() => void handleRemove(conn)}
-                                className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--err)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
-                              >
-                                <span className="inline-flex items-center gap-2">
-                                  <TrashIcon />
-                                  <span>Remove</span>
-                                </span>
-                              </Menu.Item>
-                            </Menu.Popup>
-                          </Menu.Positioner>
-                        </Menu.Portal>
-                      </Menu.Root>
-                    </div>
-                  </div>
-                </div>
-              );
-              })}
-
-              {connections.length > 0 ? <RowDivider /> : null}
+          </SettingsCard>
+        </SettingsSection>
+      ) : (
+        <>
+          {/* Custom MCPs on top, new item row first */}
+          <SettingsSection
+            title="Custom"
+            action={
+              customConnections.length > 0 ? (
+                <span className="text-[12px] text-[var(--muted)] tabular-nums">
+                  {customConnections.length}
+                </span>
+              ) : undefined
+            }
+          >
+            <SettingsCard>
               <button
                 type="button"
-                onClick={openAddDialog}
+                onClick={() => openAddDialog()}
                 className="w-full flex items-center gap-3 h-[52px] px-3 border-0 bg-transparent text-left cursor-pointer select-none transition-colors duration-150 ease-out hover:bg-[var(--row-hover)] active:bg-[var(--btn-bg)] group"
               >
                 <span
@@ -519,19 +744,92 @@ export function ConnectionsSection() {
                 </span>
                 <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                   <span className="text-[13.5px] font-normal text-[var(--muted)] transition-colors duration-150 ease-out group-hover:text-[var(--text)]">
-                    Add MCP server
+                    Add custom MCP
                   </span>
-                  {connections.length === 0 ? (
+                  {customConnections.length === 0 ? (
                     <span className="text-[12px] text-[var(--muted)] opacity-75 truncate">
-                      Shared across Eevee and background tasks
+                      Connect any remote Streamable HTTP server
                     </span>
                   ) : null}
                 </div>
               </button>
-            </>
-          )}
-        </SettingsCard>
-      </SettingsSection>
+
+              {customConnections.map((conn) => (
+                <div key={conn.id}>
+                  <RowDivider />
+                  {renderConnectionRow(conn)}
+                </div>
+              ))}
+            </SettingsCard>
+          </SettingsSection>
+
+          {/* Built-in recommended MCP sections grouped by kind */}
+          {RECOMMENDED_SECTIONS.map((section) => {
+            const presets = RECOMMENDED_MCPS.filter((p) => p.category === section.id);
+            const connectedCount = presets.filter((p) => {
+              const conn = connectionByPresetId.get(p.id);
+              return conn?.enabled && conn.state === 'connected';
+            }).length;
+
+            return (
+              <SettingsSection
+                key={section.id}
+                title={section.title}
+                action={
+                  connectedCount > 0 ? (
+                    <span className="text-[12px] text-[var(--muted)] tabular-nums">
+                      {connectedCount} connected
+                    </span>
+                  ) : undefined
+                }
+              >
+                <SettingsCard>
+                  {presets.map((preset, idx) => {
+                    const existing = connectionByPresetId.get(preset.id);
+                    const presetBusy = busyId === `preset:${preset.id}`;
+
+                    return (
+                      <div key={preset.id}>
+                        {idx > 0 ? <RowDivider /> : null}
+                        {existing ? (
+                          renderConnectionRow(existing, preset.faviconUrl)
+                        ) : (
+                          <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <IconBadge>
+                                <ServiceFavicon url={preset.faviconUrl} />
+                              </IconBadge>
+                              <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                                <div className="flex items-center gap-[7px] min-w-0">
+                                  <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                                    {preset.name}
+                                  </span>
+                                  <StatusDot tone="idle" title="Not connected" />
+                                </div>
+                                <span className="text-[12px] text-[var(--muted)] truncate">
+                                  {preset.description}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <Button
+                                disabled={presetBusy}
+                                onClick={() => void handleConnectPreset(preset)}
+                              >
+                                {presetBusy ? 'Connecting…' : 'Connect'}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </SettingsCard>
+              </SettingsSection>
+            );
+          })}
+        </>
+      )}
 
       {/* Add / Manage MCP Connection Dialog */}
       <SettingsDialog
@@ -539,7 +837,7 @@ export function ConnectionsSection() {
         onOpenChange={(open) => {
           if (!open) setDialogOpen(false);
         }}
-        title={editing ? editing.name : 'Add MCP Connection'}
+        title={editing ? editing.name : name ? `Connect ${name}` : 'Add MCP Connection'}
         description={
           editing
             ? 'Available to Eevee for quick voice actions and to Tasks for multi-step workflows.'
@@ -558,7 +856,7 @@ export function ConnectionsSection() {
               placeholder="Linear, Notion, Stripe…"
               maxLength={80}
               disabled={saving}
-              autoFocus={!editing}
+              autoFocus={!editing && !name}
               required
             />
           </label>
