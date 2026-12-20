@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.1](https://github.com/handlemotion/eevee/compare/desktop-v0.9.0...desktop-v0.9.1) (2026-12-20)
+
+
+### Fixes
+
+* **chat:** switch chat stream and desktop agent defaults from gemini-2.5-flash to gemini-helium ([975d3c4](https://github.com/handlemotion/eevee/commit/975d3c4a0274f323cd023f933f2a072ffaa0d2cc))
+* **desktop:** dashed empty task card and full-bleed chat scroll ([6d564cc](https://github.com/handlemotion/eevee/commit/6d564ccd4af357b2ae7d10bc5eb541ec5f6cab7f))
+
 ## [0.9.0](https://github.com/handlemotion/eevee/compare/desktop-v0.8.0...desktop-v0.9.0) (2026-12-20)
 
 
