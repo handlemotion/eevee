@@ -378,7 +378,8 @@ export class ChatService {
     signal: AbortSignal,
   ): Promise<void> {
     const fetchImpl = this.deps.fetchImpl ?? fetch;
-    const model = mode === 'deep' ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
+    const model = 'gemini-helium';
+    const thinkingLevel = mode === 'deep' ? 'high' : 'low';
     const timeContext = formatCurrentTimeContext({ now: new Date(), timeZone });
     const contents = messages.map((m) => {
       const parts: Array<Record<string, unknown>> = [];
@@ -410,6 +411,9 @@ export class ChatService {
           },
           contents,
           tools: [{ google_search: {} }],
+          generationConfig: {
+            thinkingConfig: { thinkingLevel },
+          },
         }),
         signal,
       },

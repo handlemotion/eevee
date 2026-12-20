@@ -5,7 +5,7 @@ import {
   type CuaMcpSessionLike,
 } from './driver.js';
 
-export const DEFAULT_CUA_AGENT_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_CUA_AGENT_MODEL = 'gemini-helium';
 export const DEFAULT_CUA_MAX_STEPS = 25;
 export const DEFAULT_CUA_TIMEOUT_MS = 300_000;
 export const MAX_RETAINED_SCREENSHOTS = 2;

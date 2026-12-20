@@ -709,6 +709,8 @@ async function resolveDesktopComputerForTask(
 }
 
 const ALLOWED_AGENT_MODELS = new Set([
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-pro',
   'gemini-2.5-flash-lite',
@@ -1255,7 +1257,7 @@ app.post('/v1/agent/generate', async (c) => {
   }
 
   const requestedModel = typeof body.model === 'string' ? body.model.trim() : '';
-  const model = ALLOWED_AGENT_MODELS.has(requestedModel) ? requestedModel : 'gemini-2.5-flash';
+  const model = ALLOWED_AGENT_MODELS.has(requestedModel) ? requestedModel : 'gemini-helium';
   const apiKey = await resolveVoiceKey(c.env, user.id);
 
   const payload: Record<string, unknown> = {
@@ -1328,7 +1330,8 @@ app.post('/v1/chat/stream', async (c) => {
 
   const apiKey = await resolveVoiceKey(c.env, user.id);
   const mode = body.mode === 'deep' ? 'deep' : body.mode === 'fast' ? 'fast' : 'auto';
-  const model = mode === 'deep' ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
+  const model = 'gemini-helium';
+  const thinkingLevel = mode === 'deep' ? 'high' : 'low';
 
   const memoryEngine = new MemoryEngine(c.env.DB, user.id);
   const memoryContext = await Promise.race([
@@ -1399,6 +1402,9 @@ app.post('/v1/chat/stream', async (c) => {
         },
         contents,
         tools: [{ google_search: {} }],
+        generationConfig: {
+          thinkingConfig: { thinkingLevel },
+        },
       }),
     },
   );
