@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { MessageBubbleIcon } from '../icons.js';
 import { notify } from './Toast.js';
 import {
   Button,
-  IconBadge,
   RowDivider,
   SettingsDialog,
-  StatusDot,
   TextInput,
   ToggleSwitch,
 } from './SettingsKit.js';
@@ -115,39 +112,30 @@ export function IMessageRow() {
   }
 
   const configured = Boolean(status?.configured);
-  const active = configured && Boolean(status?.enabled);
   const boxState = status?.runtime?.state ?? 'sleeping';
   const handle = status?.agentHandle || 'eeveeai';
-  const tone = !active ? 'idle' : 'connected';
-  const subtitle = !configured
-    ? `Text @${handle} over iMessage`
+  const valueLabel = !configured
+    ? 'Not set'
     : !status?.enabled
       ? `${status?.allowedPhone} · Paused`
-      : `${status?.allowedPhone} · @${handle}`;
+      : status?.allowedPhone || 'Connected';
 
   return (
     <>
-      <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
-          <IconBadge>
-            <MessageBubbleIcon />
-          </IconBadge>
-          <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-            <div className="flex items-center gap-[7px] min-w-0">
-              <span className="text-[13.5px] font-normal text-[var(--text)] truncate">iMessage</span>
-              <StatusDot
-                tone={tone}
-                title={active ? (boxState === 'warm' ? 'Warm' : 'Ready') : 'Not configured'}
-              />
-            </div>
-            <span className="text-[12px] text-[var(--muted)] truncate">{subtitle}</span>
-          </div>
+      <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+        <div className="flex items-center justify-between gap-3 min-w-0 flex-1">
+          <span className="text-[13.5px] font-normal text-[var(--text)] shrink-0">iMessage</span>
+          <span
+            className={`text-[13px] text-[var(--muted)] truncate ${
+              configured ? '' : 'opacity-70'
+            }`}
+          >
+            {valueLabel}
+          </span>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <Button type="button" onClick={openDialog}>
-            {configured ? 'Edit' : 'Set up'}
-          </Button>
-        </div>
+        <Button type="button" onClick={openDialog}>
+          {configured ? 'Edit' : 'Set up'}
+        </Button>
       </div>
 
       <SettingsDialog
