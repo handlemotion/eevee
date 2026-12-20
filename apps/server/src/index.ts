@@ -1689,6 +1689,13 @@ app.post('/v1/imessage/bridge/mcp', async (c) => {
     }
     const inkbox = new InkboxClient(apiKey, channel.identityId, c.env.INKBOX_API_URL?.trim() || undefined);
     const result = await inkbox.sendReaction(messageId, reaction);
+    await textSessionStub(c.env, auth.userId)
+      .fetch('https://text-session/reaction-sent', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ userId: auth.userId }),
+      })
+      .catch(() => {});
     return c.json({ ok: true, messageId, reaction, ...result });
   }
 

@@ -187,7 +187,7 @@ async function api(method, pathname, body) {
 
 function runAgyTurn(prompt, modelOverride) {
   return new Promise((resolve) => {
-    const args = ['-p', prompt];
+    const args = ['-p', prompt, '--dangerously-skip-permissions'];
     const chosenModel = (modelOverride || MODEL || '').trim();
     if (chosenModel) {
       args.push('--model', chosenModel);
@@ -242,11 +242,24 @@ function runAgyTurn(prompt, modelOverride) {
         });
         return;
       }
+      const cleanStdout = stdout.trim();
+      const cleanStderr = stderr.trim();
+      if (code === 0 && !cleanStdout) {
+        resolve({
+          ok: false,
+          stdout: '',
+          error: cleanStderr.slice(-240) || 'empty response from agy',
+          timedOut: false,
+          emptyOutput: true,
+        });
+        return;
+      }
       resolve({
         ok: code === 0,
-        stdout: stdout.trim(),
-        error: code === 0 ? null : (stderr.trim().slice(-240) || ('agy exited with code ' + code)),
+        stdout: cleanStdout,
+        error: code === 0 ? null : (cleanStderr.slice(-240) || ('agy exited with code ' + code)),
         timedOut: false,
+        emptyOutput: false,
       });
     });
   });
@@ -284,7 +297,11 @@ async function drainTurnQueue() {
     while (!shuttingDown && turnQueue.length > 0) {
       const turn = turnQueue.shift();
       lastActivityAt = Date.now();
-      const result = await runAgyTurn(String(turn.prompt || ''), turn.model);
+      let result = await runAgyTurn(String(turn.prompt || ''), turn.model);
+      if (!shuttingDown && result.emptyOutput && !result.timedOut) {
+        // Retry once on transient empty stdout from headless agy -p before surfacing fallback.
+        result = await runAgyTurn(String(turn.prompt || ''), turn.model);
+      }
       lastActivityAt = Date.now();
       try {
         await deliverReply({

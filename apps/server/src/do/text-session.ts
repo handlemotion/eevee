@@ -23,7 +23,7 @@ import { mintBridgeToken } from '../imessage/bridge-auth.js';
 import { buildChatBridgeLaunchScript, EEVEE_BRIDGE_DRAIN_SCRIPT } from '../imessage/bridge-script.js';
 import { COALESCE_MS, DEFAULT_CHAT_MODEL } from '../imessage/constants.js';
 import { InkboxClient } from '../imessage/inkbox.js';
-import { buildChatTurnPrompt, formatTaskCompletionText, isNoReplySentinel } from '../imessage/persona.js';
+import { buildChatTurnPrompt, formatTaskCompletionText, resolveBridgeReply } from '../imessage/persona.js';
 import { resolveVoiceKey } from '../live/interactions.js';
 import { buildTaskMcpConfig } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
@@ -52,6 +52,7 @@ type SessionRow = {
   activeTurnId: string | null;
   turnDeadlineAt: number | null;
   lastBridgePollAt: number | null;
+  reactedTurnId: string | null;
 };
 
 interface SessionStatePatch {
@@ -66,6 +67,7 @@ interface SessionStatePatch {
   activeTurnId?: string | null;
   turnDeadlineAt?: number | null;
   lastBridgePollAt?: number | null;
+  reactedTurnId?: string | null;
 }
 
 type BufferedMsg = {
@@ -117,7 +119,8 @@ export class TextSession extends DurableObject<Env> {
         last_typing_at integer,
         active_turn_id text,
         turn_deadline_at integer,
-        last_bridge_poll_at integer
+        last_bridge_poll_at integer,
+        reacted_turn_id text
       );
       create table if not exists inbound_buffer (
         id text primary key,
@@ -140,6 +143,11 @@ export class TextSession extends DurableObject<Env> {
     } catch {
       // Column already exists on fresh or migrated DOs.
     }
+    try {
+      this.ctx.storage.sql.exec('alter table session_state add column reacted_turn_id text');
+    } catch {
+      // Column already exists on fresh or migrated DOs.
+    }
     this.initialized = true;
   }
 
@@ -151,7 +159,8 @@ export class TextSession extends DurableObject<Env> {
                   state, last_activity_at as lastActivityAt, coalesce_at as coalesceAt,
                   idle_deadline_at as idleDeadlineAt, retention_refresh_at as retentionRefreshAt,
                   last_typing_at as lastTypingAt, active_turn_id as activeTurnId,
-                  turn_deadline_at as turnDeadlineAt, last_bridge_poll_at as lastBridgePollAt
+                  turn_deadline_at as turnDeadlineAt, last_bridge_poll_at as lastBridgePollAt,
+                  reacted_turn_id as reactedTurnId
            from session_state where id = 1`,
         )
         .toArray()[0] ?? null
@@ -174,11 +183,12 @@ export class TextSession extends DurableObject<Env> {
       activeTurnId: patch.activeTurnId !== undefined ? patch.activeTurnId : (existing?.activeTurnId ?? null),
       turnDeadlineAt: patch.turnDeadlineAt !== undefined ? patch.turnDeadlineAt : (existing?.turnDeadlineAt ?? null),
       lastBridgePollAt: patch.lastBridgePollAt !== undefined ? patch.lastBridgePollAt : (existing?.lastBridgePollAt ?? null),
+      reactedTurnId: patch.reactedTurnId !== undefined ? patch.reactedTurnId : (existing?.reactedTurnId ?? null),
     };
     this.ctx.storage.sql.exec(
       `insert into session_state
-        (id, user_id, sandbox_id, conversation_id, state, last_activity_at, coalesce_at, idle_deadline_at, retention_refresh_at, last_typing_at, active_turn_id, turn_deadline_at, last_bridge_poll_at)
-       values (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, user_id, sandbox_id, conversation_id, state, last_activity_at, coalesce_at, idle_deadline_at, retention_refresh_at, last_typing_at, active_turn_id, turn_deadline_at, last_bridge_poll_at, reacted_turn_id)
+       values (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict(id) do update set
          user_id = excluded.user_id,
          sandbox_id = excluded.sandbox_id,
@@ -191,7 +201,8 @@ export class TextSession extends DurableObject<Env> {
          last_typing_at = excluded.last_typing_at,
          active_turn_id = excluded.active_turn_id,
          turn_deadline_at = excluded.turn_deadline_at,
-         last_bridge_poll_at = excluded.last_bridge_poll_at`,
+         last_bridge_poll_at = excluded.last_bridge_poll_at,
+         reacted_turn_id = excluded.reacted_turn_id`,
       next.userId,
       next.sandboxId,
       next.conversationId,
@@ -204,6 +215,7 @@ export class TextSession extends DurableObject<Env> {
       next.activeTurnId,
       next.turnDeadlineAt,
       next.lastBridgePollAt,
+      next.reactedTurnId,
     );
     return next;
   }
@@ -306,6 +318,14 @@ export class TextSession extends DurableObject<Env> {
           queuedTurns: queued,
           wsConnected: this.ctx.getWebSockets().length > 0,
         });
+      }
+      if (request.method === 'POST' && url.pathname === '/reaction-sent') {
+        const body = (await request.json()) as { userId: string };
+        const st = this.getState();
+        if (st && st.userId === body.userId && st.activeTurnId) {
+          this.upsertState(body.userId, { reactedTurnId: st.activeTurnId });
+        }
+        return Response.json({ ok: true });
       }
       if (request.method === 'POST' && url.pathname === '/stop') {
         const body = (await request.json()) as { userId: string; deleteSandbox?: boolean };
@@ -772,11 +792,32 @@ export class TextSession extends DurableObject<Env> {
       input.turnId,
     );
 
-    const rawReply = (input.reply ?? '').trim();
-    const suppressed = input.ok && isNoReplySentinel(rawReply);
-    const replyText = suppressed
-      ? ''
-      : rawReply || (input.ok ? '' : `hit an error: ${(input.error ?? 'unknown error').slice(0, 140)}`);
+    const reactedForTurn = st.reactedTurnId === input.turnId;
+    const resolved = resolveBridgeReply({
+      ok: input.ok,
+      reply: input.reply,
+      error: input.error,
+      reactedForTurn,
+    });
+    const replyText = resolved.replyText;
+
+    if (resolved.suppressed) {
+      console.info(
+        'imessage_reply_suppressed',
+        JSON.stringify({ turnId: input.turnId, reactedForTurn }),
+      );
+    } else if (resolved.fallbackReason) {
+      console.warn(
+        'imessage_reply_fallback',
+        JSON.stringify({
+          turnId: input.turnId,
+          ok: input.ok,
+          reason: resolved.fallbackReason,
+          reactedForTurn,
+          error: input.error ? input.error.slice(0, 140) : null,
+        }),
+      );
+    }
 
     const channel = await this.loadChannel(input.userId);
     if (channel && st.conversationId && replyText) {
@@ -788,8 +829,8 @@ export class TextSession extends DurableObject<Env> {
       }
     }
 
-    // Feed the completed turn into Eevee's shared MemoryEngine asynchronously.
-    if (turnRow?.userText && replyText) {
+    // Feed the completed turn into Eevee's shared MemoryEngine asynchronously (skip fallback nudges).
+    if (turnRow?.userText && replyText && !resolved.fallbackReason) {
       const userId = input.userId;
       const userText = turnRow.userText;
       this.ctx.waitUntil(
@@ -828,6 +869,7 @@ export class TextSession extends DurableObject<Env> {
     const updated = this.upsertState(input.userId, {
       activeTurnId: nextQueued?.turnId ?? null,
       turnDeadlineAt: nextQueued ? now + TURN_TIMEOUT_MS : null,
+      reactedTurnId: null,
       lastActivityAt: now,
       idleDeadlineAt: now + IDLE_STOP_MS,
     });
@@ -907,6 +949,7 @@ export class TextSession extends DurableObject<Env> {
       sandboxId: deleteSandbox ? null : sandboxId,
       activeTurnId: null,
       turnDeadlineAt: null,
+      reactedTurnId: null,
       idleDeadlineAt: null,
       retentionRefreshAt: deleteSandbox || !sandboxId ? null : Date.now() + RETENTION_REFRESH_MS,
     });
@@ -938,7 +981,7 @@ export class TextSession extends DurableObject<Env> {
               .catch(() => {});
           }
         }
-        st = this.upsertState(st.userId, { state: 'sleeping', activeTurnId: null, turnDeadlineAt: null });
+        st = this.upsertState(st.userId, { state: 'sleeping', activeTurnId: null, turnDeadlineAt: null, reactedTurnId: null });
       } else if ((st.lastTypingAt ?? 0) + TYPING_HEARTBEAT_MS <= now) {
         const channel = await this.loadChannel(st.userId);
         if (channel && st.conversationId) {

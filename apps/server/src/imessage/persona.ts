@@ -11,10 +11,59 @@ export { EEVEE_TEXT_SYSTEM_INSTRUCTION, formatCurrentTimeContext };
 
 export const NO_REPLY_SENTINEL = '[NO_REPLY]';
 
-/** Returns true when the model intentionally suppressed a text bubble (e.g. sent a tapback reaction only). */
+/** Returns true ONLY when the model explicitly returned the [NO_REPLY] sentinel (never for empty output). */
 export function isNoReplySentinel(text: string): boolean {
   const cleaned = text.trim();
-  return cleaned === '' || /^\[?NO_REPLY\]?$/i.test(cleaned);
+  return /^\[?NO_REPLY\]?$/i.test(cleaned);
+}
+
+export const EMPTY_REPLY_FALLBACK = "didn't get a reply back on that one — try asking again.";
+
+export interface ResolveBridgeReplyInput {
+  ok: boolean;
+  reply?: string;
+  error?: string | null;
+  reactedForTurn: boolean;
+}
+
+export interface ResolvedBridgeReply {
+  replyText: string;
+  suppressed: boolean;
+  fallbackReason: 'empty_output' | 'unreacted_no_reply' | 'error' | null;
+}
+
+/**
+ * Resolves the outbound iMessage text for a completed bridge turn.
+ *
+ * Guarantees Eevee never silently ghosts the user:
+ * - `[NO_REPLY]` suppresses a text bubble ONLY when a tapback reaction was actually sent for this turn.
+ * - Empty stdout (even with `ok: true`) or an un-reacted `[NO_REPLY]` falls back to a concise retry nudge.
+ */
+export function resolveBridgeReply(input: ResolveBridgeReplyInput): ResolvedBridgeReply {
+  const rawReply = (input.reply ?? '').trim();
+  const sentinel = isNoReplySentinel(rawReply);
+
+  if (input.ok && sentinel && input.reactedForTurn) {
+    return { replyText: '', suppressed: true, fallbackReason: null };
+  }
+  if (input.ok && sentinel && !input.reactedForTurn) {
+    return { replyText: EMPTY_REPLY_FALLBACK, suppressed: false, fallbackReason: 'unreacted_no_reply' };
+  }
+  if (rawReply && !sentinel) {
+    return { replyText: rawReply, suppressed: false, fallbackReason: null };
+  }
+  if (!input.ok) {
+    const errText = (input.error ?? '').trim();
+    if (!errText || errText === 'empty response from agy') {
+      return { replyText: EMPTY_REPLY_FALLBACK, suppressed: false, fallbackReason: 'empty_output' };
+    }
+    return {
+      replyText: `hit an error: ${errText.slice(0, 140)}`,
+      suppressed: false,
+      fallbackReason: 'error',
+    };
+  }
+  return { replyText: EMPTY_REPLY_FALLBACK, suppressed: false, fallbackReason: 'empty_output' };
 }
 
 export interface ChatTurnPromptInput {
