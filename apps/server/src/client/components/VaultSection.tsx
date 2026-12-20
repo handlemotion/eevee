@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import {
   VAULT_KIND_LABEL,
   VAULT_KINDS,
@@ -9,14 +9,14 @@ import {
 } from '../../vault/types.js';
 import { api } from '../api.js';
 import {
-  CreditCardIcon,
+  CheckIcon,
+  CopyIcon,
   EllipsisIcon,
+  ExternalLinkIcon,
   KeyIcon,
-  NoteTextIcon,
   PencilIcon,
   PlusIcon,
   TrashIcon,
-  VaultIcon,
 } from '../icons.js';
 import { notify } from './Toast.js';
 import {
@@ -25,24 +25,278 @@ import {
   InlineSelect,
   Menu,
   RowDivider,
+  ServiceFavicon,
   SettingsCard,
   SettingsDialog,
   SettingsSection,
   TextInput,
 } from './SettingsKit.js';
 
-const KIND_ORDER: Record<VaultKind, number> = { login: 0, card: 1, secret: 2, note: 3 };
+interface VaultGroupConfig {
+  kind: VaultKind;
+  title: string;
+  addLabel: string;
+  dialogTitle: string;
+  emptyHint: string;
+  placeholder: string;
+}
+
+const VAULT_GROUPS: readonly VaultGroupConfig[] = [
+  {
+    kind: 'login',
+    title: 'Logins',
+    addLabel: 'Add login',
+    dialogTitle: 'Add login',
+    emptyHint: 'Website and app credentials',
+    placeholder: 'Stripe dashboard',
+  },
+  {
+    kind: 'card',
+    title: 'Cards',
+    addLabel: 'Add card',
+    dialogTitle: 'Add card',
+    emptyHint: 'Payment cards for checkouts',
+    placeholder: 'Personal Visa',
+  },
+  {
+    kind: 'secret',
+    title: 'Secrets',
+    addLabel: 'Add secret',
+    dialogTitle: 'Add secret',
+    emptyHint: 'API keys, tokens, and environment secrets',
+    placeholder: 'OpenAI API key',
+  },
+  {
+    kind: 'note',
+    title: 'Notes',
+    addLabel: 'Add note',
+    dialogTitle: 'Add note',
+    emptyHint: 'Recovery codes and private notes',
+    placeholder: 'Recovery codes',
+  },
+];
+
+const GROUP_BY_KIND: Record<VaultKind, VaultGroupConfig> = {
+  login: VAULT_GROUPS[0],
+  card: VAULT_GROUPS[1],
+  secret: VAULT_GROUPS[2],
+  note: VAULT_GROUPS[3],
+};
 
 const KIND_OPTIONS: Array<{ value: VaultKind; label: string }> = VAULT_KINDS.map((k) => ({
   value: k,
   label: VAULT_KIND_LABEL[k],
 }));
 
-function VaultKindIcon({ kind }: { kind: VaultKind }) {
-  if (kind === 'login') return <KeyIcon />;
-  if (kind === 'card') return <CreditCardIcon />;
-  if (kind === 'note') return <NoteTextIcon />;
-  return <VaultIcon />;
+type CardBrand = 'visa' | 'mastercard' | 'amex' | 'apple' | 'discover' | 'default';
+
+interface CardTheme {
+  brand: CardBrand;
+  label: string | null;
+  from: string;
+  to: string;
+  stroke: string;
+  chip: string;
+  accent: string;
+}
+
+function detectCardTheme(title: string): CardTheme {
+  const t = title.toLowerCase();
+  if (/\bvisa\b/.test(t)) {
+    return {
+      brand: 'visa',
+      label: 'Visa',
+      from: '#2764EB',
+      to: '#16358E',
+      stroke: 'rgba(255,255,255,0.22)',
+      chip: '#EBC975',
+      accent: 'rgba(255,255,255,0.72)',
+    };
+  }
+  if (/\b(mastercard|master\s*card|mc)\b/.test(t)) {
+    return {
+      brand: 'mastercard',
+      label: 'Mastercard',
+      from: '#2E313A',
+      to: '#17191F',
+      stroke: 'rgba(255,255,255,0.18)',
+      chip: '#E7C168',
+      accent: 'rgba(255,255,255,0.55)',
+    };
+  }
+  if (/\b(amex|american\s*express)\b/.test(t)) {
+    return {
+      brand: 'amex',
+      label: 'Amex',
+      from: '#3282C6',
+      to: '#1A5285',
+      stroke: 'rgba(255,255,255,0.22)',
+      chip: '#DCE5EF',
+      accent: 'rgba(255,255,255,0.68)',
+    };
+  }
+  if (/\bapple(\s+card)?\b/.test(t)) {
+    return {
+      brand: 'apple',
+      label: 'Apple Card',
+      from: '#ECECF1',
+      to: '#CECED6',
+      stroke: 'rgba(0,0,0,0.14)',
+      chip: '#A9A9B3',
+      accent: 'rgba(0,0,0,0.28)',
+    };
+  }
+  if (/\bdiscover\b/.test(t)) {
+    return {
+      brand: 'discover',
+      label: 'Discover',
+      from: '#343640',
+      to: '#1D1E24',
+      stroke: 'rgba(255,255,255,0.18)',
+      chip: '#E7C168',
+      accent: '#F97316',
+    };
+  }
+  return {
+    brand: 'default',
+    label: null,
+    from: '#3E414C',
+    to: '#23252C',
+    stroke: 'rgba(255,255,255,0.18)',
+    chip: '#E5BE67',
+    accent: 'rgba(255,255,255,0.5)',
+  };
+}
+
+function CardIllustration({ title }: { title: string }) {
+  const gradId = useId();
+  const theme = detectCardTheme(title);
+
+  return (
+    <svg
+      viewBox="0 0 22 15"
+      fill="none"
+      aria-hidden="true"
+      style={{ width: 22, height: 15 }}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="22" y2="15" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={theme.from} />
+          <stop offset="100%" stopColor={theme.to} />
+        </linearGradient>
+      </defs>
+      <rect
+        x="0.375"
+        y="0.375"
+        width="21.25"
+        height="14.25"
+        rx="2.6"
+        fill={`url(#${gradId})`}
+        stroke={theme.stroke}
+        strokeWidth="0.75"
+      />
+      {/* EMV chip */}
+      <rect x="2.75" y="4.5" width="4.2" height="3.1" rx="0.75" fill={theme.chip} />
+      {/* Masked number ticks */}
+      <rect x="2.75" y="10.4" width="3.2" height="1.2" rx="0.6" fill={theme.accent} />
+      <rect x="6.95" y="10.4" width="3.2" height="1.2" rx="0.6" fill={theme.accent} />
+      {/* Brand mark */}
+      {theme.brand === 'mastercard' ? (
+        <>
+          <circle cx="16.4" cy="10.9" r="1.75" fill="#EB001B" />
+          <circle cx="18.35" cy="10.9" r="1.75" fill="#F79E1B" fillOpacity="0.9" />
+        </>
+      ) : theme.brand === 'discover' ? (
+        <circle cx="18.1" cy="10.9" r="1.7" fill={theme.accent} />
+      ) : (
+        <rect x="15.2" y="10.2" width="4.1" height="1.5" rx="0.75" fill={theme.accent} />
+      )}
+    </svg>
+  );
+}
+
+function SecretIllustration() {
+  const gradId = useId();
+
+  return (
+    <svg
+      viewBox="0 0 20 16"
+      fill="none"
+      aria-hidden="true"
+      style={{ width: 20, height: 16 }}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="20" y2="16" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#26433A" />
+          <stop offset="100%" stopColor="#162923" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="0.375"
+        y="0.375"
+        width="19.25"
+        height="15.25"
+        rx="3.2"
+        fill={`url(#${gradId})`}
+        stroke="rgba(110,231,183,0.28)"
+        strokeWidth="0.75"
+      />
+      {/* Keyhead + pin */}
+      <circle cx="6.2" cy="8" r="2.1" fill="#6EE7B7" />
+      <circle cx="6.2" cy="8" r="0.75" fill="#162923" />
+      <rect x="7.8" y="7.25" width="7.9" height="1.5" rx="0.75" fill="#6EE7B7" />
+      <rect x="12.2" y="8.5" width="1.3" height="1.6" rx="0.45" fill="#6EE7B7" />
+      <rect x="14.2" y="8.5" width="1.3" height="1.2" rx="0.45" fill="#6EE7B7" />
+    </svg>
+  );
+}
+
+function NoteIllustration() {
+  const gradId = useId();
+
+  return (
+    <svg
+      viewBox="0 0 17 20"
+      fill="none"
+      aria-hidden="true"
+      style={{ width: 17, height: 20 }}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="17" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F8E7B9" />
+          <stop offset="100%" stopColor="#E6C97F" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M2.6 0.4H11.2L16.6 5.8V17.4C16.6 18.615 15.615 19.6 14.4 19.6H2.6C1.385 19.6 0.4 18.615 0.4 17.4V2.6C0.4 1.385 1.385 0.4 2.6 0.4Z"
+        fill={`url(#${gradId})`}
+        stroke="rgba(120,86,18,0.24)"
+        strokeWidth="0.75"
+      />
+      {/* Corner fold */}
+      <path d="M11.1 0.5V4.4C11.1 5.17 11.73 5.8 12.5 5.8H16.5L11.1 0.5Z" fill="#D5B25F" />
+      {/* Text lines */}
+      <rect x="3.2" y="8.4" width="10.2" height="1.35" rx="0.675" fill="rgba(96,68,14,0.48)" />
+      <rect x="3.2" y="11.4" width="10.2" height="1.35" rx="0.675" fill="rgba(96,68,14,0.48)" />
+      <rect x="3.2" y="14.4" width="6.4" height="1.35" rx="0.675" fill="rgba(96,68,14,0.38)" />
+    </svg>
+  );
+}
+
+function VaultItemGraphic({ item }: { item: VaultItemView }) {
+  if (item.kind === 'login') {
+    if (item.url) {
+      return <ServiceFavicon url={item.url} fallback={<KeyIcon />} />;
+    }
+    return <KeyIcon />;
+  }
+  if (item.kind === 'card') {
+    return <CardIllustration title={item.title} />;
+  }
+  if (item.kind === 'secret') {
+    return <SecretIllustration />;
+  }
+  return <NoteIllustration />;
 }
 
 function hostOf(url: string | null): string | null {
@@ -54,42 +308,88 @@ function hostOf(url: string | null): string | null {
   }
 }
 
+function formatRelative(ts?: number | null): string {
+  if (!ts) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'just now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+function itemSubtitle(item: VaultItemView): string {
+  const activity = item.lastUsedAt
+    ? `Used ${formatRelative(item.lastUsedAt)}`
+    : item.updatedAt
+      ? `Updated ${formatRelative(item.updatedAt)}`
+      : '';
+
+  if (item.kind === 'login') {
+    return [hostOf(item.url), item.name, activity].filter(Boolean).join(' · ');
+  }
+  if (item.kind === 'card') {
+    const brandLabel = detectCardTheme(item.title).label;
+    return [brandLabel, item.name, activity].filter(Boolean).join(' · ');
+  }
+  return [item.name, activity].filter(Boolean).join(' · ');
+}
+
 function ValueField({
+  kind,
   field,
   value,
   onChange,
   disabled,
   keep,
 }: {
+  kind: VaultKind;
   field: VaultField;
   value: string;
   onChange: (next: string) => void;
   disabled: boolean;
   keep?: boolean;
 }) {
+  const isMultilineNote = kind === 'note' && field.key === 'text';
+
   return (
     <label className="flex flex-col gap-1.5">
       <span className="text-[12px] text-[var(--muted)] px-0.5">
         {field.label}
         {field.optional ? ' (optional)' : ''}
       </span>
-      <TextInput
-        type={field.kind === 'secret' ? 'password' : field.kind === 'email' ? 'email' : 'text'}
-        autoComplete={field.kind === 'secret' ? 'new-password' : 'off'}
-        spellCheck={false}
-        placeholder={keep ? 'Unchanged' : undefined}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={disabled}
-        required={!keep && !field.optional}
-      />
+      {isMultilineNote ? (
+        <textarea
+          rows={4}
+          spellCheck={false}
+          placeholder={keep ? 'Unchanged' : undefined}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          disabled={disabled}
+          required={!keep && !field.optional}
+          className="w-full px-2.5 py-2 rounded-[7px] border border-transparent bg-[var(--input-bg)] text-[var(--text)] text-[13px] leading-relaxed placeholder:text-[var(--muted)] outline-none resize-y transition-[border-color,background-color] duration-150 ease-out focus:border-[var(--accent-ring)] disabled:opacity-45"
+        />
+      ) : (
+        <TextInput
+          type={field.kind === 'secret' ? 'password' : field.kind === 'email' ? 'email' : 'text'}
+          autoComplete={field.kind === 'secret' ? 'new-password' : 'off'}
+          spellCheck={false}
+          placeholder={keep ? 'Unchanged' : undefined}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          disabled={disabled}
+          required={!keep && !field.optional}
+        />
+      )}
     </label>
   );
 }
 
-export function VaultSection({ showTitle = true }: { showTitle?: boolean }) {
+export function VaultSection() {
   const [items, setItems] = useState<VaultItemView[] | null>(null);
   const [loadError, setLoadError] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Add dialog
   const [addOpen, setAddOpen] = useState(false);
@@ -123,8 +423,8 @@ export function VaultSection({ showTitle = true }: { showTitle?: boolean }) {
     void loadVault();
   }, [loadVault]);
 
-  function openAdd() {
-    setAddKind('login');
+  function openAdd(kind: VaultKind = 'login') {
+    setAddKind(kind);
     setAddTitle('');
     setAddUrl('');
     setAddValues({});
@@ -138,6 +438,21 @@ export function VaultSection({ showTitle = true }: { showTitle?: boolean }) {
     setEditUrl(item.url ?? '');
     setEditValues({});
     setEditError('');
+  }
+
+  function handleCopyRef(item: VaultItemView) {
+    if (navigator.clipboard && item.name) {
+      navigator.clipboard.writeText(item.name).catch(() => {});
+    }
+    setCopiedId(item.id);
+    notify.success('Reference copied', {
+      description: item.name,
+      id: 'copy-vault-ref',
+      duration: 2500,
+    });
+    window.setTimeout(() => {
+      setCopiedId((cur) => (cur === item.id ? null : cur));
+    }, 1500);
   }
 
   async function handleCreate(e: React.FormEvent) {
@@ -226,114 +541,163 @@ export function VaultSection({ showTitle = true }: { showTitle?: boolean }) {
     }
   }
 
-  const sorted = (items ?? [])
-    .slice()
-    .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.title.localeCompare(b.title));
-
   const addFields = VAULT_TEMPLATES[addKind];
+  const activeGroupConfig = GROUP_BY_KIND[addKind];
 
   return (
     <>
-      <SettingsSection title={showTitle ? 'Vault' : undefined}>
-        <SettingsCard>
-          {items === null ? (
+      {items === null ? (
+        <SettingsSection title="Vault">
+          <SettingsCard>
             <div className="min-h-[52px] flex items-center px-3 py-3 text-[12.5px] text-[var(--muted)]">
               Loading…
             </div>
-          ) : loadError ? (
-            <div className="min-h-[52px] flex items-center px-3 py-3 text-[12.5px] text-[var(--err)]">
-              {loadError}
+          </SettingsCard>
+        </SettingsSection>
+      ) : loadError ? (
+        <SettingsSection title="Vault">
+          <SettingsCard>
+            <div className="min-h-[52px] flex items-center justify-between gap-3 px-3 py-3">
+              <span className="text-[12.5px] text-[var(--err)]">{loadError}</span>
+              <Button onClick={() => void loadVault()}>Retry</Button>
             </div>
-          ) : (
-            <>
-              {sorted.map((item, idx) => {
-                const host = hostOf(item.url);
-                const sub = [VAULT_KIND_LABEL[item.kind], item.name, host]
-                  .filter(Boolean)
-                  .join(' · ');
-                return (
-                  <div key={item.id}>
-                    {idx > 0 ? <RowDivider /> : null}
-                    <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <IconBadge>
-                          <VaultKindIcon kind={item.kind} />
-                        </IconBadge>
-                        <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                          <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                            {item.title}
-                          </span>
-                          <span className="text-[12px] text-[var(--muted)] truncate">{sub}</span>
-                        </div>
-                      </div>
+          </SettingsCard>
+        </SettingsSection>
+      ) : (
+        VAULT_GROUPS.map((group) => {
+          const groupItems = items
+            .filter((item) => item.kind === group.kind)
+            .sort((a, b) => a.title.localeCompare(b.title));
 
-                      <Menu.Root>
-                        <Menu.Trigger
-                          aria-label={`Options for ${item.title}`}
-                          className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-[7px] bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)]"
-                        >
-                          <EllipsisIcon />
-                        </Menu.Trigger>
-                        <Menu.Portal>
-                          <Menu.Positioner sideOffset={6} align="end" className="z-50">
-                            <Menu.Popup className="ui-popup min-w-[160px] rounded-[10px] p-1 outline-none">
-                              <Menu.Item
-                                onClick={() => openEdit(item)}
-                                className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
-                              >
-                                <span className="inline-flex items-center gap-2">
-                                  <span className="text-[var(--muted)]">
-                                    <PencilIcon />
-                                  </span>
-                                  <span>Edit</span>
-                                </span>
-                              </Menu.Item>
-                              <div className="my-1 h-px bg-[var(--row-divider)]" />
-                              <Menu.Item
-                                onClick={() => void handleDelete(item)}
-                                className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--err)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
-                              >
-                                <span className="inline-flex items-center gap-2">
-                                  <TrashIcon />
-                                  <span>Delete</span>
-                                </span>
-                              </Menu.Item>
-                            </Menu.Popup>
-                          </Menu.Positioner>
-                        </Menu.Portal>
-                      </Menu.Root>
-                    </div>
-                  </div>
-                );
-              })}
-
-              {sorted.length > 0 ? <RowDivider /> : null}
-              <button
-                type="button"
-                onClick={openAdd}
-                className="w-full flex items-center gap-3 h-[52px] px-3 border-0 bg-transparent text-left cursor-pointer select-none transition-colors duration-150 ease-out hover:bg-[var(--row-hover)] active:bg-[var(--btn-bg)] group"
-              >
-                <span
-                  aria-hidden="true"
-                  className="w-[34px] h-[34px] rounded-[8px] border border-dashed border-[var(--card-border)] text-[var(--muted)] inline-flex items-center justify-center shrink-0 transition-colors duration-150 ease-out group-hover:text-[var(--text)]"
-                >
-                  <PlusIcon />
-                </span>
-                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  <span className="text-[13.5px] font-normal text-[var(--muted)] transition-colors duration-150 ease-out group-hover:text-[var(--text)]">
-                    Add to Vault
+          return (
+            <SettingsSection
+              key={group.kind}
+              title={group.title}
+              action={
+                groupItems.length > 0 ? (
+                  <span className="text-[12px] text-[var(--muted)] tabular-nums">
+                    {groupItems.length}
                   </span>
-                  {sorted.length === 0 ? (
-                    <span className="text-[12px] text-[var(--muted)] opacity-75 truncate">
-                      Logins, cards, secrets, and notes
+                ) : undefined
+              }
+            >
+              <SettingsCard>
+                {/* New item row always first in each group */}
+                <button
+                  type="button"
+                  onClick={() => openAdd(group.kind)}
+                  className="w-full flex items-center gap-3 h-[52px] px-3 border-0 bg-transparent text-left cursor-pointer select-none transition-colors duration-150 ease-out hover:bg-[var(--row-hover)] active:bg-[var(--btn-bg)] group"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="w-[34px] h-[34px] rounded-[8px] border border-dashed border-[var(--card-border)] text-[var(--muted)] inline-flex items-center justify-center shrink-0 transition-colors duration-150 ease-out group-hover:text-[var(--text)]"
+                  >
+                    <PlusIcon />
+                  </span>
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <span className="text-[13.5px] font-normal text-[var(--muted)] transition-colors duration-150 ease-out group-hover:text-[var(--text)]">
+                      {group.addLabel}
                     </span>
-                  ) : null}
-                </div>
-              </button>
-            </>
-          )}
-        </SettingsCard>
-      </SettingsSection>
+                    {groupItems.length === 0 ? (
+                      <span className="text-[12px] text-[var(--muted)] opacity-75 truncate">
+                        {group.emptyHint}
+                      </span>
+                    ) : null}
+                  </div>
+                </button>
+
+                {groupItems.map((item) => {
+                  const sub = itemSubtitle(item);
+                  const copied = copiedId === item.id;
+
+                  return (
+                    <div key={item.id}>
+                      <RowDivider />
+                      <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <IconBadge>
+                            <VaultItemGraphic item={item} />
+                          </IconBadge>
+                          <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                            <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                              {item.title}
+                            </span>
+                            <span className="text-[12px] text-[var(--muted)] truncate">{sub}</span>
+                          </div>
+                        </div>
+
+                        <Menu.Root>
+                          <Menu.Trigger
+                            aria-label={`Options for ${item.title}`}
+                            className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-[7px] bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)]"
+                          >
+                            <EllipsisIcon />
+                          </Menu.Trigger>
+                          <Menu.Portal>
+                            <Menu.Positioner sideOffset={6} align="end" className="z-50">
+                              <Menu.Popup className="ui-popup min-w-[176px] rounded-[10px] p-1 outline-none">
+                                <Menu.Item
+                                  onClick={() => openEdit(item)}
+                                  className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                                >
+                                  <span className="inline-flex items-center gap-2">
+                                    <span className="text-[var(--muted)]">
+                                      <PencilIcon />
+                                    </span>
+                                    <span>Edit</span>
+                                  </span>
+                                </Menu.Item>
+                                <Menu.Item
+                                  onClick={() => handleCopyRef(item)}
+                                  className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                                >
+                                  <span className="inline-flex items-center gap-2">
+                                    <span className="text-[var(--muted)]">
+                                      {copied ? <CheckIcon /> : <CopyIcon />}
+                                    </span>
+                                    <span>{copied ? 'Copied reference' : 'Copy reference'}</span>
+                                  </span>
+                                </Menu.Item>
+                                {item.kind === 'login' && item.url ? (
+                                  <Menu.Item
+                                    onClick={() => {
+                                      if (item.url) {
+                                        window.open(item.url, '_blank', 'noopener,noreferrer');
+                                      }
+                                    }}
+                                    className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--text)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                                  >
+                                    <span className="inline-flex items-center gap-2">
+                                      <span className="text-[var(--muted)]">
+                                        <ExternalLinkIcon />
+                                      </span>
+                                      <span>Open sign-in page</span>
+                                    </span>
+                                  </Menu.Item>
+                                ) : null}
+                                <div className="my-1 h-px bg-[var(--row-divider)]" />
+                                <Menu.Item
+                                  onClick={() => void handleDelete(item)}
+                                  className="flex items-center justify-between gap-2.5 h-7 px-2 rounded-[6px] text-[13px] text-[var(--err)] cursor-pointer select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                                >
+                                  <span className="inline-flex items-center gap-2">
+                                    <TrashIcon />
+                                    <span>Delete</span>
+                                  </span>
+                                </Menu.Item>
+                              </Menu.Popup>
+                            </Menu.Positioner>
+                          </Menu.Portal>
+                        </Menu.Root>
+                      </div>
+                    </div>
+                  );
+                })}
+              </SettingsCard>
+            </SettingsSection>
+          );
+        })
+      )}
 
       {/* Add Vault Item Dialog */}
       <SettingsDialog
@@ -345,7 +709,7 @@ export function VaultSection({ showTitle = true }: { showTitle?: boolean }) {
             setAddError('');
           }
         }}
-        title="Add to Vault"
+        title={activeGroupConfig.dialogTitle}
         description="Values are encrypted immediately and never shown again."
       >
         <form onSubmit={handleCreate} className="flex flex-col gap-3">
@@ -372,15 +736,7 @@ export function VaultSection({ showTitle = true }: { showTitle?: boolean }) {
                 setAddTitle(e.target.value);
                 setAddError('');
               }}
-              placeholder={
-                addKind === 'login'
-                  ? 'Stripe dashboard'
-                  : addKind === 'card'
-                    ? 'Personal Visa'
-                    : addKind === 'note'
-                      ? 'Recovery codes'
-                      : 'OpenAI API key'
-              }
+              placeholder={activeGroupConfig.placeholder}
               maxLength={80}
               autoComplete="off"
               autoFocus
@@ -409,6 +765,7 @@ export function VaultSection({ showTitle = true }: { showTitle?: boolean }) {
           {addFields.map((f) => (
             <ValueField
               key={`${addKind}-${f.key}`}
+              kind={addKind}
               field={f}
               value={addValues[f.key] ?? ''}
               disabled={addBusy}
@@ -485,6 +842,7 @@ export function VaultSection({ showTitle = true }: { showTitle?: boolean }) {
           {editing?.fields.map((f) => (
             <ValueField
               key={f.key}
+              kind={editing.kind}
               field={f}
               keep
               value={editValues[f.key] ?? ''}
