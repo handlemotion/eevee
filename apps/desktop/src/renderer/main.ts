@@ -1308,6 +1308,7 @@ async function boot(): Promise<void> {
       audioElement: dom.remoteAudio,
       callbacks: {
         onConnected: () => {
+          void applyAudioOutputSink(settings.audioOutputId);
           startupBuffer?.startDrain();
           if (remoteAudioMonitor === undefined) {
             remoteAudioMonitor = new RemoteAudioMonitor({
@@ -1861,11 +1862,49 @@ async function boot(): Promise<void> {
     renderMcpServers();
   });
 
+  async function applyAudioOutputSink(sinkId: string | undefined): Promise<void> {
+    const el = dom.remoteAudio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+    if (typeof el.setSinkId !== 'function') return;
+    try {
+      await el.setSinkId(sinkId || '');
+    } catch {
+      // Fall back to system default if the chosen Bluetooth/external device is disconnected.
+      if (sinkId) {
+        try {
+          await el.setSinkId('');
+        } catch {
+          // Ignore best-effort fallback failure.
+        }
+      }
+    }
+  }
+
+  async function syncAvailableAudioOutputs(): Promise<void> {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const outputs = devices
+        .filter((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
+        .map((d) => ({
+          id: d.deviceId,
+          label: d.label.trim() || `Audio output (${d.deviceId.slice(0, 6)})`,
+        }));
+      if (outputs.length === 0) return;
+      const current = settings.availableOutputs ?? [];
+      if (JSON.stringify(outputs) !== JSON.stringify(current)) {
+        settings = await bridge.updateSettings({ availableOutputs: outputs });
+      }
+    } catch {
+      // Best-effort enumeration.
+    }
+  }
+
   bridge.onSettingsChanged((updated) => {
     settings = updated;
     if (session === undefined && apiKey.configured && phase !== 'error') {
       phase = settings.wakeWordEnabled && wakeState.status === 'ready' ? 'listening' : 'idle';
     }
+    void applyAudioOutputSink(settings.audioOutputId);
     updateSettingsUi();
     updateWakeUi();
     updateStageUi();
@@ -1944,6 +1983,11 @@ async function boot(): Promise<void> {
 
   updateStageUi();
   setView(apiKey.configured ? 'main' : 'setup');
+  void applyAudioOutputSink(settings.audioOutputId);
+  void syncAvailableAudioOutputs();
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+    void syncAvailableAudioOutputs();
+  });
 
   if (apiKey.configured) {
     void syncWakeWordStreaming();

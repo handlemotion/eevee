@@ -390,6 +390,12 @@ app.patch('/v1/settings', async (c) => {
   return c.json({ settings: next });
 });
 
+function inferDeviceKind(platform: string | null | undefined): 'computer' | 'tv' {
+  const p = String(platform || '').toLowerCase();
+  if (p.includes('webos') || p === 'tv' || p.startsWith('tv:')) return 'tv';
+  return 'computer';
+}
+
 app.get('/v1/computers', async (c) => {
   const user = c.get('user');
   const compRes = await c.env.DB.prepare(
@@ -412,7 +418,7 @@ app.get('/v1/computers', async (c) => {
     platform: r.platform,
     lastSeenAt: r.lastSeenAt,
     createdAt: r.createdAt,
-    kind: 'computer' as const,
+    kind: inferDeviceKind(r.platform),
     settings: normalizeDeviceSettings(parseSettingsJson(r.settingsJson)),
   }));
 
@@ -422,16 +428,18 @@ app.get('/v1/computers', async (c) => {
 app.post('/v1/computers/register', async (c) => {
   const user = c.get('user');
   const body = await readBody<{
-    id: string;
-    name: string;
-    platform: string;
-    capabilities: string[];
+    id?: string;
+    name?: string;
+    platform?: string;
+    capabilities?: string[];
     settings?: Partial<DeviceSettings>;
   }>(c);
   const id = body.id?.trim() || crypto.randomUUID();
   const name = body.name?.trim() || 'My Computer';
   const platform = body.platform?.trim() || 'darwin';
-  const capabilities = JSON.stringify(Array.isArray(body.capabilities) ? body.capabilities : ['voice']);
+  const kind = inferDeviceKind(platform);
+  const defaultCaps = kind === 'tv' ? ['tv', 'apps', 'wol', 'media'] : ['voice'];
+  const capabilities = JSON.stringify(Array.isArray(body.capabilities) ? body.capabilities : defaultCaps);
   const now = Date.now();
 
   const existing = await c.env.DB.prepare(
@@ -441,13 +449,21 @@ app.post('/v1/computers/register', async (c) => {
     .first<{ name: string; settingsJson: string | null }>();
 
   const effectiveName = existing?.name?.trim() ? existing.name : name;
-  const effectiveSettings = existing
+  const existingSettings = existing
     ? normalizeDeviceSettings(parseSettingsJson(existing.settingsJson))
+    : undefined;
+  const effectiveSettings = existingSettings
+    ? normalizeDeviceSettings(
+        body.settings?.availableOutputs
+          ? { availableOutputs: body.settings.availableOutputs }
+          : {},
+        existingSettings,
+      )
     : normalizeDeviceSettings(body.settings);
 
   await c.env.DB.prepare(
     'insert into computers (id, user_id, name, platform, capabilities, settings_json, last_seen_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?) ' +
-      'on conflict (id) do update set platform = excluded.platform, capabilities = excluded.capabilities, last_seen_at = excluded.last_seen_at where computers.user_id = excluded.user_id',
+      'on conflict (id) do update set platform = excluded.platform, capabilities = excluded.capabilities, settings_json = excluded.settings_json, last_seen_at = excluded.last_seen_at where computers.user_id = excluded.user_id',
   )
     .bind(id, user.id, effectiveName, platform, capabilities, JSON.stringify(effectiveSettings), now, now)
     .run();
@@ -455,7 +471,7 @@ app.post('/v1/computers/register', async (c) => {
   const account = await loadAccountSettings(c.env, user.id);
   warmAmbientFromRequest(c, user.id);
   return c.json({
-    computer: { id, name: effectiveName, platform, lastSeenAt: now, kind: 'computer', settings: effectiveSettings },
+    computer: { id, name: effectiveName, platform, lastSeenAt: now, kind, settings: effectiveSettings },
     account,
   });
 });
@@ -491,7 +507,7 @@ app.get('/v1/computers/:id/config', async (c) => {
       platform: row.platform,
       lastSeenAt: now,
       createdAt: row.createdAt,
-      kind: 'computer',
+      kind: inferDeviceKind(row.platform),
       settings: normalizeDeviceSettings(parseSettingsJson(row.settingsJson)),
     },
     account,
@@ -531,7 +547,7 @@ app.patch('/v1/computers/:id', async (c) => {
       platform: existing.platform,
       lastSeenAt: existing.lastSeenAt,
       createdAt: existing.createdAt,
-      kind: 'computer',
+      kind: inferDeviceKind(existing.platform),
       settings: nextSettings,
     },
   });

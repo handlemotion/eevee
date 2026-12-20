@@ -15,6 +15,11 @@ import type { DesktopConfig } from './config.js';
 
 export { AVAILABLE_VOICES, DEFAULT_SYSTEM_INSTRUCTION, type LiveModelId, type ThinkingLevel };
 
+export interface AudioOutputOption {
+  id: string;
+  label: string;
+}
+
 export interface UserSettings {
   model: LiveModelId;
   voice: string;
@@ -27,6 +32,10 @@ export interface UserSettings {
   openAtLogin: boolean;
   systemInstruction: string;
   backendUrl: string;
+  audioOutputId?: string;
+  audioOutputLabel?: string;
+  availableOutputs?: AudioOutputOption[];
+  audioAlias?: string;
 }
 
 export interface ApiKeyStatus {

@@ -48,6 +48,7 @@ import {
   PlugIcon,
   SlidersIcon,
   TrashIcon,
+  TvIcon,
   VaultIcon,
   WindowsIcon,
 } from '../icons.js';
@@ -155,6 +156,9 @@ function applyThemeToDocument(mode: ThemeMode) {
 
 function deviceProvider(platform?: string) {
   const p = String(platform || '').toLowerCase();
+  if (p.includes('webos') || p === 'tv' || p.startsWith('tv:')) {
+    return { icon: <TvIcon />, label: 'LG webOS TV' };
+  }
   if (p.includes('darwin') || p.includes('mac')) {
     const arch = p.includes('arm64') ? 'Apple Silicon' : p.includes('x64') ? 'Intel' : '';
     return { icon: <AppleIcon />, label: arch ? `macOS · ${arch}` : 'macOS' };
@@ -255,9 +259,21 @@ export function SettingsPage({
   const [editWakeWord, setEditWakeWord] = useState(true);
   const [editSensitivity, setEditSensitivity] = useState<'0.35' | '0.55' | '0.75'>('0.55');
   const [editSoundEffects, setEditSoundEffects] = useState(true);
+  const [editAudioOutputId, setEditAudioOutputId] = useState('');
+  const [editAudioAlias, setEditAudioAlias] = useState('');
+  const [editTvIp, setEditTvIp] = useState('');
+  const [editTvMac, setEditTvMac] = useState('');
   const [deviceSaving, setDeviceSaving] = useState(false);
   const [deviceError, setDeviceError] = useState('');
   const handledDeviceQueryRef = useRef(false);
+
+  // Add TV dialog state
+  const [addTvOpen, setAddTvOpen] = useState(false);
+  const [newTvName, setNewTvName] = useState('Living Room TV');
+  const [newTvIp, setNewTvIp] = useState('');
+  const [newTvMac, setNewTvMac] = useState('');
+  const [addTvSaving, setAddTvSaving] = useState(false);
+  const [addTvError, setAddTvError] = useState('');
 
   useEffect(() => {
     document.title = 'Eevee';
@@ -270,6 +286,10 @@ export function SettingsPage({
     setEditWakeWord(s.wakeWordEnabled);
     setEditSensitivity(sensitivityPreset(s.wakeSensitivity));
     setEditSoundEffects(s.soundEffects);
+    setEditAudioOutputId(s.audioOutputId ?? '');
+    setEditAudioAlias(s.audioAlias ?? '');
+    setEditTvIp(s.tvIp ?? '');
+    setEditTvMac(s.tvMac ?? '');
     setDeviceError('');
   }, []);
 
@@ -423,17 +443,32 @@ export function SettingsPage({
     setDeviceSaving(true);
     setDeviceError('');
     try {
+      const isTv = editingDevice.kind === 'tv';
+      const selectedOutput = editingDevice.settings?.availableOutputs?.find(
+        (o) => o.id === editAudioOutputId,
+      );
+      const settingsPatch: Partial<DeviceSettings> = isTv
+        ? {
+            tvIp: editTvIp.trim(),
+            tvMac: editTvMac.trim(),
+          }
+        : {
+            wakeWordEnabled: editWakeWord,
+            wakeSensitivity: Number(editSensitivity),
+            soundEffects: editSoundEffects,
+            audioOutputId: editAudioOutputId,
+            audioOutputLabel: editAudioOutputId
+              ? selectedOutput?.label ?? editingDevice.settings?.audioOutputLabel ?? ''
+              : '',
+            audioAlias: editAudioAlias.trim(),
+          };
       const { computer } = await api<{ computer: Computer }>(
         `/v1/computers/${encodeURIComponent(editingDevice.id)}`,
         {
           method: 'PATCH',
           body: JSON.stringify({
             name: trimmedName,
-            settings: {
-              wakeWordEnabled: editWakeWord,
-              wakeSensitivity: Number(editSensitivity),
-              soundEffects: editSoundEffects,
-            },
+            settings: settingsPatch,
           }),
         },
       );
@@ -450,6 +485,46 @@ export function SettingsPage({
       notify.error('Could not update device', { description: msg });
     } finally {
       setDeviceSaving(false);
+    }
+  }
+
+  async function handleAddTv(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmedName = newTvName.trim();
+    const trimmedIp = newTvIp.trim();
+    if (!trimmedName || !trimmedIp) {
+      setAddTvError('Enter a name and IP address for the TV.');
+      return;
+    }
+    setAddTvSaving(true);
+    setAddTvError('');
+    try {
+      const { computer } = await api<{ computer: Computer }>('/v1/computers/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: trimmedName,
+          platform: 'webos',
+          capabilities: ['tv', 'apps', 'wol', 'media'],
+          settings: {
+            tvIp: trimmedIp,
+            ...(newTvMac.trim() ? { tvMac: newTvMac.trim() } : {}),
+          },
+        }),
+      });
+      setComputers((prev) => (prev ? [computer, ...prev.filter((c) => c.id !== computer.id)] : [computer]));
+      setAddTvOpen(false);
+      setNewTvName('Living Room TV');
+      setNewTvIp('');
+      setNewTvMac('');
+      notify.success('TV added', {
+        description: `${computer.name} (${trimmedIp})`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not add TV';
+      setAddTvError(msg);
+      notify.error('Could not add TV', { description: msg });
+    } finally {
+      setAddTvSaving(false);
     }
   }
 
@@ -964,7 +1039,21 @@ export function SettingsPage({
           </SettingsSection>
 
           {/* Devices */}
-        <SettingsSection title="Devices">
+        <SettingsSection
+          title="Devices"
+          action={
+            <button
+              type="button"
+              onClick={() => {
+                setAddTvError('');
+                setAddTvOpen(true);
+              }}
+              className="inline-flex items-center gap-1 h-6 px-2 rounded-[6px] border-0 bg-transparent text-[12px] text-[var(--muted)] cursor-pointer select-none transition-[background-color,color] duration-150 ease-out hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
+            >
+              <span>+ Add TV</span>
+            </button>
+          }
+        >
           <SettingsCard>
             {computers === null ? (
               <div className="min-h-[52px] flex items-center px-3 py-3 text-[12.5px] text-[var(--muted)]">
@@ -983,11 +1072,19 @@ export function SettingsPage({
               </div>
             ) : (
               computers.map((c, idx) => {
-                const online = Date.now() - c.lastSeenAt < 60_000;
+                const isTv = c.kind === 'tv';
+                const online = isTv
+                  ? Boolean(c.settings?.tvIp)
+                  : Date.now() - c.lastSeenAt < 60_000;
                 const provider = deviceProvider(c.platform);
-                const sub = [provider.label, formatLastSeen(c.lastSeenAt)]
-                  .filter(Boolean)
-                  .join(' · ');
+                const outputLabel = !isTv
+                  ? c.settings?.audioAlias || c.settings?.audioOutputLabel
+                  : undefined;
+                const sub = isTv
+                  ? [provider.label, c.settings?.tvIp || 'Unconfigured'].filter(Boolean).join(' · ')
+                  : [provider.label, outputLabel, formatLastSeen(c.lastSeenAt)]
+                      .filter(Boolean)
+                      .join(' · ');
                 const copied = copiedDeviceId === c.id;
 
                 return (
@@ -1159,48 +1256,123 @@ export function SettingsPage({
             />
           </label>
 
-          <SettingsCard>
-            <div className="flex items-center justify-between gap-3 h-[48px] px-3">
-              <span className="text-[13px] font-normal text-[var(--text)]">
-                “Hey Eevee” wake word
-              </span>
-              <ToggleSwitch
-                ariaLabel="Hey Eevee wake word"
-                checked={editWakeWord}
-                onChange={setEditWakeWord}
-                disabled={deviceSaving}
-              />
+          {editingDevice?.kind === 'tv' ? (
+            <div className="flex flex-col gap-3">
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[12px] text-[var(--muted)] px-0.5">TV IP address</span>
+                <TextInput
+                  value={editTvIp}
+                  onChange={(e) => {
+                    setEditTvIp(e.target.value);
+                    setDeviceError('');
+                  }}
+                  placeholder="192.168.1.245"
+                  disabled={deviceSaving}
+                  required
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[12px] text-[var(--muted)] px-0.5">
+                  MAC address (for Wake-on-LAN)
+                </span>
+                <TextInput
+                  value={editTvMac}
+                  onChange={(e) => {
+                    setEditTvMac(e.target.value);
+                    setDeviceError('');
+                  }}
+                  placeholder="34:E6:E6:0B:75:32"
+                  disabled={deviceSaving}
+                />
+              </label>
             </div>
-            <RowDivider />
-            <div className="flex items-center justify-between gap-3 h-[48px] px-3">
-              <span
-                className={`text-[13px] font-normal ${
-                  editWakeWord ? 'text-[var(--text)]' : 'text-[var(--muted)]'
-                }`}
-              >
-                Sensitivity
-              </span>
-              <InlineSelect
-                ariaLabel="Wake word sensitivity"
-                value={editSensitivity}
-                options={SENSITIVITY_OPTIONS}
-                disabled={deviceSaving || !editWakeWord}
-                onChange={setEditSensitivity}
-              />
-            </div>
-            <RowDivider />
-            <div className="flex items-center justify-between gap-3 h-[48px] px-3">
-              <span className="text-[13px] font-normal text-[var(--text)]">
-                Listening & hangup chimes
-              </span>
-              <ToggleSwitch
-                ariaLabel="Listening and hangup chimes"
-                checked={editSoundEffects}
-                onChange={setEditSoundEffects}
-                disabled={deviceSaving}
-              />
-            </div>
-          </SettingsCard>
+          ) : (
+            <>
+              <SettingsCard>
+                <div className="flex items-center justify-between gap-3 h-[48px] px-3">
+                  <span className="text-[13px] font-normal text-[var(--text)]">Audio output</span>
+                  <InlineSelect
+                    ariaLabel="Audio output"
+                    value={editAudioOutputId}
+                    options={[
+                      { value: '', label: 'System default' },
+                      ...(editingDevice?.settings?.availableOutputs ?? []).map((o) => ({
+                        value: o.id,
+                        label: o.label,
+                      })),
+                      ...(editAudioOutputId &&
+                      !(editingDevice?.settings?.availableOutputs ?? []).some(
+                        (o) => o.id === editAudioOutputId,
+                      )
+                        ? [
+                            {
+                              value: editAudioOutputId,
+                              label: editingDevice?.settings?.audioOutputLabel || 'Saved output',
+                            },
+                          ]
+                        : []),
+                    ]}
+                    disabled={deviceSaving}
+                    onChange={setEditAudioOutputId}
+                  />
+                </div>
+                <RowDivider />
+                <div className="flex items-center justify-between gap-3 h-[48px] px-3">
+                  <span className="text-[13px] font-normal text-[var(--text)]">
+                    “Hey Eevee” wake word
+                  </span>
+                  <ToggleSwitch
+                    ariaLabel="Hey Eevee wake word"
+                    checked={editWakeWord}
+                    onChange={setEditWakeWord}
+                    disabled={deviceSaving}
+                  />
+                </div>
+                <RowDivider />
+                <div className="flex items-center justify-between gap-3 h-[48px] px-3">
+                  <span
+                    className={`text-[13px] font-normal ${
+                      editWakeWord ? 'text-[var(--text)]' : 'text-[var(--muted)]'
+                    }`}
+                  >
+                    Sensitivity
+                  </span>
+                  <InlineSelect
+                    ariaLabel="Wake word sensitivity"
+                    value={editSensitivity}
+                    options={SENSITIVITY_OPTIONS}
+                    disabled={deviceSaving || !editWakeWord}
+                    onChange={setEditSensitivity}
+                  />
+                </div>
+                <RowDivider />
+                <div className="flex items-center justify-between gap-3 h-[48px] px-3">
+                  <span className="text-[13px] font-normal text-[var(--text)]">
+                    Listening & hangup chimes
+                  </span>
+                  <ToggleSwitch
+                    ariaLabel="Listening and hangup chimes"
+                    checked={editSoundEffects}
+                    onChange={setEditSoundEffects}
+                    disabled={deviceSaving}
+                  />
+                </div>
+              </SettingsCard>
+
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[12px] text-[var(--muted)] px-0.5">
+                  Speaker nickname (optional)
+                </span>
+                <TextInput
+                  value={editAudioAlias}
+                  onChange={(e) => setEditAudioAlias(e.target.value)}
+                  placeholder="e.g. Alexa Echo, Desk speaker…"
+                  maxLength={60}
+                  disabled={deviceSaving}
+                />
+              </label>
+            </>
+          )}
 
           {deviceError ? (
             <div role="alert" className="text-[12.5px] text-[var(--err)]">
@@ -1365,6 +1537,70 @@ export function SettingsPage({
             </div>
           </form>
         </div>
+      </SettingsDialog>
+
+      {/* Add LG webOS TV Dialog */}
+      <SettingsDialog
+        open={addTvOpen}
+        onOpenChange={setAddTvOpen}
+        title="Add LG webOS TV"
+        description="Register your LG TV so Eevee can wake it, launch apps, and route music to it over your Wi-Fi."
+      >
+        <form onSubmit={handleAddTv} className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--muted)] px-0.5">Name</span>
+            <TextInput
+              value={newTvName}
+              onChange={(e) => {
+                setNewTvName(e.target.value);
+                setAddTvError('');
+              }}
+              placeholder="Living Room TV"
+              maxLength={80}
+              disabled={addTvSaving}
+              required
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--muted)] px-0.5">TV IP address</span>
+            <TextInput
+              value={newTvIp}
+              onChange={(e) => {
+                setNewTvIp(e.target.value);
+                setAddTvError('');
+              }}
+              placeholder="192.168.1.245"
+              disabled={addTvSaving}
+              required
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--muted)] px-0.5">
+              MAC address (optional, for Wake-on-LAN)
+            </span>
+            <TextInput
+              value={newTvMac}
+              onChange={(e) => setNewTvMac(e.target.value)}
+              placeholder="34:E6:E6:0B:75:32"
+              disabled={addTvSaving}
+            />
+          </label>
+
+          {addTvError ? (
+            <div role="alert" className="text-[12.5px] text-[var(--err)]">
+              {addTvError}
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button disabled={addTvSaving} onClick={() => setAddTvOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={addTvSaving}>
+              {addTvSaving ? 'Adding…' : 'Add TV'}
+            </Button>
+          </div>
+        </form>
       </SettingsDialog>
 
       {/* Gemini API Key Dialog */}

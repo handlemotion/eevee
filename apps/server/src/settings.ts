@@ -17,10 +17,21 @@ export interface AccountSettings {
   idleTimeoutMs: number;
 }
 
+export interface AudioOutputOption {
+  id: string;
+  label: string;
+}
+
 export interface DeviceSettings {
   wakeWordEnabled: boolean;
   wakeSensitivity: number;
   soundEffects: boolean;
+  audioOutputId?: string;
+  audioOutputLabel?: string;
+  availableOutputs?: AudioOutputOption[];
+  audioAlias?: string;
+  tvIp?: string;
+  tvMac?: string;
 }
 
 export const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
@@ -74,11 +85,42 @@ export function normalizeAccountSettings(
   return { model, voice, thinkingLevel, idleTimeoutMs };
 }
 
+function normalizeOutputs(raw: unknown): AudioOutputOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: AudioOutputOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 200) : '';
+    const label = typeof rec.label === 'string' ? rec.label.trim().slice(0, 120) : '';
+    if (!id || !label || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label });
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+function normalizeOptionalString(
+  input: Record<string, unknown>,
+  key: string,
+  fallback: string | undefined,
+  maxLen: number,
+): string | undefined {
+  if (!(key in input)) return fallback;
+  const raw = input[key];
+  if (raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim().slice(0, maxLen);
+  return trimmed === '' ? undefined : trimmed;
+}
+
 export function normalizeDeviceSettings(
   raw: Partial<Record<string, unknown>> | null | undefined,
   base: DeviceSettings = DEFAULT_DEVICE_SETTINGS,
 ): DeviceSettings {
-  const input = raw ?? {};
+  const input = (raw ?? {}) as Record<string, unknown>;
   const wakeWordEnabled =
     typeof input.wakeWordEnabled === 'boolean' ? input.wakeWordEnabled : base.wakeWordEnabled;
   const sensNum =
@@ -89,5 +131,27 @@ export function normalizeDeviceSettings(
   const soundEffects =
     typeof input.soundEffects === 'boolean' ? input.soundEffects : base.soundEffects;
 
-  return { wakeWordEnabled, wakeSensitivity, soundEffects };
+  const audioOutputId = normalizeOptionalString(input, 'audioOutputId', base.audioOutputId, 200);
+  const audioOutputLabel = audioOutputId
+    ? normalizeOptionalString(input, 'audioOutputLabel', base.audioOutputLabel, 120)
+    : undefined;
+  const availableOutputs =
+    'availableOutputs' in input
+      ? normalizeOutputs(input.availableOutputs) ?? base.availableOutputs
+      : base.availableOutputs;
+  const audioAlias = normalizeOptionalString(input, 'audioAlias', base.audioAlias, 60);
+  const tvIp = normalizeOptionalString(input, 'tvIp', base.tvIp, 64);
+  const tvMac = normalizeOptionalString(input, 'tvMac', base.tvMac, 32);
+
+  return {
+    wakeWordEnabled,
+    wakeSensitivity,
+    soundEffects,
+    ...(audioOutputId ? { audioOutputId } : {}),
+    ...(audioOutputLabel ? { audioOutputLabel } : {}),
+    ...(availableOutputs && availableOutputs.length > 0 ? { availableOutputs } : {}),
+    ...(audioAlias ? { audioAlias } : {}),
+    ...(tvIp ? { tvIp } : {}),
+    ...(tvMac ? { tvMac } : {}),
+  };
 }

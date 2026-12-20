@@ -86,6 +86,35 @@ export function MacbookIcon() {
   return <RawSvg html={ICON_MACBOOK_FILLED} />;
 }
 
+export function TvIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <rect
+        x="2.5"
+        y="4.5"
+        width="19"
+        height="13"
+        rx="2.5"
+        stroke="currentColor"
+        strokeWidth="2"
+      />
+      <path
+        d="M8 20.5h8"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function MoonIcon() {
   return <RawSvg html={ICON_MOON_FILLED} />;
 }

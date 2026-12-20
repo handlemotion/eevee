@@ -28,10 +28,21 @@ export interface OnePasswordStatus {
   revoked?: { at: number; reason: string } | null;
 }
 
+export interface AudioOutputOption {
+  id: string;
+  label: string;
+}
+
 export interface DeviceSettings {
   wakeWordEnabled: boolean;
   wakeSensitivity: number;
   soundEffects: boolean;
+  audioOutputId?: string;
+  audioOutputLabel?: string;
+  availableOutputs?: AudioOutputOption[];
+  audioAlias?: string;
+  tvIp?: string;
+  tvMac?: string;
 }
 
 export interface AccountSettings {
@@ -46,7 +57,7 @@ export interface Computer {
   name: string;
   platform?: string;
   lastSeenAt: number;
-  kind?: 'computer';
+  kind?: 'computer' | 'tv';
   settings?: DeviceSettings;
 }
 

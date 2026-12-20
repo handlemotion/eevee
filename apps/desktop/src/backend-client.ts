@@ -15,10 +15,19 @@ export interface CloudAccountSettings {
   idleTimeoutMs: number;
 }
 
+export interface CloudAudioOutputOption {
+  id: string;
+  label: string;
+}
+
 export interface CloudDeviceSettings {
   wakeWordEnabled: boolean;
   wakeSensitivity: number;
   soundEffects: boolean;
+  audioOutputId?: string;
+  audioOutputLabel?: string;
+  availableOutputs?: CloudAudioOutputOption[];
+  audioAlias?: string;
 }
 
 export interface CloudComputerConfig {

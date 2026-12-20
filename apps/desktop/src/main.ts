@@ -179,6 +179,15 @@ function applyRemoteConfig(config: CloudComputerConfig): void {
   if (config.computer.settings.soundEffects !== current.soundEffects) {
     patch.soundEffects = config.computer.settings.soundEffects;
   }
+  const remoteOutputId = config.computer.settings.audioOutputId ?? '';
+  if (remoteOutputId !== (current.audioOutputId ?? '')) {
+    patch.audioOutputId = remoteOutputId || undefined;
+    patch.audioOutputLabel = config.computer.settings.audioOutputLabel || undefined;
+  }
+  const remoteAlias = config.computer.settings.audioAlias ?? '';
+  if (remoteAlias !== (current.audioAlias ?? '')) {
+    patch.audioAlias = remoteAlias || undefined;
+  }
   if (Object.keys(patch).length > 0) {
     applySettingsPatch(patch, { pushRemote: false });
   }
@@ -197,6 +206,12 @@ async function registerAndSyncCloudConfig(): Promise<void> {
         wakeWordEnabled: settings.wakeWordEnabled,
         wakeSensitivity: settings.wakeSensitivity,
         soundEffects: settings.soundEffects,
+        ...(settings.audioOutputId ? { audioOutputId: settings.audioOutputId } : {}),
+        ...(settings.audioOutputLabel ? { audioOutputLabel: settings.audioOutputLabel } : {}),
+        ...(settings.availableOutputs && settings.availableOutputs.length > 0
+          ? { availableOutputs: settings.availableOutputs }
+          : {}),
+        ...(settings.audioAlias ? { audioAlias: settings.audioAlias } : {}),
       },
     });
     applyRemoteConfig(config);
@@ -395,10 +410,30 @@ function applySettingsPatch(
   }
 
   if (options.pushRemote !== false && store.getCloudSession() !== undefined) {
-    const devicePatch: Partial<{ wakeWordEnabled: boolean; wakeSensitivity: number; soundEffects: boolean }> = {};
+    const devicePatch: Partial<{
+      wakeWordEnabled: boolean;
+      wakeSensitivity: number;
+      soundEffects: boolean;
+      audioOutputId: string;
+      audioOutputLabel: string;
+      availableOutputs: Array<{ id: string; label: string }>;
+      audioAlias: string;
+    }> = {};
     if (updated.wakeWordEnabled !== previous.wakeWordEnabled) devicePatch.wakeWordEnabled = updated.wakeWordEnabled;
     if (updated.wakeSensitivity !== previous.wakeSensitivity) devicePatch.wakeSensitivity = updated.wakeSensitivity;
     if (updated.soundEffects !== previous.soundEffects) devicePatch.soundEffects = updated.soundEffects;
+    if ((updated.audioOutputId ?? '') !== (previous.audioOutputId ?? '')) {
+      devicePatch.audioOutputId = updated.audioOutputId ?? '';
+      devicePatch.audioOutputLabel = updated.audioOutputLabel ?? '';
+    }
+    if ((updated.audioAlias ?? '') !== (previous.audioAlias ?? '')) {
+      devicePatch.audioAlias = updated.audioAlias ?? '';
+    }
+    if (
+      JSON.stringify(updated.availableOutputs ?? []) !== JSON.stringify(previous.availableOutputs ?? [])
+    ) {
+      devicePatch.availableOutputs = updated.availableOutputs ?? [];
+    }
     if (Object.keys(devicePatch).length > 0) {
       void backend.updateComputer(store.getOrCreateDeviceId(), { settings: devicePatch }).catch(() => undefined);
     }
