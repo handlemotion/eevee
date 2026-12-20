@@ -173,22 +173,50 @@ app.get('/v1/auth/session', async (c) => {
 app.patch('/v1/auth/profile', async (c) => {
   const session = await checkSession(c.req.raw, c.env);
   if (!session.ok) return c.json({ error: 'unauthorized', message: 'Sign in required' }, 401);
-  const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
-  if (typeof body.name !== 'string') {
-    return c.json({ error: 'invalid_name', message: 'Enter your name.' }, 400);
+  const body = (await c.req.json().catch(() => ({}))) as { name?: unknown; email?: unknown };
+  const hasName = 'name' in body;
+  const hasEmail = 'email' in body;
+  if (!hasName && !hasEmail) {
+    return c.json({ error: 'invalid_profile', message: 'Provide a name or email to update.' }, 400);
   }
-  const name = body.name.trim().slice(0, 80);
-  if (!name) {
-    return c.json({ error: 'invalid_name', message: 'Enter your name.' }, 400);
+
+  let nextName = session.user.name;
+  if (hasName) {
+    if (typeof body.name !== 'string' || !body.name.trim()) {
+      return c.json({ error: 'invalid_name', message: 'Enter your name.' }, 400);
+    }
+    nextName = body.name.trim().slice(0, 80);
   }
-  await c.env.DB.prepare('UPDATE "user" SET "name" = ?, "updatedAt" = ? WHERE "id" = ?')
-    .bind(name, new Date().toISOString(), session.user.id)
+
+  let nextEmail = session.user.email;
+  if (hasEmail) {
+    if (typeof body.email !== 'string') {
+      return c.json({ error: 'invalid_email', message: 'Enter a valid email address.' }, 400);
+    }
+    const candidate = body.email.trim().toLowerCase().slice(0, 160);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
+      return c.json({ error: 'invalid_email', message: 'Enter a valid email address.' }, 400);
+    }
+    if (candidate !== session.user.email.trim().toLowerCase()) {
+      const taken = await c.env.DB.prepare('SELECT "id" FROM "user" WHERE lower("email") = ? AND "id" != ?')
+        .bind(candidate, session.user.id)
+        .first<{ id: string }>();
+      if (taken) {
+        return c.json({ error: 'email_taken', message: 'That email is already in use.' }, 409);
+      }
+    }
+    nextEmail = candidate;
+  }
+
+  await c.env.DB.prepare('UPDATE "user" SET "name" = ?, "email" = ?, "updatedAt" = ? WHERE "id" = ?')
+    .bind(nextName, nextEmail, new Date().toISOString(), session.user.id)
     .run();
+
   return c.json({
     user: {
       id: session.user.id,
-      email: session.user.email,
-      name,
+      email: nextEmail,
+      name: nextName,
     },
   });
 });

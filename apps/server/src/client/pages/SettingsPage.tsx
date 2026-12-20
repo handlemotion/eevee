@@ -66,7 +66,12 @@ function getInitialTab(): SettingsTab {
   ) {
     return explicit;
   }
-  if (params.has('mcp_connected') || params.has('mcp_error')) {
+  if (
+    params.has('mcp_connected') ||
+    params.has('mcp_error') ||
+    params.has('onepassword_connected') ||
+    params.has('onepassword_error')
+  ) {
     return 'connections';
   }
   return 'general';
@@ -206,6 +211,12 @@ export function SettingsPage({
   const [profileName, setProfileName] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileError, setProfileError] = useState('');
+
+  // Account email edit dialog state
+  const [emailDialogOpen, setEmailDialogOpen] = useState(false);
+  const [profileEmail, setProfileEmail] = useState('');
+  const [emailSaving, setEmailSaving] = useState(false);
+  const [emailError, setEmailError] = useState('');
 
   function handleTabChange(next: SettingsTab) {
     setActiveTab(next);
@@ -655,7 +666,7 @@ export function SettingsPage({
     try {
       const { url } = await api<{ url: string }>('/v1/onepassword/connect', {
         method: 'POST',
-        body: JSON.stringify({ returnTo: '/' }),
+        body: JSON.stringify({ returnTo: '/?tab=connections' }),
       });
       window.location.href = url;
     } catch (e) {
@@ -761,6 +772,38 @@ export function SettingsPage({
     setProfileDialogOpen(true);
   }
 
+  function openEmailEditor() {
+    setProfileEmail(user.email);
+    setEmailError('');
+    setEmailDialogOpen(true);
+  }
+
+  async function handleEmailSave(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = profileEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setEmailError('Enter a valid email address.');
+      return;
+    }
+    setEmailSaving(true);
+    setEmailError('');
+    try {
+      const { user: updated } = await api<{ user: SessionUser }>('/v1/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ email: trimmed }),
+      });
+      onUserUpdated(updated);
+      setEmailDialogOpen(false);
+      notify.success('Email updated');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not update email';
+      setEmailError(msg);
+      notify.error('Could not update email', { description: msg });
+    } finally {
+      setEmailSaving(false);
+    }
+  }
+
   async function handleProfileSave(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = profileName.trim();
@@ -861,12 +904,93 @@ export function SettingsPage({
         </div>
 
         <div className={activeTab === 'connections' ? 'flex flex-col gap-5' : 'hidden'}>
+          {/* 1Password Integration */}
+          <SettingsSection title="Password manager">
+            <SettingsCard>
+              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <IconBadge>
+                    <OnePasswordIcon />
+                  </IconBadge>
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-[7px] min-w-0">
+                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                        1Password
+                      </span>
+                      <StatusDot
+                        tone={onePassword?.connected ? 'connected' : 'idle'}
+                        title={onePassword?.connected ? 'Connected' : 'Not connected'}
+                      />
+                    </div>
+                    <span
+                      title={opError || undefined}
+                      className={`text-[12px] truncate ${
+                        opError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
+                      }`}
+                    >
+                      {opError ||
+                        (onePassword?.connected
+                          ? onePassword.mode === 'agentic_autofill'
+                            ? '1Password for Agents · Sign in to accounts in tasks'
+                            : 'Service Account · Sign in to accounts in tasks'
+                          : 'Sign in to accounts in tasks')}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {onePassword?.connected ? (
+                    <Button
+                      variant="danger"
+                      disabled={opBusy}
+                      onClick={() => void handleOnePasswordDisconnect()}
+                    >
+                      Disconnect
+                    </Button>
+                  ) : (
+                    <Button
+                      disabled={opBusy}
+                      onClick={() => {
+                        setOpError('');
+                        setOpTokenVal('');
+                        setOpDialogOpen(true);
+                      }}
+                    >
+                      Connect
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </SettingsCard>
+          </SettingsSection>
+
           {/* Remote MCP Connections */}
           <ConnectionsSection />
         </div>
 
         <div className={activeTab === 'general' ? 'flex flex-col gap-5' : 'hidden'}>
-          {/* Core Setup (Google Antigravity, Boat.dev, 1Password, Gemini API Key, iMessage) */}
+          {/* Signed-in User Header (Sign out only) */}
+          <SettingsCard>
+            <div className="flex items-center justify-between gap-3 h-[60px] px-3">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <EeveeOrb size="sm" />
+                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                  <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                    {accountName || user.email}
+                  </span>
+                  {accountName ? (
+                    <span className="text-[12px] text-[var(--muted)] truncate">
+                      {user.email}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <Button variant="danger" onClick={() => void handleSignOut()}>
+                Sign out
+              </Button>
+            </div>
+          </SettingsCard>
+
+          {/* Core Setup (Google Antigravity, Boat.dev, Gemini API Key) */}
           <SettingsSection title="Setup">
             <SettingsCard>
               {/* Google Antigravity */}
@@ -965,63 +1089,6 @@ export function SettingsPage({
 
               <RowDivider />
 
-              {/* 1Password */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    <OnePasswordIcon />
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        1Password
-                      </span>
-                      <StatusDot
-                        tone={onePassword?.connected ? 'connected' : 'idle'}
-                        title={onePassword?.connected ? 'Connected' : 'Not connected'}
-                      />
-                    </div>
-                    <span
-                      title={opError || undefined}
-                      className={`text-[12px] truncate ${
-                        opError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
-                      }`}
-                    >
-                      {opError ||
-                        (onePassword?.connected
-                          ? onePassword.mode === 'agentic_autofill'
-                            ? '1Password for Agents · Sign in to accounts in tasks'
-                            : 'Service Account · Sign in to accounts in tasks'
-                          : 'Sign in to accounts in tasks')}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {onePassword?.connected ? (
-                    <Button
-                      variant="danger"
-                      disabled={opBusy}
-                      onClick={() => void handleOnePasswordDisconnect()}
-                    >
-                      Disconnect
-                    </Button>
-                  ) : (
-                    <Button
-                      disabled={opBusy}
-                      onClick={() => {
-                        setOpError('');
-                        setOpTokenVal('');
-                        setOpDialogOpen(true);
-                      }}
-                    >
-                      Connect
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              <RowDivider />
-
               {/* Gemini API Key */}
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -1055,11 +1122,6 @@ export function SettingsPage({
                   </Button>
                 </div>
               </div>
-
-              <RowDivider />
-
-              {/* iMessage */}
-              <IMessageRow />
             </SettingsCard>
           </SettingsSection>
 
@@ -1235,34 +1297,36 @@ export function SettingsPage({
             </SettingsCard>
           </SettingsSection>
 
-          {/* Account & Appearance */}
+          {/* Account (Name, Email, iMessage, Theme) */}
           <SettingsSection title="Account">
             <SettingsCard>
-              <div className="flex items-center justify-between gap-3 h-[60px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <EeveeOrb size="sm" />
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <span
-                      className={`text-[13.5px] font-normal truncate ${
-                        accountName ? 'text-[var(--text)]' : 'text-[var(--muted)]'
-                      }`}
-                    >
-                      {accountName || 'Add your name'}
-                    </span>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      {user.email}
-                    </span>
-                  </div>
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <div className="flex items-center justify-between gap-3 min-w-0 flex-1">
+                  <span className="text-[13.5px] font-normal text-[var(--text)] shrink-0">Name</span>
+                  <span
+                    className={`text-[13px] truncate ${
+                      accountName ? 'text-[var(--muted)]' : 'text-[var(--muted)] opacity-70'
+                    }`}
+                  >
+                    {accountName || 'Not set'}
+                  </span>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <Button aria-label="Edit account name" onClick={openProfileEditor}>
-                    Edit
-                  </Button>
-                  <Button variant="danger" onClick={() => void handleSignOut()}>
-                    Sign out
-                  </Button>
-                </div>
+                <Button aria-label="Edit account name" onClick={openProfileEditor}>
+                  Edit
+                </Button>
               </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <div className="flex items-center justify-between gap-3 min-w-0 flex-1">
+                  <span className="text-[13.5px] font-normal text-[var(--text)] shrink-0">Email</span>
+                  <span className="text-[13px] text-[var(--muted)] truncate">{user.email}</span>
+                </div>
+                <Button aria-label="Edit account email" onClick={openEmailEditor}>
+                  Edit
+                </Button>
+              </div>
+              <RowDivider />
+              <IMessageRow />
               <RowDivider />
               <div className="flex items-center justify-between gap-3 h-[52px] px-3">
                 <span className="text-[13.5px] font-normal text-[var(--text)]">Theme</span>
@@ -1318,6 +1382,49 @@ export function SettingsPage({
             </Button>
             <Button type="submit" variant="primary" disabled={profileSaving}>
               {profileSaving ? 'Saving…' : 'Save'}
+            </Button>
+          </div>
+        </form>
+      </SettingsDialog>
+
+      {/* Edit Account Email Dialog */}
+      <SettingsDialog
+        open={emailDialogOpen}
+        onOpenChange={setEmailDialogOpen}
+        title="Edit email"
+        description="Update the email address associated with your account."
+      >
+        <form onSubmit={(e) => void handleEmailSave(e)} className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--muted)] px-0.5">Email</span>
+            <TextInput
+              type="email"
+              value={profileEmail}
+              onChange={(e) => {
+                setProfileEmail(e.target.value);
+                setEmailError('');
+              }}
+              placeholder="you@example.com"
+              autoComplete="email"
+              maxLength={160}
+              autoFocus
+              disabled={emailSaving}
+              required
+            />
+          </label>
+
+          {emailError ? (
+            <div role="alert" className="text-[12.5px] text-[var(--err)]">
+              {emailError}
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button disabled={emailSaving} onClick={() => setEmailDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={emailSaving}>
+              {emailSaving ? 'Saving…' : 'Save'}
             </Button>
           </div>
         </form>
