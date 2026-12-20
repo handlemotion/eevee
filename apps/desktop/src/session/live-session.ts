@@ -1,5 +1,5 @@
 import { GoogleGenAI, InteractionWebRTCTransport, type InteractionWebRTCConnection } from '@google/genai';
-import type { DeferredToolResult, LiveSessionState, LiveTeardownReason } from '@granola/shared';
+import type { DeferredToolResult, LiveSessionState, LiveTeardownReason } from '@eevee/shared';
 import { END_CALL_TOOL_NAME, type LiveInteractionGrant } from '../live/interactions.js';
 import { RollingCaptions, type CaptionRow, type TranscriptWireEvent } from './rolling-captions.js';
 

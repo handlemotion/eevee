@@ -1,5 +1,5 @@
 {
-  "name": "@granola/server",
+  "name": "@eevee/server",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,7 +16,7 @@
     "@base-ui/react": "^1.10.0",
     "@central-icons-react/round-filled-radius-2-stroke-2": "^1.2.119",
     "@central-icons-react/round-outlined-radius-2-stroke-2": "^1.2.119",
-    "@granola/shared": "workspace:*",
+    "@eevee/shared": "workspace:*",
     "better-auth": "^1.7.30",
     "hono": "^4.13.22",
     "react": "^19.3.1",

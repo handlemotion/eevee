@@ -1,5 +1,5 @@
 {
-  "name": "@granola/desktop",
+  "name": "@eevee/desktop",
   "version": "0.5.0",
   "private": true,
   "type": "module",
@@ -25,7 +25,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
-    "@granola/shared": "workspace:*",
+    "@eevee/shared": "workspace:*",
     "electron-updater": "^6.8.11",
     "sherpa-onnx-node": "^2.0.4"
   },

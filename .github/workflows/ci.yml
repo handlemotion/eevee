@@ -73,13 +73,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Build desktop
-        run: pnpm --filter @granola/shared build && pnpm --filter @granola/desktop build
+        run: pnpm --filter @eevee/shared build && pnpm --filter @eevee/desktop build
 
       - name: Desktop tests
-        run: pnpm --filter @granola/desktop test
+        run: pnpm --filter @eevee/desktop test
 
       - name: Stage desktop package
-        run: pnpm --filter @granola/desktop stage:pack
+        run: pnpm --filter @eevee/desktop stage:pack
 
   warm-cache:
     name: Warm pnpm cache

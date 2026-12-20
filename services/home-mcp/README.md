@@ -1,4 +1,4 @@
-# `@granola/home-mcp`
+# `@eevee/home-mcp`
 
 Local and remote MCP server that wires Eevee to your home devices:
 
@@ -16,7 +16,7 @@ Local and remote MCP server that wires Eevee to your home devices:
 ## 1. Build
 
 ```bash
-pnpm --filter @granola/home-mcp build
+pnpm --filter @eevee/home-mcp build
 ```
 
 ## 2. Configure your LG TV + Music
@@ -66,7 +66,7 @@ In Eevee Desktop → **MCP Servers → Add Server**:
 On the always-on Windows PC:
 ```bash
 HOME_MCP_HOST=0.0.0.0 HOME_MCP_PORT=3847 HOME_MCP_AUTH_TOKEN=choose-a-strong-secret \
-  pnpm --filter @granola/home-mcp start:http
+  pnpm --filter @eevee/home-mcp start:http
 ```
 Then on your **Mac Eevee Desktop** → **MCP Servers → Add Server**:
 - **Transport:** `http`

@@ -1,5 +1,5 @@
 {
-  "name": "@granola/edge",
+  "name": "@eevee/edge",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -14,7 +14,7 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@granola/shared": "workspace:*",
+    "@eevee/shared": "workspace:*",
     "better-auth": "^1.7.30",
     "drizzle-orm": "^0.45.4"
   },

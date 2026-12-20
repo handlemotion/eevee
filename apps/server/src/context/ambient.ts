@@ -15,7 +15,7 @@ import {
   formatLocationAndWeatherContext,
   type AmbientWeather,
   type UserLocation,
-} from '@granola/shared';
+} from '@eevee/shared';
 import { parseSettingsJson } from '../settings.js';
 
 const OPEN_METEO_BASE = 'https://api.open-meteo.com/v1/forecast';

@@ -277,7 +277,7 @@ pnpm test                 # backend, edge, and desktop unit tests
 
 pnpm dev:backend          # optional: http://127.0.0.1:8787, GET /health
 # Node 22 needs --experimental-sqlite for the built-in SQLite driver:
-# pnpm --filter @granola/backend dev:sqlite
+# pnpm --filter @eevee/backend dev:sqlite
 pnpm dev:desktop          # Electron menu-bar app in dev mode
 ```
 

@@ -1,4 +1,4 @@
-import type { ToolInvocation, ToolResult } from '@granola/shared';
+import type { ToolInvocation, ToolResult } from '@eevee/shared';
 import type { ToolContext, ToolRouter } from './router.js';
 
 /**

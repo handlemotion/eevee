@@ -1,4 +1,4 @@
-import type { EphemeralTokenResponse } from '@granola/shared';
+import type { EphemeralTokenResponse } from '@eevee/shared';
 import { intVar, type Env } from './env.js';
 
 export class TokenNotConfiguredError extends Error {

@@ -3,8 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { MemoryStore } from '@granola/shared';
-import { HashEmbedder } from '@granola/shared';
+import type { MemoryStore } from '@eevee/shared';
+import { HashEmbedder } from '@eevee/shared';
 import { InMemoryMemoryStore } from '../src/memory/in-memory.js';
 import { SqliteMemoryStore } from '../src/memory/sqlite.js';
 

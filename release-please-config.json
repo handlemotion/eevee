@@ -15,7 +15,7 @@
     "apps/desktop": {
       "component": "desktop",
       "release-type": "node",
-      "package-name": "@granola/desktop",
+      "package-name": "@eevee/desktop",
       "extra-files": [
         { "type": "json", "path": "/package.json", "jsonpath": "$.version" }
       ]

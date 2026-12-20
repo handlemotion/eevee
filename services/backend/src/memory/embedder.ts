@@ -1,9 +1,9 @@
-import { HashEmbedder, cosineSimilarity, normalize, type Embedder } from '@granola/shared';
+import { HashEmbedder, cosineSimilarity, normalize, type Embedder } from '@eevee/shared';
 import type { BackendConfig } from '../config.js';
 
 /**
  * Embedding factory for the local drivers. The implementation lives in
- * @granola/shared so the Worker uses exactly the same vectors.
+ * @eevee/shared so the Worker uses exactly the same vectors.
  */
 export { cosineSimilarity, normalize };
 

@@ -41,15 +41,15 @@ cd "${REPO_ROOT}"
 echo "==> Installing workspace dependencies..."
 "${PNPM[@]}" install
 
-echo "==> Building @granola/shared..."
-"${PNPM[@]}" --filter @granola/shared build
+echo "==> Building @eevee/shared..."
+"${PNPM[@]}" --filter @eevee/shared build
 
 if [[ "${BUILD_DMG}" == "true" ]]; then
   echo "==> Packaging macOS .app, .dmg, and .zip..."
-  "${PNPM[@]}" --filter @granola/desktop dist:mac
+  "${PNPM[@]}" --filter @eevee/desktop dist:mac
 else
   echo "==> Packaging macOS Eevee.app..."
-  "${PNPM[@]}" --filter @granola/desktop dist:mac:dir
+  "${PNPM[@]}" --filter @eevee/desktop dist:mac:dir
 fi
 
 ARCH="$(uname -m)"

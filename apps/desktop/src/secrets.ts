@@ -10,7 +10,7 @@ import {
   isLegacyDefaultVoiceInstruction,
   type LiveModelId,
   type ThinkingLevel,
-} from '@granola/shared';
+} from '@eevee/shared';
 import type { DesktopConfig } from './config.js';
 
 export { AVAILABLE_VOICES, DEFAULT_SYSTEM_INSTRUCTION, type LiveModelId, type ThinkingLevel };

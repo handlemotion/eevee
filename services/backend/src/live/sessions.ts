@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DeferredToolResult, SessionInputMode } from '@granola/shared';
+import type { DeferredToolResult, SessionInputMode } from '@eevee/shared';
 
 /**
  * Live session registry.

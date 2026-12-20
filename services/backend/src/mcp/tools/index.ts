@@ -1,4 +1,4 @@
-import type { MachineRunner } from '@granola/shared';
+import type { MachineRunner } from '@eevee/shared';
 import type { TaskQueue } from '../../jobs/task-queue.js';
 import type { ToolRegistration } from '../router.js';
 import { createDelegateTaskTool } from './delegate-task.js';

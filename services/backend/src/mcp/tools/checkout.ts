@@ -1,4 +1,4 @@
-import { formatAmount, type MoneyAmount } from '@granola/shared';
+import { formatAmount, type MoneyAmount } from '@eevee/shared';
 import type { ToolOutcome, ToolRegistration } from '../router.js';
 
 /**

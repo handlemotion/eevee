@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { HashEmbedder } from '@granola/shared';
+import { HashEmbedder } from '@eevee/shared';
 import { D1MemoryStore, ftsQuery, ftsTerms } from '../src/memory/d1.js';
 import { VectorIndexNotConfiguredError, vectorIndexStub } from '../src/memory/vector.js';
 import { createTestD1 } from './shims/d1.js';

@@ -3,7 +3,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { CONFIRMATION_CLAIM_TIMEOUT_MS, type ConfirmationDecision, type NewConfirmationRequest } from '@granola/shared';
+import { CONFIRMATION_CLAIM_TIMEOUT_MS, type ConfirmationDecision, type NewConfirmationRequest } from '@eevee/shared';
 import { ConfirmationError, ConfirmationGate } from '../src/safety/confirmation-gate.js';
 
 async function gate(options: { ttlSeconds?: number; clock?: () => number } = {}) {

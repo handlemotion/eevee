@@ -5,7 +5,7 @@ import {
   type ResultUrgency,
   type SchedulingMode,
   schedulingForUrgency,
-} from '@granola/shared';
+} from '@eevee/shared';
 import type { Logger } from '../log.js';
 
 /**

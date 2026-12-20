@@ -1,5 +1,5 @@
 import { access } from 'node:fs/promises';
-import type { MachineHealth, MachineProvider, MachineTask, TaskOutcome } from '@granola/shared';
+import type { MachineHealth, MachineProvider, MachineTask, TaskOutcome } from '@eevee/shared';
 import { runLocalAgy } from './local-agy.js';
 
 /**

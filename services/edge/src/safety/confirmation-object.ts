@@ -1,4 +1,4 @@
-import type { ConfirmationDecision, NewConfirmationRequest } from '@granola/shared';
+import type { ConfirmationDecision, NewConfirmationRequest } from '@eevee/shared';
 import { intVar, type Env } from '../env.js';
 import { ConfirmationState, GateError, type StorageLike } from './confirmation-state.js';
 

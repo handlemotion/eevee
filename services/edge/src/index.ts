@@ -2,7 +2,7 @@ import {
   HashEmbedder,
   type ConfirmationDecision,
   type NewConfirmationRequest,
-} from '@granola/shared';
+} from '@eevee/shared';
 import { createAuth } from './auth/auth.js';
 import { DeviceFlowError, createDeviceCode, exchangeDeviceCode } from './auth/device.js';
 import { checkSession } from './auth/require.js';

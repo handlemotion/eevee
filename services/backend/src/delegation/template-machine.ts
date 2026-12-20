@@ -1,4 +1,4 @@
-import type { MachineHealth, MachineProvider, MachineTask, TaskOutcome } from '@granola/shared';
+import type { MachineHealth, MachineProvider, MachineTask, TaskOutcome } from '@eevee/shared';
 import type { Logger } from '../log.js';
 import {
   BOAT_READY_STATES,

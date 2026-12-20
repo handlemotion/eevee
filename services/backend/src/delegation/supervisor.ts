@@ -6,7 +6,7 @@ import type {
   TaskOutcome,
   TaskRegistry,
   TaskRegistryEntry,
-} from '@granola/shared';
+} from '@eevee/shared';
 import type { Logger } from '../log.js';
 
 /**

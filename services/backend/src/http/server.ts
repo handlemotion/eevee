@@ -7,7 +7,7 @@ import type {
   MemoryStore,
   ToolInvocation,
   ToolResult,
-} from '@granola/shared';
+} from '@eevee/shared';
 import type { BackendConfig } from '../config.js';
 import type { Logger } from '../log.js';
 import { handleJsonRpc, type JsonRpcRequest } from '../mcp/jsonrpc.js';

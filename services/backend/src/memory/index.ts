@@ -1,4 +1,4 @@
-import type { MemoryStore } from '@granola/shared';
+import type { MemoryStore } from '@eevee/shared';
 import type { BackendConfig } from '../config.js';
 import { createEmbedder } from './embedder.js';
 import { InMemoryMemoryStore } from './in-memory.js';

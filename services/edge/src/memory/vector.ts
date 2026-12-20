@@ -1,4 +1,4 @@
-import type { VectorIndex } from '@granola/shared';
+import type { VectorIndex } from '@eevee/shared';
 
 /**
  * Semantic recall is not wired yet, on purpose.

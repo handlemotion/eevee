@@ -1,4 +1,4 @@
-import type { DeferredToolResult } from '@granola/shared';
+import type { DeferredToolResult } from '@eevee/shared';
 import type { Logger } from '../log.js';
 
 export type ResultDelivery = (result: DeferredToolResult) => void | Promise<void>;

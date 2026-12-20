@@ -10,7 +10,7 @@ import {
   type ConfirmationRequest,
   type ConfirmationStore,
   type NewConfirmationRequest,
-} from '@granola/shared';
+} from '@eevee/shared';
 
 export type { ConfirmationPrompt, NewConfirmationRequest };
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { LiveSessionState } from '@granola/shared';
+import type { LiveSessionState } from '@eevee/shared';
 import type { LiveInteractionGrant } from '../src/live/interactions.js';
 import { IdleWatchdog } from '../src/session/idle-watchdog.js';
 import {

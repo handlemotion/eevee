@@ -1,4 +1,4 @@
-import type { MachineRunner } from '@granola/shared';
+import type { MachineRunner } from '@eevee/shared';
 import type { BackendConfig } from '../config.js';
 import type { Logger } from '../log.js';
 import { chooseAgentCommand, secretsOf } from './agent-runner.js';

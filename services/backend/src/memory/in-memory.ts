@@ -6,7 +6,7 @@ import type {
   MemorySearchHit,
   MemoryStore,
   NewMemoryRecord,
-} from '@granola/shared';
+} from '@eevee/shared';
 import { cosineSimilarity } from './embedder.js';
 
 /**

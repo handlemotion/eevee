@@ -1,4 +1,4 @@
-import type { ConfirmationRequest } from '@granola/shared';
+import type { ConfirmationRequest } from '@eevee/shared';
 import type { LiveInteractionGrant } from './live/interactions.js';
 import type { McpServerStatus, McpServerUpsertInput } from './mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from './secrets.js';

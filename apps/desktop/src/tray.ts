@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Menu, Tray, nativeImage, nativeTheme, type NativeImage, type Rectangle } from 'electron';
-import type { ConfirmationRequest } from '@granola/shared';
+import type { ConfirmationRequest } from '@eevee/shared';
 import type { SettingsTab } from './bridge.js';
 import type { UserSettings } from './secrets.js';
 import type { UpdateStatus } from './updater.js';

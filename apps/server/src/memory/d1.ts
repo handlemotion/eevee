@@ -1,4 +1,4 @@
-import { HashEmbedder, type MemoryKind, type MemoryRecord } from '@granola/shared';
+import { HashEmbedder, type MemoryKind, type MemoryRecord } from '@eevee/shared';
 
 export class D1MemoryStore {
   constructor(

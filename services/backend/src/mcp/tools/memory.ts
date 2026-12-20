@@ -1,4 +1,4 @@
-import type { MemoryKind } from '@granola/shared';
+import type { MemoryKind } from '@eevee/shared';
 import type { ToolOutcome, ToolRegistration } from '../router.js';
 
 const KINDS: MemoryKind[] = ['preference', 'active_task', 'conversation_summary', 'fact'];

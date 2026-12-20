@@ -4,7 +4,7 @@ import type {
   IdempotencyClaim,
   IdempotencyRecord,
   IdempotencyStore,
-} from '@granola/shared';
+} from '@eevee/shared';
 
 /**
  * File-backed idempotency store.

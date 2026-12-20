@@ -8,7 +8,7 @@ import {
   type MemorySearchHit,
   type MemoryStore,
   type NewMemoryRecord,
-} from '@granola/shared';
+} from '@eevee/shared';
 
 /**
  * D1-backed memory, implementing the same MemoryStore interface as the SQLite

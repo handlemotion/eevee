@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { MachineProvider, MachineTask, TaskOutcome } from '@granola/shared';
+import type { MachineProvider, MachineTask, TaskOutcome } from '@eevee/shared';
 import { TaskSupervisor } from '../src/delegation/supervisor.js';
 import { InProcessTaskQueue, ResultInbox } from '../src/jobs/task-queue.js';
 import { testLogger } from './shims/logger.js';

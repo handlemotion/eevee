@@ -1,7 +1,7 @@
 import {
   type ConfirmationDecision,
   type NewConfirmationRequest,
-} from '@granola/shared';
+} from '@eevee/shared';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { AntigravityError } from './antigravity/agy.js';

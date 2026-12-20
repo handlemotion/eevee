@@ -4,7 +4,7 @@ name: Release
 # release main", that raises the version and writes the changelog of Granola Desktop from
 # Conventional Commit titles (pr-title.yml):
 #
-#   apps/desktop  @granola/desktop: package.json (and root package.json)   tag desktop-vX.Y.Z
+#   apps/desktop  @eevee/desktop: package.json (and root package.json)   tag desktop-vX.Y.Z
 #
 # Nothing ships until someone merges that pull request. Merging it tags desktop-vX.Y.Z, creates
 # the GitHub release, and runs desktop-release.yml to build and attach macOS (.dmg, .zip,

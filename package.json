@@ -1,5 +1,5 @@
 {
-  "name": "granola",
+  "name": "eevee",
   "version": "0.5.0",
   "private": true,
   "description": "Open-source personal voice assistant: open-mic full-duplex voice front end with an async orchestration backend.",
@@ -13,14 +13,14 @@
   },
   "scripts": {
     "build": "pnpm -r build",
-    "typecheck": "pnpm --filter @granola/shared run build && pnpm -r run typecheck",
-    "dev:backend": "pnpm --filter @granola/backend dev",
-    "dev:desktop": "pnpm --filter @granola/desktop dev",
-    "dist:mac": "pnpm --filter @granola/shared build && pnpm --filter @granola/desktop dist:mac",
-    "dist:win": "pnpm --filter @granola/shared build && pnpm --filter @granola/desktop dist:win",
+    "typecheck": "pnpm --filter @eevee/shared run build && pnpm -r run typecheck",
+    "dev:backend": "pnpm --filter @eevee/backend dev",
+    "dev:desktop": "pnpm --filter @eevee/desktop dev",
+    "dist:mac": "pnpm --filter @eevee/shared build && pnpm --filter @eevee/desktop dist:mac",
+    "dist:win": "pnpm --filter @eevee/shared build && pnpm --filter @eevee/desktop dist:win",
     "install:mac": "bash apps/desktop/scripts/install-mac.sh",
     "clean": "pnpm -r clean",
-    "test": "pnpm --filter @granola/shared run build && pnpm -r --if-present run test"
+    "test": "pnpm --filter @eevee/shared run build && pnpm -r --if-present run test"
   },
   "devDependencies": {
     "typescript": "^5.6.3"

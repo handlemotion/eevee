@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ConfirmationRequest } from '@granola/shared';
+import type { ConfirmationRequest } from '@eevee/shared';
 import type { GranolaBridge, OrbUpdatePayload, SettingsTab, WakeWordEngineState } from './bridge.js';
 import type { McpServerStatus } from './mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from './secrets.js';

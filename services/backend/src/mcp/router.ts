@@ -13,7 +13,7 @@ import {
   type ToolInvocation,
   type ToolName,
   type ToolResult,
-} from '@granola/shared';
+} from '@eevee/shared';
 import type { BackendConfig } from '../config.js';
 import type { Logger } from '../log.js';
 import type { ResultScheduler } from '../scheduling/scheduler.js';

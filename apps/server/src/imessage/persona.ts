@@ -2,10 +2,10 @@
  * Eevee's iMessage text identity persona and prompt builders.
  *
  * Shares core persona/style rules and time formatting with voice Eevee via
- * `@granola/shared`, adapted for short 1-on-1 iMessage texts.
+ * `@eevee/shared`, adapted for short 1-on-1 iMessage texts.
  */
 
-import { EEVEE_TEXT_SYSTEM_INSTRUCTION, formatCurrentTimeContext } from '@granola/shared';
+import { EEVEE_TEXT_SYSTEM_INSTRUCTION, formatCurrentTimeContext } from '@eevee/shared';
 
 export { EEVEE_TEXT_SYSTEM_INSTRUCTION, formatCurrentTimeContext };
 

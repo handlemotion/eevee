@@ -9,7 +9,7 @@ import {
   type LiveInteractionTool,
   type LiveModelId,
   type ThinkingLevel,
-} from '@granola/shared';
+} from '@eevee/shared';
 
 export {
   DEFAULT_AUTH_TOKEN_TTL_SECONDS,

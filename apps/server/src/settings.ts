@@ -6,7 +6,7 @@ import {
   DEFAULT_VOICE,
   type LiveModelId,
   type ThinkingLevel,
-} from '@granola/shared';
+} from '@eevee/shared';
 
 export { AVAILABLE_VOICES, type LiveModelId, type ThinkingLevel };
 

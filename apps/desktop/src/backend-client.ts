@@ -4,7 +4,7 @@
 // README (section 2.5): system browser sign-in, loopback or granola:// callback,
 // then POST /v1/auth/desktop/exchange. Keep it in the OS keychain, not a file.
 
-import type { ConfirmationRequest, DeferredToolResult, EphemeralTokenResponse, ToolResult } from '@granola/shared';
+import type { ConfirmationRequest, DeferredToolResult, EphemeralTokenResponse, ToolResult } from '@eevee/shared';
 import type { LiveInteractionGrant, LiveInteractionTool } from './live/interactions.js';
 import type { LiveModelId, ThinkingLevel } from './secrets.js';
 

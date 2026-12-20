@@ -9,7 +9,7 @@ import {
   type IdempotencyClaim,
   type IdempotencyRecord,
   type NewConfirmationRequest,
-} from '@granola/shared';
+} from '@eevee/shared';
 
 /**
  * The confirmation and idempotency state machine.

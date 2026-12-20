@@ -1,4 +1,4 @@
-import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_THINKING_LEVEL, type ThinkingLevel } from '@granola/shared';
+import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_THINKING_LEVEL, type ThinkingLevel } from '@eevee/shared';
 
 /**
  * Desktop configuration. Read from the environment only.

@@ -13,7 +13,7 @@ import {
   buildEffectiveVoiceSystemInstruction,
   type ThinkingLevel,
   type UserLocation,
-} from '@granola/shared';
+} from '@eevee/shared';
 import {
   buildAmbientContextStrings,
   fetchFastWeather,

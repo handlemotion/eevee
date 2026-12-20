@@ -4,7 +4,7 @@ import {
   CONFIRMATION_CLAIM_TIMEOUT_MS,
   type ConfirmationDecision,
   type NewConfirmationRequest,
-} from '@granola/shared';
+} from '@eevee/shared';
 import { ConfirmationState, GateError } from '../src/safety/confirmation-state.js';
 import { createMemoryStorage } from './shims/storage.js';
 

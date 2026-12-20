@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
  * All TypeScript/JS app code is compiled into `dist/` (and renderer +
  * `@google/genai` are bundled into `dist/renderer/bundle.js`). The runtime
  * `node_modules` dependencies of the Electron main process are:
- *   - `@granola/shared` (workspace package imported at runtime by config, secrets, etc.)
+ *   - `@eevee/shared` (workspace package imported at runtime by config, secrets, etc.)
  *   - `sherpa-onnx-node` (+ its installed `sherpa-onnx-<platform>-<arch>` binary)
  *   - `electron-updater` (+ its transitive runtime dependencies)
  *
@@ -40,7 +40,7 @@ const distSrc = join(desktopDir, 'dist');
 const desktopPkgPath = join(desktopDir, 'package.json');
 
 if (!existsSync(join(distSrc, 'main.js'))) {
-  throw new Error('dist/main.js not found. Run `pnpm --filter @granola/desktop build` first.');
+  throw new Error('dist/main.js not found. Run `pnpm --filter @eevee/desktop build` first.');
 }
 
 const desktopPkg = JSON.parse(readFileSync(desktopPkgPath, 'utf8'));
@@ -128,7 +128,7 @@ function stagePackageTree(pkgName, parentRequire, optional = false) {
 }
 
 // 2. Stage runtime main-process dependencies.
-stagePackageTree('@granola/shared', desktopRequire, false);
+stagePackageTree('@eevee/shared', desktopRequire, false);
 stagePackageTree('sherpa-onnx-node', desktopRequire, false);
 stagePackageTree('electron-updater', desktopRequire, false);
 

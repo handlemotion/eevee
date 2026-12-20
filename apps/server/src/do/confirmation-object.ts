@@ -4,7 +4,7 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
-import type { ConfirmationDecision, ConfirmationRequest, ConfirmationStatus, NewConfirmationRequest } from '@granola/shared';
+import type { ConfirmationDecision, ConfirmationRequest, ConfirmationStatus, NewConfirmationRequest } from '@eevee/shared';
 import { intVar, type Env } from '../env.js';
 
 type StoredConfirmation = ConfirmationRequest & {

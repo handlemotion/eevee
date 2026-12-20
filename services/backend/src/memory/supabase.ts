@@ -7,7 +7,7 @@ import type {
   MemorySearchHit,
   MemoryStore,
   NewMemoryRecord,
-} from '@granola/shared';
+} from '@eevee/shared';
 
 /**
  * Hosted driver: Supabase Postgres with pgvector.
