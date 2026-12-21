@@ -199,6 +199,7 @@
     padding: 0;
     background: var(--bg);
     color: var(--text);
+    overscroll-behavior: none;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -209,6 +210,7 @@
     padding: 0;
     background: var(--bg);
     color: var(--text);
+    overscroll-behavior: none;
     font-family: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
     font-size: 13.5px;
     line-height: 1.4;
