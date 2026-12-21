@@ -13,7 +13,7 @@ import {
   getAntigravityStatus,
   startAntigravitySignIn,
 } from './antigravity/sign-in.js';
-import { checkSession, getAuth, type AuthedUser } from './auth/auth.js';
+import { checkSession, getAuth, validateProfileImage, type AuthedUser } from './auth/auth.js';
 import { createDeviceCode, DeviceFlowError, exchangeDeviceCode } from './auth/device.js';
 import {
   BoatAuthError,
@@ -176,11 +176,16 @@ app.get('/v1/auth/session', async (c) => {
 app.patch('/v1/auth/profile', async (c) => {
   const session = await checkSession(c.req.raw, c.env);
   if (!session.ok) return c.json({ error: 'unauthorized', message: 'Sign in required' }, 401);
-  const body = (await c.req.json().catch(() => ({}))) as { name?: unknown; email?: unknown };
+  const body = (await c.req.json().catch(() => ({}))) as {
+    name?: unknown;
+    email?: unknown;
+    image?: unknown;
+  };
   const hasName = 'name' in body;
   const hasEmail = 'email' in body;
-  if (!hasName && !hasEmail) {
-    return c.json({ error: 'invalid_profile', message: 'Provide a name or email to update.' }, 400);
+  const hasImage = 'image' in body;
+  if (!hasName && !hasEmail && !hasImage) {
+    return c.json({ error: 'invalid_profile', message: 'Provide a name, email, or photo to update.' }, 400);
   }
 
   let nextName = session.user.name;
@@ -211,8 +216,17 @@ app.patch('/v1/auth/profile', async (c) => {
     nextEmail = candidate;
   }
 
-  await c.env.DB.prepare('UPDATE "user" SET "name" = ?, "email" = ?, "updatedAt" = ? WHERE "id" = ?')
-    .bind(nextName, nextEmail, new Date().toISOString(), session.user.id)
+  let nextImage = session.user.image;
+  if (hasImage) {
+    const validated = validateProfileImage(body.image);
+    if (!validated.ok) {
+      return c.json({ error: 'invalid_image', message: validated.message }, 400);
+    }
+    nextImage = validated.value;
+  }
+
+  await c.env.DB.prepare('UPDATE "user" SET "name" = ?, "email" = ?, "image" = ?, "updatedAt" = ? WHERE "id" = ?')
+    .bind(nextName, nextEmail, nextImage, new Date().toISOString(), session.user.id)
     .run();
 
   return c.json({
@@ -220,6 +234,7 @@ app.patch('/v1/auth/profile', async (c) => {
       id: session.user.id,
       email: nextEmail,
       name: nextName,
+      image: nextImage,
     },
   });
 });

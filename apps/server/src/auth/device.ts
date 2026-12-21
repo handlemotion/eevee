@@ -63,7 +63,7 @@ export async function createDeviceCode(
 export async function exchangeDeviceCode(
   env: Env,
   input: { code: string; codeVerifier?: string; userAgent?: string },
-): Promise<{ token: string; expiresAt: string; user: { id: string; email: string; name: string } }> {
+): Promise<{ token: string; expiresAt: string; user: { id: string; email: string; name: string; image: string | null } }> {
   if (!input.code.trim()) {
     throw new DeviceFlowError(400, 'invalid_code', 'code is required');
   }
@@ -101,9 +101,9 @@ export async function exchangeDeviceCode(
     throw new DeviceFlowError(401, 'invalid_code', 'Code has already been used');
   }
 
-  const user = await env.DB.prepare('select id, email, name from "user" where id = ?')
+  const user = await env.DB.prepare('select id, email, name, image from "user" where id = ?')
     .bind(row.user_id)
-    .first<{ id: string; email: string; name: string }>();
+    .first<{ id: string; email: string; name: string; image: string | null }>();
   if (!user) throw new DeviceFlowError(401, 'user_not_found', 'User account no longer exists');
 
   const sessionId = crypto.randomUUID();
@@ -117,5 +117,14 @@ export async function exchangeDeviceCode(
     .bind(sessionId, expiresIso, token, nowIso, nowIso, input.userAgent ?? 'Eevee Desktop', user.id)
     .run();
 
-  return { token, expiresAt: expiresIso, user };
+  return {
+    token,
+    expiresAt: expiresIso,
+    user: {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      image: user.image ?? null,
+    },
+  };
 }

@@ -33,6 +33,7 @@ import {
   TextInput,
   ThemeSelect,
   ToggleSwitch,
+  UserAvatar,
   type ThemeMode,
 } from '../components/SettingsKit.js';
 import {
@@ -191,6 +192,55 @@ function formatLastSeen(ts?: number) {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
+const AVATAR_SIZE_PX = 256;
+const MAX_AVATAR_FILE_BYTES = 10 * 1024 * 1024;
+
+function resizeAvatarFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Choose an image file (PNG, JPEG, or WebP).'));
+      return;
+    }
+    if (file.size > MAX_AVATAR_FILE_BYTES) {
+      reject(new Error('Choose an image smaller than 10 MB.'));
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = AVATAR_SIZE_PX;
+        canvas.height = AVATAR_SIZE_PX;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not process image.'));
+          return;
+        }
+        const side = Math.min(img.naturalWidth, img.naturalHeight);
+        const sx = (img.naturalWidth - side) / 2;
+        const sy = (img.naturalHeight - side) / 2;
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, AVATAR_SIZE_PX, AVATAR_SIZE_PX);
+
+        let dataUrl = canvas.toDataURL('image/webp', 0.86);
+        if (!dataUrl.startsWith('data:image/webp')) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+        }
+        resolve(dataUrl);
+      } catch {
+        reject(new Error('Could not process image.'));
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Could not read that image file.'));
+    };
+    img.src = url;
+  });
+}
+
 export function SettingsPage({
   user,
   onUserUpdated,
@@ -218,6 +268,14 @@ export function SettingsPage({
       setActiveTab(embeddedSection);
     }
   }, [embeddedSection]);
+
+  // Account photo edit dialog state
+  const [avatarDialogOpen, setAvatarDialogOpen] = useState(false);
+  const [avatarDraft, setAvatarDraft] = useState<string | null>(null);
+  const [avatarSaving, setAvatarSaving] = useState(false);
+  const [avatarError, setAvatarError] = useState('');
+  const [avatarDragging, setAvatarDragging] = useState(false);
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Account profile edit dialog state
   const [profileDialogOpen, setProfileDialogOpen] = useState(false);
@@ -797,6 +855,71 @@ export function SettingsPage({
     setProfileDialogOpen(true);
   }
 
+  function openAvatarEditor() {
+    setAvatarDraft(user.image ?? null);
+    setAvatarError('');
+    setAvatarDragging(false);
+    setAvatarDialogOpen(true);
+  }
+
+  async function handleAvatarFile(file: File | null | undefined) {
+    if (!file) return;
+    setAvatarError('');
+    try {
+      const processed = await resizeAvatarFile(file);
+      setAvatarDraft(processed);
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Could not load image.');
+    }
+  }
+
+  async function handleAvatarSave(e: React.FormEvent) {
+    e.preventDefault();
+    setAvatarSaving(true);
+    setAvatarError('');
+    try {
+      const { user: updated } = await api<{ user: SessionUser }>('/v1/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ image: avatarDraft }),
+      });
+      onUserUpdated(updated);
+      setAvatarDialogOpen(false);
+      notify.success(avatarDraft ? 'Photo updated' : 'Photo removed');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not update photo';
+      setAvatarError(msg);
+      notify.error('Could not update photo', { description: msg });
+    } finally {
+      setAvatarSaving(false);
+    }
+  }
+
+  async function handleAvatarRemove() {
+    if (!user.image) {
+      setAvatarDraft(null);
+      setAvatarError('');
+      return;
+    }
+    setAvatarSaving(true);
+    setAvatarError('');
+    try {
+      const { user: updated } = await api<{ user: SessionUser }>('/v1/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ image: null }),
+      });
+      onUserUpdated(updated);
+      setAvatarDraft(null);
+      setAvatarDialogOpen(false);
+      notify.success('Photo removed');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not remove photo';
+      setAvatarError(msg);
+      notify.error('Could not remove photo', { description: msg });
+    } finally {
+      setAvatarSaving(false);
+    }
+  }
+
   function openEmailEditor() {
     setProfileEmail(user.email);
     setEmailError('');
@@ -1337,9 +1460,19 @@ export function SettingsPage({
             </SettingsCard>
           </SettingsSection>
 
-          {/* Account (Name, Email, iMessage, Theme) */}
+          {/* Account (Photo, Name, Email, iMessage, Theme) */}
           <SettingsSection title="Account">
             <SettingsCard>
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <div className="flex items-center justify-between gap-3 min-w-0 flex-1">
+                  <span className="text-[13.5px] font-normal text-[var(--text)] shrink-0">Photo</span>
+                  <UserAvatar src={user.image} name={user.name} email={user.email} size="sm" />
+                </div>
+                <Button aria-label="Edit profile photo" onClick={openAvatarEditor}>
+                  Edit
+                </Button>
+              </div>
+              <RowDivider />
               <div className="flex items-center justify-between gap-3 h-[52px] px-3">
                 <div className="flex items-center justify-between gap-3 min-w-0 flex-1">
                   <span className="text-[13.5px] font-normal text-[var(--text)] shrink-0">Name</span>
@@ -1384,6 +1517,107 @@ export function SettingsPage({
           <VaultSection />
         </div>
       </main>
+
+      {/* Edit Profile Photo Dialog */}
+      <SettingsDialog
+        open={avatarDialogOpen}
+        onOpenChange={setAvatarDialogOpen}
+        title="Edit photo"
+        description="Choose a photo for your account avatar."
+      >
+        <form onSubmit={(e) => void handleAvatarSave(e)} className="flex flex-col gap-3">
+          <input
+            ref={avatarFileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              void handleAvatarFile(file);
+            }}
+          />
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!avatarSaving) setAvatarDragging(true);
+            }}
+            onDragLeave={() => setAvatarDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setAvatarDragging(false);
+              if (avatarSaving) return;
+              const file = e.dataTransfer.files?.[0];
+              void handleAvatarFile(file);
+            }}
+            className={`flex flex-col items-center gap-3 rounded-[10px] border border-dashed py-5 px-4 transition-colors duration-150 ${
+              avatarDragging
+                ? 'border-[var(--accent-ring)] bg-[var(--row-hover)]'
+                : 'border-[var(--card-border)] bg-[var(--input-bg)]'
+            }`}
+          >
+            <button
+              type="button"
+              disabled={avatarSaving}
+              onClick={() => avatarFileInputRef.current?.click()}
+              aria-label="Choose profile photo"
+              className="rounded-full border-0 bg-transparent p-0 cursor-pointer transition-transform duration-150 ease-out hover:opacity-90 active:enabled:scale-[0.97] disabled:cursor-not-allowed"
+            >
+              <UserAvatar
+                src={avatarDraft}
+                name={user.name}
+                email={user.email}
+                size="lg"
+                className="ring-1 ring-[var(--card-border)]"
+              />
+            </button>
+            <div className="flex flex-col items-center gap-1.5">
+              <Button
+                type="button"
+                disabled={avatarSaving}
+                onClick={() => avatarFileInputRef.current?.click()}
+              >
+                {avatarDraft ? 'Change photo' : 'Choose photo'}
+              </Button>
+              <span className="text-[11.5px] text-[var(--muted)]">PNG, JPEG, or WebP · Drop or browse</span>
+            </div>
+          </div>
+
+          {avatarError ? (
+            <div role="alert" className="text-[12.5px] text-[var(--err)]">
+              {avatarError}
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <div>
+              {avatarDraft || user.image ? (
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={avatarSaving}
+                  onClick={() => void handleAvatarRemove()}
+                >
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button disabled={avatarSaving} onClick={() => setAvatarDialogOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={avatarSaving || avatarDraft === (user.image ?? null)}
+              >
+                {avatarSaving ? 'Saving…' : 'Save'}
+              </Button>
+            </div>
+          </div>
+        </form>
+      </SettingsDialog>
 
       {/* Edit Account Name Dialog */}
       <SettingsDialog

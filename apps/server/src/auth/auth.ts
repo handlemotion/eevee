@@ -57,6 +57,32 @@ export interface AuthedUser {
   id: string;
   email: string;
   name: string;
+  image: string | null;
+}
+
+const MAX_PROFILE_IMAGE_CHARS = 350_000;
+const PROFILE_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+export function validateProfileImage(
+  input: unknown,
+): { ok: true; value: string | null } | { ok: false; message: string } {
+  if (input === null || input === '') {
+    return { ok: true, value: null };
+  }
+  if (typeof input !== 'string') {
+    return { ok: false, message: 'Choose a valid PNG, JPEG, or WebP image.' };
+  }
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return { ok: true, value: null };
+  }
+  if (trimmed.length > MAX_PROFILE_IMAGE_CHARS) {
+    return { ok: false, message: 'Image is too large. Choose a smaller photo.' };
+  }
+  if (!PROFILE_IMAGE_DATA_URL_RE.test(trimmed)) {
+    return { ok: false, message: 'Choose a valid PNG, JPEG, or WebP image.' };
+  }
+  return { ok: true, value: trimmed };
 }
 
 export type SessionCheck =
@@ -72,6 +98,7 @@ export async function checkSession(request: Request, env: Env): Promise<SessionC
       id: result.user.id,
       email: result.user.email,
       name: result.user.name,
+      image: typeof result.user.image === 'string' && result.user.image.trim() ? result.user.image : null,
     },
     sessionId: result.session.id,
   };

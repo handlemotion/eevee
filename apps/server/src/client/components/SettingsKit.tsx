@@ -83,6 +83,55 @@ export function IconBadge({ children }: { children: ReactNode }) {
   );
 }
 
+export function UserAvatar({
+  src,
+  name,
+  email,
+  size = 'sm',
+  className = '',
+}: {
+  src?: string | null;
+  name?: string | null;
+  email?: string | null;
+  size?: 'xs' | 'sm' | 'lg';
+  className?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  const sizeClass =
+    size === 'xs'
+      ? 'w-6 h-6 text-[11px]'
+      : size === 'lg'
+        ? 'w-[72px] h-[72px] text-[24px]'
+        : 'w-[28px] h-[28px] text-[11.5px]';
+
+  const initial = (name?.trim() || email?.trim() || 'E')[0]!.toUpperCase();
+  const hasImage = Boolean(src && src.trim() && !failed);
+
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 select-none font-medium text-[var(--ink)] bg-[var(--user-avatar-bg)] ${sizeClass} ${className}`}
+    >
+      {hasImage ? (
+        <img
+          src={src!}
+          alt=""
+          draggable={false}
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover block select-none pointer-events-none"
+        />
+      ) : (
+        <span>{initial}</span>
+      )}
+    </span>
+  );
+}
+
 function faviconUrlFor(rawUrl: string): string | null {
   try {
     const normalized = rawUrl.includes('://') ? rawUrl : `https://${rawUrl}`;

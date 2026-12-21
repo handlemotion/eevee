@@ -15,7 +15,7 @@ import {
 } from '../api.js';
 import { ComposerCard } from '../components/ComposerCard.js';
 import { MiniOrb } from '../components/MiniOrb.js';
-import { Button, StatusDot } from '../components/SettingsKit.js';
+import { Button, StatusDot, UserAvatar } from '../components/SettingsKit.js';
 import { renderChatMarkdown } from '../lib/chat-markdown.js';
 import { SettingsPage, type SettingsTab } from './SettingsPage.js';
 
@@ -232,11 +232,6 @@ function taskStatusLabel(status: TaskStatus): string {
   }
 }
 
-function getUserLetter(user: { name: string; email: string } | null): string {
-  const source = user?.name?.trim() || user?.email?.trim() || 'E';
-  return source[0]!.toUpperCase();
-}
-
 const TIME_RUN_GAP_MS = 20 * 60_000;
 const LEGACY_VOICE_CALL_GAP_MS = 3 * 60_000;
 
@@ -432,7 +427,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   );
 
   const voiceActive = chatState.voicePhase === 'live' || chatState.voicePhase === 'connecting';
-  const userLetter = useMemo(() => getUserLetter(activeUser), [activeUser]);
 
   const selectSection = useCallback(
     (next: ActiveSection) => {
@@ -490,7 +484,16 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           setUpdateStatus(boot.updateStatus);
         }
         if (boot.user?.email) {
-          setDesktopUser({ name: boot.user.name, email: boot.user.email });
+          setDesktopUser((prev) => ({
+            name: boot.user!.name,
+            email: boot.user!.email,
+            image: prev?.email === boot.user!.email ? prev.image : null,
+          }));
+          void api<{ user: SessionUser }>('/v1/auth/session')
+            .then((res) => {
+              if (res.user?.email) setDesktopUser(res.user);
+            })
+            .catch(() => {});
         } else {
           setDesktopUser(null);
         }
@@ -1213,13 +1216,18 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                 onClick={() => selectSection('general')}
                 title={activeUser ? `${activeUser.name || activeUser.email} · Settings` : 'Settings'}
                 aria-label={activeUser ? `${activeUser.name || activeUser.email} settings` : 'Account and settings'}
-                className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 text-[11px] font-medium text-[var(--ink)] transition-colors ${
+                className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 p-0 overflow-hidden transition-colors ${
                   selectedTask === null && activeSection === 'general'
-                    ? 'bg-[var(--sidebar-item-active)] ring-1 ring-[var(--composer-border-focus)]'
-                    : 'bg-[var(--user-avatar-bg)] hover:bg-[var(--sidebar-item-hover)]'
+                    ? 'ring-1 ring-[var(--composer-border-focus)]'
+                    : 'hover:opacity-90'
                 }`}
               >
-                <span>{userLetter}</span>
+                <UserAvatar
+                  src={activeUser?.image}
+                  name={activeUser?.name}
+                  email={activeUser?.email}
+                  size="xs"
+                />
               </button>
 
               {isDesktop && updateStatus && (updateStatus.phase === 'downloading' || updateStatus.phase === 'installing') ? (

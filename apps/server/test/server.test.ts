@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { checkCallback, parseAgyModels } from '../src/antigravity/agy.js';
+import { validateProfileImage } from '../src/auth/auth.js';
 import { isAllowedRedirectUri } from '../src/auth/device.js';
 import { decrypt, encrypt, keyringFromKey } from '../src/crypto.js';
 import {
@@ -64,6 +65,22 @@ test('isAllowedRedirectUri only allows loopback and eevee://', () => {
   assert.equal(isAllowedRedirectUri('eevee://auth/callback'), true);
   assert.equal(isAllowedRedirectUri('http://127.0.0.1:43210/cb'), true);
   assert.equal(isAllowedRedirectUri('https://evil.example.com/cb'), false);
+});
+
+test('validateProfileImage accepts safe data URLs or null and rejects unsafe or oversized values', () => {
+  assert.deepEqual(validateProfileImage(null), { ok: true, value: null });
+  assert.deepEqual(validateProfileImage(''), { ok: true, value: null });
+
+  const webp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+  assert.deepEqual(validateProfileImage(webp), { ok: true, value: webp });
+
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  assert.deepEqual(validateProfileImage(png), { ok: true, value: png });
+
+  assert.equal(validateProfileImage('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=').ok, false);
+  assert.equal(validateProfileImage('https://example.com/avatar.png').ok, false);
+  assert.equal(validateProfileImage(123).ok, false);
+  assert.equal(validateProfileImage(`data:image/png;base64,${'A'.repeat(400_000)}`).ok, false);
 });
 
 test('normalizeAccountSettings validates and clamps values', () => {
