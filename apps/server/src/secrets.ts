@@ -21,6 +21,9 @@ export const ALLOWED_USER_SECRETS = [
   'GEMINI_API_KEY',
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
+  'FLY_API_TOKEN',
+  'FLY_APP_NAME',
+  'FLY_MACHINE_ID',
 ] as const;
 
 export type UserSecretName = (typeof ALLOWED_USER_SECRETS)[number];
