@@ -164,13 +164,16 @@ test('extractSourceDeltas unwraps MCP text JSON, strips volatile keys, and detec
   assert.equal(second.items.length, 0);
 });
 
-test('isWithinQuietHours handles midnight-wrap windows and disabled mode', () => {
+test('isWithinQuietHours defaults to off and handles explicit midnight-wrap windows', () => {
   const lateNightUtc = Date.parse('2026-12-22T05:00:00Z'); // 23:00 in Mexico City (UTC-6)
   const noonUtc = Date.parse('2026-12-21T18:00:00Z'); // 12:00 in Mexico City
-  assert.equal(isWithinQuietHours(lateNightUtc, DEFAULT_PROACTIVE_SETTINGS, 'America/Mexico_City'), true);
-  assert.equal(isWithinQuietHours(noonUtc, DEFAULT_PROACTIVE_SETTINGS, 'America/Mexico_City'), false);
+  assert.equal(isWithinQuietHours(lateNightUtc, DEFAULT_PROACTIVE_SETTINGS, 'America/Mexico_City'), false);
   assert.equal(
-    isWithinQuietHours(lateNightUtc, { ...DEFAULT_PROACTIVE_SETTINGS, quietHoursStart: -1, quietHoursEnd: -1 }, 'America/Mexico_City'),
+    isWithinQuietHours(lateNightUtc, { ...DEFAULT_PROACTIVE_SETTINGS, quietHoursStart: 22, quietHoursEnd: 7 }, 'America/Mexico_City'),
+    true,
+  );
+  assert.equal(
+    isWithinQuietHours(noonUtc, { ...DEFAULT_PROACTIVE_SETTINGS, quietHoursStart: 22, quietHoursEnd: 7 }, 'America/Mexico_City'),
     false,
   );
 });
@@ -306,22 +309,20 @@ test('runProactiveCheck works with any MCP server, caches plans, skips unchanged
   assert.equal(soonDelay, 5 * 60_000);
 });
 
-test('runProactiveCheck enforces daily non-critical cap while allowing critical alerts and suppresses [NO_REPLY]', async () => {
+test('runProactiveCheck deduplicates already-sent alerts without blocking new ones and suppresses [NO_REPLY]', async () => {
   const storage = makeInMemoryStorage();
   const now = Date.parse('2026-12-21T19:00:00Z');
-  for (let i = 0; i < 3; i += 1) {
-    storage.saveAlert({
-      id: `a-${i}`,
-      fingerprint: `old-${i}`,
-      category: 'email',
-      urgency: 'timely',
-      title: `Old ${i}`,
-      text: 'hi',
-      status: 'sent',
-      sentAt: now - (i + 1) * 60_000,
-      expiresAt: null,
-    });
-  }
+  storage.saveAlert({
+    id: 'a-dup',
+    fingerprint: 'already-sent',
+    category: 'email',
+    urgency: 'timely',
+    title: 'Already sent',
+    text: 'hi',
+    status: 'sent',
+    sentAt: now - 60_000,
+    expiresAt: null,
+  });
 
   let verifyCalls = 0;
   const adapter: ProactiveModelAdapter = {
@@ -337,20 +338,20 @@ test('runProactiveCheck enforces daily non-critical cap while allowing critical 
         decision: 'notify',
         candidates: [
           {
-            fingerprint: 'timely-4',
+            fingerprint: 'already-sent',
             urgency: 'timely',
             category: 'email',
-            title: 'Fourth non-critical alert today',
-            summary: 'Should be blocked by daily limit',
+            title: 'Duplicate alert',
+            summary: 'Should be deduplicated',
             sourceHints: [],
             dueAt: null,
           },
           {
-            fingerprint: 'crit-1',
-            urgency: 'critical',
+            fingerprint: 'new-1',
+            urgency: 'timely',
             category: 'security',
             title: 'Suspicious login',
-            summary: 'Critical alert bypasses daily cap',
+            summary: 'Fresh alert should proceed to verification',
             sourceHints: [],
             dueAt: null,
           },
@@ -376,7 +377,7 @@ test('runProactiveCheck enforces daily non-critical cap while allowing critical 
   const res = await runProactiveCheck({
     adapter,
     storage,
-    settings: { ...DEFAULT_PROACTIVE_SETTINGS, maxDailyAlerts: 3 },
+    settings: DEFAULT_PROACTIVE_SETTINGS,
     sources,
     callMcpTool: async () => ({ result: { items: [{ id: 'x1', text: 'new event' }] } }),
     memoryContext: '',
@@ -387,7 +388,7 @@ test('runProactiveCheck enforces daily non-critical cap while allowing critical 
     now,
   });
 
-  assert.equal(res.candidates, 1, 'only critical candidate should bypass daily cap');
+  assert.equal(res.candidates, 1, 'duplicate fingerprint should be skipped while fresh candidate runs');
   assert.equal(verifyCalls, 1);
   assert.equal(res.sent, 0, '[NO_REPLY] should suppress delivery');
   assert.equal(delivered.length, 0);

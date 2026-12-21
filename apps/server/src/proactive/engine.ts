@@ -416,11 +416,6 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     return { ...summary, skippedReason: dueCheckIns.length > 0 ? undefined : 'disabled' };
   }
 
-  const inQuietHours = isWithinQuietHours(now, input.settings, input.timeZone);
-  if (inQuietHours && !input.force && dueWatches.length === 0) {
-    return { ...summary, skippedReason: dueCheckIns.length > 0 ? undefined : 'quiet_hours' };
-  }
-
   if (eligibleSources.length === 0 && dueWatches.length === 0) {
     return { ...summary, skippedReason: dueCheckIns.length > 0 ? undefined : 'no_sources' };
   }
@@ -562,8 +557,6 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
 
   // Stage 1: Cheap cross-source triage (`effort: 'low'`).
   const recentAlerts = input.storage.listRecentAlerts(now - 3 * DAY_MS, 20);
-  const sentNonCriticalToday = input.storage.countSentAlertsSince(now - DAY_MS, true);
-  const remainingNonCriticalBudget = Math.max(0, input.settings.maxDailyAlerts - sentNonCriticalToday);
 
   const triagePromptParts: string[] = [input.timeContext];
   if (input.memoryContext.trim()) {
@@ -629,9 +622,8 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     return summary;
   }
 
-  // Dedupe & enforce quiet-hours / daily interrupt budget.
+  // Dedupe candidates (no quiet-hours or daily-cap blocks — if it matters, let Eevee chat).
   const filtered: ProactiveCandidate[] = [];
-  let nonCriticalUsed = 0;
   for (const raw of triage.candidates) {
     if (filtered.length >= MAX_VERIFY_CANDIDATES_PER_RUN) break;
     const title = typeof raw?.title === 'string' ? raw.title.trim().slice(0, 120) : '';
@@ -644,8 +636,6 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
 
     const urgency = normalizeUrgency(raw.urgency);
     if (urgency === 'fyi') continue;
-    if (inQuietHours && urgency !== 'critical' && !input.force) continue;
-    if (urgency !== 'critical' && !input.force && nonCriticalUsed >= remainingNonCriticalBudget) continue;
 
     const existing = input.storage.findAlertByFingerprint(fingerprint);
     if (existing) {
@@ -653,7 +643,6 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
       if (!(urgency === 'critical' && existing.urgency !== 'critical')) continue;
     }
 
-    if (urgency !== 'critical') nonCriticalUsed += 1;
     filtered.push({
       fingerprint,
       urgency,
