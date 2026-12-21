@@ -636,6 +636,33 @@
   padding: 0;
   background: transparent;
 }
+.eevee-md .md-table-wrap {
+  margin: 10px 0;
+  overflow-x: auto;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+}
+.eevee-md table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.eevee-md th,
+.eevee-md td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--row-divider);
+}
+.eevee-md th {
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--dork-bubble);
+  font-size: 12px;
+}
+.eevee-md tbody tr:last-child td {
+  border-bottom: none;
+}
 
 /* Streaming typing dots */
 @keyframes eevee-dot-bounce {

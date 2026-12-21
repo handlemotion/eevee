@@ -14,6 +14,13 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import {
+  deriveTaskTitle,
+  parseTaskStream,
+  TASK_ARTIFACT_MARKER,
+  TASK_TITLE_MARKER,
+  TASK_TODO_MARKER,
+} from '@eevee/shared';
 import { ANTIGRAVITY_TOKEN } from '../antigravity/sign-in.js';
 import { userBoatKey } from '../boat/auth.js';
 import { BoatClient, shellQuote } from '../boat/client.js';
@@ -22,8 +29,121 @@ import { userOnePasswordCredentials } from '../onepassword/auth.js';
 import { buildOnePasswordTaskPrompt } from '../onepassword/helpers.js';
 import { buildTaskMcpConfig, withSandboxComputerMcp } from '../mcp/store.js';
 import { getSecret } from '../secrets.js';
+import { upsertTaskArtifacts } from '../tasks/artifacts.js';
 import { openVaultForTask } from '../vault/store.js';
 import { buildVaultPromptSection } from '../vault/types.js';
+
+const EEVEE_TODO_CLI = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const dir = path.join(process.env.HOME || '/root', '.eevee');
+const file = path.join(dir, 'todos.json');
+fs.mkdirSync(dir, { recursive: true });
+function load() {
+  try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(d) ? d : []; } catch { return []; }
+}
+function save(steps) {
+  fs.writeFileSync(file, JSON.stringify(steps), 'utf8');
+  console.log(${JSON.stringify(TASK_TODO_MARKER)} + JSON.stringify(steps));
+}
+const [cmd, ...rest] = process.argv.slice(2);
+if (cmd === 'set') {
+  const raw = rest.join(' ').trim();
+  const parsed = JSON.parse(raw || '[]');
+  const list = (Array.isArray(parsed) ? parsed : []).map((s) => ({
+    content: String(s.content || s.title || '').trim(),
+    status: ['pending', 'in_progress', 'completed'].includes(String(s.status || '').toLowerCase()) ? String(s.status).toLowerCase() : 'pending',
+  })).filter((s) => s.content);
+  save(list);
+  process.exit(0);
+}
+if (cmd === 'add') {
+  const steps = load();
+  let status = 'pending';
+  const parts = [];
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--status' && rest[i + 1]) { status = rest[++i]; } else { parts.push(rest[i]); }
+  }
+  const content = parts.join(' ').trim();
+  if (!content) { console.error('Usage: eevee-todo add "<content>" [--status pending|in_progress|completed]'); process.exit(2); }
+  steps.push({ content, status });
+  save(steps);
+  process.exit(0);
+}
+if (cmd === 'update') {
+  const steps = load();
+  const idx = Number(rest[0]) - 1;
+  const status = String(rest[1] || '').toLowerCase();
+  if (!Number.isInteger(idx) || idx < 0 || idx >= steps.length) { console.error('Invalid step index'); process.exit(2); }
+  if (status === 'deleted') { steps.splice(idx, 1); } else {
+    if (['pending', 'in_progress', 'completed'].includes(status)) steps[idx].status = status;
+    const nextContent = rest.slice(2).join(' ').trim();
+    if (nextContent) steps[idx].content = nextContent;
+  }
+  save(steps);
+  process.exit(0);
+}
+if (cmd === 'title') {
+  const title = rest.join(' ').trim();
+  if (!title) { console.error('Usage: eevee-todo title "<short title>"'); process.exit(2); }
+  console.log(${JSON.stringify(TASK_TITLE_MARKER)} + JSON.stringify({ title }));
+  process.exit(0);
+}
+if (cmd === 'list') {
+  console.log(JSON.stringify(load(), null, 2));
+  process.exit(0);
+}
+console.error('Usage: eevee-todo set <json> | add "<text>" | update <1-based-index> <status> | title "<short title>" | list');
+process.exit(2);
+`;
+
+const EEVEE_ARTIFACT_CLI = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const args = process.argv.slice(2);
+if (args[0] !== 'save') {
+  console.error('Usage: eevee-artifact save --kind doc|table|image|file --title "..." [--summary "..."] [--id "..."] [--file /path | --content "..."]');
+  process.exit(2);
+}
+let kind = 'doc', title = '', summary = '', id = '', filePath = '', content = '', mimeType = '';
+for (let i = 1; i < args.length; i++) {
+  const flag = args[i];
+  const val = args[i + 1] ?? '';
+  if (flag === '--kind') { kind = val; i++; }
+  else if (flag === '--title') { title = val; i++; }
+  else if (flag === '--summary') { summary = val; i++; }
+  else if (flag === '--id') { id = val; i++; }
+  else if (flag === '--file') { filePath = val; i++; }
+  else if (flag === '--content') { content = val; i++; }
+  else if (flag === '--mime') { mimeType = val; i++; }
+}
+if (!title) { console.error('--title is required'); process.exit(2); }
+if (filePath) {
+  const buf = fs.readFileSync(filePath);
+  const ext = path.extname(filePath).toLowerCase();
+  if (kind === 'image' || ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext)) {
+    kind = 'image';
+    const mime = mimeType || (ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : ext === '.svg' ? 'image/svg+xml' : 'image/png');
+    mimeType = mime;
+    content = 'data:' + mime + ';base64,' + buf.toString('base64');
+  } else {
+    content = buf.toString('utf8');
+  }
+}
+if (!content) { console.error('--content or --file is required'); process.exit(2); }
+const MAX_LEN = 450000;
+if (content.length > MAX_LEN) content = content.slice(0, MAX_LEN);
+const payload = {
+  id: id || crypto.randomBytes(6).toString('hex'),
+  kind,
+  title,
+  ...(summary ? { summary } : {}),
+  ...(mimeType ? { mimeType } : {}),
+  content,
+};
+console.log(${JSON.stringify(TASK_ARTIFACT_MARKER)} + JSON.stringify(payload));
+`;
 
 const EEVEE_VAULT_CLI = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -77,6 +197,7 @@ type ActiveBoatTask = {
 export interface CreateTaskInput {
   userId: string;
   description: string;
+  title?: string;
   target: 'cloud' | 'computer' | 'boat';
   computerId?: string;
   model?: string;
@@ -166,16 +287,19 @@ export class TaskCoordinator extends DurableObject<Env> {
     const sessionId = input.sessionId?.trim() || 'browser';
     const urgency = input.urgency ?? 'routine';
     const model = input.model?.trim() || null;
+    const description = input.description.trim();
+    const title = deriveTaskTitle(description, input.title);
 
     await this.env.DB.prepare(
-      'insert into tasks (id, user_id, session_id, description, status, target, computer_id, runner, model, urgency, created_at, updated_at) ' +
-        'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'insert into tasks (id, user_id, session_id, title, description, status, target, computer_id, runner, model, urgency, created_at, updated_at) ' +
+        'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
       .bind(
         taskId,
         input.userId,
         sessionId,
-        input.description.trim(),
+        title,
+        description,
         target === 'computer' ? 'queued' : 'provisioning',
         target,
         input.computerId ?? null,
@@ -302,30 +426,42 @@ export class TaskCoordinator extends DurableObject<Env> {
           'fi',
         );
       }
+      const b64TodoCli = utf8ToBase64(EEVEE_TODO_CLI);
+      const b64ArtifactCli = utf8ToBase64(EEVEE_ARTIFACT_CLI);
+      setupLines.push(
+        'mkdir -p "$HOME/.eevee" "$HOME/.local/bin"',
+        'chmod 700 "$HOME/.eevee"',
+        `printf '%s' ${shellQuote(b64TodoCli)} | base64 -d > "$HOME/.local/bin/eevee-todo"`,
+        'chmod 700 "$HOME/.local/bin/eevee-todo"',
+        `printf '%s' ${shellQuote(b64ArtifactCli)} | base64 -d > "$HOME/.local/bin/eevee-artifact"`,
+        'chmod 700 "$HOME/.local/bin/eevee-artifact"',
+        'export PATH="$HOME/.local/bin:$PATH"',
+      );
       if (vaultItems.length > 0) {
         const b64Vault = utf8ToBase64(JSON.stringify({ items: vaultItems }));
         const b64Cli = utf8ToBase64(EEVEE_VAULT_CLI);
         setupLines.push(
-          'mkdir -p "$HOME/.eevee" "$HOME/.local/bin"',
-          'chmod 700 "$HOME/.eevee"',
           `printf '%s' ${shellQuote(b64Vault)} | base64 -d > "$HOME/.eevee/vault.json"`,
           'chmod 600 "$HOME/.eevee/vault.json"',
           `printf '%s' ${shellQuote(b64Cli)} | base64 -d > "$HOME/.local/bin/eevee-vault"`,
           'chmod 700 "$HOME/.local/bin/eevee-vault"',
-          'export PATH="$HOME/.local/bin:$PATH"',
         );
       }
 
       const vaultSection = buildVaultPromptSection(vaultItems);
-      const basePrompt = buildOnePasswordTaskPrompt(input.description.trim(), opCreds);
-      const imessageHint = input.sessionId?.startsWith('imessage:')
-        ? '\n\nOutput rules: Print a brief plain-text final answer directly to stdout (1 to 3 concise sentences, no markdown walls). Never mention tasks, background tasks, sandboxes, or internal execution details.'
-        : '';
-      const taskPrompt = `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${imessageHint}`;
+      const basePrompt = buildOnePasswordTaskPrompt(description, opCreds);
+      const taskProtocolHint =
+        '\n\nTask progress & deliverables:\n' +
+        '- Start by creating a short 2–6 step checklist using `eevee-todo set \'[{"content":"...","status":"in_progress"},{"content":"...","status":"pending"}]\'` (and optionally `eevee-todo title "<4-6 word title>"`). Update each step with `eevee-todo update <1-based-index> completed` (or `in_progress`) as you work.\n' +
+        '- When you produce a reusable deliverable (a report/summary doc, structured Markdown table, screenshot/image, or generated file), save it with `eevee-artifact save --kind doc|table|image|file --title "..." --content "..."` (or `--file /path/to/file`).';
+      const outputHint = input.sessionId?.startsWith('imessage:')
+        ? '\n- Output rules: Print a brief plain-text final answer directly to stdout (1 to 3 concise sentences, no markdown walls). Never mention tasks, background tasks, sandboxes, or internal execution details.'
+        : '\n- End with a clear, well-structured Markdown final answer summarizing the outcome.';
+      const taskPrompt = `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${taskProtocolHint}${outputHint}`;
       const modelFlag = model ? ` --model ${shellQuote(model)}` : '';
       const taskCmd = [
         ...setupLines,
-        `DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/no-keyring" agy -p ${shellQuote(taskPrompt)}${modelFlag}`,
+        `DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/no-keyring" agy -p ${shellQuote(taskPrompt)} --output-format stream-json --dangerously-skip-permissions${modelFlag}`,
       ].join('\n');
 
       const started = await boat.execDetached(sandboxId, taskCmd);
@@ -409,10 +545,10 @@ export class TaskCoordinator extends DurableObject<Env> {
   ): Promise<void> {
     if (!this.env.TEXT_SESSIONS) return;
     const row = await this.env.DB.prepare(
-      'select session_id as sessionId, description, stdout, stderr from tasks where id = ? and user_id = ?',
+      'select session_id as sessionId, description, result, stdout, stderr from tasks where id = ? and user_id = ?',
     )
       .bind(taskId, userId)
-      .first<{ sessionId: string; description: string; stdout: string; stderr: string }>()
+      .first<{ sessionId: string; description: string; result: string; stdout: string; stderr: string }>()
       .catch(() => null);
     if (!row || !row.sessionId.startsWith('imessage:')) return;
     const stub = this.env.TEXT_SESSIONS.get(this.env.TEXT_SESSIONS.idFromName(`user:${userId}`));
@@ -425,7 +561,7 @@ export class TaskCoordinator extends DurableObject<Env> {
           taskId,
           description: row.description,
           status,
-          stdout: row.stdout,
+          stdout: row.result || row.stdout,
           stderr: row.stderr,
           error,
         }),
@@ -466,21 +602,61 @@ export class TaskCoordinator extends DurableObject<Env> {
       try {
         const poll = await boat.pollCommand(active.sandboxId, active.commandId, active.stdoutOffset, active.stderrOffset);
 
-        if (poll.stdout || poll.stderr) {
-          const existing = await this.env.DB.prepare('select stdout, stderr from tasks where id = ?')
+        let nextStdout = '';
+        let nextStderr = '';
+        let parsed = parseTaskStream('');
+
+        if (poll.stdout || poll.stderr || (!poll.running && !poll.more)) {
+          const existing = await this.env.DB.prepare('select stdout, stderr, title, started_at as startedAt from tasks where id = ?')
             .bind(active.taskId)
-            .first<{ stdout: string; stderr: string }>();
-          const nextStdout = ((existing?.stdout ?? '') + poll.stdout).slice(-MAX_OUTPUT_CHARS);
-          const nextStderr = ((existing?.stderr ?? '') + poll.stderr).slice(-MAX_OUTPUT_CHARS);
-          await this.env.DB.prepare('update tasks set stdout = ?, stderr = ?, updated_at = ? where id = ?')
-            .bind(nextStdout, nextStderr, now, active.taskId)
-            .run();
+            .first<{ stdout: string; stderr: string; title: string | null; startedAt: number | null }>();
+          nextStdout = ((existing?.stdout ?? '') + (poll.stdout ?? '')).slice(-MAX_OUTPUT_CHARS);
+          nextStderr = ((existing?.stderr ?? '') + (poll.stderr ?? '')).slice(-MAX_OUTPUT_CHARS);
+          parsed = parseTaskStream(nextStdout);
+
+          if (poll.stdout || poll.stderr) {
+            const nextTitle = parsed.title ? deriveTaskTitle(parsed.title, parsed.title) : existing?.title ?? null;
+            const durationMs =
+              parsed.durationMs ?? (existing?.startedAt ? Math.max(0, now - existing.startedAt) : null);
+            await this.env.DB.prepare(
+              'update tasks set title = ?, stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = ?, usage_json = ?, updated_at = ? where id = ?',
+            )
+              .bind(
+                nextTitle,
+                nextStdout,
+                nextStderr,
+                parsed.result,
+                JSON.stringify(parsed.steps),
+                JSON.stringify(parsed.toolsUsed),
+                durationMs,
+                parsed.usage ? JSON.stringify(parsed.usage) : null,
+                now,
+                active.taskId,
+              )
+              .run();
+
+            if (parsed.artifacts.length > 0) {
+              await upsertTaskArtifacts(this.env, active.userId, active.taskId, parsed.artifacts);
+            }
+          }
         }
 
         if (!poll.running && !poll.more) {
           this.ctx.storage.sql.exec('delete from active_boat_tasks where task_id = ?', active.taskId);
-          const status = poll.exitCode === 0 ? 'completed' : 'failed';
-          const error = poll.exitCode === 0 ? null : `Command exited with code ${poll.exitCode ?? 'unknown'}`;
+          const stderrNoOutput =
+            !parsed.result.trim() &&
+            /no output produced|auto-denied|permission/i.test(nextStderr);
+          const streamFailed =
+            Boolean(parsed.streamStatus) && parsed.streamStatus!.toUpperCase() !== 'SUCCESS';
+          const failed = poll.exitCode !== 0 || streamFailed || stderrNoOutput;
+          const status: 'completed' | 'failed' = failed ? 'failed' : 'completed';
+          const error = !failed
+            ? null
+            : parsed.streamError ||
+              (stderrNoOutput ? nextStderr.trim().slice(0, 500) : null) ||
+              (streamFailed ? `Task ended with status ${parsed.streamStatus}` : null) ||
+              `Command exited with code ${poll.exitCode ?? 'unknown'}`;
+
           await this.env.DB.prepare(
             'update tasks set status = ?, exit_code = ?, error = ?, finished_at = ?, updated_at = ? where id = ?',
           )

@@ -49,6 +49,31 @@ function renderInline(raw: string): string {
   return text;
 }
 
+function splitTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((cell) => cell.trim());
+}
+
+function isTableBlock(lines: string[]): boolean {
+  if (lines.length < 2) return false;
+  if (!lines[0]!.includes('|')) return false;
+  const sep = lines[1]!.trim();
+  return /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(sep);
+}
+
+function renderTableBlock(lines: string[]): string {
+  const headers = splitTableRow(lines[0]!);
+  const bodyLines = lines.slice(2).filter((l) => l.trim().includes('|'));
+  const th = headers.map((h) => `<th>${renderInline(h)}</th>`).join('');
+  const rows = bodyLines
+    .map((line) => {
+      const cells = splitTableRow(line);
+      return `<tr>${headers.map((_h, idx) => `<td>${renderInline(cells[idx] ?? '')}</td>`).join('')}</tr>`;
+    })
+    .join('');
+  return `<div class="md-table-wrap"><table><thead><tr>${th}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
 export function renderChatMarkdown(source: string): string {
   if (!source) return '';
 
@@ -85,6 +110,11 @@ export function renderChatMarkdown(source: string): string {
     }
 
     const lines = block.split('\n');
+
+    if (isTableBlock(lines)) {
+      out.push(renderTableBlock(lines));
+      continue;
+    }
 
     if (/^#{1,6}\s+/.test(lines[0]!)) {
       const content = lines[0]!.replace(/^#{1,6}\s+/, '');

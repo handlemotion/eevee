@@ -10,7 +10,13 @@ import { IconChevronDownMedium } from '@central-icons-react/round-outlined-radiu
 import { IconChevronTopMedium } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconChevronTopMedium';
 import { IconMagnifyingGlass2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconMagnifyingGlass2';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ConfirmationRequest } from '@eevee/shared';
+import {
+  deriveTaskTitle,
+  type ConfirmationRequest,
+  type TaskArtifactSummary,
+  type TaskStep,
+  type TaskUsage,
+} from '@eevee/shared';
 import {
   api,
   streamWebChat,
@@ -24,6 +30,7 @@ import { ComposerCard } from '../components/ComposerCard.js';
 import { MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../components/ConnectionsSection.js';
 import { MiniOrb } from '../components/MiniOrb.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot, UserAvatar } from '../components/SettingsKit.js';
+import { TaskDetailView } from '../components/TaskDetailView.js';
 import { notify } from '../components/Toast.js';
 import { renderChatMarkdown } from '../lib/chat-markdown.js';
 import { SettingsPage, type SettingsTab } from './SettingsPage.js';
@@ -53,13 +60,22 @@ interface TaskChatEntry {
   id: string;
   kind: 'task';
   taskId: string;
+  title?: string;
   description: string;
   target: 'cloud' | 'computer' | 'boat';
   status: TaskStatus;
+  model?: string;
+  result?: string;
   output?: string;
   stderr?: string;
   error?: string;
+  steps?: TaskStep[];
+  toolsUsed?: string[];
+  artifacts?: TaskArtifactSummary[];
+  durationMs?: number;
+  usage?: TaskUsage;
   createdAt: number;
+  startedAt?: number;
   updatedAt: number;
   finishedAt?: number;
 }
@@ -223,6 +239,32 @@ function formatSidebarDate(ms: number): string {
     return date.toLocaleDateString([], { weekday: 'long' });
   }
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function mapCloudTaskSummary(t: CloudTaskSummary): TaskChatEntry {
+  return {
+    id: `task-${t.id}`,
+    kind: 'task',
+    taskId: t.id,
+    ...(t.title ? { title: t.title } : {}),
+    description: t.description,
+    target: t.target,
+    status: mapTaskStatus(t.status),
+    ...(t.model ? { model: t.model } : {}),
+    ...(t.result ? { result: t.result } : {}),
+    ...(t.stdout ? { output: t.stdout } : {}),
+    ...(t.stderr ? { stderr: t.stderr } : {}),
+    ...(t.error ? { error: t.error } : {}),
+    ...(t.steps && t.steps.length > 0 ? { steps: t.steps } : {}),
+    ...(t.toolsUsed && t.toolsUsed.length > 0 ? { toolsUsed: t.toolsUsed } : {}),
+    ...(t.artifacts && t.artifacts.length > 0 ? { artifacts: t.artifacts } : {}),
+    ...(typeof t.durationMs === 'number' ? { durationMs: t.durationMs } : {}),
+    ...(t.usage ? { usage: t.usage } : {}),
+    createdAt: t.createdAt,
+    ...(t.startedAt ? { startedAt: t.startedAt } : {}),
+    updatedAt: t.updatedAt ?? t.createdAt,
+    ...(t.finishedAt ? { finishedAt: t.finishedAt } : {}),
+  };
 }
 
 function isTaskActive(status: TaskStatus): boolean {
@@ -707,20 +749,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       try {
         const res = await api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30');
         if (cancelled) return;
-        const mapped: TaskChatEntry[] = (res.tasks ?? []).map((t) => ({
-          id: `task-${t.id}`,
-          kind: 'task',
-          taskId: t.id,
-          description: t.description,
-          target: t.target,
-          status: mapTaskStatus(t.status),
-          ...(t.stdout ? { output: t.stdout } : {}),
-          ...(t.stderr ? { stderr: t.stderr } : {}),
-          ...(t.error ? { error: t.error } : {}),
-          createdAt: t.createdAt,
-          updatedAt: t.updatedAt ?? t.createdAt,
-          ...(t.finishedAt ? { finishedAt: t.finishedAt } : {}),
-        }));
+        const mapped: TaskChatEntry[] = (res.tasks ?? []).map(mapCloudTaskSummary);
         setDesktopCloudTasks(mapped);
         const hasActive = mapped.some((t) => isTaskActive(t.status));
         scheduleNext(hasActive ? 4_000 : 30_000);
@@ -827,20 +856,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       if (cancelled) return;
 
       const msgEntries: AnyChatEntry[] = (msgRes.messages ?? []).map(toEntry);
-      const taskEntries: TaskChatEntry[] = (taskRes.tasks ?? []).map((t) => ({
-        id: `task-${t.id}`,
-        kind: 'task',
-        taskId: t.id,
-        description: t.description,
-        target: t.target,
-        status: mapTaskStatus(t.status),
-        ...(t.stdout ? { output: t.stdout } : {}),
-        ...(t.stderr ? { stderr: t.stderr } : {}),
-        ...(t.error ? { error: t.error } : {}),
-        createdAt: t.createdAt,
-        updatedAt: t.updatedAt ?? t.createdAt,
-        ...(t.finishedAt ? { finishedAt: t.finishedAt } : {}),
-      }));
+      const taskEntries: TaskChatEntry[] = (taskRes.tasks ?? []).map(mapCloudTaskSummary);
 
       setChatState((prev) => ({
         ...prev,
@@ -1726,6 +1742,9 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                   filteredTasks.map((task) => {
                     const active = isTaskActive(task.status);
                     const selected = selectedTask?.id === task.id;
+                    const displayTitle = deriveTaskTitle(task.description, task.title);
+                    const stepTotal = task.steps?.length ?? 0;
+                    const stepDone = task.steps?.filter((s) => s.status === 'completed').length ?? 0;
                     return (
                       <button
                         key={task.id}
@@ -1744,13 +1763,15 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                             <StatusDot tone="error" />
                           ) : null}
                           <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
-                            {task.description}
+                            {displayTitle}
                           </span>
                         </div>
                         <span className="text-[12.5px] text-[var(--muted)]">
                           {active
-                            ? `${taskStatusLabel(task.status)} · ${formatSidebarDate(task.createdAt)}`
-                            : formatSidebarDate(task.finishedAt ?? task.updatedAt)}
+                            ? `${taskStatusLabel(task.status)}${stepTotal > 0 ? ` · ${stepDone}/${stepTotal}` : ''} · ${formatSidebarDate(task.createdAt)}`
+                            : stepTotal > 0
+                              ? `${stepDone}/${stepTotal} steps · ${formatSidebarDate(task.finishedAt ?? task.updatedAt)}`
+                              : formatSidebarDate(task.finishedAt ?? task.updatedAt)}
                         </span>
                       </button>
                     );
@@ -1829,73 +1850,22 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
           {/* Task detail view */}
           {selectedTask ? (
-            <div className="mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col overflow-y-auto px-6 pt-10 pb-6">
-              {showTopRail || activeSection === 'tasks' ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedTaskId(null);
-                    setActiveSection('tasks');
-                  }}
-                  className="mb-4 inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-[7px] border-0 bg-transparent px-1.5 py-1 -ml-1.5 text-[13px] font-normal text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
-                >
-                  <IconArrowLeft size={14} aria-hidden="true" />
-                  <span>Tasks</span>
-                </button>
-              ) : null}
-              <div className="flex items-start justify-between gap-4">
-                <div className="min-w-0">
-                  <h1 className="m-0 text-[20px] leading-snug font-medium text-[var(--ink)]">
-                    {selectedTask.description}
-                  </h1>
-                  <div className="mt-1 flex items-center gap-2 text-[12.5px] text-[var(--muted)]">
-                    <span>{taskStatusLabel(selectedTask.status)}</span>
-                    <span>·</span>
-                    <span>{formatSidebarDate(selectedTask.createdAt)}</span>
-                    <span>·</span>
-                    <span>{selectedTask.target === 'computer' ? 'This Mac' : 'Cloud'}</span>
-                  </div>
-                </div>
-                {isTaskActive(selectedTask.status) ? (
-                  <Button onClick={() => void handleCancelTask(selectedTask)}>Cancel</Button>
-                ) : null}
-              </div>
-
-              {selectedTask.error ? (
-                <div
-                  data-selectable
-                  className="mt-5 rounded-[12px] bg-[var(--error-bubble-bg)] px-4 py-3 text-[13.5px] text-[var(--err)]"
-                >
-                  {selectedTask.error}
-                </div>
-              ) : null}
-
-              {selectedTask.output ? (
-                <div className="mt-5">
-                  <div className="mb-2 text-[12px] font-medium text-[var(--muted)]">Output</div>
-                  <div
-                    data-selectable
-                    className="whitespace-pre-wrap break-words rounded-[12px] bg-[var(--dork-bubble)] px-4 py-3 text-[13.5px] leading-[1.5] text-[var(--text)]"
-                  >
-                    {selectedTask.output}
-                  </div>
-                </div>
-              ) : isTaskActive(selectedTask.status) ? (
-                <div className="mt-5 text-[13.5px] text-[var(--muted)]">Working on it…</div>
-              ) : null}
-
-              {selectedTask.stderr ? (
-                <div className="mt-4">
-                  <div className="mb-2 text-[12px] font-medium text-[var(--muted)]">Logs</div>
-                  <pre
-                    data-selectable
-                    className="m-0 overflow-x-auto whitespace-pre-wrap break-words rounded-[12px] bg-[var(--dork-bubble)] px-4 py-3 font-mono text-[12px] leading-[1.5] text-[var(--muted)]"
-                  >
-                    {selectedTask.stderr}
-                  </pre>
-                </div>
-              ) : null}
-            </div>
+            <TaskDetailView
+              task={selectedTask}
+              onBack={
+                showTopRail || activeSection === 'tasks'
+                  ? () => {
+                      setSelectedTaskId(null);
+                      setActiveSection('tasks');
+                    }
+                  : undefined
+              }
+              onCancel={() => void handleCancelTask(selectedTask)}
+              onOpenExternal={(url) => {
+                if (bridge?.openExternal) void bridge.openExternal(url);
+                else window.open(url, '_blank', 'noopener,noreferrer');
+              }}
+            />
           ) : null}
 
           {/* Tasks list page (accessible from top rail) */}
