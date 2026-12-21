@@ -74,8 +74,30 @@ jobs:
           MAC_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           if [ -n "$MAC_CSC_LINK" ]; then
-            export CSC_LINK="$MAC_CSC_LINK"
-            [ -n "$MAC_CSC_KEY_PASSWORD" ] && export CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+            # Import the .p12 into a temporary keychain ourselves instead of passing CSC_LINK to
+            # electron-builder: electron-builder 25.1.8 passes CSC_KEY_PASSWORD instead of its
+            # random keychain password to `security set-key-partition-list`, causing SecKeychainUnlock
+            # to fail on macOS.
+            KEYCHAIN_PATH="$RUNNER_TEMP/eevee-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -base64 32)"
+            CERT_PATH="$RUNNER_TEMP/eevee-cert.p12"
+            trap 'rm -f "$CERT_PATH"; security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true' EXIT
+
+            printf '%s' "$MAC_CSC_LINK" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$MAC_CSC_KEY_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+            KEYCHAINS=("$KEYCHAIN_PATH")
+            while IFS= read -r kc; do
+              [ -n "$kc" ] && KEYCHAINS+=("$kc")
+            done < <(security list-keychains -d user | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')
+            security list-keychains -d user -s "${KEYCHAINS[@]}"
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+            export CSC_IDENTITY_AUTO_DISCOVERY=true
             [ -n "$MAC_APPLE_ID" ] && export APPLE_ID="$MAC_APPLE_ID"
             [ -n "$MAC_APPLE_APP_SPECIFIC_PASSWORD" ] && export APPLE_APP_SPECIFIC_PASSWORD="$MAC_APPLE_APP_SPECIFIC_PASSWORD"
             [ -n "$MAC_APPLE_TEAM_ID" ] && export APPLE_TEAM_ID="$MAC_APPLE_TEAM_ID"
