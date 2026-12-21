@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.10.0](https://github.com/handlemotion/eevee/compare/desktop-v0.9.1...desktop-v0.10.0) (2026-12-21)
+
+
+### Features
+
+* **chat:** unify text agent on helium medium/high with MCP + agy delegation and WhatsApp-style voice call cards ([2c1e041](https://github.com/handlemotion/eevee/commit/2c1e041982d04243249e5c1043fba747029a9bcb))
+* **desktop:** one-click background updater, sidebar update pill, macOS TCC signing preservation, and web UI polish ([8174520](https://github.com/handlemotion/eevee/commit/8174520d1b7643e7c022a9337ee89e6c6782325b))
+* **ui:** unify web and desktop shell with in-app settings, D1 chat sync, and OTA web loading ([fc7a824](https://github.com/handlemotion/eevee/commit/fc7a824925402b409ae5e1703514517c1b12c0e2))
+
 ## [0.9.1](https://github.com/handlemotion/eevee/compare/desktop-v0.9.0...desktop-v0.9.1) (2026-12-20)
 
 
