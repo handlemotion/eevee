@@ -7,8 +7,10 @@ import {
   parseStoredUsage,
   parseTaskStream,
   type ConfirmationDecision,
+  type InputRequestView,
   type NewConfirmationRequest,
   type TaskArtifactSummary,
+  type TaskUpdateItem,
 } from '@eevee/shared';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
@@ -18,6 +20,28 @@ import {
   listTaskArtifacts,
   upsertTaskArtifacts,
 } from './tasks/artifacts.js';
+import {
+  broadcastInputRequestUpdated,
+  broadcastTaskUpdated,
+  notifyImessageTaskEvent,
+  postEeveeChatMessage,
+} from './tasks/notify.js';
+import { authenticateTaskRuntimeRequest } from './tasks/runtime-auth.js';
+import {
+  appendTaskUpdate,
+  listTaskRuntimeStatesByTaskIds,
+  listTaskUpdates,
+  resolveEffectiveTaskStatus,
+  type TaskRuntimeState,
+} from './tasks/runtime-state.js';
+import {
+  answerInputRequest,
+  createInputRequest,
+  InputError,
+  listAvailableInputNames,
+  listInputRequests,
+  openSecureInputsForTask,
+} from './inputs/store.js';
 import { AntigravityError } from './antigravity/agy.js';
 import {
   disconnectAntigravity,
@@ -176,6 +200,9 @@ app.onError((err, c) => {
     return c.json({ error: err.code, message: err.message }, err.status);
   }
   if (err instanceof VaultError) {
+    return c.json({ error: err.code, message: err.message }, err.status);
+  }
+  if (err instanceof InputError) {
     return c.json({ error: err.code, message: err.message }, err.status);
   }
   if (err instanceof SecretsUnavailable) {
@@ -355,6 +382,8 @@ app.use('/v1/onepassword/*', requireUser);
 app.use('/v1/onepassword', requireUser);
 app.use('/v1/vault/*', requireUser);
 app.use('/v1/vault', requireUser);
+app.use('/v1/inputs/*', requireUser);
+app.use('/v1/inputs', requireUser);
 app.use('/v1/secrets/*', requireUser);
 app.use('/v1/secrets', requireUser);
 app.use('/v1/settings/*', requireUser);
@@ -421,7 +450,12 @@ const TASK_SELECT_COLUMNS =
   'steps_json as stepsJson, tools_used_json as toolsUsedJson, duration_ms as durationMs, usage_json as usageJson, ' +
   'exit_code as exitCode, error, created_at as createdAt, started_at as startedAt, finished_at as finishedAt, updated_at as updatedAt';
 
-function serializeTaskRow(row: RawTaskRow, artifacts: TaskArtifactSummary[] = []) {
+function serializeTaskRow(
+  row: RawTaskRow,
+  artifacts: TaskArtifactSummary[] = [],
+  runtimeState?: TaskRuntimeState | null,
+  extras?: { updates?: TaskUpdateItem[]; inputs?: InputRequestView[] },
+) {
   let steps = parseStoredSteps(row.stepsJson);
   let toolsUsed = parseStoredStringList(row.toolsUsedJson);
   let result = row.result ?? '';
@@ -435,12 +469,14 @@ function serializeTaskRow(row: RawTaskRow, artifacts: TaskArtifactSummary[] = []
     if (!usage && parsed.usage) usage = parsed.usage;
   }
 
+  const effectiveStatus = resolveEffectiveTaskStatus(row.status, runtimeState);
+
   return {
     id: row.id,
     sessionId: row.sessionId,
     title: deriveTaskTitle(row.description, row.title),
     description: row.description,
-    status: row.status,
+    status: effectiveStatus,
     target: row.target,
     computerId: row.computerId,
     sandboxId: row.sandboxId,
@@ -454,6 +490,13 @@ function serializeTaskRow(row: RawTaskRow, artifacts: TaskArtifactSummary[] = []
     steps,
     toolsUsed,
     artifacts,
+    pauseKind: effectiveStatus === 'paused' ? (runtimeState?.pauseKind ?? null) : null,
+    pauseMessage: effectiveStatus === 'paused' ? (runtimeState?.pauseMessage ?? null) : null,
+    pauseInputRequestId: effectiveStatus === 'paused' ? (runtimeState?.pauseInputRequestId ?? null) : null,
+    pausedAt: effectiveStatus === 'paused' ? (runtimeState?.pausedAt ?? null) : null,
+    resumeCount: runtimeState?.resumeCount ?? 0,
+    ...(extras?.updates ? { updates: extras.updates } : {}),
+    ...(extras?.inputs ? { inputs: extras.inputs } : {}),
     durationMs:
       row.durationMs ??
       (row.startedAt && row.finishedAt ? Math.max(0, row.finishedAt - row.startedAt) : null),
@@ -475,13 +518,15 @@ app.get('/v1/tasks', async (c) => {
   )
     .bind(user.id, limit)
     .all<RawTaskRow>();
-  const artifactsByTask = await listArtifactCountsByTask(
-    c.env,
-    user.id,
-    results.map((r) => r.id),
-  );
+  const taskIds = results.map((r) => r.id);
+  const [artifactsByTask, runtimeByTask] = await Promise.all([
+    listArtifactCountsByTask(c.env, user.id, taskIds),
+    listTaskRuntimeStatesByTaskIds(c.env, user.id, taskIds).catch(() => new Map<string, TaskRuntimeState>()),
+  ]);
   return c.json({
-    tasks: results.map((row) => serializeTaskRow(row, artifactsByTask.get(row.id) ?? [])),
+    tasks: results.map((row) =>
+      serializeTaskRow(row, artifactsByTask.get(row.id) ?? [], runtimeByTask.get(row.id) ?? null),
+    ),
   });
 });
 
@@ -494,8 +539,26 @@ app.get('/v1/tasks/:id', async (c) => {
     .bind(taskId, user.id)
     .first<RawTaskRow>();
   if (!row) return c.json({ error: 'not_found' }, 404);
-  const artifacts = await listTaskArtifacts(c.env, user.id, taskId);
-  return c.json({ task: serializeTaskRow(row, artifacts) });
+  const [artifacts, runtimeMap, updates, inputs] = await Promise.all([
+    listTaskArtifacts(c.env, user.id, taskId),
+    listTaskRuntimeStatesByTaskIds(c.env, user.id, [taskId]).catch(() => new Map<string, TaskRuntimeState>()),
+    listTaskUpdates(c.env, user.id, taskId).catch(() => [] as TaskUpdateItem[]),
+    listInputRequests(c.env, user.id, { taskId, limit: 20 }).catch(() => [] as InputRequestView[]),
+  ]);
+  return c.json({
+    task: serializeTaskRow(row, artifacts, runtimeMap.get(taskId) ?? null, { updates, inputs }),
+  });
+});
+
+app.get('/v1/tasks/:id/updates', async (c) => {
+  const user = c.get('user');
+  const taskId = c.req.param('id');
+  const exists = await c.env.DB.prepare('select id from tasks where id = ? and user_id = ?')
+    .bind(taskId, user.id)
+    .first();
+  if (!exists) return c.json({ error: 'not_found' }, 404);
+  const updates = await listTaskUpdates(c.env, user.id, taskId);
+  return c.json({ updates });
 });
 
 app.get('/v1/tasks/:id/artifacts', async (c) => {
@@ -527,12 +590,14 @@ app.post('/v1/tasks', async (c) => {
     sessionId: string;
     timeoutSeconds: number;
     urgency: 'routine' | 'urgent' | 'context_only';
+    inputNames?: string[];
   }>(c);
 
   if (typeof body.description !== 'string' || !body.description.trim()) {
     return c.json({ error: 'invalid_request', message: 'description is required' }, 400);
   }
   const target: 'cloud' | 'computer' = body.target === 'computer' ? 'computer' : 'cloud';
+  const serverOrigin = new URL(c.req.url).origin;
   return taskStub(c.env, user.id).fetch('https://task-coordinator/tasks', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -546,6 +611,42 @@ app.post('/v1/tasks', async (c) => {
       sessionId: body.sessionId,
       timeoutSeconds: body.timeoutSeconds,
       urgency: body.urgency,
+      ...(Array.isArray(body.inputNames) ? { inputNames: body.inputNames } : {}),
+      serverOrigin,
+    }),
+  });
+});
+
+app.post('/v1/tasks/:id/pause', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ message?: string; reason?: string }>(c);
+  return taskStub(c.env, user.id).fetch('https://task-coordinator/pause', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      userId: user.id,
+      taskId: c.req.param('id'),
+      kind: 'user',
+      message: typeof body.message === 'string' ? body.message : typeof body.reason === 'string' ? body.reason : undefined,
+      notify: false,
+    }),
+  });
+});
+
+app.post('/v1/tasks/:id/resume', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ message?: string; inputNames?: string[]; timeoutSeconds?: number }>(c);
+  const serverOrigin = new URL(c.req.url).origin;
+  return taskStub(c.env, user.id).fetch('https://task-coordinator/resume', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      userId: user.id,
+      taskId: c.req.param('id'),
+      ...(typeof body.message === 'string' ? { message: body.message } : {}),
+      ...(Array.isArray(body.inputNames) ? { inputNames: body.inputNames } : {}),
+      ...(typeof body.timeoutSeconds === 'number' ? { timeoutSeconds: body.timeoutSeconds } : {}),
+      serverOrigin,
     }),
   });
 });
@@ -557,6 +658,197 @@ app.post('/v1/tasks/:id/cancel', async (c) => {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ userId: user.id, taskId: c.req.param('id') }),
   });
+});
+
+// --- Secure Input Requests (adapted from handlemotion/dorks) ---
+
+app.get('/v1/inputs', async (c) => {
+  const user = c.get('user');
+  const taskId = c.req.query('taskId')?.trim() || undefined;
+  const pendingOnly = c.req.query('pending') === '1' || c.req.query('pending') === 'true';
+  const [inputs, available] = await Promise.all([
+    listInputRequests(c.env, user.id, { ...(taskId ? { taskId } : {}), pendingOnly, limit: 30 }),
+    listAvailableInputNames(c.env, user.id, taskId),
+  ]);
+  return c.json({ inputs, availableNames: available.map((a) => a.name) });
+});
+
+app.post('/v1/inputs', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    title?: string;
+    description?: string | null;
+    fields?: unknown;
+    link?: unknown;
+    taskId?: string | null;
+    sessionId?: string | null;
+  }>(c);
+  const req = await createInputRequest(c.env, user.id, {
+    title: typeof body.title === 'string' ? body.title : '',
+    description: typeof body.description === 'string' ? body.description : null,
+    fields: body.fields,
+    link: body.link,
+    taskId: typeof body.taskId === 'string' ? body.taskId : null,
+    sessionId: typeof body.sessionId === 'string' ? body.sessionId : 'web-chat',
+  });
+  await broadcastInputRequestUpdated(c.env, user.id, req);
+  return c.json({ request: req }, 201);
+});
+
+app.post('/v1/inputs/:requestId', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    values?: unknown;
+    dismiss?: unknown;
+    saveToVault?: unknown;
+    saveTitle?: unknown;
+  }>(c);
+  const result = await answerInputRequest(c.env, user.id, c.req.param('requestId'), body);
+  await broadcastInputRequestUpdated(c.env, user.id, result.request);
+
+  // If this secure input belonged to a paused task, automatically resume it!
+  let resumed = false;
+  if (result.request.taskId) {
+    const resumeMsg =
+      result.status === 'provided'
+        ? `User provided secure input "${result.request.title}" (available as ${result.names.map((n) => `{{secret:${n}}}`).join(', ')}).`
+        : `User dismissed the secure input request "${result.request.title}".`;
+    const serverOrigin = new URL(c.req.url).origin;
+    const resumeRes = await taskStub(c.env, user.id)
+      .fetch('https://task-coordinator/resume', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          userId: user.id,
+          taskId: result.request.taskId,
+          message: resumeMsg,
+          serverOrigin,
+        }),
+      })
+      .catch(() => null);
+    resumed = Boolean(resumeRes?.ok);
+  }
+
+  return c.json({ ...result, resumed });
+});
+
+// --- Scoped Task-Runtime Callbacks (authenticated via per-task HMAC bearer token) ---
+
+app.post('/v1/task-runtime/:taskId/update', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const body = await readBody<{ message?: string; kind?: string }>(c);
+  const message = typeof body.message === 'string' ? body.message.trim() : '';
+  if (!message) return c.json({ error: 'invalid_request', message: 'message is required' }, 400);
+
+  const update = await appendTaskUpdate(c.env, auth.userId, taskId, {
+    kind: 'progress',
+    message,
+  });
+
+  const taskRow = await c.env.DB.prepare('select session_id as sessionId from tasks where id = ? and user_id = ?')
+    .bind(taskId, auth.userId)
+    .first<{ sessionId: string }>()
+    .catch(() => null);
+
+  await broadcastTaskUpdated(c.env, auth.userId, { taskId, status: 'running' });
+  await postEeveeChatMessage(c.env, auth.userId, message);
+  await notifyImessageTaskEvent(c.env, auth.userId, taskRow?.sessionId, message);
+
+  return c.json({ ok: true, update });
+});
+
+app.post('/v1/task-runtime/:taskId/pause', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const body = await readBody<{
+    message?: string;
+    kind?: 'action' | 'input';
+    checkpoint?: string;
+    nextStep?: string;
+    inputRequestId?: string;
+  }>(c);
+  const message = typeof body.message === 'string' ? body.message.trim() : '';
+  if (!message) return c.json({ error: 'invalid_request', message: 'message is required' }, 400);
+
+  return taskStub(c.env, auth.userId).fetch('https://task-coordinator/pause', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      userId: auth.userId,
+      taskId,
+      message,
+      kind: body.kind === 'input' ? 'input' : 'action',
+      ...(typeof body.checkpoint === 'string' ? { checkpoint: body.checkpoint } : {}),
+      ...(typeof body.nextStep === 'string' ? { nextStep: body.nextStep } : {}),
+      ...(typeof body.inputRequestId === 'string' ? { inputRequestId: body.inputRequestId } : {}),
+      notify: true,
+    }),
+  });
+});
+
+app.post('/v1/task-runtime/:taskId/inputs', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const body = await readBody<{
+    title?: string;
+    description?: string | null;
+    fields?: unknown;
+    link?: unknown;
+    checkpoint?: string;
+    pause?: boolean;
+  }>(c);
+
+  const taskRow = await c.env.DB.prepare('select session_id as sessionId from tasks where id = ? and user_id = ?')
+    .bind(taskId, auth.userId)
+    .first<{ sessionId: string }>()
+    .catch(() => null);
+
+  const req = await createInputRequest(c.env, auth.userId, {
+    title: typeof body.title === 'string' ? body.title : '',
+    description: typeof body.description === 'string' ? body.description : null,
+    fields: body.fields,
+    link: body.link,
+    taskId,
+    sessionId: taskRow?.sessionId ?? 'web-chat',
+  });
+  await broadcastInputRequestUpdated(c.env, auth.userId, req);
+
+  if (body.pause !== false) {
+    const pauseMessage = req.description
+      ? `I need your ${req.title.toLowerCase()} (${req.description}).`
+      : `I need your ${req.title.toLowerCase()} to continue.`;
+    await taskStub(c.env, auth.userId).fetch('https://task-coordinator/pause', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        userId: auth.userId,
+        taskId,
+        kind: 'input',
+        message: pauseMessage,
+        inputRequestId: req.id,
+        ...(typeof body.checkpoint === 'string' ? { checkpoint: body.checkpoint } : {}),
+        notify: true,
+      }),
+    });
+  }
+
+  return c.json({ ok: true, request: req }, 201);
+});
+
+app.get('/v1/task-runtime/:taskId/inputs/values', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const valuesMap = await openSecureInputsForTask(c.env, auth.userId, taskId);
+  return c.json({ values: Object.fromEntries(valuesMap.entries()) });
 });
 
 // --- Connected Computers (local Mac/Linux sidecar workers) ---
@@ -1690,6 +1982,7 @@ app.post('/v1/chat/stream', async (c) => {
     ...(typeof body.systemInstruction === 'string' ? { systemInstruction: body.systemInstruction } : {}),
     ...(typeof body.timeZone === 'string' ? { timeZone: body.timeZone } : {}),
     ...(typeof body.sessionId === 'string' ? { sessionId: body.sessionId } : {}),
+    serverOrigin: new URL(c.req.url).origin,
     waitUntil: (p) => {
       try {
         c.executionCtx.waitUntil(p);
@@ -1722,6 +2015,7 @@ app.post('/v1/chat/stream', async (c) => {
       modelUsed: result.modelUsed,
       thinkingLevel: result.thinkingLevel,
       startedTasks: result.startedTasks,
+      ...(result.inputRequests.length > 0 ? { inputRequests: result.inputRequests } : {}),
     },
   };
 

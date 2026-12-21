@@ -37,7 +37,7 @@ export interface AssistantChatEntry {
   traces?: ChatTrace[];
 }
 
-export type TaskStatus = 'queued' | 'provisioning' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type TaskStatus = 'queued' | 'provisioning' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
 export interface TaskChatEntry {
   id: string;

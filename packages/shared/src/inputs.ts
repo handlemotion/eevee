@@ -1,0 +1,259 @@
+// Secure inputs (adapted from handlemotion/dorks packages/shared/src/inputs.ts):
+// Eevee or a running task asks the owner for values it must use without ever reading
+// (a login, a password, a payment card, a one-time code, an API key).
+// The owner types them into an inline card in the chat or task view; values are sealed
+// per-user and never enter the chat transcript or model context. Agents only ever hold
+// a reference, `{{secret:NAME}}`, which runtime helpers / hooks substitute right before
+// use and scrub from all outputs.
+
+export const INPUT_FIELD_KINDS = ['text', 'email', 'secret', 'otp'] as const;
+export type InputFieldKind = (typeof INPUT_FIELD_KINDS)[number];
+
+export const INPUT_REQUEST_STATUSES = ['pending', 'provided', 'dismissed', 'expired'] as const;
+export type InputRequestStatus = (typeof INPUT_REQUEST_STATUSES)[number];
+
+/** A value's name: what the agent writes in `{{secret:NAME}}`. */
+export const INPUT_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+export const MAX_INPUT_FIELDS = 8;
+export const MAX_INPUT_VALUE = 8 * 1024;
+export const MAX_INPUT_TITLE = 80;
+export const MAX_INPUT_DESCRIPTION = 500;
+export const MAX_INPUT_FIELD_LABEL = 80;
+export const MAX_INPUT_FIELD_DESCRIPTION = 200;
+export const MAX_INPUT_URL = 500;
+export const MAX_INPUT_LINK_LABEL = 40;
+export const MAX_INPUT_LINK_URL = 2000;
+
+export interface InputField {
+  name: string;
+  label: string;
+  kind: InputFieldKind;
+  /** Short hint shown as the input's placeholder, e.g. "Dashboard > API tokens". */
+  description?: string;
+  /** Optional https URL where the owner gets the value, shown as a link by its host. */
+  url?: string;
+  optional?: boolean;
+}
+
+/** Optional https action link shown on the card (e.g. OAuth sign-in or provider page). */
+export interface InputLink {
+  label: string;
+  url: string;
+}
+
+/** Public view of a secure input request: never carries raw values. */
+export interface InputRequestView {
+  id: string;
+  taskId: string | null;
+  sessionId: string | null;
+  title: string;
+  description: string | null;
+  fields: InputField[];
+  link: InputLink | null;
+  status: InputRequestStatus;
+  providedNames: string[];
+  savedVaultName: string | null;
+  expiresAt: number;
+  createdAt: number;
+  decidedAt: number | null;
+}
+
+/** `{{secret:NAME}}` anywhere in a tool's input or command. */
+export const SECRET_REF = /\{\{secret:([A-Za-z][A-Za-z0-9_]{0,63})\}\}/g;
+export const secretRef = (name: string): string => `{{secret:${name}}}`;
+
+export function isInputFieldKind(v: unknown): v is InputFieldKind {
+  return typeof v === 'string' && (INPUT_FIELD_KINDS as readonly string[]).includes(v);
+}
+
+export function isHttpsUrl(raw: string, maxLen = MAX_INPUT_URL): boolean {
+  if (!raw || raw.length > maxLen) return false;
+  return /^https:\/\/[^\s/$.?#][^\s]*$/i.test(raw);
+}
+
+export function validateInputFields(raw: unknown): { ok: true; fields: InputField[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_INPUT_FIELDS) {
+    return { ok: false, error: `fields must list 1 to ${MAX_INPUT_FIELDS} fields.` };
+  }
+  const fields: InputField[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, error: `fields[${i}] must be an object.` };
+    }
+    const obj = item as Record<string, unknown>;
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    const label = typeof obj.label === 'string' ? obj.label.trim() : '';
+    const kind = obj.kind;
+
+    if (!INPUT_NAME.test(name)) {
+      return {
+        ok: false,
+        error: `fields[${i}].name must start with a letter and use only letters, digits, or _ (max 64).`,
+      };
+    }
+    if (seen.has(name)) {
+      return { ok: false, error: `Duplicate field name "${name}".` };
+    }
+    seen.add(name);
+
+    if (!label || label.length > MAX_INPUT_FIELD_LABEL) {
+      return { ok: false, error: `fields[${i}].label must be 1 to ${MAX_INPUT_FIELD_LABEL} characters.` };
+    }
+    if (!isInputFieldKind(kind)) {
+      return { ok: false, error: `fields[${i}].kind must be text, email, secret, or otp.` };
+    }
+
+    let description: string | undefined;
+    if (obj.description !== undefined && obj.description !== null && obj.description !== '') {
+      if (typeof obj.description !== 'string' || obj.description.length > MAX_INPUT_FIELD_DESCRIPTION) {
+        return {
+          ok: false,
+          error: `fields[${i}].description must be at most ${MAX_INPUT_FIELD_DESCRIPTION} characters.`,
+        };
+      }
+      description = obj.description.trim();
+    }
+
+    let url: string | undefined;
+    if (obj.url !== undefined && obj.url !== null && obj.url !== '') {
+      if (typeof obj.url !== 'string' || !isHttpsUrl(obj.url.trim(), MAX_INPUT_URL)) {
+        return { ok: false, error: `fields[${i}].url must be an https:// URL.` };
+      }
+      url = obj.url.trim();
+    }
+
+    const optional = obj.optional === true ? true : undefined;
+
+    fields.push({
+      name,
+      label,
+      kind,
+      ...(description ? { description } : {}),
+      ...(url ? { url } : {}),
+      ...(optional ? { optional } : {}),
+    });
+  }
+
+  return { ok: true, fields };
+}
+
+export function validateInputLink(raw: unknown): { ok: true; link: InputLink | null } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, link: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'link must be an object with label and https url.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const label = typeof obj.label === 'string' ? obj.label.trim() : '';
+  const url = typeof obj.url === 'string' ? obj.url.trim() : '';
+  if (!label || label.length > MAX_INPUT_LINK_LABEL) {
+    return { ok: false, error: `link.label must be 1 to ${MAX_INPUT_LINK_LABEL} characters.` };
+  }
+  if (!isHttpsUrl(url, MAX_INPUT_LINK_URL)) {
+    return { ok: false, error: 'link.url must be an https:// URL.' };
+  }
+  return { ok: true, link: { label, url } };
+}
+
+// ---- Redaction helpers (exact parity with handlemotion/dorks packages/shared/src/inputs.ts)
+
+/** Shorter values would shred ordinary output; a 4-digit code is the shortest worth hiding. */
+const MIN_SCRUB = 4;
+
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Pure UTF-8 -> Base64 encoder (zero DOM/Node global dependencies). */
+const toBase64 = (s: string): string => {
+  const bytes: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    let cp = s.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = ((cp - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        i++;
+      }
+    }
+    if (cp < 0x80) {
+      bytes.push(cp);
+    } else if (cp < 0x800) {
+      bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    }
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!;
+    const b = i + 1 < bytes.length ? bytes[i + 1]! : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2]! : 0;
+    const n = (a << 16) | (b << 8) | c;
+    out += B64_CHARS[(n >> 18) & 63];
+    out += B64_CHARS[(n >> 12) & 63];
+    out += i + 1 < bytes.length ? B64_CHARS[(n >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? B64_CHARS[n & 63] : '=';
+  }
+  return out;
+};
+
+/** The forms a value commonly takes in output: as typed, base64, base64url, URL-encoded, JSON-escaped. */
+export function secretVariants(value: string): string[] {
+  if (value.length < MIN_SCRUB) return [];
+  const b64 = toBase64(value);
+  const all = [
+    value,
+    b64,
+    b64.replace(/=+$/, ''),
+    b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+    encodeURIComponent(value),
+    JSON.stringify(value).slice(1, -1),
+  ];
+  return [...new Set(all)].filter((v) => v.length >= MIN_SCRUB);
+}
+
+/**
+ * Every form to hide for a set of values, longest first (so a value containing another is masked whole):
+ * each value's variants, plus combined Basic auth headers (`<item>_username:password`) and card digits
+ * with/without spaces or dashes.
+ */
+export function secretMasks(values: ReadonlyMap<string, string>): string[] {
+  const out = new Set<string>();
+  for (const [name, v] of values) {
+    for (const m of secretVariants(v)) out.add(m);
+    if (/^[\d -]{12,}$/.test(v)) {
+      const digits = v.replace(/\D/g, '');
+      for (const m of [
+        digits,
+        digits.replace(/(\d{4})(?=\d)/g, '$1 '),
+        digits.replace(/(\d{4})(?=\d)/g, '$1-'),
+      ]) {
+        for (const x of secretVariants(m)) out.add(x);
+      }
+    }
+    const user = /^(.+)_username$/.exec(name);
+    const password = user ? values.get(`${user[1]}_password`) : undefined;
+    if (password) {
+      for (const m of secretVariants(`${v}:${password}`)) out.add(m);
+    }
+  }
+  return [...out].sort((a, b) => b.length - a.length);
+}
+
+/** Returns `text` with every mask in `masks` replaced by `[redacted]`. */
+export function scrubSecrets(text: string, masks: readonly string[]): string {
+  if (!text || masks.length === 0) return text;
+  let out = text;
+  for (const m of masks) {
+    if (out.includes(m)) out = out.split(m).join('[redacted]');
+  }
+  return out;
+}
