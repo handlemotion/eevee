@@ -4,6 +4,7 @@ import { api, type SessionUser } from './api.js';
 import { notify } from './components/Toast.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { EeveeShell } from './pages/EeveeShell.js';
+import { toggleResolvedTheme } from './theme.js';
 
 function OnePasswordCallback({ onDone }: { onDone: (to: string) => void }) {
   const ranRef = useRef(false);
@@ -93,6 +94,29 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key.toLowerCase() !== 't') return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('[contenteditable="true"]'))
+      ) {
+        return;
+      }
+      event.preventDefault();
+      toggleResolvedTheme();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
     if (isDesktop) return;
     void checkSession().then((authed) => {
       const isLogin = window.location.pathname === '/login' || window.location.pathname === '/signin';
@@ -145,7 +169,7 @@ export function App() {
     <>
       {content}
       <Toaster
-        position="bottom-center"
+        position="bottom-right"
         gap={8}
         offset={24}
         toastOptions={{ style: { width: '100%' } }}

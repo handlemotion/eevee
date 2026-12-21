@@ -31,6 +31,7 @@ import {
   signOutMcpOAuth,
   startMcpOAuth,
   upsertMcpConnection,
+  verifyMcpConnections,
 } from '../src/mcp/store.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -421,6 +422,43 @@ test('End-to-end cloud MCP OAuth lifecycle serves both Eevee live tools and Task
       },
     },
   });
+
+  // 6b. Proactive verification ignores transient 503s and detects server-side token invalidation
+  let serverMode: 'ok' | 'transient_error' | 'revoked' = 'transient_error';
+  const verifyFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url === 'https://auth.linear.app/token') {
+      return new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'refresh token revoked' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === 'https://mcp.linear.app/mcp') {
+      if (serverMode === 'transient_error') {
+        return new Response('upstream busy', { status: 503 });
+      }
+      if (serverMode === 'revoked') {
+        return new Response('unauthorized', {
+          status: 401,
+          headers: {
+            'www-authenticate': 'Bearer error="invalid_token", error_description="the access token is invalid or expired"',
+          },
+        });
+      }
+    }
+    return mockFetch(input, init);
+  };
+
+  const transientResult = await verifyMcpConnections(env, 'u1', { force: true, fetchImpl: verifyFetch });
+  assert.equal(transientResult.newlyAuthRequired.length, 0);
+  assert.equal(transientResult.connections[0]!.state, 'connected');
+
+  serverMode = 'revoked';
+  const revokedResult = await verifyMcpConnections(env, 'u1', { force: true, fetchImpl: verifyFetch });
+  assert.equal(revokedResult.newlyAuthRequired.length, 1);
+  assert.equal(revokedResult.newlyAuthRequired[0]!.id, created.id);
+  assert.equal(revokedResult.connections[0]!.state, 'auth_required');
+  assert.equal(revokedResult.connections[0]!.error, 'the access token is invalid or expired');
 
   // 7. Sign out OAuth clears tokens & tools, and Tasks no longer mount it
   const signedOut = await signOutMcpOAuth(env, 'u1', created.id, mockFetch);

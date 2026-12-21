@@ -49,6 +49,7 @@ import {
   signOutMcpOAuth,
   startMcpOAuth,
   upsertMcpConnection,
+  verifyMcpConnections,
 } from './mcp/store.js';
 import type { CloudMcpUpsertInput } from './mcp/types.js';
 import {
@@ -847,6 +848,15 @@ app.delete('/v1/boat', async (c) => {
 app.get('/v1/mcp/connections', async (c) => {
   const user = c.get('user');
   return c.json({ connections: await listMcpConnections(c.env, user.id) });
+});
+
+app.post('/v1/mcp/connections/verify', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ force?: boolean }>(c);
+  const result = await verifyMcpConnections(c.env, user.id, {
+    force: body.force === true,
+  });
+  return c.json(result);
 });
 
 app.post('/v1/mcp/connections', async (c) => {

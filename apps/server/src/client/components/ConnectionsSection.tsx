@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, openOAuthUrl, type McpAuthMode, type McpConnection } from '../api.js';
 import {
   EllipsisIcon,
@@ -224,16 +224,36 @@ function connectionSubtitle(conn: McpConnection): { text: string; isError: boole
   return { text: host, isError: false };
 }
 
+export const MCP_CONNECTIONS_UPDATED_EVENT = 'eevee:mcp-connections';
+
+export function publishMcpConnections(connections: McpConnection[]): void {
+  window.dispatchEvent(new CustomEvent<McpConnection[]>(MCP_CONNECTIONS_UPDATED_EVENT, { detail: connections }));
+}
+
 export function ConnectionsSection({
+  active = true,
   productivityExtraRow,
   productivityExtraConnected = false,
 }: {
+  active?: boolean;
   productivityExtraRow?: React.ReactNode;
   productivityExtraConnected?: boolean;
 } = {}) {
-  const [connections, setConnections] = useState<McpConnection[] | null>(null);
+  const [connections, setConnectionsState] = useState<McpConnection[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const verifyingRef = useRef(false);
+
+  const setConnections = useCallback(
+    (updater: McpConnection[] | null | ((prev: McpConnection[] | null) => McpConnection[] | null)) => {
+      setConnectionsState((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (next !== null) publishMcpConnections(next);
+        return next;
+      });
+    },
+    [],
+  );
 
   // Add / Edit dialog state
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -260,11 +280,47 @@ export function ConnectionsSection({
       setConnections([]);
       setLoadError(e instanceof Error ? e.message : 'Failed to load MCP connections');
     }
-  }, []);
+  }, [setConnections]);
+
+  const verifyConnections = useCallback(async () => {
+    if (verifyingRef.current) return;
+    verifyingRef.current = true;
+    try {
+      const { connections: list } = await api<{
+        connections: McpConnection[];
+        newlyAuthRequired?: McpConnection[];
+      }>('/v1/mcp/connections/verify', {
+        method: 'POST',
+        body: '{}',
+      });
+      setConnections(list);
+      setLoadError('');
+    } catch {
+      // Best-effort background auth probe; keep existing list on transient error.
+    } finally {
+      verifyingRef.current = false;
+    }
+  }, [setConnections]);
 
   useEffect(() => {
     void loadConnections();
   }, [loadConnections]);
+
+  useEffect(() => {
+    if (!active) return;
+    void verifyConnections();
+  }, [active, verifyConnections]);
+
+  useEffect(() => {
+    const onConnectionsUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<McpConnection[]>).detail;
+      if (!Array.isArray(detail)) return;
+      setConnectionsState(detail);
+      setEditing((cur) => (cur ? detail.find((c) => c.id === cur.id) ?? cur : cur));
+    };
+    window.addEventListener(MCP_CONNECTIONS_UPDATED_EVENT, onConnectionsUpdated);
+    return () => window.removeEventListener(MCP_CONNECTIONS_UPDATED_EVENT, onConnectionsUpdated);
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);

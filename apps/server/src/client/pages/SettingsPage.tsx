@@ -13,6 +13,12 @@ import {
 } from '../api.js';
 import { AddTvDialog } from '../components/AddTvDialog.js';
 import { ConnectionsSection } from '../components/ConnectionsSection.js';
+import {
+  THEME_CHANGED_EVENT,
+  applyThemeToDocument,
+  getStoredTheme,
+  type ThemeMode as AppThemeMode,
+} from '../theme.js';
 import { IMessageRow } from '../components/IMessageSection.js';
 import { MemorySection } from '../components/MemorySection.js';
 import { VaultSection } from '../components/VaultSection.js';
@@ -141,26 +147,7 @@ function sensitivityPreset(val: number): '0.35' | '0.55' | '0.75' {
 }
 
 function getInitialTheme(): ThemeMode {
-  const saved = localStorage.getItem('eevee.theme');
-  if (saved === 'light' || saved === 'dark') return saved;
-  return 'system';
-}
-
-function applyThemeToDocument(mode: ThemeMode) {
-  const root = document.documentElement;
-  root.classList.add('theme-switching');
-  if (mode === 'light' || mode === 'dark') {
-    root.setAttribute('data-theme', mode);
-    localStorage.setItem('eevee.theme', mode);
-  } else {
-    root.removeAttribute('data-theme');
-    localStorage.removeItem('eevee.theme');
-  }
-  window.requestAnimationFrame(() => {
-    window.requestAnimationFrame(() => {
-      root.classList.remove('theme-switching');
-    });
-  });
+  return getStoredTheme() as ThemeMode;
 }
 
 function deviceProvider(platform?: string) {
@@ -262,6 +249,17 @@ export function SettingsPage({
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => embeddedSection ?? getInitialTab());
+
+  useEffect(() => {
+    const onThemeChanged = (event: Event) => {
+      const next = (event as CustomEvent<AppThemeMode>).detail;
+      if (next === 'system' || next === 'light' || next === 'dark') {
+        setTheme(next);
+      }
+    };
+    window.addEventListener(THEME_CHANGED_EVENT, onThemeChanged);
+    return () => window.removeEventListener(THEME_CHANGED_EVENT, onThemeChanged);
+  }, []);
 
   useEffect(() => {
     if (embeddedSection !== undefined) {
@@ -1074,6 +1072,7 @@ export function SettingsPage({
         <div className={activeTab === 'connections' ? 'flex flex-col gap-5' : 'hidden'}>
           {/* Remote MCP Connections (1Password grouped inside Productivity) */}
           <ConnectionsSection
+            active={activeTab === 'connections'}
             productivityExtraConnected={Boolean(onePassword?.connected)}
             productivityExtraRow={
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">

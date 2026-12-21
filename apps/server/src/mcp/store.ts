@@ -366,6 +366,91 @@ export async function listMcpConnections(env: Env, userId: string): Promise<Clou
   return views;
 }
 
+const MCP_VERIFY_MIN_INTERVAL_MS = 60_000;
+const MCP_VERIFY_TIMEOUT_MS = 6_000;
+
+export interface VerifyMcpConnectionsResult {
+  connections: CloudMcpConnectionView[];
+  newlyAuthRequired: CloudMcpConnectionView[];
+}
+
+/**
+ * Proactively probes enabled, currently-connected MCP servers to detect expired
+ * or revoked auth (and silently rotate expiring OAuth tokens when possible).
+ * Transient network/5xx failures leave the connection state untouched so background
+ * checks do not cause false disconnects.
+ */
+export async function verifyMcpConnections(
+  env: Env,
+  userId: string,
+  options: {
+    minIntervalMs?: number;
+    force?: boolean;
+    fetchImpl?: typeof fetch;
+  } = {},
+): Promise<VerifyMcpConnectionsResult> {
+  const rows = await loadUserRows(env, userId);
+  const minIntervalMs = options.minIntervalMs ?? MCP_VERIFY_MIN_INTERVAL_MS;
+  const force = options.force === true;
+  const now = Date.now();
+
+  const dueRows: McpConnectionRow[] = [];
+  for (const row of rows) {
+    if (row.enabled !== 1 || row.state !== 'connected') continue;
+    if (!force && row.last_connected_at !== null && now - row.last_connected_at < minIntervalMs) {
+      const secret = await readSecret(env, row);
+      const tokens = secret.oauth?.tokens;
+      if (!tokens || !isTokenExpiring(tokens)) {
+        continue;
+      }
+    }
+    dueRows.push(row);
+  }
+
+  const newlyAuthRequiredIds = new Set<string>();
+
+  await Promise.allSettled(
+    dueRows.map(async (row) => {
+      const client = new RemoteMcpClient({
+        url: row.url,
+        transport: row.transport,
+        getAuthHeaders: (forceRefresh) => resolveConnectionAuthHeaders(env, row, forceRefresh, options.fetchImpl),
+        fetchImpl: options.fetchImpl,
+        connectTimeoutMs: MCP_VERIFY_TIMEOUT_MS,
+      });
+
+      const checkedAt = Date.now();
+      try {
+        const result = await client.probe();
+        await env.DB.prepare(
+          'update mcp_connections set transport = ?, last_connected_at = ?, updated_at = ? where id = ? and user_id = ?',
+        )
+          .bind(result.resolvedTransport, checkedAt, checkedAt, row.id, userId)
+          .run();
+      } catch (error) {
+        if (error instanceof McpAuthError) {
+          newlyAuthRequiredIds.add(row.id);
+          await env.DB.prepare(
+            "update mcp_connections set state = 'auth_required', error = ?, challenge_json = ?, updated_at = ? where id = ? and user_id = ?",
+          )
+            .bind(
+              error.message.slice(0, 400),
+              error.challenge ? JSON.stringify(error.challenge) : null,
+              checkedAt,
+              row.id,
+              userId,
+            )
+            .run();
+        }
+      }
+    }),
+  );
+
+  const connections = await listMcpConnections(env, userId);
+  const newlyAuthRequired = connections.filter((c) => newlyAuthRequiredIds.has(c.id));
+  return { connections, newlyAuthRequired };
+}
+
 export async function refreshMcpConnection(
   env: Env,
   userId: string,

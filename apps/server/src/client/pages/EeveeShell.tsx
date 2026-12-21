@@ -10,12 +10,15 @@ import {
   streamWebChat,
   type ChatAttachment,
   type CloudTaskSummary,
+  type McpConnection,
   type SessionUser,
   type SyncedChatMessage,
 } from '../api.js';
 import { ComposerCard } from '../components/ComposerCard.js';
+import { MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../components/ConnectionsSection.js';
 import { MiniOrb } from '../components/MiniOrb.js';
 import { Button, StatusDot, UserAvatar } from '../components/SettingsKit.js';
+import { notify } from '../components/Toast.js';
 import { renderChatMarkdown } from '../lib/chat-markdown.js';
 import { SettingsPage, type SettingsTab } from './SettingsPage.js';
 
@@ -391,6 +394,9 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const webAbortRef = useRef<AbortController | null>(null);
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
+  const [mcpAuthRequired, setMcpAuthRequired] = useState<McpConnection[]>([]);
+  const notifiedMcpAuthIdsRef = useRef<Set<string>>(new Set());
+  const lastMcpVerifyAtRef = useRef<number>(0);
 
   const conversation = useMemo(
     () => buildTimelineItems(chatState.entries),
@@ -460,6 +466,98 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       document.documentElement.dataset.theme = theme;
     }
   }, []);
+
+  // Automatically monitor connected MCP servers so expired/revoked sessions surface immediately.
+  useEffect(() => {
+    if (!activeUser) {
+      setMcpAuthRequired([]);
+      notifiedMcpAuthIdsRef.current.clear();
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const applyConnections = (list: McpConnection[], newlyAuthRequired: McpConnection[] = []) => {
+      if (cancelled) return;
+      const needingAuth = list.filter((c) => c.enabled && c.state === 'auth_required');
+      setMcpAuthRequired(needingAuth);
+
+      for (const conn of list) {
+        if (conn.state === 'connected' || !conn.enabled) {
+          notifiedMcpAuthIdsRef.current.delete(conn.id);
+        }
+      }
+
+      for (const conn of newlyAuthRequired) {
+        if (!conn.enabled || notifiedMcpAuthIdsRef.current.has(conn.id)) continue;
+        notifiedMcpAuthIdsRef.current.add(conn.id);
+        notify.error(`${conn.name} needs sign-in`, {
+          id: `mcp-auth-${conn.id}`,
+          description: conn.error || 'Reconnect to keep using its tools.',
+          action: {
+            label: 'Connections',
+            onClick: () => selectSection('connections'),
+          },
+        });
+      }
+    };
+
+    const runVerify = async (minClientIntervalMs = 60_000) => {
+      if (cancelled || inFlight) return;
+      const now = Date.now();
+      if (now - lastMcpVerifyAtRef.current < minClientIntervalMs) return;
+      inFlight = true;
+      lastMcpVerifyAtRef.current = now;
+      try {
+        const res = await api<{
+          connections: McpConnection[];
+          newlyAuthRequired?: McpConnection[];
+        }>('/v1/mcp/connections/verify', {
+          method: 'POST',
+          body: '{}',
+        });
+        if (cancelled) return;
+        applyConnections(res.connections, res.newlyAuthRequired ?? []);
+        publishMcpConnections(res.connections);
+      } catch {
+        // Ignore transient network errors during background health checks.
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const onExternalUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<McpConnection[]>).detail;
+      if (!Array.isArray(detail)) return;
+      applyConnections(detail);
+    };
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void runVerify(60_000);
+      }
+    };
+
+    void runVerify(0);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void runVerify(60_000);
+      }
+    }, 5 * 60_000);
+
+    window.addEventListener(MCP_CONNECTIONS_UPDATED_EVENT, onExternalUpdate);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener(MCP_CONNECTIONS_UPDATED_EVENT, onExternalUpdate);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [activeUser, selectSection]);
 
   // Desktop bridge wiring
   useEffect(() => {
@@ -1281,8 +1379,22 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                     : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
                 }`}
               >
-                <IconPuzzle size={16} aria-hidden="true" className="shrink-0 text-[var(--sidebar-nav-icon)]" />
+                <IconPuzzle
+                  size={16}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    selectedTask === null && activeSection === 'connections'
+                      ? 'text-[var(--sidebar-nav-icon-active)]'
+                      : 'text-[var(--sidebar-nav-icon)]'
+                  }`}
+                />
                 <span className="truncate">Connections</span>
+                {mcpAuthRequired.length > 0 ? (
+                  <span
+                    className="ml-auto h-2 w-2 shrink-0 rounded-full bg-[var(--warn)]"
+                    title={`${mcpAuthRequired.map((c) => c.name).join(', ')} need${mcpAuthRequired.length === 1 ? 's' : ''} sign-in`}
+                  />
+                ) : null}
               </button>
 
               <button
@@ -1294,7 +1406,15 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                     : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
                 }`}
               >
-                <IconKeyhole2 size={16} aria-hidden="true" className="shrink-0 text-[var(--sidebar-nav-icon)]" />
+                <IconKeyhole2
+                  size={16}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    selectedTask === null && activeSection === 'vault'
+                      ? 'text-[var(--sidebar-nav-icon-active)]'
+                      : 'text-[var(--sidebar-nav-icon)]'
+                  }`}
+                />
                 <span className="truncate">Vault</span>
               </button>
 
@@ -1307,7 +1427,15 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                     : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
                 }`}
               >
-                <IconBrain size={16} aria-hidden="true" className="shrink-0 text-[var(--sidebar-nav-icon)]" />
+                <IconBrain
+                  size={16}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    selectedTask === null && activeSection === 'memory'
+                      ? 'text-[var(--sidebar-nav-icon-active)]'
+                      : 'text-[var(--sidebar-nav-icon)]'
+                  }`}
+                />
                 <span className="truncate">Memory</span>
               </button>
             </nav>

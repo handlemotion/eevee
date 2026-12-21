@@ -430,6 +430,16 @@ export class RemoteMcpClient {
     }
   }
 
+  async probe(): Promise<{ resolvedTransport: CloudMcpTransport }> {
+    try {
+      await this.initialize();
+      await this.request('tools/list', {}, this.connectTimeoutMs);
+      return { resolvedTransport: this.activeTransport };
+    } finally {
+      await this.close();
+    }
+  }
+
   async callToolOnce(name: string, args: Record<string, unknown>): Promise<CloudMcpToolExecutionResult> {
     try {
       await this.initialize();
