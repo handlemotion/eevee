@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  isOpenAiLiveModel,
   parseTaskStream,
   TASK_ARTIFACT_MARKER,
   TASK_TITLE_MARKER,
@@ -266,12 +267,18 @@ test('normalizeAccountSettings preserves chatEngine and taskEngine defaults and 
   assert.equal(defaults.taskEngine, 'auto');
 
   const custom = normalizeAccountSettings({
+    model: 'gpt-live-1.2',
+    voice: 'marin',
     chatEngine: 'chatgpt',
     taskEngine: 'claude',
     chatgptModel: 'gpt-5.4',
     codexModel: 'gpt-5.3-codex',
     claudeModel: 'claude-sonnet-4-6',
   });
+  assert.equal(custom.model, 'gpt-live-1.2');
+  assert.equal(custom.voice, 'marin');
+  assert.equal(isOpenAiLiveModel(custom.model), true);
+  assert.equal(isOpenAiLiveModel('gemini-live-duplex-1'), false);
   assert.equal(custom.chatEngine, 'chatgpt');
   assert.equal(custom.taskEngine, 'claude');
   assert.equal(custom.chatgptModel, 'gpt-5.4');

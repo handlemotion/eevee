@@ -8,9 +8,26 @@
 
 import type { ThinkingLevel } from './events.js';
 
-export type LiveModelId = 'gemini-live-duplex-1' | 'gemini-live-1';
+export type LiveModelId =
+  | 'gemini-live-duplex-1'
+  | 'gemini-live-1'
+  | 'gpt-live-1.2'
+  | 'gpt-live-1'
+  | 'gpt-realtime';
 
-export const AVAILABLE_VOICES = [
+export const LIVE_MODEL_IDS: readonly LiveModelId[] = [
+  'gemini-live-duplex-1',
+  'gemini-live-1',
+  'gpt-live-1.2',
+  'gpt-live-1',
+  'gpt-realtime',
+] as const;
+
+export function isOpenAiLiveModel(model: string): boolean {
+  return model.startsWith('gpt-');
+}
+
+export const GEMINI_VOICES = [
   'Fola',
   'Aoede',
   'Charon',
@@ -19,6 +36,26 @@ export const AVAILABLE_VOICES = [
   'Kore',
   'Puck',
 ] as const;
+
+export const OPENAI_VOICES = [
+  'marin',
+  'cedar',
+  'coral',
+  'sage',
+  'alloy',
+  'ash',
+  'ballad',
+  'echo',
+  'shimmer',
+  'verse',
+] as const;
+
+export const AVAILABLE_VOICES = [
+  ...GEMINI_VOICES,
+  ...OPENAI_VOICES,
+] as const;
+
+export const DEFAULT_OPENAI_VOICE = 'marin';
 
 export const DEFAULT_LIVE_MODEL: LiveModelId = 'gemini-live-duplex-1';
 export const DEFAULT_VOICE = 'Fola';

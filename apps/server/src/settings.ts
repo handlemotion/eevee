@@ -4,6 +4,7 @@ import {
   DEFAULT_LIVE_MODEL,
   DEFAULT_THINKING_LEVEL,
   DEFAULT_VOICE,
+  LIVE_MODEL_IDS,
   isPrivateLanIpv4,
   normalizeMacAddress,
   type DiscoveredTv,
@@ -81,8 +82,8 @@ export function normalizeAccountSettings(
 ): AccountSettings {
   const input = raw ?? {};
   const model: LiveModelId =
-    input.model === 'gemini-live-1' || input.model === 'gemini-live-duplex-1'
-      ? input.model
+    typeof input.model === 'string' && (LIVE_MODEL_IDS as readonly string[]).includes(input.model)
+      ? (input.model as LiveModelId)
       : base.model;
   const voiceRaw = typeof input.voice === 'string' ? input.voice.trim() : '';
   const voice =

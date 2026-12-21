@@ -41,6 +41,7 @@ export interface CreateLiveInteractionParams {
 }
 
 export interface LiveInteractionGrant {
+  provider?: 'gemini' | 'openai';
   interactionId: string;
   authToken: string;
   expiresAt: string;

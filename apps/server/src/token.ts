@@ -2,9 +2,10 @@ import type { EphemeralTokenResponse } from '@eevee/shared';
 import { intVar, type Env } from './env.js';
 
 export class TokenNotConfiguredError extends Error {
-  readonly code = 'gemini_key_not_configured';
-  constructor() {
-    super('GEMINI_API_KEY is not configured on this server.');
+  readonly code: string;
+  constructor(message = 'GEMINI_API_KEY is not configured on this server.', code = 'gemini_key_not_configured') {
+    super(message);
+    this.code = code;
   }
 }
 

@@ -107,8 +107,8 @@ const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
 };
 
 const CHAT_ENGINE_OPTIONS: Array<{ value: NonNullable<AccountSettings['chatEngine']>; label: string }> = [
-  { value: 'auto', label: 'Auto (prefer ChatGPT sub)' },
-  { value: 'chatgpt', label: 'ChatGPT Subscription' },
+  { value: 'auto', label: 'Auto (prefer OpenAI / ChatGPT)' },
+  { value: 'chatgpt', label: 'OpenAI (ChatGPT sub or API key)' },
   { value: 'gemini', label: 'Gemini API' },
 ];
 
@@ -128,9 +128,12 @@ const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
 const MODEL_OPTIONS: Array<{ value: AccountSettings['model']; label: string }> = [
   { value: 'gemini-live-duplex-1', label: 'Gemini Live Duplex 1' },
   { value: 'gemini-live-1', label: 'Gemini Live 1 (Turn-based)' },
+  { value: 'gpt-live-1.2', label: 'GPT-Live 1.2 (OpenAI Duplex)' },
+  { value: 'gpt-live-1', label: 'GPT-Live 1 (OpenAI Duplex)' },
+  { value: 'gpt-realtime', label: 'GPT-Realtime (OpenAI)' },
 ];
 
-const VOICE_OPTIONS: Array<{ value: string; label: string }> = [
+const GEMINI_VOICE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'Fola', label: 'Fola (Default)' },
   { value: 'Aoede', label: 'Aoede' },
   { value: 'Charon', label: 'Charon' },
@@ -138,6 +141,19 @@ const VOICE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'Fenrir', label: 'Fenrir' },
   { value: 'Kore', label: 'Kore' },
   { value: 'Puck', label: 'Puck' },
+];
+
+const OPENAI_VOICE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'marin', label: 'Marin (Default)' },
+  { value: 'cedar', label: 'Cedar' },
+  { value: 'coral', label: 'Coral' },
+  { value: 'sage', label: 'Sage' },
+  { value: 'alloy', label: 'Alloy' },
+  { value: 'ash', label: 'Ash' },
+  { value: 'ballad', label: 'Ballad' },
+  { value: 'echo', label: 'Echo' },
+  { value: 'shimmer', label: 'Shimmer' },
+  { value: 'verse', label: 'Verse' },
 ];
 
 const THINKING_OPTIONS: Array<{ value: AccountSettings['thinkingLevel']; label: string }> = [
@@ -379,6 +395,13 @@ export function SettingsPage({
     () => new URLSearchParams(window.location.search).get('onepassword_error') ?? '',
   );
 
+  // OpenAI API Key state
+  const [hasOpenAiKey, setHasOpenAiKey] = useState(false);
+  const [openAiDialogOpen, setOpenAiDialogOpen] = useState(false);
+  const [openAiKeyVal, setOpenAiKeyVal] = useState('');
+  const [openAiBusy, setOpenAiBusy] = useState(false);
+  const [openAiError, setOpenAiError] = useState('');
+
   // Gemini API Key state
   const [hasGeminiKey, setHasGeminiKey] = useState(false);
   const [geminiDialogOpen, setGeminiDialogOpen] = useState(false);
@@ -539,6 +562,7 @@ export function SettingsPage({
     try {
       const { secrets } = await api<{ secrets: SecretItem[] }>('/v1/secrets');
       setHasGeminiKey(secrets.some((s) => s.name === 'GEMINI_API_KEY'));
+      setHasOpenAiKey(secrets.some((s) => s.name === 'OPENAI_API_KEY'));
     } catch {
       // Ignore transient errors
     }
@@ -1066,6 +1090,50 @@ export function SettingsPage({
       notify.error('Could not disconnect 1Password', { description: msg });
     } finally {
       setOpBusy(false);
+    }
+  }
+
+  async function handleOpenAiSave(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = openAiKeyVal.trim();
+    if (!trimmed) return;
+    setOpenAiBusy(true);
+    setOpenAiError('');
+    try {
+      await api('/v1/secrets', {
+        method: 'PUT',
+        body: JSON.stringify({ name: 'OPENAI_API_KEY', value: trimmed }),
+      });
+      setOpenAiKeyVal('');
+      setOpenAiDialogOpen(false);
+      await loadGeminiKey();
+      notify.success('OpenAI API key saved', {
+        description: 'Encrypted and ready for GPT-Live voice and Eevee chat.',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save OpenAI API key';
+      setOpenAiError(msg);
+      notify.error('Could not save OpenAI API key', { description: msg });
+    } finally {
+      setOpenAiBusy(false);
+    }
+  }
+
+  async function handleOpenAiRemove() {
+    setOpenAiBusy(true);
+    setOpenAiError('');
+    try {
+      await api('/v1/secrets/OPENAI_API_KEY', { method: 'DELETE' });
+      setOpenAiKeyVal('');
+      setOpenAiDialogOpen(false);
+      await loadGeminiKey();
+      notify.success('OpenAI API key removed');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not remove OpenAI API key';
+      setOpenAiError(msg);
+      notify.error('Could not remove OpenAI API key', { description: msg });
+    } finally {
+      setOpenAiBusy(false);
     }
   }
 
@@ -1660,6 +1728,42 @@ export function SettingsPage({
 
               <RowDivider />
 
+              {/* OpenAI API Key */}
+              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <IconBadge>
+                    <ServiceFavicon url="https://platform.openai.com" fallback={<span className="text-[12px] font-semibold">OA</span>} />
+                  </IconBadge>
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-[7px] min-w-0">
+                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                        OpenAI API Key
+                      </span>
+                      <StatusDot
+                        tone={hasOpenAiKey ? 'connected' : 'idle'}
+                        title={hasOpenAiKey ? 'Saved' : 'Not set'}
+                      />
+                    </div>
+                    <span className="text-[12px] text-[var(--muted)] truncate">
+                      Powers GPT-Live voice and Eevee chat fallback
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    onClick={() => {
+                      setOpenAiError('');
+                      setOpenAiKeyVal('');
+                      setOpenAiDialogOpen(true);
+                    }}
+                  >
+                    Manage
+                  </Button>
+                </div>
+              </div>
+
+              <RowDivider />
+
               {/* Gemini API Key */}
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -1863,7 +1967,15 @@ export function SettingsPage({
                   value={accountSettings.model}
                   options={MODEL_OPTIONS}
                   disabled={!settingsLoaded}
-                  onChange={(model) => void updateAccountSetting({ model })}
+                  onChange={(model) => {
+                    const isOpenAi = model.startsWith('gpt-');
+                    const voiceOptions = isOpenAi ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS;
+                    const voiceValid = voiceOptions.some((o) => o.value === accountSettings.voice);
+                    void updateAccountSetting({
+                      model,
+                      ...(voiceValid ? {} : { voice: isOpenAi ? 'marin' : 'Fola' }),
+                    });
+                  }}
                 />
               </div>
               <RowDivider />
@@ -1871,8 +1983,16 @@ export function SettingsPage({
                 <span className="text-[13.5px] font-normal text-[var(--text)]">Voice</span>
                 <InlineSelect
                   ariaLabel="Voice"
-                  value={accountSettings.voice}
-                  options={VOICE_OPTIONS}
+                  value={
+                    (accountSettings.model.startsWith('gpt-') ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS).some(
+                      (o) => o.value === accountSettings.voice,
+                    )
+                      ? accountSettings.voice
+                      : accountSettings.model.startsWith('gpt-')
+                        ? 'marin'
+                        : 'Fola'
+                  }
+                  options={accountSettings.model.startsWith('gpt-') ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS}
                   disabled={!settingsLoaded}
                   onChange={(voice) => void updateAccountSetting({ voice })}
                 />
@@ -2643,6 +2763,62 @@ export function SettingsPage({
           );
         }}
       />
+
+      {/* OpenAI API Key Dialog */}
+      <SettingsDialog
+        open={openAiDialogOpen}
+        onOpenChange={setOpenAiDialogOpen}
+        title="OpenAI API Key"
+        description={
+          hasOpenAiKey
+            ? 'Replace or remove your saved OpenAI API key.'
+            : 'Add an OpenAI API key for GPT-Live duplex voice and Eevee chat.'
+        }
+      >
+        <form onSubmit={handleOpenAiSave} className="flex flex-col gap-3">
+          <TextInput
+            type="password"
+            value={openAiKeyVal}
+            onChange={(e) => {
+              setOpenAiKeyVal(e.target.value);
+              setOpenAiError('');
+            }}
+            placeholder="sk-…"
+            autoComplete="off"
+            autoFocus
+            disabled={openAiBusy}
+            required
+          />
+
+          {openAiError ? (
+            <div role="alert" className="text-[12.5px] text-[var(--err)]">
+              {openAiError}
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <div>
+              {hasOpenAiKey ? (
+                <Button
+                  variant="danger"
+                  disabled={openAiBusy}
+                  onClick={() => void handleOpenAiRemove()}
+                >
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button disabled={openAiBusy} onClick={() => setOpenAiDialogOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" disabled={openAiBusy}>
+                {openAiBusy ? 'Saving…' : 'Save'}
+              </Button>
+            </div>
+          </div>
+        </form>
+      </SettingsDialog>
 
       {/* Gemini API Key Dialog */}
       <SettingsDialog

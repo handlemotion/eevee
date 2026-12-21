@@ -147,7 +147,13 @@ export class DesktopStore {
       ...this.cachedSettings,
       ...patch,
     };
-    if (next.model !== 'gemini-live-duplex-1' && next.model !== 'gemini-live-1') {
+    if (
+      next.model !== 'gemini-live-duplex-1' &&
+      next.model !== 'gemini-live-1' &&
+      next.model !== 'gpt-live-1.2' &&
+      next.model !== 'gpt-live-1' &&
+      next.model !== 'gpt-realtime'
+    ) {
       next.model = 'gemini-live-duplex-1';
     }
     if (next.thinkingLevel !== 'low' && next.thinkingLevel !== 'medium' && next.thinkingLevel !== 'high') {
