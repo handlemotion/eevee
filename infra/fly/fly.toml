@@ -1,6 +1,6 @@
 # Fly.io scale-to-zero persistent Machine for Eevee cloud tasks
 # Deploy from repo root:
-#   fly deploy -c infra/fly/fly.toml --dockerfile infra/fly/Dockerfile
+#   fly deploy -c infra/fly/fly.toml --dockerfile infra/fly/Dockerfile --remote-only --ha=false .
 
 app = "eevee-worker"
 primary_region = "iad"
@@ -15,7 +15,8 @@ primary_region = "iad"
   EEVEE_WORKER_STATE_DIR = "/data/worker-state"
   EEVEE_DISPLAY = ":99"
   EEVEE_WORKER_CONCURRENCY = "2"
-  EEVEE_IDLE_SHUTDOWN_SECONDS = "300"
+  EEVEE_IDLE_SHUTDOWN_SECONDS = "180"
+  EEVEE_MAX_UPTIME_SECONDS = "3600"
 
 [mounts]
   source = "eevee_data"

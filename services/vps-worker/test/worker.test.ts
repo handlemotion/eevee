@@ -26,6 +26,7 @@ function makeTestConfig(overrides: Partial<VpsWorkerConfig> = {}): VpsWorkerConf
     progressIntervalMs: 80,
     defaultTimeoutSeconds: 30,
     idleShutdownSeconds: 0,
+    maxUptimeSeconds: 0,
     claudeBin: 'claude',
     codexBin: 'codex',
     agyBin: 'agy',
@@ -82,6 +83,10 @@ process.stdout.write(todoOut);
 process.stdout.write(JSON.stringify({
   display: process.env.DISPLAY,
   taskDir: process.env.EEVEE_TASK_DIR,
+  claudeConfigDir: process.env.CLAUDE_CONFIG_DIR,
+  leakedEeveeToken: Boolean(process.env.EEVEE_TOKEN),
+  leakedAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY),
+  hasClaudeOauth: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN),
   hasComputerMcp: Boolean(mcpJson.mcpServers?.computer),
   computerCmd: mcpJson.mcpServers?.computer?.command,
   vaultVal,
@@ -92,6 +97,10 @@ process.stdout.write(JSON.stringify({
   );
 
   const config = makeTestConfig({ claudeBin: fakeClaude });
+  const prevEeveeTok = process.env.EEVEE_TOKEN;
+  const prevAnthropicKey = process.env.ANTHROPIC_API_KEY;
+  process.env.EEVEE_TOKEN = 'must-not-leak';
+  process.env.ANTHROPIC_API_KEY = 'sk-ant-api-must-not-leak';
   try {
     const res = await executeCloudTask(config, {
       task: {
@@ -103,6 +112,7 @@ process.stdout.write(JSON.stringify({
         urgency: 'routine',
       },
       prompt: 'Do the thing',
+      env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-test-token' },
       vaultItems: [
         { name: 'demo', title: 'Demo', kind: 'api_key', values: { api_key: 'secret-xyz' } },
       ],
@@ -114,12 +124,20 @@ process.stdout.write(JSON.stringify({
     const info = JSON.parse(lines[lines.length - 1]!) as {
       display: string;
       taskDir: string;
+      claudeConfigDir: string;
+      leakedEeveeToken: boolean;
+      leakedAnthropicKey: boolean;
+      hasClaudeOauth: boolean;
       hasComputerMcp: boolean;
       computerCmd: string;
       vaultVal: string;
       args: string[];
     };
     assert.equal(info.display, ':99');
+    assert.equal(info.leakedEeveeToken, false);
+    assert.equal(info.leakedAnthropicKey, false);
+    assert.equal(info.hasClaudeOauth, true);
+    assert.ok(info.claudeConfigDir.startsWith(info.taskDir));
     assert.equal(info.hasComputerMcp, true);
     assert.equal(info.computerCmd, '/usr/local/bin/cua-driver');
     assert.equal(info.vaultVal, 'secret-xyz');
@@ -129,7 +147,30 @@ process.stdout.write(JSON.stringify({
     // Isolated task dir (containing vault.json & claude-mcp.json) must be cleaned up on exit.
     assert.equal(existsSync(info.taskDir), false);
   } finally {
+    if (prevEeveeTok === undefined) delete process.env.EEVEE_TOKEN;
+    else process.env.EEVEE_TOKEN = prevEeveeTok;
+    if (prevAnthropicKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = prevAnthropicKey;
     rmSync(fixtureDir, { recursive: true, force: true });
+    rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });
+  }
+});
+
+test('executeCloudTask rejects Claude tasks without CLAUDE_CODE_OAUTH_TOKEN from Eevee', async () => {
+  const config = makeTestConfig();
+  try {
+    const res = await executeCloudTask(config, {
+      task: {
+        id: 'task-no-auth',
+        description: 'Run without token',
+        runner: 'claude',
+        sessionId: 'browser',
+        urgency: 'routine',
+      },
+    });
+    assert.equal(res.status, 'failed');
+    assert.match(res.error ?? '', /Claude Code is not connected/i);
+  } finally {
     rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });
   }
 });
@@ -159,6 +200,7 @@ setInterval(() => console.log('tick'), 1000);
           sessionId: 'browser',
           urgency: 'routine',
         },
+        env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-test-token' },
       },
       {
         onProgress: async () => {
@@ -260,12 +302,12 @@ test('VpsCloudWorker registers as cloud-worker, claims task, streams progress, a
   }
 });
 
-test('VpsCloudWorker triggers onIdleShutdown when idleShutdownSeconds elapses with no tasks', async () => {
+test('VpsCloudWorker triggers onIdleShutdown even when poll requests fail with 500', async () => {
   const config = makeTestConfig({ idleShutdownSeconds: 0.05 as unknown as number });
   let shutDown = false;
   const worker = new VpsCloudWorker({
     config,
-    fetchImpl: (async () => new Response(JSON.stringify({ task: null }), { status: 200 })) as typeof fetch,
+    fetchImpl: (async () => new Response('D1 error', { status: 500 })) as typeof fetch,
     logger: { info() {}, warn() {}, error() {} },
     onIdleShutdown: () => {
       shutDown = true;

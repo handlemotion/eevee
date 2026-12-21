@@ -1,16 +1,45 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Persist workspace, worker state, Chrome profile, Claude/Codex/gh logins on /data volume.
-mkdir -p \
-  /data/workspace \
-  /data/worker-state \
-  /data/claude \
-  /data/codex \
-  /data/chrome-config \
-  /data/gh \
-  /root/.config
+# Phase 1 (root): ensure mounted /data volume is owned by non-root `eevee`, then drop privileges.
+if [ "$(id -u)" -eq 0 ]; then
+  mkdir -p /data/workspace /data/worker-state /data/chrome-config /data/gh
+  # Remove any stale separate Claude login dirs so auth strictly comes from Eevee Settings.
+  rm -rf /data/claude /data/claude.json /root/.claude /root/.claude.json /home/eevee/.claude /home/eevee/.claude.json
+  chown -R eevee:eevee /data /home/eevee
 
+  # Install on-demand VNC helper (not started at boot to avoid idle CPU/RAM overhead).
+  cat <<'VNC' >/usr/local/bin/eevee-start-vnc
+#!/usr/bin/env bash
+set -euo pipefail
+DISPLAY_NUM="${EEVEE_DISPLAY:-:99}"
+pkill -f "x11vnc.*5900" 2>/dev/null || true
+pkill -f "websockify.*6080" 2>/dev/null || true
+x11vnc -display "${DISPLAY_NUM}" -localhost -nopw -forever -shared -wait 50 -defer 50 -rfbport 5900 >/tmp/x11vnc.log 2>&1 &
+websockify --web=/usr/share/novnc/ 127.0.0.1:6080 127.0.0.1:5900 >/tmp/novnc.log 2>&1 &
+echo "noVNC listening on 127.0.0.1:6080 (connect via: fly proxy 6080:6080 -a eevee-worker)"
+VNC
+  chmod 0755 /usr/local/bin/eevee-start-vnc
+
+  exec runuser -u eevee -- env \
+    HOME=/home/eevee \
+    USER=eevee \
+    PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    EEVEE_SERVER_URL="${EEVEE_SERVER_URL:-https://eevee.work}" \
+    EEVEE_TOKEN="${EEVEE_TOKEN:-}" \
+    EEVEE_WORKER_NAME="${EEVEE_WORKER_NAME:-Fly Worker (iad)}" \
+    EEVEE_WORKSPACE="${EEVEE_WORKSPACE:-/data/workspace}" \
+    EEVEE_WORKER_STATE_DIR="${EEVEE_WORKER_STATE_DIR:-/data/worker-state}" \
+    EEVEE_DISPLAY="${EEVEE_DISPLAY:-:99}" \
+    EEVEE_SCREEN_GEOM="${EEVEE_SCREEN_GEOM:-1440x900x24}" \
+    EEVEE_WORKER_CONCURRENCY="${EEVEE_WORKER_CONCURRENCY:-2}" \
+    EEVEE_IDLE_SHUTDOWN_SECONDS="${EEVEE_IDLE_SHUTDOWN_SECONDS:-180}" \
+    EEVEE_MAX_UPTIME_SECONDS="${EEVEE_MAX_UPTIME_SECONDS:-3600}" \
+    /usr/local/bin/eevee-fly-entrypoint
+fi
+
+# Phase 2 (non-root `eevee`): link persistent workspace/browser state and start Xvfb + worker.
+mkdir -p /home/eevee/.config
 link_persist() {
   local src="$1"
   local dst="$2"
@@ -20,36 +49,24 @@ link_persist() {
   ln -sfn "$src" "$dst"
 }
 
-link_persist /data/workspace /root/eevee-workspace
-link_persist /data/worker-state /root/.eevee-worker
-link_persist /data/claude /root/.claude
-link_persist /data/codex /root/.codex
-link_persist /data/chrome-config /root/.config/google-chrome
-link_persist /data/gh /root/.config/gh
-
-if [ ! -f /data/claude.json ]; then
-  echo '{}' > /data/claude.json
-fi
-link_persist /data/claude.json /root/.claude.json
+link_persist /data/workspace /home/eevee/eevee-workspace
+link_persist /data/worker-state /home/eevee/.eevee-worker
+link_persist /data/chrome-config /home/eevee/.config/google-chrome
+link_persist /data/gh /home/eevee/.config/gh
 
 DISPLAY_NUM="${EEVEE_DISPLAY:-:99}"
 SCREEN_GEOM="${EEVEE_SCREEN_GEOM:-1440x900x24}"
 
-# Start virtual X11 desktop + window manager + localhost-only noVNC (access via `fly proxy 6080:6080`).
 Xvfb "${DISPLAY_NUM}" -screen 0 "${SCREEN_GEOM}" -ac +extension GLX +render -noreset >/tmp/xvfb.log 2>&1 &
 XVFB_PID=$!
 sleep 1
 export DISPLAY="${DISPLAY_NUM}"
 eval "$(dbus-launch --sh-syntax)" >/dev/null 2>&1 || true
 openbox-session >/tmp/openbox.log 2>&1 &
-x11vnc -display "${DISPLAY_NUM}" -localhost -nopw -forever -shared -rfbport 5900 >/tmp/x11vnc.log 2>&1 &
-websockify --web=/usr/share/novnc/ 127.0.0.1:6080 127.0.0.1:5900 >/tmp/novnc.log 2>&1 &
 
 cleanup() {
   kill "${XVFB_PID}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
-# Run @eevee/vps-worker in foreground. When EEVEE_IDLE_SHUTDOWN_SECONDS elapses with no active
-# tasks, it exits 0 so Fly stops the Machine and compute billing drops to $0/sec.
 exec node /app/services/vps-worker/dist/src/index.js

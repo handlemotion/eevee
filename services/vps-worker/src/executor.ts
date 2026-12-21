@@ -169,19 +169,48 @@ export async function executeCloudTask(
     const localBin = join(home, '.local', 'bin');
     const pathParts = [binDir, localBin, '/usr/local/bin', process.env.PATH || ''].filter(Boolean);
 
+    // Strictly allowlist base env so worker secrets (e.g. EEVEE_TOKEN) NEVER leak to agent subprocesses.
+    const safeBaseEnv: NodeJS.ProcessEnv = {
+      HOME: home,
+      USER: process.env.USER || 'eevee',
+      LANG: process.env.LANG || 'C.UTF-8',
+      TERM: process.env.TERM || 'xterm-256color',
+      ...(process.env.TZ ? { TZ: process.env.TZ } : {}),
+      ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
+    };
+
     const childEnv: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...safeBaseEnv,
       ...(claimed.env ?? {}),
       DISPLAY: config.display,
       EEVEE_TASK_DIR: taskDir,
       EEVEE_TASK_ID: claimed.task.id,
       PATH: pathParts.join(delimiter),
     };
+    delete childEnv.EEVEE_TOKEN;
+    delete childEnv.FLY_API_TOKEN;
+    delete childEnv.ANTHROPIC_API_KEY;
 
     let command: string;
     let args: string[];
 
     if (runner === 'claude') {
+      // Strictly rely on the Claude Code subscription connected in Eevee Settings—never a separate machine login.
+      if (!childEnv.CLAUDE_CODE_OAUTH_TOKEN?.trim()) {
+        return {
+          status: 'failed',
+          stdout: '',
+          stderr: 'Claude Code is not connected in Eevee Settings (missing CLAUDE_CODE_OAUTH_TOKEN).',
+          exitCode: 1,
+          error: 'Claude Code is not connected in Eevee Settings.',
+          cancelled: false,
+          timedOut: false,
+        };
+      }
+      const claudeCfgDir = join(taskDir, 'claude-config');
+      mkdirSync(claudeCfgDir, { recursive: true, mode: 0o700 });
+      childEnv.CLAUDE_CONFIG_DIR = claudeCfgDir;
+
       const mcpPath = join(taskDir, 'claude-mcp.json');
       writeFileSync(mcpPath, buildClaudeMcpConfigForVps(claimed, config.cuaDriverBin), {
         mode: 0o600,

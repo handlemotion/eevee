@@ -43,8 +43,10 @@ export class VpsCloudWorker {
   private readonly activeTasks = new Map<string, AbortController>();
   private running = false;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
+  private watchdogTimer: ReturnType<typeof setInterval> | undefined;
   private pollInFlight = false;
   private currentDelayMs: number;
+  private readonly startedAt = Date.now();
   private lastActivityAt = Date.now();
 
   constructor(opts: VpsCloudWorkerOptions) {
@@ -109,6 +111,7 @@ export class VpsCloudWorker {
     if (this.running) return;
     this.running = true;
     this.lastActivityAt = Date.now();
+    this.startWatchdog();
     await this.register();
     this.scheduleNextPoll(100);
   }
@@ -119,10 +122,52 @@ export class VpsCloudWorker {
       clearTimeout(this.pollTimer);
       this.pollTimer = undefined;
     }
+    if (this.watchdogTimer !== undefined) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = undefined;
+    }
     for (const [taskId, ctrl] of this.activeTasks) {
       this.logger.warn(`Stopping active task ${taskId}...`);
       ctrl.abort();
     }
+  }
+
+  private startWatchdog(): void {
+    if (this.config.idleShutdownSeconds <= 0 && this.config.maxUptimeSeconds <= 0) return;
+    if (this.watchdogTimer !== undefined) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = setInterval(() => {
+      this.checkWatchdogs();
+    }, 10_000);
+    this.watchdogTimer.unref?.();
+  }
+
+  /** Enforces idle auto-sleep and hard max-uptime cap even if poll requests are failing. */
+  checkWatchdogs(now = Date.now()): boolean {
+    if (
+      this.config.maxUptimeSeconds > 0 &&
+      now - this.startedAt >= this.config.maxUptimeSeconds * 1000 &&
+      this.activeTasks.size === 0
+    ) {
+      this.logger.info(
+        `Max uptime cap (${this.config.maxUptimeSeconds}s) reached; shutting down cleanly.`,
+      );
+      this.stop();
+      this.onIdleShutdown?.();
+      return true;
+    }
+    if (
+      this.config.idleShutdownSeconds > 0 &&
+      this.activeTasks.size === 0 &&
+      now - this.lastActivityAt >= this.config.idleShutdownSeconds * 1000
+    ) {
+      this.logger.info(
+        `No tasks for ${this.config.idleShutdownSeconds}s; shutting down cleanly to scale to zero.`,
+      );
+      this.stop();
+      this.onIdleShutdown?.();
+      return true;
+    }
+    return false;
   }
 
   /** Claims up to available concurrency slots in a single poll tick. */
@@ -144,19 +189,6 @@ export class VpsCloudWorker {
         this.lastActivityAt = Date.now();
         this.launchTask(res as ClaimedCloudTask);
       }
-
-      if (
-        claimedCount === 0 &&
-        this.activeTasks.size === 0 &&
-        this.config.idleShutdownSeconds > 0 &&
-        Date.now() - this.lastActivityAt >= this.config.idleShutdownSeconds * 1000
-      ) {
-        this.logger.info(
-          `No tasks for ${this.config.idleShutdownSeconds}s; shutting down cleanly to scale to zero.`,
-        );
-        this.stop();
-        this.onIdleShutdown?.();
-      }
       return claimedCount;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -165,6 +197,7 @@ export class VpsCloudWorker {
       return claimedCount;
     } finally {
       this.pollInFlight = false;
+      this.checkWatchdogs();
     }
   }
 

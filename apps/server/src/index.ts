@@ -1162,13 +1162,12 @@ app.get('/v1/computers/:id/poll', async (c) => {
   // Desktop computers claim queued `computer` tasks (matching computerId or unassigned).
   const candidate = isCloudWorker
     ? await c.env.DB.prepare(
-        "select id, description, title, runner, model, session_id as sessionId, urgency, target from tasks where user_id = ? and status = 'queued' and ((target = 'cloud' and (computer_id is null or computer_id = ?)) or (target = 'computer' and computer_id = ?)) order by created_at asc limit 1",
+        "select id, description, runner, model, session_id as sessionId, urgency, target from tasks where user_id = ? and status = 'queued' and ((target = 'cloud' and (computer_id is null or computer_id = ?)) or (target = 'computer' and computer_id = ?)) order by created_at asc limit 1",
       )
         .bind(user.id, computerId, computerId)
         .first<{
           id: string;
           description: string;
-          title: string | null;
           runner: string | null;
           model: string | null;
           sessionId: string;
@@ -1176,13 +1175,12 @@ app.get('/v1/computers/:id/poll', async (c) => {
           target: string;
         }>()
     : await c.env.DB.prepare(
-        "select id, description, title, runner, model, session_id as sessionId, urgency, target from tasks where user_id = ? and target = 'computer' and status = 'queued' and (computer_id is null or computer_id = ?) order by created_at asc limit 1",
+        "select id, description, runner, model, session_id as sessionId, urgency, target from tasks where user_id = ? and target = 'computer' and status = 'queued' and (computer_id is null or computer_id = ?) order by created_at asc limit 1",
       )
         .bind(user.id, computerId)
         .first<{
           id: string;
           description: string;
-          title: string | null;
           runner: string | null;
           model: string | null;
           sessionId: string;
@@ -1256,12 +1254,11 @@ app.post('/v1/computers/:id/tasks/:taskId/progress', async (c) => {
     .catch(() => {});
 
   const existing = await c.env.DB.prepare(
-    'select status, title, stdout, stderr, started_at as startedAt from tasks where id = ? and user_id = ?',
+    'select status, stdout, stderr, started_at as startedAt from tasks where id = ? and user_id = ?',
   )
     .bind(taskId, user.id)
     .first<{
       status: string;
-      title: string | null;
       stdout: string | null;
       stderr: string | null;
       startedAt: number | null;
@@ -1290,30 +1287,38 @@ app.post('/v1/computers/:id/tasks/:taskId/progress', async (c) => {
 
   if (body.stdout !== undefined || body.stderr !== undefined || body.stdoutDelta || body.stderrDelta) {
     const parsed = parseTaskStream(nextStdout);
-    const nextTitle = parsed.title ? deriveTaskTitle(parsed.title, parsed.title) : existing.title ?? null;
+    const nextTitle = parsed.title ? deriveTaskTitle(parsed.title, parsed.title) : null;
     const durationMs =
       parsed.durationMs ?? (existing.startedAt ? Math.max(0, now - existing.startedAt) : null);
 
-    await c.env.DB.prepare(
-      'update tasks set title = ?, stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = ?, usage_json = ?, updated_at = ? where id = ? and user_id = ?',
-    )
-      .bind(
-        nextTitle,
-        nextStdout,
-        nextStderr,
-        parsed.result,
-        JSON.stringify(parsed.steps),
-        JSON.stringify(parsed.toolsUsed),
-        durationMs,
-        parsed.usage ? JSON.stringify(parsed.usage) : null,
-        now,
-        taskId,
-        user.id,
+    try {
+      await c.env.DB.prepare(
+        'update tasks set title = coalesce(?, title), stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = ?, usage_json = ?, updated_at = ? where id = ? and user_id = ?',
       )
-      .run();
+        .bind(
+          nextTitle,
+          nextStdout,
+          nextStderr,
+          parsed.result,
+          JSON.stringify(parsed.steps),
+          JSON.stringify(parsed.toolsUsed),
+          durationMs,
+          parsed.usage ? JSON.stringify(parsed.usage) : null,
+          now,
+          taskId,
+          user.id,
+        )
+        .run();
+    } catch {
+      await c.env.DB.prepare(
+        'update tasks set stdout = ?, stderr = ?, updated_at = ? where id = ? and user_id = ?',
+      )
+        .bind(nextStdout, nextStderr, now, taskId, user.id)
+        .run();
+    }
 
     if (parsed.artifacts.length > 0) {
-      await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts);
+      await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts).catch(() => {});
     }
   }
 
@@ -1370,39 +1375,57 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   const stdout = body.stdout ?? '';
   const stderr = body.stderr ?? '';
   const parsed = parseTaskStream(stdout);
-  const existing = await c.env.DB.prepare('select status, title, started_at as startedAt from tasks where id = ? and user_id = ?')
+  const existing = await c.env.DB.prepare('select status, started_at as startedAt from tasks where id = ? and user_id = ?')
     .bind(taskId, user.id)
-    .first<{ status: string; title: string | null; startedAt: number | null }>()
+    .first<{ status: string; startedAt: number | null }>()
     .catch(() => null);
   const status = existing?.status === 'cancelled' ? 'cancelled' : requestedStatus;
-  const nextTitle = parsed.title ? deriveTaskTitle(parsed.title, parsed.title) : existing?.title ?? null;
+  const nextTitle = parsed.title ? deriveTaskTitle(parsed.title, parsed.title) : null;
   const durationMs =
     parsed.durationMs ?? (existing?.startedAt ? Math.max(0, now - existing.startedAt) : null);
 
-  await c.env.DB.prepare(
-    'update tasks set status = ?, title = ?, stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = coalesce(?, duration_ms), usage_json = coalesce(?, usage_json), exit_code = ?, error = ?, finished_at = ?, updated_at = ? where id = ? and user_id = ?',
-  )
-    .bind(
-      status,
-      nextTitle,
-      stdout,
-      stderr,
-      parsed.result,
-      JSON.stringify(parsed.steps),
-      JSON.stringify(parsed.toolsUsed),
-      durationMs,
-      parsed.usage ? JSON.stringify(parsed.usage) : null,
-      body.exitCode ?? (status === 'completed' ? 0 : 1),
-      body.error ?? null,
-      now,
-      now,
-      taskId,
-      user.id,
+  try {
+    await c.env.DB.prepare(
+      'update tasks set status = ?, title = coalesce(?, title), stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = coalesce(?, duration_ms), usage_json = coalesce(?, usage_json), exit_code = ?, error = ?, finished_at = ?, updated_at = ? where id = ? and user_id = ?',
     )
-    .run();
+      .bind(
+        status,
+        nextTitle,
+        stdout,
+        stderr,
+        parsed.result,
+        JSON.stringify(parsed.steps),
+        JSON.stringify(parsed.toolsUsed),
+        durationMs,
+        parsed.usage ? JSON.stringify(parsed.usage) : null,
+        body.exitCode ?? (status === 'completed' ? 0 : 1),
+        body.error ?? null,
+        now,
+        now,
+        taskId,
+        user.id,
+      )
+      .run();
+  } catch {
+    await c.env.DB.prepare(
+      'update tasks set status = ?, stdout = ?, stderr = ?, exit_code = ?, error = ?, finished_at = ?, updated_at = ? where id = ? and user_id = ?',
+    )
+      .bind(
+        status,
+        stdout,
+        stderr,
+        body.exitCode ?? (status === 'completed' ? 0 : 1),
+        body.error ?? null,
+        now,
+        now,
+        taskId,
+        user.id,
+      )
+      .run();
+  }
 
   if (parsed.artifacts.length > 0) {
-    await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts);
+    await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts).catch(() => {});
   }
 
   if (c.env.TEXT_SESSIONS && status !== 'cancelled') {

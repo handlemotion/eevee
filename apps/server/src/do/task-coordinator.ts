@@ -631,6 +631,29 @@ export class TaskCoordinator extends DurableObject<Env> {
     }
 
     if (useVpsWorker && cloudWorker) {
+      if (runner === 'claude' && !claudeToken) {
+        await this.failTask(taskId, 'Claude Code is not connected. Connect Claude Code in Settings first.');
+        return {
+          status: 400,
+          body: {
+            error: 'claude_not_configured',
+            taskId,
+            message: 'Connect Claude Code in Eevee Settings before running cloud tasks.',
+          },
+        };
+      }
+      if (runner === 'codex' && !codexAuthJson) {
+        await this.failTask(taskId, 'Codex is not connected. Sign in to Codex in Settings first.');
+        return {
+          status: 400,
+          body: {
+            error: 'codex_not_configured',
+            taskId,
+            message: 'Connect Codex in Eevee Settings before running Codex tasks.',
+          },
+        };
+      }
+
       const effectiveModel =
         model ||
         (runner === 'claude'

@@ -1,20 +1,20 @@
 # Persistent scale-to-zero Fly.io Machine for Eevee cloud tasks
-# Runs Claude Code (priority) + cua-driver MCP + Google Chrome + Xvfb (:99)
-# Build context: repository root (see infra/fly/fly.toml)
+# Runs Claude Code (strictly via Eevee's connected Claude subscription) +
+# cua-driver MCP + Google Chrome + Xvfb (:99) as non-root user `eevee`.
 
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV HOME=/root
 ENV DISPLAY=:99
 ENV EEVEE_DISPLAY=:99
 ENV EEVEE_WORKSPACE=/data/workspace
 ENV EEVEE_WORKER_STATE_DIR=/data/worker-state
-ENV EEVEE_IDLE_SHUTDOWN_SECONDS=300
+ENV EEVEE_IDLE_SHUTDOWN_SECONDS=180
+ENV EEVEE_MAX_UPTIME_SECONDS=3600
 ENV EEVEE_WORKER_CONCURRENCY=2
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl gnupg git jq unzip python3 sudo \
+    ca-certificates curl gnupg git jq unzip python3 \
     xvfb openbox dbus-x11 at-spi2-core xdotool \
     x11vnc novnc websockify \
     fonts-liberation fonts-noto-color-emoji \
@@ -61,6 +61,9 @@ RUN tmp_cua="$(mktemp)" \
        install -m 0755 /root/.local/bin/cua-driver /usr/local/bin/cua-driver; \
      fi
 
+# Non-root user required for Claude Code (--dangerously-skip-permissions) and Chrome sandboxing
+RUN useradd -m -s /bin/bash eevee
+
 # Build @eevee/shared and @eevee/vps-worker from monorepo
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
@@ -71,7 +74,8 @@ RUN pnpm install --filter @eevee/shared... --filter @eevee/vps-worker... --froze
 
 COPY packages/shared/src ./packages/shared/src
 COPY services/vps-worker/src ./services/vps-worker/src
-RUN pnpm --filter @eevee/shared run build && pnpm --filter @eevee/vps-worker run build
+RUN pnpm --filter @eevee/shared run build && pnpm --filter @eevee/vps-worker run build \
+  && chown -R eevee:eevee /app
 
 COPY infra/fly/entrypoint.sh /usr/local/bin/eevee-fly-entrypoint
 RUN chmod 0755 /usr/local/bin/eevee-fly-entrypoint
