@@ -75,6 +75,10 @@ interface CallChatEntry {
   turns: CallTranscriptTurn[];
   /** Legacy voice turn ids collapsed into this virtual call card, if any. */
   legacyIds?: string[];
+  /** Count of consecutive ended calls merged into a single indicator row. */
+  callCount?: number;
+  /** Combined duration in ms when multiple consecutive ended calls are merged. */
+  totalDurationMs?: number;
 }
 
 type AnyChatEntry =
@@ -239,13 +243,17 @@ function taskStatusLabel(status: TaskStatus): string {
 const TIME_RUN_GAP_MS = 20 * 60_000;
 const LEGACY_VOICE_CALL_GAP_MS = 3 * 60_000;
 
-function formatCallDuration(startedAt: number, endedAt?: number): string {
-  const secs = Math.max(0, Math.round(((endedAt ?? Date.now()) - startedAt) / 1000));
+function formatDurationMs(durationMs: number): string {
+  const secs = Math.max(0, Math.round(durationMs / 1000));
   if (secs < 60) return `${secs} ${secs === 1 ? 'sec' : 'secs'}`;
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
   const minLabel = `${mins} ${mins === 1 ? 'min' : 'mins'}`;
   return rem > 0 ? `${minLabel} ${rem}s` : minLabel;
+}
+
+function formatCallDuration(startedAt: number, endedAt?: number): string {
+  return formatDurationMs((endedAt ?? Date.now()) - startedAt);
 }
 
 function parseSyncedCallEntry(m: SyncedChatMessage): CallChatEntry {
@@ -341,7 +349,30 @@ function buildTimelineItems(entries: AnyChatEntry[]): TimelineItem[] {
     out.push(entry);
   }
   flushLegacy();
-  return out;
+
+  // Merge consecutive ended calls into a single compact indicator row (e.g. "2 calls").
+  const merged: TimelineItem[] = [];
+  for (const item of out) {
+    const prev = merged[merged.length - 1];
+    if (
+      item.kind === 'call' &&
+      item.status !== 'active' &&
+      prev?.kind === 'call' &&
+      prev.status !== 'active'
+    ) {
+      const prevDur = prev.totalDurationMs ?? Math.max(0, (prev.endedAt ?? prev.startedAt) - prev.startedAt);
+      const itemDur = item.totalDurationMs ?? Math.max(0, (item.endedAt ?? item.startedAt) - item.startedAt);
+      merged[merged.length - 1] = {
+        ...prev,
+        endedAt: item.endedAt ?? item.startedAt,
+        callCount: (prev.callCount ?? 1) + (item.callCount ?? 1),
+        totalDurationMs: prevDur + itemDur,
+      };
+      continue;
+    }
+    merged.push(item);
+  }
+  return merged;
 }
 
 export interface EeveeShellProps {
@@ -363,6 +394,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
   const [desktopUser, setDesktopUser] = useState<SessionUser | null>(null);
   const [desktopPlatform, setDesktopPlatform] = useState<string>('');
+  const [desktopCloudTasks, setDesktopCloudTasks] = useState<TaskChatEntry[]>([]);
   const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
   const [signingInCloud, setSigningInCloud] = useState(false);
 
@@ -404,18 +436,28 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     [chatState.entries],
   );
 
-  const tasks = useMemo(
-    () =>
-      chatState.entries
-        .filter((entry): entry is TaskChatEntry => entry.kind === 'task')
-        .sort((a, b) => {
-          const aActive = isTaskActive(a.status) ? 1 : 0;
-          const bActive = isTaskActive(b.status) ? 1 : 0;
-          if (aActive !== bActive) return bActive - aActive;
-          return b.createdAt - a.createdAt;
-        }),
-    [chatState.entries],
-  );
+  const tasks = useMemo(() => {
+    const byKey = new Map<string, TaskChatEntry>();
+    for (const entry of chatState.entries) {
+      if (entry.kind !== 'task') continue;
+      byKey.set(entry.taskId || entry.id, entry);
+    }
+    if (isDesktop) {
+      for (const remote of desktopCloudTasks) {
+        const key = remote.taskId || remote.id;
+        const existing = byKey.get(key);
+        if (!existing || remote.updatedAt >= existing.updatedAt) {
+          byKey.set(key, existing ? { ...remote, id: existing.id } : remote);
+        }
+      }
+    }
+    return Array.from(byKey.values()).sort((a, b) => {
+      const aActive = isTaskActive(a.status) ? 1 : 0;
+      const bActive = isTaskActive(b.status) ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      return b.createdAt - a.createdAt;
+    });
+  }, [chatState.entries, desktopCloudTasks, isDesktop]);
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -640,6 +682,74 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       offOpenSettings?.();
     };
   }, [bridge, selectSection]);
+
+  // Desktop mode: also fetch cloud tasks directly via api() so tasks created on web/voice/other
+  // devices appear immediately even on desktop binaries whose main process doesn't sync /v1/tasks.
+  useEffect(() => {
+    if (!bridge || !desktopUser) {
+      setDesktopCloudTasks([]);
+      return;
+    }
+
+    let cancelled = false;
+    let pollTimer: number | null = null;
+
+    const loadDesktopCloudTasks = async () => {
+      try {
+        const res = await api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30');
+        if (cancelled) return;
+        const mapped: TaskChatEntry[] = (res.tasks ?? []).map((t) => ({
+          id: `task-${t.id}`,
+          kind: 'task',
+          taskId: t.id,
+          description: t.description,
+          target: t.target,
+          status: mapTaskStatus(t.status),
+          ...(t.stdout ? { output: t.stdout } : {}),
+          ...(t.stderr ? { stderr: t.stderr } : {}),
+          ...(t.error ? { error: t.error } : {}),
+          createdAt: t.createdAt,
+          updatedAt: t.updatedAt ?? t.createdAt,
+          ...(t.finishedAt ? { finishedAt: t.finishedAt } : {}),
+        }));
+        setDesktopCloudTasks(mapped);
+        const hasActive = mapped.some((t) => isTaskActive(t.status));
+        scheduleNext(hasActive ? 4_000 : 30_000);
+      } catch {
+        if (!cancelled) scheduleNext(30_000);
+      }
+    };
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      pollTimer = window.setTimeout(() => {
+        pollTimer = null;
+        if (document.visibilityState === 'visible') {
+          void loadDesktopCloudTasks();
+        } else {
+          scheduleNext(30_000);
+        }
+      }, delayMs);
+    };
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadDesktopCloudTasks();
+      }
+    };
+
+    void loadDesktopCloudTasks();
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      cancelled = true;
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [bridge, desktopUser]);
 
   // Web mode: load synced chat history + cloud tasks from D1 and subscribe to live updates
   const webDeviceIdRef = useRef<string>('');
@@ -1110,7 +1220,23 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
   const handleCancelTask = async (task: TaskChatEntry) => {
     if (bridge) {
-      await bridge.cancelChatTask(task.id);
+      const isLocalEntry = chatState.entries.some((e) => e.kind === 'task' && e.id === task.id);
+      if (isLocalEntry) {
+        await bridge.cancelChatTask(task.id);
+        return;
+      }
+      if (task.taskId) {
+        await api(`/v1/tasks/${encodeURIComponent(task.taskId)}/cancel`, { method: 'POST', body: '{}' }).catch(
+          () => undefined,
+        );
+        setDesktopCloudTasks((prev) =>
+          prev.map((entry) =>
+            entry.id === task.id
+              ? { ...entry, status: 'cancelled', finishedAt: Date.now(), updatedAt: Date.now() }
+              : entry,
+          ),
+        );
+      }
       return;
     }
     await api(`/v1/tasks/${encodeURIComponent(task.taskId)}/cancel`, { method: 'POST', body: '{}' }).catch(
@@ -1128,12 +1254,17 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
   const renderCallBubble = (entry: CallChatEntry) => {
     const isLive = entry.status === 'active';
+    const callCount = entry.callCount ?? 1;
+    const tooltip =
+      !isLive && callCount > 1
+        ? `${callCount} calls · ${formatDurationMs(entry.totalDurationMs ?? 0)} total`
+        : formatTimestamp(entry.startedAt);
 
     return (
       <div
         key={entry.id}
-        title={formatTimestamp(entry.startedAt)}
-        className="animate-rise-in flex items-center justify-center gap-1.5 py-4 text-[12.5px] text-[var(--muted)] select-none"
+        title={tooltip}
+        className="animate-rise-in flex items-center justify-center gap-1.5 py-6 text-[12.5px] text-[var(--muted)] select-none"
       >
         {isLive ? (
           <StatusDot tone="connected" />
@@ -1141,14 +1272,21 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           <IconCall size={13} aria-hidden="true" className="shrink-0 opacity-75" />
         )}
         <span>
-          {isLive ? 'In a call' : `Called for ${formatCallDuration(entry.startedAt, entry.endedAt)}`}
+          {isLive
+            ? 'In a call'
+            : callCount > 1
+              ? `${callCount} calls`
+              : `Called for ${formatCallDuration(entry.startedAt, entry.endedAt)}`}
         </span>
       </div>
     );
   };
 
-  const renderUserBubble = (entry: UserChatEntry, isRun: boolean) => (
-    <div key={entry.id} className={`animate-rise-in flex flex-col items-end ${isRun ? 'mt-1' : 'mt-3'}`}>
+  const renderUserBubble = (entry: UserChatEntry, isRun: boolean, afterCall: boolean) => (
+    <div
+      key={entry.id}
+      className={`animate-rise-in flex flex-col items-end ${afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'}`}
+    >
       {entry.attachments && entry.attachments.length > 0 ? (
         <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
           {entry.attachments.map((att) => (
@@ -1174,8 +1312,16 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     </div>
   );
 
-  const renderAssistantBubble = (entry: AssistantChatEntry, isRun: boolean, showAvatar: boolean) => (
-    <div key={entry.id} className={`animate-rise-in flex items-end gap-2 ${isRun ? 'mt-1' : 'mt-3'}`}>
+  const renderAssistantBubble = (
+    entry: AssistantChatEntry,
+    isRun: boolean,
+    showAvatar: boolean,
+    afterCall: boolean,
+  ) => (
+    <div
+      key={entry.id}
+      className={`animate-rise-in flex items-end gap-2 ${afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'}`}
+    >
       <div className="flex h-7 w-7 shrink-0 items-center justify-center">
         {showAvatar ? <MiniOrb size="xs" live={entry.streaming} /> : null}
       </div>
@@ -1631,9 +1777,11 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                         const isLastInRun =
                           !next || next.kind !== entry.kind || nextAt - entry.at > TIME_RUN_GAP_MS;
 
+                        const afterCall = prev?.kind === 'call';
+
                         return entry.kind === 'user'
-                          ? renderUserBubble(entry, isRun)
-                          : renderAssistantBubble(entry, isRun, isLastInRun);
+                          ? renderUserBubble(entry, isRun, afterCall)
+                          : renderAssistantBubble(entry, isRun, isLastInRun, afterCall);
                       })}
 
                       {pendingConfirmations.length > 0 ? (
