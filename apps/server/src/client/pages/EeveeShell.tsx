@@ -32,7 +32,7 @@ import { MiniOrb } from '../components/MiniOrb.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot, UserAvatar } from '../components/SettingsKit.js';
 import { TaskDetailView } from '../components/TaskDetailView.js';
 import { notify } from '../components/Toast.js';
-import { renderChatMarkdown } from '../lib/chat-markdown.js';
+import { renderChatText } from '../lib/chat-markdown.js';
 import { SettingsPage, type SettingsTab } from './SettingsPage.js';
 
 type TaskStatus = 'queued' | 'provisioning' | 'running' | 'completed' | 'failed' | 'cancelled';
@@ -1393,7 +1393,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                 }, 1200);
               }
             }}
-            dangerouslySetInnerHTML={{ __html: renderChatMarkdown(entry.text) }}
+            dangerouslySetInnerHTML={{ __html: renderChatText(entry.text) }}
           />
         )}
       </div>

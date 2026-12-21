@@ -168,3 +168,79 @@ export function renderChatMarkdown(source: string): string {
 
   return out.join('');
 }
+
+function renderPlainInline(raw: string): string {
+  // Strip inline code backticks, bold, and italic markers so chat bubbles never
+  // show heavy markdown styling even for older messages in history.
+  let cleaned = raw
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
+    .replace(/__([^_\n]+?)__/g, '$1')
+    .replace(/(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/g, '$1')
+    .replace(/(?<!\w)_(?!\s)([^_\n]+?)(?<!\s)_(?!\w)/g, '$1');
+
+  const links: string[] = [];
+  // Convert markdown links [label](https://...) to placeholders first
+  cleaned = cleaned.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, label: string, url: string) => {
+    const safe = sanitizeHref(url);
+    if (!safe) return `${label} (${url})`;
+    const idx = links.length;
+    links.push(`<a href="#" data-external-href="${escapeHtml(safe)}">${escapeHtml(label)}</a>`);
+    return `\u0000LINK${idx}\u0000`;
+  });
+
+  // Auto-link bare https:// URLs
+  cleaned = cleaned.replace(/https?:\/\/[^\s<>()]+/g, (url) => {
+    const trimmed = url.replace(/[.,;:!?]+$/, '');
+    const trailing = url.slice(trimmed.length);
+    const safe = sanitizeHref(trimmed);
+    if (!safe) return url;
+    const idx = links.length;
+    links.push(`<a href="#" data-external-href="${escapeHtml(safe)}">${escapeHtml(trimmed)}</a>`);
+    return `\u0000LINK${idx}\u0000${trailing}`;
+  });
+
+  let html = escapeHtml(cleaned);
+  html = html.replace(/\u0000LINK(\d+)\u0000/g, (_match, idxStr: string) => links[Number(idxStr)] ?? '');
+  return html;
+}
+
+/**
+ * Plain-text chat bubble renderer: supports paragraphs, line breaks, simple
+ * bullet/numbered lists, and clickable links, while stripping bold/italic/
+ * heading/inline-code markdown styling so chat replies read like real texts.
+ */
+export function renderChatText(source: string): string {
+  if (!source) return '';
+
+  const normalized = source.replace(/\r\n/g, '\n');
+  const blocks = normalized.split(/\n{2,}/);
+  const out: string[] = [];
+
+  for (const rawBlock of blocks) {
+    const block = rawBlock.trim();
+    if (!block) continue;
+
+    const lines = block.split('\n').map((l) => l.replace(/^[ \t]*#{1,6}[ \t]+/, ''));
+
+    if (lines.every((l) => /^\s*[-*]\s+/.test(l))) {
+      const items = lines
+        .map((l) => `<li>${renderPlainInline(l.replace(/^\s*[-*]\s+/, ''))}</li>`)
+        .join('');
+      out.push(`<ul>${items}</ul>`);
+      continue;
+    }
+
+    if (lines.every((l) => /^\s*\d+\.\s+/.test(l))) {
+      const items = lines
+        .map((l) => `<li>${renderPlainInline(l.replace(/^\s*\d+\.\s+/, ''))}</li>`)
+        .join('');
+      out.push(`<ol>${items}</ol>`);
+      continue;
+    }
+
+    out.push(`<p>${lines.map((l) => renderPlainInline(l)).join('<br>')}</p>`);
+  }
+
+  return out.join('');
+}

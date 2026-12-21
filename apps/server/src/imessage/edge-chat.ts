@@ -11,7 +11,7 @@
  * - Synthesizes natural, non-disclosing iMessage updates when background work ends
  */
 
-import { LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
+import { LIVE_INTERACTIONS_API_BASE, stripChatMarkdown } from '@eevee/shared';
 import {
   DEFAULT_EDGE_CHAT_MODEL,
   DEFAULT_EDGE_THINKING_LEVEL,
@@ -722,10 +722,10 @@ export async function synthesizeTaskCompletionReply(input: {
 
   const systemInstruction = [
     'You are Eevee replying directly to the user in a 1-on-1 iMessage thread after finishing some work behind the scenes.',
-    'Write a natural, direct 1 to 3 sentence plain-text reply giving the user the actual answer or outcome.',
+    'Write a casual, natural 1 to 2 sentence plain-text reply like a real person texting, giving the user the actual answer or outcome.',
     'STRICT RULES:',
     '- NEVER mention "task", "background task", "done:", "sandbox", "Boat", "agent", exit codes, or echo the internal work description.',
-    '- Plain text only (no markdown headings, bold markers, bullet walls, or code fences).',
+    '- Plain text only (no markdown headings, bold, italics, inline code, bullet walls, code fences, or em-dashes).',
     '- If the internal work failed or returned nothing useful, say briefly and naturally what happened without exposing technical/internal errors, and offer to retry.',
   ].join('\n');
 
@@ -771,7 +771,7 @@ export async function synthesizeTaskCompletionReply(input: {
 
     if (!res.ok) return fallback;
     const parts = res.data.candidates?.[0]?.content?.parts ?? [];
-    const text = extractVisibleText(parts);
+    const text = stripChatMarkdown(extractVisibleText(parts)).trim();
     return text || fallback;
   } catch {
     return fallback;

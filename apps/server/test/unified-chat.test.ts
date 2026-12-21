@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { EEVEE_CHAT_SYSTEM_INSTRUCTION, isLegacyDefaultChatInstruction, stripChatMarkdown } from '@eevee/shared';
 import {
   buildMultimodalGeminiContents,
   resolveChatThinkingLevel,
+  resolveUnifiedChatSystemInstruction,
   runUnifiedChatTurn,
 } from '../src/chat/agent.js';
+import { renderChatText } from '../src/client/lib/chat-markdown.js';
 import type { Env } from '../src/env.js';
 
 function makeStubEnv(opts?: {
@@ -212,4 +215,91 @@ test('runUnifiedChatTurn invokes fetch without binding `this` to an options obje
 
   assert.equal(result.ok, true);
   assert.equal(result.reply, 'Workers-safe fetch!');
+});
+
+test('chat persona upgrades legacy default instructions and enforces proactive, no-markdown texting style', () => {
+  const legacyDesktopPrompt =
+    'You are Eevee, a concise, helpful, capable personal desktop assistant. Use clear markdown formatting when helpful and answer directly without filler.';
+  assert.equal(isLegacyDefaultChatInstruction(legacyDesktopPrompt), true);
+  assert.equal(resolveUnifiedChatSystemInstruction(legacyDesktopPrompt), EEVEE_CHAT_SYSTEM_INSTRUCTION);
+  assert.equal(resolveUnifiedChatSystemInstruction(undefined), EEVEE_CHAT_SYSTEM_INSTRUCTION);
+  assert.equal(resolveUnifiedChatSystemInstruction('Custom pirate persona.'), 'Custom pirate persona.');
+
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /NO markdown styling/i);
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /Text like a real person/i);
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /Act like a real personal assistant/i);
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /open a support ticket/i);
+});
+
+test('stripChatMarkdown removes bold, italics, inline code, and headings while keeping plain bullets', () => {
+  const raw = [
+    '### Refund options',
+    'It is **not automatically refundable** under *Google One* terms (`one.google.com`).',
+    '* **Google Play**: 48-hour window at [Play](https://play.google.com/store/account/orderhistory)',
+    '- Check foo_bar_baz and 2 * 3 = 6',
+  ].join('\n');
+
+  const chatPlain = stripChatMarkdown(raw, { preserveLinks: true });
+  assert.doesNotMatch(chatPlain, /\*\*|###|`/);
+  assert.match(chatPlain, /^Refund options\n/);
+  assert.match(chatPlain, /not automatically refundable under Google One terms \(one\.google\.com\)/);
+  assert.match(chatPlain, /- Google Play: 48-hour window at \[Play\]\(https:\/\/play\.google\.com\/store\/account\/orderhistory\)/);
+  assert.match(chatPlain, /foo_bar_baz and 2 \* 3 = 6/);
+
+  const imessagePlain = stripChatMarkdown(raw);
+  assert.match(imessagePlain, /Play \(https:\/\/play\.google\.com\/store\/account\/orderhistory\)/);
+});
+
+test('runUnifiedChatTurn upgrades legacy desktop systemInstruction and strips markdown from replies', async () => {
+  const env = makeStubEnv();
+  let capturedSystem = '';
+  const mockFetch: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      systemInstruction?: { parts?: Array<{ text?: string }> };
+    };
+    capturedSystem = body.systemInstruction?.parts?.[0]?.text ?? '';
+    return Response.json({
+      candidates: [
+        {
+          content: {
+            role: 'model',
+            parts: [
+              {
+                text: 'Looks like **Google One** has a *48-hour* window on `play.google.com` — want me to try opening a ticket for u?',
+              },
+            ],
+          },
+        },
+      ],
+    });
+  };
+
+  const result = await runUnifiedChatTurn({
+    env,
+    userId: 'user-1',
+    apiKey: 'test-key',
+    messages: [{ role: 'user', text: 'can u check if i can get a refund' }],
+    systemInstruction:
+      'You are Eevee, a concise, helpful, capable personal desktop assistant. Use clear markdown formatting when helpful and answer directly without filler.',
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(result.ok, true);
+  assert.match(capturedSystem, /NO markdown styling/i);
+  assert.doesNotMatch(capturedSystem, /Use clear markdown formatting/i);
+  assert.equal(
+    result.reply,
+    'Looks like Google One has a 48-hour window on play.google.com — want me to try opening a ticket for u?',
+  );
+});
+
+test('renderChatText renders bullets and links without bold, italic, code, or heading styling', () => {
+  const html = renderChatText(
+    '### Quick check\n\nIt is **not refundable** on `one.google.com` with *exceptions*.\n\n- **Play**: https://play.google.com/store\n- [Apple](https://reportaproblem.apple.com) <script>alert(1)</script>',
+  );
+  assert.doesNotMatch(html, /<strong>|<em>|<code>|<script>|md-heading/);
+  assert.match(html, /<p>Quick check<\/p>/);
+  assert.match(html, /not refundable on one\.google\.com with exceptions\./);
+  assert.match(html, /<ul><li>Play: <a href="#" data-external-href="https:\/\/play\.google\.com\/store">https:\/\/play\.google\.com\/store<\/a><\/li>/);
+  assert.match(html, /<a href="#" data-external-href="https:\/\/reportaproblem\.apple\.com">Apple<\/a> &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 });
