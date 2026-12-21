@@ -458,7 +458,10 @@ test('End-to-end cloud MCP OAuth lifecycle serves both Eevee live tools and Task
   assert.equal(revokedResult.newlyAuthRequired.length, 1);
   assert.equal(revokedResult.newlyAuthRequired[0]!.id, created.id);
   assert.equal(revokedResult.connections[0]!.state, 'auth_required');
-  assert.equal(revokedResult.connections[0]!.error, 'the access token is invalid or expired');
+  assert.equal(
+    revokedResult.connections[0]!.error,
+    'OAuth token refresh failed (invalid_grant: refresh token revoked). Sign in again.',
+  );
 
   // 7. Sign out OAuth clears tokens & tools, and Tasks no longer mount it
   const signedOut = await signOutMcpOAuth(env, 'u1', created.id, mockFetch);
@@ -515,4 +518,242 @@ test('RemoteMcpClient and OAuth discovery invoke default globalThis.fetch with g
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('RemoteMcpClient refreshes at most once on 401 and reuses the refreshed headers', async () => {
+  let forceRefreshCalls = 0;
+  let currentToken = 'expired-token';
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url !== 'https://mcp.wok.example/mcp') return new Response('not found', { status: 404 });
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+    const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+    if (auth !== 'Bearer fresh-token') {
+      return new Response('Unauthorized', {
+        status: 401,
+        headers: {
+          'www-authenticate': 'Bearer error="invalid_token", error_description="the access token is invalid or expired"',
+        },
+      });
+    }
+    const rpc = JSON.parse(String(init?.body)) as { id?: number; method: string };
+    if (rpc.method === 'initialize') {
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: 'Wok' } } });
+    }
+    if (rpc.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    if (rpc.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { tools: [] } });
+    return new Response('not found', { status: 404 });
+  };
+
+  const client = new RemoteMcpClient({
+    url: 'https://mcp.wok.example/mcp',
+    transport: 'http',
+    getAuthHeaders: async (forceRefresh) => {
+      if (forceRefresh) {
+        forceRefreshCalls += 1;
+        currentToken = 'fresh-token';
+      }
+      return { Authorization: `Bearer ${currentToken}` };
+    },
+    fetchImpl: mockFetch,
+  });
+
+  await client.probe();
+  assert.equal(forceRefreshCalls, 1, 'should only force-refresh once per 401');
+});
+
+test('Concurrent MCP verify/refresh coalesces single-use rotating refresh tokens without signing out', async () => {
+  const env = createTestEnv();
+  let activeAccessToken = 'access-v1';
+  let activeRefreshToken = 'refresh-v1';
+  let refreshCount = 0;
+  let tokenFamilyRevoked = false;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+
+    if (url === 'https://mcp.wok.example/.well-known/oauth-protected-resource/mcp') {
+      return Response.json({
+        resource: 'https://mcp.wok.example/mcp',
+        authorization_servers: ['https://auth.wok.example'],
+        scopes_supported: ['mail:read'],
+      });
+    }
+    if (url === 'https://auth.wok.example/.well-known/oauth-authorization-server') {
+      return Response.json({
+        issuer: 'https://auth.wok.example',
+        authorization_endpoint: 'https://auth.wok.example/authorize',
+        token_endpoint: 'https://auth.wok.example/token',
+        registration_endpoint: 'https://auth.wok.example/register',
+        scopes_supported: ['openid', 'mail:read', 'offline_access'],
+        code_challenge_methods_supported: ['S256'],
+      });
+    }
+    if (url === 'https://auth.wok.example/register') {
+      return Response.json({ client_id: 'wok-client-1', token_endpoint_auth_method: 'none' });
+    }
+    if (url === 'https://auth.wok.example/token') {
+      const form = new URLSearchParams(String(init?.body ?? ''));
+      if (form.get('grant_type') === 'authorization_code') {
+        return Response.json({
+          access_token: activeAccessToken,
+          refresh_token: activeRefreshToken,
+          expires_in: 10800,
+          token_type: 'Bearer',
+        });
+      }
+      if (form.get('grant_type') === 'refresh_token') {
+        refreshCount += 1;
+        const sentRefresh = form.get('refresh_token');
+        // Simulate network latency so concurrent callers overlap.
+        await new Promise((r) => setTimeout(r, 40));
+        if (tokenFamilyRevoked || sentRefresh !== activeRefreshToken) {
+          // Strict OAuth 2.1 reuse detection: revokes the entire token family!
+          tokenFamilyRevoked = true;
+          return new Response(
+            JSON.stringify({ error: 'invalid_grant', error_description: 'refresh token already used' }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        activeAccessToken = `access-v${refreshCount + 1}`;
+        activeRefreshToken = `refresh-v${refreshCount + 1}`;
+        return Response.json({
+          access_token: activeAccessToken,
+          refresh_token: activeRefreshToken,
+          expires_in: 10800,
+          token_type: 'Bearer',
+        });
+      }
+    }
+    if (url === 'https://mcp.wok.example/mcp') {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (tokenFamilyRevoked || auth !== `Bearer ${activeAccessToken}`) {
+        return new Response('Unauthorized', {
+          status: 401,
+          headers: {
+            'www-authenticate':
+              'Bearer resource_metadata="https://mcp.wok.example/.well-known/oauth-protected-resource/mcp", scope="mail:read", error="invalid_token", error_description="the access token is invalid or expired"',
+          },
+        });
+      }
+      const rpc = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      if (rpc.method === 'initialize') {
+        return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: 'Wok' } } });
+      }
+      if (rpc.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (rpc.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { tools: [] } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  // Connect & authorize Wok
+  const created = await upsertMcpConnection(env, 'u1', { name: 'wok', url: 'https://mcp.wok.example/mcp' }, mockFetch);
+  const oauthStart = await startMcpOAuth(env, 'u1', created.id, 'https://eevee.work/v1/mcp/connections', '/', mockFetch);
+  const authUrl = new URL(oauthStart.url);
+  // Also assert offline_access is requested when advertised by the authorization server.
+  assert.ok(
+    (authUrl.searchParams.get('scope') ?? '').split(/\s+/).includes('offline_access'),
+    `expected offline_access in requested scope, got: ${authUrl.searchParams.get('scope')}`,
+  );
+  await completeMcpOAuth(env, authUrl.searchParams.get('state')!, 'code-1', mockFetch);
+
+  // Simulate 3 hours passing: server rejects access-v1 with 401.
+  activeAccessToken = 'access-expired-on-server';
+
+  // Two concurrent verify calls (e.g. EeveeShell + ConnectionsSection or two tabs)
+  const [r1, r2] = await Promise.all([
+    verifyMcpConnections(env, 'u1', { force: true, fetchImpl: mockFetch }),
+    verifyMcpConnections(env, 'u1', { force: true, fetchImpl: mockFetch }),
+  ]);
+
+  assert.equal(tokenFamilyRevoked, false, 'refresh token must not be reused concurrently');
+  assert.equal(refreshCount, 1, 'token endpoint should be called exactly once');
+  assert.equal(r1.newlyAuthRequired.length, 0);
+  assert.equal(r2.newlyAuthRequired.length, 0);
+  assert.equal(r1.connections[0]!.state, 'connected');
+  assert.equal(r2.connections[0]!.state, 'connected');
+});
+
+test('Transient 503 during OAuth token refresh does not wipe tokens or sign out the connection', async () => {
+  const env = createTestEnv();
+  let tokenEndpointStatus = 200;
+  let serverAcceptsV1 = true;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+
+    if (url === 'https://mcp.wok2.example/.well-known/oauth-authorization-server') {
+      return Response.json({
+        issuer: 'https://mcp.wok2.example',
+        authorization_endpoint: 'https://mcp.wok2.example/authorize',
+        token_endpoint: 'https://mcp.wok2.example/token',
+        registration_endpoint: 'https://mcp.wok2.example/register',
+        code_challenge_methods_supported: ['S256'],
+      });
+    }
+    if (url === 'https://mcp.wok2.example/register') {
+      return Response.json({ client_id: 'wok2-client', token_endpoint_auth_method: 'none' });
+    }
+    if (url === 'https://mcp.wok2.example/token') {
+      const form = new URLSearchParams(String(init?.body ?? ''));
+      if (form.get('grant_type') === 'authorization_code') {
+        return Response.json({
+          access_token: 'v1',
+          refresh_token: 'r1',
+          expires_in: 10800,
+          token_type: 'Bearer',
+        });
+      }
+      if (tokenEndpointStatus !== 200) {
+        return new Response('Service Unavailable', { status: tokenEndpointStatus });
+      }
+      return Response.json({
+        access_token: 'v2',
+        refresh_token: 'r2',
+        expires_in: 10800,
+        token_type: 'Bearer',
+      });
+    }
+    if (url === 'https://mcp.wok2.example/mcp') {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      const ok = (serverAcceptsV1 && auth === 'Bearer v1') || auth === 'Bearer v2';
+      if (!ok) {
+        return new Response('Unauthorized', {
+          status: 401,
+          headers: {
+            'www-authenticate': 'Bearer error="invalid_token", error_description="the access token is invalid or expired"',
+          },
+        });
+      }
+      const rpc = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      if (rpc.method === 'initialize') {
+        return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: 'Wok2' } } });
+      }
+      if (rpc.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (rpc.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { tools: [] } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const created = await upsertMcpConnection(env, 'u1', { name: 'wok2', url: 'https://mcp.wok2.example/mcp' }, mockFetch);
+  const oauthStart = await startMcpOAuth(env, 'u1', created.id, 'https://eevee.work/v1/mcp/connections', '/', mockFetch);
+  await completeMcpOAuth(env, new URL(oauthStart.url).searchParams.get('state')!, 'code-2', mockFetch);
+
+  // Access token expires, and /token is temporarily returning 503.
+  serverAcceptsV1 = false;
+  tokenEndpointStatus = 503;
+
+  const duringOutage = await verifyMcpConnections(env, 'u1', { force: true, fetchImpl: mockFetch });
+  assert.equal(duringOutage.newlyAuthRequired.length, 0);
+  assert.equal(duringOutage.connections[0]!.state, 'connected');
+  assert.equal(duringOutage.connections[0]!.oauthStatus.hasRefreshToken, true, 'refresh token must be preserved across 503');
+
+  // Once /token recovers, next verify refreshes cleanly to v2.
+  tokenEndpointStatus = 200;
+  const recovered = await verifyMcpConnections(env, 'u1', { force: true, fetchImpl: mockFetch });
+  assert.equal(recovered.newlyAuthRequired.length, 0);
+  assert.equal(recovered.connections[0]!.state, 'connected');
 });

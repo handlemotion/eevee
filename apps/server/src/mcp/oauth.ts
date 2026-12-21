@@ -497,10 +497,13 @@ export async function refreshOAuthTokens(params: {
   });
   const rawText = await res.text();
   if (!res.ok) {
-    throw new McpAuthError(
-      `OAuth token refresh failed (${formatOAuthTokenError(res.status, rawText)}). Sign in again.`,
-      res.status,
-    );
+    const formatted = formatOAuthTokenError(res.status, rawText);
+    // Only treat 400/401/403 as terminal OAuth rejections (e.g. invalid_grant, invalid_client).
+    // Transient 429/5xx responses must throw a plain Error so saved refresh tokens are preserved.
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
+      throw new McpAuthError(`OAuth token refresh failed (${formatted}). Sign in again.`, res.status);
+    }
+    throw new Error(`OAuth token refresh temporarily failed (${formatted}).`);
   }
   return parseTokenResponse(JSON.parse(rawText) as Record<string, unknown>, params.refreshToken);
 }

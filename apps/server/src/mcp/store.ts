@@ -45,7 +45,12 @@ import type {
 
 export const MCP_OAUTH_CALLBACK_PATH = '/v1/mcp/oauth/callback';
 const OAUTH_STATE_TTL_MS = 15 * 60_000;
+const REFRESH_LOCK_TTL_MS = 20_000;
+const REFRESH_WAIT_TIMEOUT_MS = 6_000;
+const REFRESH_POLL_INTERVAL_MS = 150;
 const RESERVED_LIVE_TOOL_NAMES = ['end_call', 'delegate_task'];
+
+const inFlightOAuthRefreshes = new Map<string, Promise<Record<string, string>>>();
 
 export class McpConnectionError extends Error {
   constructor(
@@ -279,9 +284,221 @@ function getOAuthClientForRefresh(
   return undefined;
 }
 
+function refreshLockStateKey(connectionId: string): string {
+  return `refresh-lock:${connectionId}`;
+}
+
+async function acquireRefreshLease(
+  env: Env,
+  userId: string,
+  connectionId: string,
+  holder: string,
+): Promise<boolean> {
+  const now = Date.now();
+  const res = await env.DB.prepare(
+    'insert into mcp_oauth_states (state, user_id, connection_id, payload_enc, return_to, expires_at) ' +
+      'values (?, ?, ?, ?, null, ?) ' +
+      'on conflict (state) do update set payload_enc = excluded.payload_enc, expires_at = excluded.expires_at ' +
+      'where mcp_oauth_states.expires_at < ? ' +
+      'returning payload_enc',
+  )
+    .bind(refreshLockStateKey(connectionId), userId, connectionId, holder, now + REFRESH_LOCK_TTL_MS, now)
+    .first<{ payload_enc: string }>();
+  return res?.payload_enc === holder;
+}
+
+async function releaseRefreshLease(env: Env, connectionId: string, holder: string): Promise<void> {
+  await env.DB.prepare('delete from mcp_oauth_states where state = ? and payload_enc = ?')
+    .bind(refreshLockStateKey(connectionId), holder)
+    .run()
+    .catch(() => undefined);
+}
+
+function isFreshEnough(
+  tokens: CloudMcpOAuthSecret['tokens'],
+  failedAccessToken: string | undefined,
+): boolean {
+  if (!tokens?.accessToken) return false;
+  if (failedAccessToken && tokens.accessToken === failedAccessToken) return false;
+  return !isTokenExpiring(tokens);
+}
+
+async function refreshConnectionOAuthLocked(
+  env: Env,
+  row: McpConnectionRow,
+  forceRefresh: boolean,
+  failedAccessToken: string | undefined,
+  fetchImpl?: typeof fetch,
+): Promise<Record<string, string>> {
+  const holder = crypto.randomUUID();
+  const deadline = Date.now() + REFRESH_WAIT_TIMEOUT_MS;
+
+  for (;;) {
+    const currentRow = await loadRow(env, row.user_id, row.id);
+    if (!currentRow) return {};
+    row.secret_enc = currentRow.secret_enc;
+
+    const currentSecret = await readSecret(env, currentRow);
+    const currentOAuth = currentSecret.oauth;
+    const currentTokens = currentOAuth?.tokens;
+
+    if (currentTokens?.accessToken && isFreshEnough(currentTokens, failedAccessToken)) {
+      return { Authorization: `Bearer ${currentTokens.accessToken}` };
+    }
+
+    if (!currentOAuth || !currentTokens?.accessToken) {
+      if (currentRow.state === 'auth_required' && currentRow.error) {
+        throw new McpAuthError(currentRow.error, 401);
+      }
+      return {};
+    }
+
+    const refreshToken = currentTokens.refreshToken;
+    const tokenEndpoint = currentOAuth.tokenEndpoint;
+    const client = getOAuthClientForRefresh(currentRow, currentSecret);
+    if (!refreshToken || !tokenEndpoint || !client) {
+      return forceRefresh ? {} : { Authorization: `Bearer ${currentTokens.accessToken}` };
+    }
+
+    const acquired = await acquireRefreshLease(env, row.user_id, row.id, holder);
+    if (!acquired) {
+      if (Date.now() >= deadline) {
+        if (!forceRefresh && currentTokens.expiresAt !== undefined && currentTokens.expiresAt > Date.now()) {
+          return { Authorization: `Bearer ${currentTokens.accessToken}` };
+        }
+        throw new Error('OAuth token refresh is already in progress.');
+      }
+      await new Promise((r) => setTimeout(r, REFRESH_POLL_INTERVAL_MS));
+      continue;
+    }
+
+    try {
+      // Re-read after acquiring the lease in case the previous holder just rotated the token.
+      const lockedRow = await loadRow(env, row.user_id, row.id);
+      if (!lockedRow) return {};
+      row.secret_enc = lockedRow.secret_enc;
+
+      const lockedSecret = await readSecret(env, lockedRow);
+      const lockedOAuth = lockedSecret.oauth;
+      const lockedTokens = lockedOAuth?.tokens;
+
+      if (lockedTokens?.accessToken && isFreshEnough(lockedTokens, failedAccessToken)) {
+        return { Authorization: `Bearer ${lockedTokens.accessToken}` };
+      }
+
+      if (!lockedOAuth || !lockedTokens?.accessToken) {
+        if (lockedRow.state === 'auth_required' && lockedRow.error) {
+          throw new McpAuthError(lockedRow.error, 401);
+        }
+        return {};
+      }
+
+      const lockedRefreshToken = lockedTokens.refreshToken;
+      const lockedTokenEndpoint = lockedOAuth.tokenEndpoint;
+      const lockedClient = getOAuthClientForRefresh(lockedRow, lockedSecret);
+      if (!lockedRefreshToken || !lockedTokenEndpoint || !lockedClient) {
+        return forceRefresh ? {} : { Authorization: `Bearer ${lockedTokens.accessToken}` };
+      }
+
+      const seenEnc = lockedRow.secret_enc;
+      try {
+        const refreshed = await refreshOAuthTokens({
+          tokenEndpoint: lockedTokenEndpoint,
+          refreshToken: lockedRefreshToken,
+          client: lockedClient,
+          resource: lockedOAuth.resource,
+          fetchImpl,
+          allowLoopbackHttp: allowLoopback(env),
+        });
+        const nextSecret: CloudMcpConnectionSecret = {
+          ...lockedSecret,
+          oauth: {
+            ...lockedOAuth,
+            tokens: refreshed,
+          },
+        };
+        const nextEnc = await encryptSecret(env, row.user_id, row.id, nextSecret);
+        const updateRes = seenEnc !== null
+          ? await env.DB.prepare(
+              'update mcp_connections set secret_enc = ?, updated_at = ? where id = ? and user_id = ? and secret_enc = ?',
+            )
+              .bind(nextEnc, Date.now(), row.id, row.user_id, seenEnc)
+              .run()
+          : await env.DB.prepare('update mcp_connections set secret_enc = ?, updated_at = ? where id = ? and user_id = ?')
+              .bind(nextEnc, Date.now(), row.id, row.user_id)
+              .run();
+
+        if ((updateRes.meta.changes ?? 0) > 0) {
+          row.secret_enc = nextEnc;
+          return { Authorization: `Bearer ${refreshed.accessToken}` };
+        }
+
+        // Another writer updated secret_enc concurrently (e.g. interactive re-auth); prefer their tokens if valid.
+        const latestRow = await loadRow(env, row.user_id, row.id);
+        if (latestRow) {
+          const latestSecret = await readSecret(env, latestRow);
+          if (isFreshEnough(latestSecret.oauth?.tokens, failedAccessToken)) {
+            row.secret_enc = latestRow.secret_enc;
+            return { Authorization: `Bearer ${latestSecret.oauth!.tokens!.accessToken}` };
+          }
+          await env.DB.prepare('update mcp_connections set secret_enc = ?, updated_at = ? where id = ? and user_id = ?')
+            .bind(nextEnc, Date.now(), row.id, row.user_id)
+            .run();
+          row.secret_enc = nextEnc;
+        }
+        return { Authorization: `Bearer ${refreshed.accessToken}` };
+      } catch (error) {
+        if (error instanceof McpAuthError) {
+          // Check whether another writer already rotated or re-authorized before wiping tokens.
+          const latestRow = await loadRow(env, row.user_id, row.id);
+          if (latestRow && latestRow.secret_enc !== seenEnc) {
+            const latestSecret = await readSecret(env, latestRow);
+            if (isFreshEnough(latestSecret.oauth?.tokens, failedAccessToken)) {
+              row.secret_enc = latestRow.secret_enc;
+              return { Authorization: `Bearer ${latestSecret.oauth!.tokens!.accessToken}` };
+            }
+          }
+
+          const nextSecret: CloudMcpConnectionSecret = {
+            ...lockedSecret,
+            oauth: {
+              ...lockedOAuth,
+            },
+          };
+          delete nextSecret.oauth!.tokens;
+          const nextEnc = await encryptSecret(env, row.user_id, row.id, nextSecret);
+          const clearRes = seenEnc !== null
+            ? await env.DB.prepare(
+                "update mcp_connections set secret_enc = ?, state = 'auth_required', error = ?, updated_at = ? where id = ? and user_id = ? and secret_enc = ?",
+              )
+                .bind(nextEnc, error.message, Date.now(), row.id, row.user_id, seenEnc)
+                .run()
+            : await env.DB.prepare(
+                "update mcp_connections set secret_enc = ?, state = 'auth_required', error = ?, updated_at = ? where id = ? and user_id = ?",
+              )
+                .bind(nextEnc, error.message, Date.now(), row.id, row.user_id)
+                .run();
+          if ((clearRes.meta.changes ?? 0) > 0) {
+            row.secret_enc = nextEnc;
+          }
+          throw error;
+        }
+        // Transient error (network timeout, 429, 5xx): preserve tokens and let caller treat as transient.
+        if (!forceRefresh && lockedTokens.expiresAt !== undefined && lockedTokens.expiresAt > Date.now()) {
+          return { Authorization: `Bearer ${lockedTokens.accessToken}` };
+        }
+        throw error;
+      }
+    } finally {
+      await releaseRefreshLease(env, row.id, holder);
+    }
+  }
+}
+
 /**
  * Resolves fresh auth headers for a remote MCP connection, refreshing OAuth tokens
- * when expiring or when `forceRefresh` is true. Persists rotated tokens back to D1.
+ * when expiring or when `forceRefresh` is true. Coordinates refreshes across concurrent
+ * callers (in-isolate singleflight + D1 lease + secret CAS) and persists rotated tokens back to D1.
  */
 export async function resolveConnectionAuthHeaders(
   env: Env,
@@ -305,55 +522,20 @@ export async function resolveConnectionAuthHeaders(
     return { Authorization: `Bearer ${tokens.accessToken}` };
   }
 
-  const refreshToken = tokens.refreshToken;
-  const tokenEndpoint = oauth.tokenEndpoint;
-  const client = getOAuthClientForRefresh(row, secret);
-  if (!refreshToken || !tokenEndpoint || !client) {
-    return forceRefresh ? {} : { Authorization: `Bearer ${tokens.accessToken}` };
+  const failedAccessToken = forceRefresh ? tokens.accessToken : undefined;
+  const inflightKey = `${row.user_id}:${row.id}`;
+  const existing = inFlightOAuthRefreshes.get(inflightKey);
+  if (existing) {
+    return existing;
   }
 
-  try {
-    const refreshed = await refreshOAuthTokens({
-      tokenEndpoint,
-      refreshToken,
-      client,
-      resource: oauth.resource,
-      fetchImpl,
-      allowLoopbackHttp: allowLoopback(env),
-    });
-    const nextSecret: CloudMcpConnectionSecret = {
-      ...secret,
-      oauth: {
-        ...oauth,
-        tokens: refreshed,
-      },
-    };
-    const nextEnc = await encryptSecret(env, row.user_id, row.id, nextSecret);
-    await env.DB.prepare('update mcp_connections set secret_enc = ?, updated_at = ? where id = ? and user_id = ?')
-      .bind(nextEnc, Date.now(), row.id, row.user_id)
-      .run();
-    row.secret_enc = nextEnc;
-    return { Authorization: `Bearer ${refreshed.accessToken}` };
-  } catch (error) {
-    if (error instanceof McpAuthError) {
-      const nextSecret: CloudMcpConnectionSecret = {
-        ...secret,
-        oauth: {
-          ...oauth,
-        },
-      };
-      delete nextSecret.oauth!.tokens;
-      const nextEnc = await encryptSecret(env, row.user_id, row.id, nextSecret);
-      await env.DB.prepare(
-        "update mcp_connections set secret_enc = ?, state = 'auth_required', error = ?, updated_at = ? where id = ? and user_id = ?",
-      )
-        .bind(nextEnc, error.message, Date.now(), row.id, row.user_id)
-        .run();
-      row.secret_enc = nextEnc;
-      return {};
+  const promise = refreshConnectionOAuthLocked(env, row, forceRefresh, failedAccessToken, fetchImpl).finally(() => {
+    if (inFlightOAuthRefreshes.get(inflightKey) === promise) {
+      inFlightOAuthRefreshes.delete(inflightKey);
     }
-    return forceRefresh ? {} : { Authorization: `Bearer ${tokens.accessToken}` };
-  }
+  });
+  inFlightOAuthRefreshes.set(inflightKey, promise);
+  return promise;
 }
 
 export async function listMcpConnections(env: Env, userId: string): Promise<CloudMcpConnectionView[]> {
@@ -770,12 +952,24 @@ export async function startMcpOAuth(
     allowLoopbackHttp: allowLoopback(env),
   });
 
-  const scope =
+  const baseScope =
     row.oauth_scopes?.trim() ||
     challenge?.scope?.trim() ||
     (discovered.scopesSupported && discovered.scopesSupported.length > 0
       ? discovered.scopesSupported.join(' ')
       : undefined);
+
+  const serverSupportsOfflineAccess =
+    discovered.authServer.scopes_supported?.includes('offline_access') === true ||
+    discovered.protectedResource?.scopes_supported?.includes('offline_access') === true;
+
+  let scope = baseScope;
+  if (!row.oauth_scopes?.trim() && serverSupportsOfflineAccess) {
+    const scopeTokens = baseScope ? baseScope.split(/\s+/).filter(Boolean) : [];
+    if (!scopeTokens.includes('offline_access')) {
+      scope = [...scopeTokens, 'offline_access'].join(' ');
+    }
+  }
 
   let client: CloudMcpOAuthClientCredentials;
   if (row.oauth_client_id?.trim()) {
@@ -1078,7 +1272,12 @@ export async function buildTaskMcpConfig(
 
   for (const row of rows) {
     if (row.enabled !== 1 || row.state !== 'connected') continue;
-    const headers = await resolveConnectionAuthHeaders(env, row, false, fetchImpl);
+    let headers: Record<string, string>;
+    try {
+      headers = await resolveConnectionAuthHeaders(env, row, false, fetchImpl);
+    } catch {
+      continue;
+    }
     // If auth was required/oauth and refresh cleared tokens (state became auth_required), skip cleanly.
     if (row.auth_mode === 'oauth' && Object.keys(headers).length === 0) continue;
 

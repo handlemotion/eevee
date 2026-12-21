@@ -701,10 +701,11 @@ export async function refreshOAuthTokens(params: {
   });
   const rawText = await res.text();
   if (!res.ok) {
-    throw new McpAuthError(
-      `OAuth token refresh failed (${formatOAuthTokenError(res.status, rawText)}). Sign in again.`,
-      res.status,
-    );
+    const formatted = formatOAuthTokenError(res.status, rawText);
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
+      throw new McpAuthError(`OAuth token refresh failed (${formatted}). Sign in again.`, res.status);
+    }
+    throw new Error(`OAuth token refresh temporarily failed (${formatted}).`);
   }
   return parseTokenResponse(JSON.parse(rawText) as Record<string, unknown>, params.refreshToken);
 }
