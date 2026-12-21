@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.0](https://github.com/handlemotion/eevee/compare/desktop-v0.10.2...desktop-v0.11.0) (2026-12-21)
+
+
+### Features
+
+* **chat:** unify web and desktop chat with live Durable Object WebSocket sync ([7ac2449](https://github.com/handlemotion/eevee/commit/7ac2449072980ce809fa90bc904eb87ba1c3f399))
+* **desktop:** native macOS Liquid Glass call controls and dual-speech orb ([bc88227](https://github.com/handlemotion/eevee/commit/bc882279ed633d3b3adf185264bd5fae801eaf07))
+* **desktop:** refine orb overlay, call mode shortcut, and end-call controls ([c1b5b77](https://github.com/handlemotion/eevee/commit/c1b5b77df495cbda0bad263f49a7a790474182f1))
+
 ## [0.10.2](https://github.com/handlemotion/eevee/compare/desktop-v0.10.1...desktop-v0.10.2) (2026-12-21)
 
 
