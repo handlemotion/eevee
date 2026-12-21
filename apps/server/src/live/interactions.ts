@@ -124,6 +124,47 @@ export async function getCloudVoiceStatus(env: Env, userId: string): Promise<{
   };
 }
 
+function sanitizeSchemaNodeForOpenAi(node: unknown): Record<string, unknown> {
+  if (typeof node !== 'object' || node === null || Array.isArray(node)) {
+    return {};
+  }
+  const src = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(src)) {
+    // OpenAPI 3.0 `nullable` is added by `sanitizeSchemaForGemini` but rejected by some OpenAI JSON Schema validators.
+    if (key === 'nullable') continue;
+    if (key === 'properties' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      const cleanProps: Record<string, unknown> = {};
+      for (const [propKey, propVal] of Object.entries(value as Record<string, unknown>)) {
+        cleanProps[propKey] = sanitizeSchemaNodeForOpenAi(propVal);
+      }
+      out.properties = cleanProps;
+    } else if (key === 'items') {
+      out.items = sanitizeSchemaNodeForOpenAi(value);
+    } else if ((key === 'anyOf' || key === 'oneOf') && Array.isArray(value)) {
+      out[key] = value.map((item) => sanitizeSchemaNodeForOpenAi(item));
+    } else {
+      out[key] = value;
+    }
+  }
+  // OpenAI rejects `type: "array"` schemas that omit `items` even when `strict: false`.
+  if (out.type === 'array' && (typeof out.items !== 'object' || out.items === null)) {
+    out.items = {};
+  }
+  return out;
+}
+
+export function sanitizeParametersForOpenAi(parameters: unknown): Record<string, unknown> {
+  const clean = sanitizeSchemaNodeForOpenAi(parameters);
+  if (clean.type !== 'object') {
+    clean.type = 'object';
+  }
+  if (typeof clean.properties !== 'object' || clean.properties === null || Array.isArray(clean.properties)) {
+    clean.properties = {};
+  }
+  return clean;
+}
+
 export async function createCloudLiveInteraction(
   env: Env,
   userId: string,
@@ -273,11 +314,15 @@ export async function createCloudLiveInteraction(
         type: 'function',
         name: t.name,
         description: typeof t.description === 'string' ? t.description : t.name,
-        parameters:
-          t.parameters && typeof t.parameters === 'object'
-            ? t.parameters
-            : { type: 'object', properties: {} },
+        parameters: sanitizeParametersForOpenAi(t.parameters),
       }));
+    // OpenAI's Responses API defaults `strict` to `true` on function tools, which rejects
+    // optional parameters and schemas without `additionalProperties: false` (including all
+    // built-in and MCP tools), causing async `responses_validation_failed` in GPT-Live.
+    const openAiResponsesTools = openAiTools.map((t) => ({
+      ...t,
+      strict: false,
+    }));
     const fullInstructions = [effectiveSystemInstruction, combinedMemoryContext].filter(Boolean).join('\n\n');
 
     if (isOpenAiGptLiveModel(model)) {
@@ -288,6 +333,10 @@ export async function createCloudLiveInteraction(
         );
       }
 
+      const gptLiveFrontendHint =
+        'All connected MCP tools, web search, memory tools, task delegation, and end_call are wired through your backend delegation. Whenever the user asks about a connected service/MCP tool, current information, memory, or ending the call, immediately delegate to the backend instead of saying tools are unavailable or not wired.';
+      const liveFrontendInstructions = [fullInstructions, gptLiveFrontendHint].filter(Boolean).join('\n\n');
+
       const liveRes = await fetchImpl('https://api.openai.com/v1/live/sessions', {
         method: 'POST',
         headers: {
@@ -297,7 +346,7 @@ export async function createCloudLiveInteraction(
         body: JSON.stringify({
           session: {
             model,
-            ...(fullInstructions ? { instructions: fullInstructions } : {}),
+            ...(liveFrontendInstructions ? { instructions: liveFrontendInstructions } : {}),
             audio: {
               output: {
                 voice: resolvedOpenAiVoice,
@@ -310,8 +359,9 @@ export async function createCloudLiveInteraction(
                 instructions:
                   fullInstructions ||
                   'Use tools when needed and return concise, grounded results for a spoken conversation.',
-                tools: [{ type: 'web_search' }, ...openAiTools],
+                tools: [{ type: 'web_search' }, ...openAiResponsesTools],
                 tool_choice: 'auto',
+                parallel_tool_calls: true,
               },
             },
           },

@@ -249,6 +249,7 @@ export class LiveSession {
         mediaStream,
         audioElement: this.deps.audioElement,
         exchangeSdp: (sdpOffer) => this.deps.createGrant({ sdpOffer }),
+        onLog: this.deps.callbacks.onLog,
       });
       grant = result.grant;
       if (this.closed) {

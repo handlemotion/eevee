@@ -394,6 +394,20 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
     model: 'gpt-live-1.2',
     voice: 'marin',
     sdpOffer: 'v=0\r\ns=offer\r\n',
+    tools: [
+      {
+        type: 'function',
+        name: 'mcp_wok_list_items',
+        description: '[wok] List items',
+        parameters: {
+          type: 'object',
+          properties: {
+            filter: { type: 'string', nullable: true },
+            tags: { type: 'array' },
+          },
+        },
+      },
+    ],
     fetchImpl: fakeFetch,
   });
 
@@ -403,7 +417,25 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
   const transport = calls[0]!.body.transport as Record<string, unknown>;
   assert.equal(session.model, 'gpt-live-1.2');
   assert.deepEqual(session.audio, { output: { voice: 'marin' } });
-  assert.equal((session.delegation as Record<string, unknown>).type, 'responses');
+  const delegation = session.delegation as {
+    type: string;
+    responses: { tools: Array<Record<string, unknown>> };
+  };
+  assert.equal(delegation.type, 'responses');
+  const fnTools = delegation.responses.tools.filter((t) => t.type === 'function');
+  assert.equal(fnTools.length >= 2, true);
+  for (const fnTool of fnTools) {
+    assert.equal(fnTool.strict, false);
+  }
+  const wokTool = fnTools.find((t) => t.name === 'mcp_wok_list_items');
+  assert.ok(wokTool);
+  assert.deepEqual(wokTool.parameters, {
+    type: 'object',
+    properties: {
+      filter: { type: 'string' },
+      tags: { type: 'array', items: {} },
+    },
+  });
   assert.deepEqual(transport, { type: 'webrtc', sdp: 'v=0\r\ns=offer\r\n' });
 
   assert.equal(grant.provider, 'openai');

@@ -24,6 +24,7 @@ export interface OpenAiLiveConnectOptions {
   exchangeSdp: (sdpOffer: string) => Promise<LiveInteractionGrant>;
   createPeerConnection?: () => RTCPeerConnection;
   transcriptFlushMs?: number;
+  onLog?: (message: string) => void;
 }
 
 class AsyncEventQueue<T> {
@@ -507,15 +508,18 @@ export async function connectOpenAiLive(
     if (type === 'error') {
       const errObj = ev.error && typeof ev.error === 'object' ? (ev.error as Record<string, unknown>) : {};
       const code = typeof errObj.code === 'string' ? errObj.code : undefined;
-      // Non-fatal Responses validation errors keep the live voice session open.
+      const message = typeof errObj.message === 'string' ? errObj.message : 'OpenAI GPT-Live error';
+      // Non-fatal Responses validation errors keep the live voice session open, but surface
+      // the message so schema/tool configuration issues are visible instead of failing silently.
       if (code === 'responses_validation_failed') {
+        opts.onLog?.(`GPT-Live backend tools warning (${code}): ${message}`);
         return;
       }
       queue.push({
         event_type: 'error',
         error: {
           code: errObj.code,
-          message: typeof errObj.message === 'string' ? errObj.message : 'OpenAI GPT-Live error',
+          message,
         },
       });
     }

@@ -182,6 +182,7 @@ test('connectOpenAiLive exchanges WebRTC SDP via /v1/live/sessions and translate
   };
 
   let exchangedOffer = '';
+  const logs: string[] = [];
   const { grant, connection } = await connectOpenAiLive({
     mediaStream: {
       getTracks: () => [],
@@ -190,6 +191,7 @@ test('connectOpenAiLive exchanges WebRTC SDP via /v1/live/sessions and translate
     audioElement: { srcObject: null },
     createPeerConnection: () => fakePc as unknown as RTCPeerConnection,
     transcriptFlushMs: 20,
+    onLog: (msg) => logs.push(msg),
     exchangeSdp: async (sdpOffer) => {
       exchangedOffer = sdpOffer;
       return {
@@ -265,4 +267,5 @@ test('connectOpenAiLive exchanges WebRTC SDP via /v1/live/sessions and translate
   assert.equal(received.some((e) => e.event_type === 'output.transcript.delta' && e.source === 'model' && e.delta === 'Hey!'), true);
   assert.equal(received.some((e) => e.event_type === 'function_call' && e.name === 'end_call' && e.call_id === 'call_end_1'), true);
   assert.equal(received.some((e) => e.event_type === 'error'), false);
+  assert.equal(logs.some((line) => line.includes('responses_validation_failed') && line.includes('non-fatal warning')), true);
 });

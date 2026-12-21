@@ -101,6 +101,7 @@ function toResponsesTools(declarations: GeminiFunctionDeclaration[]): Array<Reco
       name: decl.name,
       description: decl.description || decl.name,
       parameters: decl.parameters ?? { type: 'object', properties: {} },
+      strict: false,
     });
   }
   return tools;
