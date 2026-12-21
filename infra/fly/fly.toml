@@ -3,14 +3,14 @@
 #   fly deploy -c infra/fly/fly.toml --dockerfile infra/fly/Dockerfile
 
 app = "eevee-worker"
-primary_region = "dfw"
+primary_region = "iad"
 
 [build]
   dockerfile = "Dockerfile"
 
 [env]
   EEVEE_SERVER_URL = "https://eevee.work"
-  EEVEE_WORKER_NAME = "Fly Worker (dfw)"
+  EEVEE_WORKER_NAME = "Fly Worker (iad)"
   EEVEE_WORKSPACE = "/data/workspace"
   EEVEE_WORKER_STATE_DIR = "/data/worker-state"
   EEVEE_DISPLAY = ":99"
@@ -28,4 +28,5 @@ primary_region = "dfw"
   memory = "4096mb"
 
 [[restart]]
-  policy = "no"
+  policy = "on-failure"
+  max_retries = 3
