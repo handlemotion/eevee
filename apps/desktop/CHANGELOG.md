@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.2](https://github.com/handlemotion/eevee/compare/desktop-v0.13.1...desktop-v0.13.2) (2026-12-21)
+
+
+### Fixes
+
+* **desktop:** recover wake-word microphone after audio route changes or stalls ([c34b8de](https://github.com/handlemotion/eevee/commit/c34b8defce07a87adf1d14bb9794d2705fd5c79c))
+
 ## [0.13.1](https://github.com/handlemotion/eevee/compare/desktop-v0.13.0...desktop-v0.13.1) (2026-12-21)
 
 
