@@ -159,11 +159,18 @@ export interface ChatAttachment {
 
 export interface SyncedChatMessage {
   id: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'call';
   text: string;
   source?: 'text' | 'voice';
   error?: string;
   at: number;
+}
+
+export interface StartedTaskMeta {
+  taskId: string;
+  description: string;
+  target: 'cloud' | 'computer';
+  status: string;
 }
 
 export interface CloudTaskSummary {
@@ -259,12 +266,14 @@ export async function api<T = Record<string, unknown>>(path: string, init: Reque
 
 export function parseGeminiSseChunk(buffer: string): {
   textDelta: string;
+  startedTasks: StartedTaskMeta[];
   remainder: string;
 } {
   const normalized = buffer.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
   const remainder = lines.pop() ?? '';
   let textDelta = '';
+  const startedTasks: StartedTaskMeta[] = [];
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -275,6 +284,14 @@ export function parseGeminiSseChunk(buffer: string): {
     try {
       const parsed = JSON.parse(data) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }>;
+        eeveeMeta?: {
+          startedTasks?: Array<{
+            taskId?: unknown;
+            description?: unknown;
+            target?: unknown;
+            status?: unknown;
+          }>;
+        };
       };
       const parts = parsed.candidates?.[0]?.content?.parts;
       if (Array.isArray(parts)) {
@@ -284,12 +301,25 @@ export function parseGeminiSseChunk(buffer: string): {
           }
         }
       }
+      const tasks = parsed.eeveeMeta?.startedTasks;
+      if (Array.isArray(tasks)) {
+        for (const t of tasks) {
+          if (typeof t?.taskId === 'string' && t.taskId.trim() && typeof t?.description === 'string') {
+            startedTasks.push({
+              taskId: t.taskId.trim(),
+              description: t.description,
+              target: t.target === 'computer' ? 'computer' : 'cloud',
+              status: typeof t.status === 'string' ? t.status : 'provisioning',
+            });
+          }
+        }
+      }
     } catch {
       // Ignore malformed chunk
     }
   }
 
-  return { textDelta, remainder };
+  return { textDelta, startedTasks, remainder };
 }
 
 export async function streamWebChat(
@@ -302,7 +332,7 @@ export async function streamWebChat(
     mode?: 'auto' | 'fast' | 'deep';
     timeZone?: string;
   },
-  onDelta: (delta: string) => void,
+  onDelta: (delta: string, meta?: { startedTasks: StartedTaskMeta[] }) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch('/v1/chat/stream', {
@@ -340,12 +370,16 @@ export async function streamWebChat(
       buffer += decoder.decode(value, { stream: true });
       const parsed = parseGeminiSseChunk(buffer);
       buffer = parsed.remainder;
-      if (parsed.textDelta) onDelta(parsed.textDelta);
+      if (parsed.textDelta || parsed.startedTasks.length > 0) {
+        onDelta(parsed.textDelta, parsed.startedTasks.length > 0 ? { startedTasks: parsed.startedTasks } : undefined);
+      }
     }
     buffer += decoder.decode();
     if (buffer.trim()) {
       const parsed = parseGeminiSseChunk(`${buffer}\n`);
-      if (parsed.textDelta) onDelta(parsed.textDelta);
+      if (parsed.textDelta || parsed.startedTasks.length > 0) {
+        onDelta(parsed.textDelta, parsed.startedTasks.length > 0 ? { startedTasks: parsed.startedTasks } : undefined);
+      }
     }
   } finally {
     reader.releaseLock();

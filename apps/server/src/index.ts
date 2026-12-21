@@ -28,6 +28,7 @@ import {
   fetchFastWeather,
   saveUserLocation,
 } from './context/ambient.js';
+import { runUnifiedChatTurn } from './chat/agent.js';
 import { type Env } from './env.js';
 import {
   createCloudLiveInteraction,
@@ -1318,9 +1319,10 @@ app.post('/v1/chat/stream', async (c) => {
       text: string;
       attachments?: Array<{ mimeType: string; dataBase64: string }>;
     }>;
-    mode: 'auto' | 'fast' | 'deep';
-    systemInstruction: string;
-    timeZone: string;
+    mode?: 'auto' | 'fast' | 'deep';
+    systemInstruction?: string;
+    timeZone?: string;
+    sessionId?: string;
   }>(c);
 
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
@@ -1330,94 +1332,53 @@ app.post('/v1/chat/stream', async (c) => {
 
   const apiKey = await resolveVoiceKey(c.env, user.id);
   const mode = body.mode === 'deep' ? 'deep' : body.mode === 'fast' ? 'fast' : 'auto';
-  const model = 'gemini-helium';
-  const thinkingLevel = mode === 'deep' ? 'high' : 'low';
 
-  const memoryEngine = new MemoryEngine(c.env.DB, user.id);
-  const memoryContext = await Promise.race([
-    (async () => {
-      const profile = await memoryEngine.getProfile();
-      if (!profile.enabled) return '';
-      return memoryEngine.buildSessionMemoryContext();
-    })().catch(() => ''),
-    new Promise<string>((resolve) => setTimeout(() => resolve(''), 350)),
-  ]);
-
-  const timeContext = formatCurrentTimeContext({
-    now: new Date(),
-    ...(typeof body.timeZone === 'string' && body.timeZone.trim() ? { timeZone: body.timeZone.trim() } : {}),
+  const result = await runUnifiedChatTurn({
+    env: c.env,
+    userId: user.id,
+    apiKey,
+    messages: rawMessages,
+    mode,
+    ...(typeof body.systemInstruction === 'string' ? { systemInstruction: body.systemInstruction } : {}),
+    ...(typeof body.timeZone === 'string' ? { timeZone: body.timeZone } : {}),
+    ...(typeof body.sessionId === 'string' ? { sessionId: body.sessionId } : {}),
+    waitUntil: (p) => {
+      try {
+        c.executionCtx.waitUntil(p);
+      } catch {
+        // Ignore in unit tests without executionCtx
+      }
+    },
   });
 
-  const systemParts: string[] = [
-    typeof body.systemInstruction === 'string' && body.systemInstruction.trim()
-      ? body.systemInstruction.trim()
-      : 'You are Eevee, a concise, helpful, capable personal desktop assistant. Use clear formatting and answer directly.',
-    timeContext,
-  ];
-  if (memoryContext.trim()) {
-    systemParts.push(`Relevant user memory:\n${memoryContext.trim()}`);
-  }
-
-  const contents = rawMessages
-    .slice(-24)
-    .map((m) => {
-      const parts: Array<Record<string, unknown>> = [];
-      if (typeof m.text === 'string' && m.text.trim()) {
-        parts.push({ text: m.text });
-      }
-      if (Array.isArray(m.attachments)) {
-        for (const att of m.attachments.slice(0, 6)) {
-          if (
-            att &&
-            typeof att.mimeType === 'string' &&
-            typeof att.dataBase64 === 'string' &&
-            att.dataBase64.length > 0
-          ) {
-            parts.push({
-              inlineData: {
-                mimeType: att.mimeType,
-                data: att.dataBase64,
-              },
-            });
-          }
-        }
-      }
-      return {
-        role: m.role === 'model' ? 'model' : 'user',
-        parts: parts.length > 0 ? parts : [{ text: '' }],
-      };
-    });
-
-  const upstream = await fetch(
-    `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
-    {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemParts.join('\n\n') }],
-        },
-        contents,
-        tools: [{ google_search: {} }],
-        generationConfig: {
-          thinkingConfig: { thinkingLevel },
-        },
-      }),
-    },
-  );
-
-  if (!upstream.ok || !upstream.body) {
-    const errText = await upstream.text().catch(() => '');
+  if (!result.ok) {
     return c.json(
-      { error: 'upstream_error', message: errText.slice(0, 400) || `HTTP ${upstream.status}` },
-      upstream.status >= 400 && upstream.status < 600 ? (upstream.status as 400) : 502,
+      { error: 'upstream_error', message: result.error ?? 'Chat agent failed.' },
+      502,
     );
   }
 
-  return new Response(upstream.body, {
+  const payload: Record<string, unknown> = {
+    candidates: [
+      {
+        content: {
+          role: 'model',
+          parts: [{ text: result.reply }],
+        },
+      },
+    ],
+    ...(result.searchQueries.length > 0
+      ? { groundingMetadata: { webSearchQueries: result.searchQueries } }
+      : {}),
+    eeveeMeta: {
+      modelUsed: result.modelUsed,
+      thinkingLevel: result.thinkingLevel,
+      startedTasks: result.startedTasks,
+    },
+  };
+
+  const sseBody = `data: ${JSON.stringify(payload)}\n\ndata: [DONE]\n\n`;
+  return new Response(sseBody, {
     status: 200,
     headers: {
       'content-type': 'text/event-stream; charset=utf-8',
@@ -1473,7 +1434,7 @@ app.get('/v1/chat/messages', async (c) => {
       .bind(user.id, limit)
       .all<{
         id: string;
-        role: 'user' | 'assistant';
+        role: 'user' | 'assistant' | 'call';
         text: string;
         source: 'text' | 'voice';
         error: string | null;
@@ -1483,7 +1444,7 @@ app.get('/v1/chat/messages', async (c) => {
     return c.json({
       messages: (results ?? []).map((row) => ({
         id: row.id,
-        role: row.role === 'assistant' ? 'assistant' : 'user',
+        role: row.role === 'assistant' ? 'assistant' : row.role === 'call' ? 'call' : 'user',
         text: row.text ?? '',
         source: row.source === 'voice' ? 'voice' : 'text',
         ...(row.error ? { error: row.error } : {}),
@@ -1517,9 +1478,9 @@ app.post('/v1/chat/messages', async (c) => {
   const stmts = items
     .map((item, idx) => {
       const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 128) : crypto.randomUUID();
-      const role = item.role === 'assistant' ? 'assistant' : 'user';
-      const text = typeof item.text === 'string' ? item.text.slice(0, 32_000) : '';
-      const source = item.source === 'voice' ? 'voice' : 'text';
+      const role = item.role === 'assistant' ? 'assistant' : item.role === 'call' ? 'call' : 'user';
+      const text = typeof item.text === 'string' ? item.text.slice(0, 64_000) : '';
+      const source = item.source === 'voice' || role === 'call' ? 'voice' : 'text';
       const error = typeof item.error === 'string' && item.error.trim() ? item.error.trim().slice(0, 2000) : null;
       const createdAt = typeof item.at === 'number' && Number.isFinite(item.at) ? Math.trunc(item.at) : now + idx;
       if (!text && !error) return null;
@@ -1545,6 +1506,15 @@ app.delete('/v1/chat/messages', async (c) => {
   const user = c.get('user');
   await ensureChatMessagesTable(c.env.DB);
   await c.env.DB.prepare('delete from chat_messages where user_id = ?').bind(user.id).run();
+  return c.json({ ok: true });
+});
+
+app.delete('/v1/chat/messages/:id', async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id')?.trim();
+  if (!id) return c.json({ error: 'invalid_request' }, 400);
+  await ensureChatMessagesTable(c.env.DB);
+  await c.env.DB.prepare('delete from chat_messages where user_id = ? and id = ?').bind(user.id, id).run();
   return c.json({ ok: true });
 });
 

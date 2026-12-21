@@ -105,6 +105,7 @@ const bridge: GranolaBridge = {
   sendChatPrompt: (input) => ipcRenderer.invoke('granola:send-chat-prompt', input),
   stopChatStream: () => ipcRenderer.invoke('granola:stop-chat-stream'),
   cancelChatTask: (entryId) => ipcRenderer.invoke('granola:cancel-chat-task', entryId),
+  deleteChatEntry: (entryId) => ipcRenderer.invoke('granola:delete-chat-entry', entryId),
   insertContextDivider: () => ipcRenderer.invoke('granola:insert-context-divider'),
   captureScreenAttachment: () => ipcRenderer.invoke('granola:capture-screen'),
   pickImageAttachments: () => ipcRenderer.invoke('granola:pick-images'),

@@ -55,7 +55,30 @@ interface TaskChatEntry {
   finishedAt?: number;
 }
 
-type AnyChatEntry = UserChatEntry | AssistantChatEntry | TaskChatEntry | { id: string; kind: 'divider'; at: number };
+interface CallTranscriptTurn {
+  source: 'user' | 'model';
+  text: string;
+  at: number;
+}
+
+interface CallChatEntry {
+  id: string;
+  kind: 'call';
+  startedAt: number;
+  endedAt?: number;
+  status: 'active' | 'ended';
+  summary?: string;
+  turns: CallTranscriptTurn[];
+  /** Legacy voice turn ids collapsed into this virtual call card, if any. */
+  legacyIds?: string[];
+}
+
+type AnyChatEntry =
+  | UserChatEntry
+  | AssistantChatEntry
+  | TaskChatEntry
+  | CallChatEntry
+  | { id: string; kind: 'divider'; at: number };
 
 interface DesktopChatSnapshot {
   entries: AnyChatEntry[];
@@ -79,6 +102,7 @@ interface DesktopBridge {
   }): Promise<void>;
   stopChatStream(): Promise<void>;
   cancelChatTask(entryId: string): Promise<void>;
+  deleteChatEntry?(entryId: string): Promise<void>;
   pickImageAttachments(): Promise<ChatAttachment[]>;
   openExternal(url: string): Promise<void>;
   toggleTalk(): void;
@@ -201,6 +225,111 @@ function getUserLetter(user: { name: string; email: string } | null): string {
 }
 
 const TIME_RUN_GAP_MS = 20 * 60_000;
+const LEGACY_VOICE_CALL_GAP_MS = 3 * 60_000;
+
+function formatCallDuration(startedAt: number, endedAt?: number): string {
+  const secs = Math.max(0, Math.round(((endedAt ?? Date.now()) - startedAt) / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
+function parseSyncedCallEntry(m: SyncedChatMessage): CallChatEntry {
+  try {
+    const parsed = JSON.parse(m.text) as Partial<CallChatEntry>;
+    const turns = Array.isArray(parsed.turns)
+      ? parsed.turns.filter(
+          (t): t is CallTranscriptTurn =>
+            typeof t === 'object' &&
+            t !== null &&
+            (t.source === 'user' || t.source === 'model') &&
+            typeof t.text === 'string',
+        )
+      : [];
+    return {
+      id: m.id,
+      kind: 'call',
+      startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : m.at,
+      ...(typeof parsed.endedAt === 'number' ? { endedAt: parsed.endedAt } : {}),
+      status: parsed.status === 'active' ? 'active' : 'ended',
+      ...(typeof parsed.summary === 'string' && parsed.summary.trim() ? { summary: parsed.summary } : {}),
+      turns,
+    };
+  } catch {
+    return {
+      id: m.id,
+      kind: 'call',
+      startedAt: m.at,
+      endedAt: m.at,
+      status: 'ended',
+      summary: m.text || 'Voice call',
+      turns: [],
+    };
+  }
+}
+
+type TimelineItem = UserChatEntry | AssistantChatEntry | CallChatEntry;
+
+/**
+ * Builds the chat timeline, keeping native `call` entries as WhatsApp-style call bubbles
+ * and automatically folding legacy consecutive `source === 'voice'` bubbles into call cards.
+ */
+function buildTimelineItems(entries: AnyChatEntry[]): TimelineItem[] {
+  const out: TimelineItem[] = [];
+  let legacyCall: CallChatEntry | null = null;
+
+  const flushLegacy = () => {
+    if (!legacyCall) return;
+    const firstUser = legacyCall.turns.find((t) => t.source === 'user')?.text;
+    legacyCall.summary = firstUser
+      ? firstUser.length > 90
+        ? `${firstUser.slice(0, 87)}…`
+        : firstUser
+      : `${legacyCall.turns.length} voice ${legacyCall.turns.length === 1 ? 'turn' : 'turns'}`;
+    out.push(legacyCall);
+    legacyCall = null;
+  };
+
+  for (const entry of entries) {
+    if (entry.kind === 'call') {
+      flushLegacy();
+      out.push(entry);
+      continue;
+    }
+    if (entry.kind !== 'user' && entry.kind !== 'assistant') {
+      continue;
+    }
+    if (entry.source === 'voice' && !(entry.kind === 'assistant' && entry.error)) {
+      const turn: CallTranscriptTurn = {
+        source: entry.kind === 'user' ? 'user' : 'model',
+        text: entry.text,
+        at: entry.at,
+      };
+      if (legacyCall && entry.at - (legacyCall.endedAt ?? legacyCall.startedAt) <= LEGACY_VOICE_CALL_GAP_MS) {
+        legacyCall.turns.push(turn);
+        legacyCall.endedAt = entry.at;
+        legacyCall.legacyIds?.push(entry.id);
+      } else {
+        flushLegacy();
+        legacyCall = {
+          id: `voice-call-${entry.id}`,
+          kind: 'call',
+          startedAt: entry.at,
+          endedAt: entry.at,
+          status: 'ended',
+          turns: [turn],
+          legacyIds: [entry.id],
+        };
+      }
+      continue;
+    }
+    flushLegacy();
+    out.push(entry);
+  }
+  flushLegacy();
+  return out;
+}
 
 export interface EeveeShellProps {
   /** Provided on web when authenticated; on desktop populated from `window.granola.bootstrap()`. */
@@ -239,6 +368,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSection, setActiveSection] = useState<ActiveSection>(getInitialSection);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [stickToBottom, setStickToBottom] = useState(true);
   const [composerHeight, setComposerHeight] = useState(76);
@@ -254,11 +384,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   stickToBottomRef.current = stickToBottom;
 
   const conversation = useMemo(
-    () =>
-      chatState.entries.filter(
-        (entry): entry is UserChatEntry | AssistantChatEntry =>
-          entry.kind === 'user' || entry.kind === 'assistant',
-      ),
+    () => buildTimelineItems(chatState.entries),
     [chatState.entries],
   );
 
@@ -405,22 +531,24 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       if (cancelled) return;
 
       const msgEntries: AnyChatEntry[] = (msgRes.messages ?? []).map((m) =>
-        m.role === 'assistant'
-          ? {
-              id: m.id,
-              kind: 'assistant' as const,
-              text: m.text,
-              at: m.at,
-              source: m.source ?? 'text',
-              ...(m.error ? { error: m.error } : {}),
-            }
-          : {
-              id: m.id,
-              kind: 'user' as const,
-              text: m.text,
-              at: m.at,
-              source: m.source ?? 'text',
-            },
+        m.role === 'call'
+          ? parseSyncedCallEntry(m)
+          : m.role === 'assistant'
+            ? {
+                id: m.id,
+                kind: 'assistant' as const,
+                text: m.text,
+                at: m.at,
+                source: m.source ?? 'text',
+                ...(m.error ? { error: m.error } : {}),
+              }
+            : {
+                id: m.id,
+                kind: 'user' as const,
+                text: m.text,
+                at: m.at,
+                source: m.source ?? 'text',
+              },
       );
 
       const taskEntries: TaskChatEntry[] = (taskRes.tasks ?? []).map((t) => ({
@@ -539,7 +667,10 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
     const historyForModel = [
       ...conversation
-        .filter((e) => e.kind === 'user' || (!e.error && !e.streaming && e.text.trim()))
+        .filter(
+          (e): e is UserChatEntry | AssistantChatEntry =>
+            e.kind === 'user' || (e.kind === 'assistant' && !e.error && !e.streaming && Boolean(e.text.trim())),
+        )
         .slice(-19)
         .map((e) => ({
           role: (e.kind === 'assistant' ? 'model' : 'user') as 'user' | 'model',
@@ -577,16 +708,36 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     try {
       await streamWebChat(
         { messages: historyForModel, mode: 'auto' },
-        (delta) => {
-          accumulated += delta;
-          setChatState((prev) => ({
-            ...prev,
-            entries: prev.entries.map((entry) =>
+        (delta, meta) => {
+          if (delta) accumulated += delta;
+          setChatState((prev) => {
+            let entries = prev.entries.map((entry) =>
               entry.id === assistantId && entry.kind === 'assistant'
                 ? { ...entry, text: accumulated }
                 : entry,
-            ),
-          }));
+            );
+            if (meta?.startedTasks?.length) {
+              const nowTs = Date.now();
+              for (const t of meta.startedTasks) {
+                if (!entries.some((e) => e.kind === 'task' && e.taskId === t.taskId)) {
+                  entries = [
+                    ...entries,
+                    {
+                      id: `task-${t.taskId}`,
+                      kind: 'task',
+                      taskId: t.taskId,
+                      description: t.description,
+                      target: t.target,
+                      status: mapTaskStatus(t.status),
+                      createdAt: nowTs,
+                      updatedAt: nowTs,
+                    },
+                  ];
+                }
+              }
+            }
+            return { ...prev, entries };
+          });
         },
         controller.signal,
       );
@@ -694,6 +845,115 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     }));
   };
 
+  const handleDismissCall = async (entry: CallChatEntry) => {
+    const idsToDelete = entry.legacyIds && entry.legacyIds.length > 0 ? entry.legacyIds : [entry.id];
+    if (bridge?.deleteChatEntry) {
+      for (const id of idsToDelete) {
+        await bridge.deleteChatEntry(id).catch(() => undefined);
+      }
+      return;
+    }
+    const idSet = new Set(idsToDelete);
+    setChatState((prev) => ({
+      ...prev,
+      entries: prev.entries.filter((item) => !idSet.has(item.id)),
+    }));
+    for (const id of idsToDelete) {
+      void api(`/v1/chat/messages/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
+    }
+  };
+
+  const renderCallBubble = (entry: CallChatEntry) => {
+    const isExpanded = Boolean(expandedCallIds[entry.id]);
+    const isLive = entry.status === 'active';
+    const turnCount = entry.turns.length;
+
+    return (
+      <div key={entry.id} className="animate-rise-in mt-3 flex justify-center">
+        <div className="group w-full max-w-[440px] rounded-[14px] border border-[var(--canvas-border)] bg-[var(--dork-bubble)] px-3.5 py-2.5 text-[13px] text-[var(--text)]">
+          <div className="flex items-center justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={() =>
+                turnCount > 0 &&
+                setExpandedCallIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+              }
+              className={`flex min-w-0 flex-1 items-center gap-2.5 border-0 bg-transparent p-0 text-left ${
+                turnCount > 0 ? 'cursor-pointer' : 'cursor-default'
+              }`}
+            >
+              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--sidebar-item-active)] text-[var(--ink)]">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                </svg>
+              </span>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  {isLive ? <StatusDot tone="connected" /> : null}
+                  <span className="font-medium text-[var(--ink)]">
+                    {isLive ? 'Voice call · Live' : `Voice call · ${formatCallDuration(entry.startedAt, entry.endedAt)}`}
+                  </span>
+                  <span className="text-[11.5px] text-[var(--muted)]">{formatTimestamp(entry.startedAt)}</span>
+                </div>
+                <div className="truncate text-[12px] text-[var(--muted)]">
+                  {isLive
+                    ? turnCount > 0
+                      ? `${turnCount} spoken ${turnCount === 1 ? 'turn' : 'turns'}…`
+                      : 'Listening…'
+                    : entry.summary || `${turnCount} spoken ${turnCount === 1 ? 'turn' : 'turns'}`}
+                </div>
+              </div>
+            </button>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {turnCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedCallIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                  }
+                  className="cursor-pointer rounded-[6px] border-0 bg-transparent px-2 py-1 text-[11.5px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]"
+                >
+                  {isExpanded ? 'Hide' : `Transcript (${turnCount})`}
+                </button>
+              ) : null}
+              {!isLive ? (
+                <button
+                  type="button"
+                  onClick={() => void handleDismissCall(entry)}
+                  title="Remove call from chat"
+                  aria-label="Remove call from chat"
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--muted)] opacity-0 transition-opacity hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)] group-hover:opacity-100"
+                >
+                  ×
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {isExpanded && turnCount > 0 ? (
+            <div
+              data-selectable
+              className="mt-2.5 flex max-h-[240px] flex-col gap-1.5 overflow-y-auto border-t border-[var(--canvas-border)] pt-2.5 text-[12.5px] leading-[1.45]"
+            >
+              {entry.turns.map((turn, i) => (
+                <div key={`${entry.id}-t-${i}`} className="flex gap-2">
+                  <span className="w-11 shrink-0 text-[11.5px] font-medium text-[var(--muted)]">
+                    {turn.source === 'user' ? 'You' : 'Eevee'}
+                  </span>
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[var(--text)]">
+                    {turn.text}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
+
   const renderUserBubble = (entry: UserChatEntry, isRun: boolean) => (
     <div key={entry.id} className={`animate-rise-in flex flex-col items-end ${isRun ? 'mt-1' : 'mt-3'}`}>
       {entry.attachments && entry.attachments.length > 0 ? (
@@ -790,22 +1050,24 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       />
 
       {/* Left greyish sidebar */}
-      {sidebarOpen ? (
+      {!isDesktop || sidebarOpen ? (
         <aside className="flex w-[264px] shrink-0 flex-col bg-[var(--shell-bg)] select-none">
-          {/* Top strip: draggable for macOS traffic lights on desktop, clean collapse button on right */}
-          <div
-            className={`${isDesktop ? 'app-drag' : ''} mb-1.5 flex h-8 shrink-0 items-center justify-end pr-1.5 pt-[1px]`}
-          >
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(false)}
-              title="Collapse sidebar"
-              aria-label="Collapse sidebar"
-              className="app-no-drag inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]"
-            >
-              <IconSidebarSimpleLeftSquare size={15} aria-hidden="true" />
-            </button>
-          </div>
+          {/* Desktop top strip: draggable for macOS traffic lights + collapse button. Web: clean top padding, no collapse button. */}
+          {isDesktop ? (
+            <div className="app-drag mb-1.5 flex h-8 shrink-0 items-center justify-end pr-1.5 pt-[1px]">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+                className="app-no-drag inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]"
+              >
+                <IconSidebarSimpleLeftSquare size={15} aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <div className="h-2.5 shrink-0" />
+          )}
 
           <div className="flex min-h-0 flex-1 flex-col gap-3 px-1 pb-2">
             {/* Primary nav link rows */}
@@ -944,16 +1206,16 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       ) : null}
 
       {/* Right inset rounded content canvas */}
-      <main className={`flex min-w-0 flex-1 ${sidebarOpen ? 'pl-1' : ''}`}>
+      <main className={`flex min-w-0 flex-1 ${!isDesktop || sidebarOpen ? 'pl-1' : ''}`}>
         <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[12px] border border-[var(--canvas-border)] bg-[var(--canvas-bg)]">
           {/* Overlaid top chrome: never crops the scroll area */}
           <header
             className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-8 items-center justify-between pr-4 pt-[1px] ${
-              sidebarOpen ? 'pl-4' : isMacDesktop ? 'pl-[76px]' : 'pl-4'
+              !isDesktop || sidebarOpen ? 'pl-4' : isMacDesktop ? 'pl-[76px]' : 'pl-4'
             }`}
           >
             <div className="pointer-events-auto app-no-drag flex items-center">
-              {!sidebarOpen ? (
+              {isDesktop && !sidebarOpen ? (
                 <button
                   type="button"
                   onClick={() => setSidebarOpen(true)}
@@ -1104,13 +1366,18 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                       </div>
                     </div>
                   ) : (
-                    <div className="mt-auto flex flex-col">
+                    <div className="flex flex-col">
                       {conversation.map((entry, idx) => {
+                        if (entry.kind === 'call') {
+                          return renderCallBubble(entry);
+                        }
                         const prev = idx > 0 ? conversation[idx - 1] : undefined;
                         const next = idx + 1 < conversation.length ? conversation[idx + 1] : undefined;
-                        const isRun = prev?.kind === entry.kind && entry.at - prev.at <= TIME_RUN_GAP_MS;
+                        const prevAt = prev && prev.kind !== 'call' ? prev.at : 0;
+                        const nextAt = next && next.kind !== 'call' ? next.at : 0;
+                        const isRun = prev?.kind === entry.kind && entry.at - prevAt <= TIME_RUN_GAP_MS;
                         const isLastInRun =
-                          !next || next.kind !== entry.kind || next.at - entry.at > TIME_RUN_GAP_MS;
+                          !next || next.kind !== entry.kind || nextAt - entry.at > TIME_RUN_GAP_MS;
 
                         return entry.kind === 'user'
                           ? renderUserBubble(entry, isRun)

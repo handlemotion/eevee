@@ -6,6 +6,7 @@ import type { DesktopStore } from '../secrets.js';
 import type { ChatStore } from './store.js';
 import type {
   AssistantChatEntry,
+  CallChatEntry,
   ChatAttachment,
   ChatStateSnapshot,
   ChatStreamMessage,
@@ -23,14 +24,23 @@ const DEFAULT_CHAT_SYSTEM_INSTRUCTION =
 const TASK_POLL_INTERVAL_MS = 3_000;
 const TERMINAL_TASK_STATUSES = new Set<TaskStatus>(['completed', 'failed', 'cancelled']);
 
+export interface StartedTaskPayload {
+  taskId: string;
+  description: string;
+  target: 'cloud' | 'computer';
+  status: string;
+}
+
 export interface ParsedSseResult {
   textDelta: string;
   searchQueries: string[];
+  startedTasks: StartedTaskPayload[];
   remainder: string;
 }
 
 /**
- * Parses SSE chunks from Gemini's `:streamGenerateContent?alt=sse` endpoint.
+ * Parses SSE chunks from Gemini's `:streamGenerateContent?alt=sse` endpoint
+ * (and Eevee's unified `/v1/chat/stream` agent response).
  * Preserves incomplete trailing lines in `remainder` for the next read.
  */
 export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
@@ -39,6 +49,7 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
   const remainder = lines.pop() ?? '';
   let textDelta = '';
   const searchQueries: string[] = [];
+  const startedTasks: StartedTaskPayload[] = [];
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -51,6 +62,15 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
         content?: { parts?: Array<{ text?: unknown }> };
         groundingMetadata?: { webSearchQueries?: unknown };
       }>;
+      groundingMetadata?: { webSearchQueries?: unknown };
+      eeveeMeta?: {
+        startedTasks?: Array<{
+          taskId?: unknown;
+          description?: unknown;
+          target?: unknown;
+          status?: unknown;
+        }>;
+      };
     };
     try {
       parsed = JSON.parse(data);
@@ -68,7 +88,7 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
       }
     }
 
-    const queries = candidate?.groundingMetadata?.webSearchQueries;
+    const queries = candidate?.groundingMetadata?.webSearchQueries ?? parsed.groundingMetadata?.webSearchQueries;
     if (Array.isArray(queries)) {
       for (const q of queries) {
         if (typeof q === 'string' && q.trim() !== '') {
@@ -76,9 +96,23 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
         }
       }
     }
+
+    const tasks = parsed.eeveeMeta?.startedTasks;
+    if (Array.isArray(tasks)) {
+      for (const t of tasks) {
+        if (typeof t?.taskId === 'string' && t.taskId.trim() && typeof t?.description === 'string') {
+          startedTasks.push({
+            taskId: t.taskId.trim(),
+            description: t.description,
+            target: t.target === 'computer' ? 'computer' : 'cloud',
+            status: typeof t.status === 'string' ? t.status : 'provisioning',
+          });
+        }
+      }
+    }
   }
 
-  return { textDelta, searchQueries, remainder };
+  return { textDelta, searchQueries, startedTasks, remainder };
 }
 
 function mapTaskStatus(raw: string): TaskStatus {
@@ -114,6 +148,7 @@ export interface ChatServiceDeps {
 export class ChatService {
   private streamingEntryId: string | null = null;
   private streamAbort: AbortController | null = null;
+  private activeCallEntryId: string | null = null;
   private readonly taskTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private voicePhase: VoicePhase = 'idle';
   private voiceMuted = false;
@@ -136,9 +171,104 @@ export class ChatService {
   }
 
   setVoiceState(phase: VoicePhase, muted: boolean): void {
-    if (this.voicePhase === phase && this.voiceMuted === muted) return;
+    const prevPhase = this.voicePhase;
+    if (prevPhase === phase && this.voiceMuted === muted) return;
     this.voicePhase = phase;
     this.voiceMuted = muted;
+
+    if (phase === 'live' && prevPhase !== 'live') {
+      this.ensureActiveCallEntry();
+    } else if (prevPhase === 'live' && phase !== 'live') {
+      this.finalizeActiveCallEntry();
+    }
+
+    this.emit();
+  }
+
+  private ensureActiveCallEntry(): string {
+    if (this.activeCallEntryId) {
+      const existing = this.deps.chatStore.getById(this.activeCallEntryId);
+      if (existing && existing.kind === 'call' && existing.status === 'active') {
+        return existing.id;
+      }
+    }
+    const id = randomUUID();
+    const entry: CallChatEntry = {
+      id,
+      kind: 'call',
+      startedAt: Date.now(),
+      status: 'active',
+      turns: [],
+    };
+    this.deps.chatStore.append(entry);
+    this.activeCallEntryId = id;
+    return id;
+  }
+
+  private finalizeActiveCallEntry(): void {
+    const id = this.activeCallEntryId;
+    this.activeCallEntryId = null;
+    if (!id) return;
+
+    const current = this.deps.chatStore.getById(id);
+    if (!current || current.kind !== 'call') return;
+
+    // Drop empty calls (e.g. accidental wake-word trigger with no speech).
+    if (current.turns.length === 0) {
+      this.deps.chatStore.remove(id);
+      return;
+    }
+
+    const endedAt = Date.now();
+    const firstUserTurn = current.turns.find((t) => t.source === 'user')?.text;
+    const summary = firstUserTurn
+      ? firstUserTurn.length > 90
+        ? `${firstUserTurn.slice(0, 87)}…`
+        : firstUserTurn
+      : `${current.turns.length} voice ${current.turns.length === 1 ? 'turn' : 'turns'}`;
+
+    const finalized = this.deps.chatStore.update(id, (entry) =>
+      entry.kind === 'call'
+        ? {
+            ...entry,
+            status: 'ended',
+            endedAt,
+            summary,
+          }
+        : entry,
+    );
+
+    // Sync finalized call card to D1 so web & other devices show the same call bubble.
+    if (finalized && finalized.kind === 'call' && this.deps.desktopStore.getCloudSession() !== undefined) {
+      void this.deps
+        .getBackend()
+        .saveChatMessages([
+          {
+            id: finalized.id,
+            role: 'call',
+            source: 'voice',
+            text: JSON.stringify({
+              startedAt: finalized.startedAt,
+              endedAt: finalized.endedAt,
+              status: finalized.status,
+              summary: finalized.summary,
+              turns: finalized.turns.slice(-60),
+            }),
+            at: finalized.startedAt,
+          },
+        ])
+        .catch(() => undefined);
+    }
+  }
+
+  deleteEntry(entryId: string): void {
+    if (this.activeCallEntryId === entryId) {
+      this.activeCallEntryId = null;
+    }
+    if (!this.deps.chatStore.remove(entryId)) return;
+    if (this.deps.desktopStore.getCloudSession() !== undefined) {
+      void this.deps.getBackend().deleteChatMessage(entryId).catch(() => undefined);
+    }
     this.emit();
   }
 
@@ -149,6 +279,7 @@ export class ChatService {
 
   clearHistory(): void {
     this.stopStreaming();
+    this.activeCallEntryId = null;
     for (const timer of this.taskTimers.values()) clearTimeout(timer);
     this.taskTimers.clear();
     this.deps.chatStore.clearHistory();
@@ -159,26 +290,15 @@ export class ChatService {
     const trimmed = text.trim();
     if (!trimmed) return;
     const now = Date.now();
-    if (source === 'user') {
-      const entry: UserChatEntry = {
-        id: randomUUID(),
-        kind: 'user',
-        text: trimmed,
-        at: now,
-        source: 'voice',
-        mode: 'chat',
-      };
-      this.deps.chatStore.append(entry);
-    } else {
-      const entry: AssistantChatEntry = {
-        id: randomUUID(),
-        kind: 'assistant',
-        text: trimmed,
-        at: now,
-        source: 'voice',
-      };
-      this.deps.chatStore.append(entry);
-    }
+    const callId = this.ensureActiveCallEntry();
+    this.deps.chatStore.update(callId, (entry) =>
+      entry.kind === 'call'
+        ? {
+            ...entry,
+            turns: [...entry.turns, { source, text: trimmed, at: now }],
+          }
+        : entry,
+    );
     this.emit();
   }
 
@@ -249,7 +369,7 @@ export class ChatService {
     const seenQueries = new Set<string>();
     const traces: ChatTrace[] = [];
 
-    const appendDelta = (delta: string, queries: string[]) => {
+    const appendDelta = (delta: string, queries: string[], startedTasks?: StartedTaskPayload[]) => {
       let changed = false;
       if (delta.length > 0) {
         accumulatedText += delta;
@@ -264,6 +384,29 @@ export class ChatService {
             status: 'done',
           });
           changed = true;
+        }
+      }
+      if (Array.isArray(startedTasks) && startedTasks.length > 0) {
+        for (const t of startedTasks) {
+          const existing = this.deps.chatStore
+            .list()
+            .find((e) => e.kind === 'task' && e.taskId === t.taskId);
+          if (!existing) {
+            const taskEntryId = randomUUID();
+            const ts = Date.now();
+            this.deps.chatStore.append({
+              id: taskEntryId,
+              kind: 'task',
+              taskId: t.taskId,
+              description: t.description,
+              target: t.target,
+              status: mapTaskStatus(t.status),
+              createdAt: ts,
+              updatedAt: ts,
+            });
+            this.scheduleTaskPoll(taskEntryId, t.taskId);
+            changed = true;
+          }
         }
       }
       if (!changed) return;
@@ -385,8 +528,9 @@ export class ChatService {
     signal: AbortSignal,
   ): Promise<void> {
     const fetchImpl = this.deps.fetchImpl ?? fetch;
-    const model = 'gemini-helium';
-    const thinkingLevel = mode === 'deep' ? 'high' : 'low';
+    const primaryModel = 'gemini-helium';
+    const fallbackModel = 'gemini-3.5-flash-lite';
+    const thinkingLevel = mode === 'deep' ? 'high' : mode === 'fast' ? 'low' : 'medium';
     const timeContext = formatCurrentTimeContext({ now: new Date(), timeZone });
     const contents = messages.map((m) => {
       const parts: Array<Record<string, unknown>> = [];
@@ -404,27 +548,31 @@ export class ChatService {
       };
     });
 
-    const response = await fetchImpl(
-      `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-goog-api-key': apiKey,
+    const callModel = (model: string, withThinking: boolean) =>
+      fetchImpl(
+        `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: `${DEFAULT_CHAT_SYSTEM_INSTRUCTION}\n\n${timeContext}` }],
+            },
+            contents,
+            tools: [{ google_search: {} }],
+            ...(withThinking ? { generationConfig: { thinkingConfig: { thinkingLevel } } } : {}),
+          }),
+          signal,
         },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: `${DEFAULT_CHAT_SYSTEM_INSTRUCTION}\n\n${timeContext}` }],
-          },
-          contents,
-          tools: [{ google_search: {} }],
-          generationConfig: {
-            thinkingConfig: { thinkingLevel },
-          },
-        }),
-        signal,
-      },
-    );
+      );
+
+    let response = await callModel(primaryModel, true);
+    if (!response.ok && (response.status === 400 || response.status === 404)) {
+      response = await callModel(fallbackModel, false);
+    }
 
     if (!response.ok || !response.body) {
       const errBody = await response.text().catch(() => '');
@@ -708,7 +856,7 @@ export class ChatService {
 
 export async function readGeminiSseStream(
   body: ReadableStream<Uint8Array>,
-  onDelta: (delta: string, queries: string[]) => void,
+  onDelta: (delta: string, queries: string[], startedTasks?: StartedTaskPayload[]) => void,
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -721,15 +869,15 @@ export async function readGeminiSseStream(
       buffer += decoder.decode(value, { stream: true });
       const parsed = parseGeminiSseChunk(buffer);
       buffer = parsed.remainder;
-      if (parsed.textDelta || parsed.searchQueries.length > 0) {
-        onDelta(parsed.textDelta, parsed.searchQueries);
+      if (parsed.textDelta || parsed.searchQueries.length > 0 || parsed.startedTasks.length > 0) {
+        onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks);
       }
     }
     buffer += decoder.decode();
     if (buffer.trim()) {
       const parsed = parseGeminiSseChunk(`${buffer}\n`);
-      if (parsed.textDelta || parsed.searchQueries.length > 0) {
-        onDelta(parsed.textDelta, parsed.searchQueries);
+      if (parsed.textDelta || parsed.searchQueries.length > 0 || parsed.startedTasks.length > 0) {
+        onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks);
       }
     }
   } finally {

@@ -97,19 +97,22 @@ test('ChatStore persists entries, caps at 500, isolates context after divider, a
   }
 });
 
-test('parseGeminiSseChunk extracts text deltas, search queries, and preserves incomplete trailing lines', () => {
+test('parseGeminiSseChunk extracts text deltas, search queries, startedTasks, and preserves incomplete trailing lines', () => {
   const input =
     'data: {"candidates":[{"content":{"parts":[{"text":"Hello "} ]}}]}\n\n' +
-    'data: {"candidates":[{"content":{"parts":[{"text":"world"}]},"groundingMetadata":{"webSearchQueries":["eevee weather"]}}]}\n' +
+    'data: {"candidates":[{"content":{"parts":[{"text":"world"}]},"groundingMetadata":{"webSearchQueries":["eevee weather"]}}],"eeveeMeta":{"startedTasks":[{"taskId":"t-9","description":"Deploy site","target":"cloud","status":"provisioning"}]}}\n' +
     'data: {"candidates":[{"partial":true';
 
   const parsed = parseGeminiSseChunk(input);
   assert.equal(parsed.textDelta, 'Hello world');
   assert.deepEqual(parsed.searchQueries, ['eevee weather']);
+  assert.deepEqual(parsed.startedTasks, [
+    { taskId: 't-9', description: 'Deploy site', target: 'cloud', status: 'provisioning' },
+  ]);
   assert.equal(parsed.remainder, 'data: {"candidates":[{"partial":true');
 });
 
-test('ChatService streams chat replies via direct Gemini API key and appends voice turns', async () => {
+test('ChatService streams chat replies via helium medium (with fallback) and groups voice turns into a Call Card', async () => {
   const dir = makeTempDir();
   try {
     const chatStore = new ChatStore(dir);
@@ -122,11 +125,17 @@ test('ChatService streams chat replies via direct Gemini API key and appends voi
     desktopStore.saveApiKey('test-gemini-key');
 
     const snapshots: ChatStateSnapshot[] = [];
-    const mockFetch: typeof fetch = async () =>
-      makeSseResponse([
+    const seenBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch: typeof fetch = async (url, init) => {
+      seenBodies.push({
+        url: String(url),
+        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      });
+      return makeSseResponse([
         'data: {"candidates":[{"content":{"parts":[{"text":"Hi "}]}}]}\n',
         'data: {"candidates":[{"content":{"parts":[{"text":"there!"}]},"groundingMetadata":{"webSearchQueries":["greeting"]}}]}\n',
       ]);
+    };
 
     const service = new ChatService({
       chatStore,
@@ -137,6 +146,13 @@ test('ChatService streams chat replies via direct Gemini API key and appends voi
     });
 
     await service.sendChatMessage({ text: 'Hey Eevee', thinking: 'auto' });
+
+    assert.equal(seenBodies.length, 1);
+    assert.match(seenBodies[0]!.url, /models\/gemini-helium:streamGenerateContent/);
+    assert.deepEqual(
+      (seenBodies[0]!.body.generationConfig as { thinkingConfig?: { thinkingLevel?: string } })?.thinkingConfig,
+      { thinkingLevel: 'medium' },
+    );
 
     const entries = chatStore.list();
     assert.equal(entries.length, 2);
@@ -149,13 +165,42 @@ test('ChatService streams chat replies via direct Gemini API key and appends voi
       assert.equal(entries[1].traces?.[0]?.label, 'Searched: greeting');
     }
 
-    service.appendVoiceTurn('user', 'Quick voice note');
-    const last = chatStore.list().at(-1);
-    assert.equal(last?.kind, 'user');
-    if (last?.kind === 'user') {
-      assert.equal(last.source, 'voice');
-      assert.equal(last.text, 'Quick voice note');
+    // Voice call lifecycle: turns are grouped inside a single CallChatEntry, not raw text bubbles.
+    service.setVoiceState('live', false);
+    service.appendVoiceTurn('user', 'Hey what is the weather?');
+    service.appendVoiceTurn('model', 'Sunny and 72.');
+    const activeCall = chatStore.list().at(-1);
+    assert.equal(activeCall?.kind, 'call');
+    if (activeCall?.kind === 'call') {
+      assert.equal(activeCall.status, 'active');
+      assert.equal(activeCall.turns.length, 2);
     }
+
+    // Ending the call finalizes it with a summary and keeps raw turns out of text context.
+    service.setVoiceState('idle', false);
+    const finalizedCall = chatStore.list().at(-1);
+    assert.equal(finalizedCall?.kind, 'call');
+    if (finalizedCall?.kind === 'call') {
+      assert.equal(finalizedCall.status, 'ended');
+      assert.ok(typeof finalizedCall.endedAt === 'number');
+      assert.equal(finalizedCall.summary, 'Hey what is the weather?');
+      assert.equal(finalizedCall.turns.length, 2);
+
+      // Call transcript turns do not pollute text chat context
+      const ctx = chatStore.getRecentContextTurns(20);
+      assert.equal(ctx.length, 2);
+
+      // Dismissing an unwanted call deletes it cleanly
+      service.deleteEntry(finalizedCall.id);
+      assert.equal(chatStore.getById(finalizedCall.id), undefined);
+    }
+
+    // Accidental empty call (live -> idle with zero turns) is automatically discarded.
+    const countBefore = chatStore.list().length;
+    service.setVoiceState('live', false);
+    service.setVoiceState('idle', false);
+    assert.equal(chatStore.list().length, countBefore);
+
     assert.ok(snapshots.length >= 2);
     service.dispose();
   } finally {

@@ -210,7 +210,7 @@ export class BackendClient {
   saveChatMessages(
     messages: Array<{
       id: string;
-      role: 'user' | 'assistant';
+      role: 'user' | 'assistant' | 'call';
       text: string;
       source?: 'text' | 'voice';
       error?: string | null;
@@ -220,6 +220,12 @@ export class BackendClient {
     return this.request('/v1/chat/messages', {
       method: 'POST',
       body: JSON.stringify({ messages }),
+    });
+  }
+
+  deleteChatMessage(id: string): Promise<{ ok: boolean }> {
+    return this.request(`/v1/chat/messages/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     });
   }
 
@@ -371,7 +377,11 @@ export class BackendClient {
       systemInstruction?: string;
       timeZone?: string;
     },
-    onDelta: (delta: string, queries: string[]) => void,
+    onDelta: (
+      delta: string,
+      queries: string[],
+      startedTasks?: Array<{ taskId: string; description: string; target: 'cloud' | 'computer'; status: string }>,
+    ) => void,
     signal?: AbortSignal,
     fetchImpl: typeof fetch = fetch,
   ): Promise<void> {

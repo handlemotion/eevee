@@ -12,14 +12,24 @@
  */
 
 import { LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
-import { DEFAULT_EDGE_CHAT_MODEL, FALLBACK_EDGE_CHAT_MODEL } from './constants.js';
+import {
+  DEFAULT_EDGE_CHAT_MODEL,
+  DEFAULT_EDGE_THINKING_LEVEL,
+  FALLBACK_EDGE_CHAT_MODEL,
+} from './constants.js';
 import { formatTaskCompletionText, isNoReplySentinel } from './persona.js';
 
 export type ThinkingLevel = 'low' | 'medium' | 'high';
 
+export interface ConversationAttachment {
+  mimeType: string;
+  dataBase64: string;
+}
+
 export interface ConversationMessage {
   role: 'user' | 'model';
   text: string;
+  attachments?: ConversationAttachment[];
   messageId?: string | null;
   createdAt?: number;
 }
@@ -32,6 +42,10 @@ export interface GeminiFunctionDeclaration {
 
 export interface GeminiContentPart {
   text?: string;
+  inlineData?: {
+    mimeType: string;
+    data: string;
+  };
   thought?: boolean;
   thoughtSignature?: string;
   functionCall?: {
@@ -130,7 +144,7 @@ export function resolveEdgeGeminiModel(
   }
 
   if (lower === 'gemini-helium' || lower.startsWith('gemini-3')) {
-    return { model: lower, thinkingLevel: 'low' };
+    return { model: lower, thinkingLevel: DEFAULT_EDGE_THINKING_LEVEL };
   }
 
   if (
@@ -141,7 +155,7 @@ export function resolveEdgeGeminiModel(
     return { model: lower };
   }
 
-  return { model: DEFAULT_EDGE_CHAT_MODEL, thinkingLevel: 'low' };
+  return { model: DEFAULT_EDGE_CHAT_MODEL, thinkingLevel: DEFAULT_EDGE_THINKING_LEVEL };
 }
 
 function sanitizeSchemaNode(node: unknown): Record<string, unknown> {

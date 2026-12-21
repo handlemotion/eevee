@@ -39,6 +39,9 @@ export class ChatStore {
           if (entry.kind === 'assistant' && entry.streaming) {
             return { ...entry, streaming: false };
           }
+          if (entry.kind === 'call' && entry.status === 'active') {
+            return { ...entry, status: 'ended' as const, endedAt: entry.endedAt ?? entry.startedAt };
+          }
           return entry;
         })
         .slice(-MAX_ENTRIES);
@@ -81,6 +84,14 @@ export class ChatStore {
     this.entries[index] = next;
     this.persist();
     return { ...next };
+  }
+
+  remove(id: string): boolean {
+    const index = this.entries.findIndex((entry) => entry.id === id);
+    if (index === -1) return false;
+    this.entries.splice(index, 1);
+    this.persist();
+    return true;
   }
 
   insertContextDivider(label = 'Fresh context'): DividerChatEntry {

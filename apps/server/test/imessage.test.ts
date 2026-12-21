@@ -238,7 +238,7 @@ test('edge-chat helpers normalize models, schemas, and alternating conversation 
   assert.deepEqual(resolveEdgeGeminiModel('gemini-helium-low'), { model: 'gemini-helium', thinkingLevel: 'low' });
   assert.deepEqual(resolveEdgeGeminiModel('gemini-helium-high'), { model: 'gemini-helium', thinkingLevel: 'high' });
   assert.deepEqual(resolveEdgeGeminiModel('gemini-2.5-flash'), { model: 'gemini-2.5-flash' });
-  assert.deepEqual(resolveEdgeGeminiModel(null), { model: 'gemini-helium', thinkingLevel: 'low' });
+  assert.deepEqual(resolveEdgeGeminiModel(null), { model: 'gemini-helium', thinkingLevel: 'medium' });
 
   const schema = toGeminiRestSchema({
     $schema: 'https://json-schema.org/draft/2020-12/schema',
@@ -511,9 +511,9 @@ test('in-box bridge script includes WebSocket push, HTTP fallback, orphan-proces
   assert.match(EEVEE_BRIDGE_DRAIN_SCRIPT, /kill -TERM/);
 });
 
-test('TextSession latency defaults use 800ms coalescing and fast helium-low chat model', () => {
+test('TextSession latency defaults use 800ms coalescing and helium-medium chat model', () => {
   assert.equal(COALESCE_MS, 800);
-  assert.equal(DEFAULT_CHAT_MODEL, 'gemini-helium-low');
+  assert.equal(DEFAULT_CHAT_MODEL, 'gemini-helium-medium');
 });
 
 test('authenticateBridgeRequest accepts Bearer header or WebSocket ?token query param and enforces epoch', async () => {

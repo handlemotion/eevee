@@ -35,6 +35,7 @@ export interface Env {
   EMAIL_FROM?: string;
   ALLOWED_ORIGIN?: string;
   LIVE_MODEL?: string;
+  CHAT_MODEL?: string;
   MEMORY_MODEL?: string;
   TOKEN_TTL_SECONDS?: string;
   SESSION_IDLE_TIMEOUT_SECONDS?: string;

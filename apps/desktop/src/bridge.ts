@@ -123,6 +123,7 @@ export interface GranolaBridge {
   }): Promise<void>;
   stopChatStream(): Promise<void>;
   cancelChatTask(entryId: string): Promise<void>;
+  deleteChatEntry(entryId: string): Promise<void>;
   insertContextDivider(): Promise<void>;
   captureScreenAttachment(): Promise<ChatAttachment | null>;
   pickImageAttachments(): Promise<ChatAttachment[]>;

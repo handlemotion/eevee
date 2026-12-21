@@ -186,6 +186,13 @@ function sendToRenderer(channel: string, ...args: unknown[]): void {
   if (settingsWindow !== undefined && !settingsWindow.isDestroyed()) {
     settingsWindow.webContents.send(channel, ...args);
   }
+  if (
+    (channel === 'granola:update-status' || channel === 'granola:api-key-changed') &&
+    chatWindow !== undefined &&
+    !chatWindow.isDestroyed()
+  ) {
+    chatWindow.webContents.send(channel, ...args);
+  }
 }
 
 function sendToOrb(payload: OrbUpdatePayload): void {
@@ -1342,6 +1349,12 @@ function registerIpcHandlers(): void {
     await chatService.cancelTask(entryId);
   });
 
+  ipcMain.handle('granola:delete-chat-entry', (_event, entryId: string) => {
+    if (typeof entryId === 'string' && entryId.trim()) {
+      chatService.deleteEntry(entryId.trim());
+    }
+  });
+
   ipcMain.handle('granola:insert-context-divider', () => {
     chatService.insertContextDivider('Fresh context');
   });
@@ -1846,6 +1859,7 @@ if (!gotSingleInstanceLock) {
     computerTaskRunner?.dispose();
     chatService?.dispose();
     wakeEngine?.dispose();
+    updater?.applyPendingUpdateOnQuit();
     updater?.dispose();
     void mcpManager?.dispose();
     tray?.dispose();

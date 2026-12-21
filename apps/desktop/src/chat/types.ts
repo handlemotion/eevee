@@ -54,6 +54,22 @@ export interface TaskChatEntry {
   finishedAt?: number;
 }
 
+export interface CallTranscriptTurn {
+  source: 'user' | 'model';
+  text: string;
+  at: number;
+}
+
+export interface CallChatEntry {
+  id: string;
+  kind: 'call';
+  startedAt: number;
+  endedAt?: number;
+  status: 'active' | 'ended';
+  summary?: string;
+  turns: CallTranscriptTurn[];
+}
+
 export interface DividerChatEntry {
   id: string;
   kind: 'divider';
@@ -61,7 +77,12 @@ export interface DividerChatEntry {
   at: number;
 }
 
-export type ChatEntry = UserChatEntry | AssistantChatEntry | TaskChatEntry | DividerChatEntry;
+export type ChatEntry =
+  | UserChatEntry
+  | AssistantChatEntry
+  | TaskChatEntry
+  | CallChatEntry
+  | DividerChatEntry;
 
 export type VoicePhase = 'setup' | 'idle' | 'listening' | 'connecting' | 'live' | 'error';
 
