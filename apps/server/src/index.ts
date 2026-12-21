@@ -80,6 +80,7 @@ import {
   type DeviceSettings,
 } from './settings.js';
 import { mintEphemeralToken, TokenNotConfiguredError } from './token.js';
+import { DictationError, mintDictationGrant } from './dictation.js';
 import { authenticateBridgeRequest } from './imessage/bridge-auth.js';
 import {
   InkboxClient,
@@ -316,6 +317,7 @@ app.use('/v1/confirmations/*', requireUser);
 app.use('/v1/confirmations', requireUser);
 app.use('/v1/idempotency/*', requireUser);
 app.use('/v1/live/*', requireUser);
+app.use('/v1/dictation/*', requireUser);
 app.use('/v1/chat/*', requireUser);
 app.use('/v1/mcp/connections/*', requireUser);
 app.use('/v1/mcp/connections', requireUser);
@@ -1239,6 +1241,22 @@ const handleToken = async (c: { get: (k: 'user') => AuthedUser; env: Env; json: 
 };
 app.post('/token', handleToken);
 app.post('/v1/live/token', handleToken);
+
+app.post('/v1/dictation/session', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ languages?: unknown }>(c);
+  const languages = Array.isArray(body.languages) ? body.languages : [];
+  const userKey = await getSecret(c.env, user.id, 'GEMINI_API_KEY').catch(() => undefined);
+  try {
+    const grant = await mintDictationGrant(c.env, { userKey, languages });
+    return c.json(grant);
+  } catch (err) {
+    if (err instanceof DictationError) {
+      return c.json({ error: err.code, message: err.message }, err.status as 400 | 429 | 502 | 503);
+    }
+    throw err;
+  }
+});
 
 app.get('/v1/live/status', async (c) => {
   return c.json(await getCloudVoiceStatus(c.env, c.get('user').id));
