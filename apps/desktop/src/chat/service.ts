@@ -117,6 +117,7 @@ function mapTaskStatus(raw: string): TaskStatus {
     case 'queued':
     case 'provisioning':
     case 'running':
+    case 'paused':
     case 'completed':
     case 'failed':
     case 'cancelled':

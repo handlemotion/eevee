@@ -45,6 +45,23 @@ export interface ParsedTaskArtifactInput {
   mimeType?: string;
 }
 
+export type TaskPauseKind = 'action' | 'input' | 'user';
+
+export interface TaskUpdateItem {
+  id: string;
+  taskId: string;
+  kind: 'progress' | 'pause' | 'input_request' | 'resumed' | 'completed' | 'failed';
+  message: string;
+  createdAt: number;
+}
+
+export interface ParsedTaskPause {
+  message: string;
+  kind?: 'action' | 'input';
+  checkpoint?: string;
+  inputRequestId?: string;
+}
+
 export interface ParsedTaskStream {
   isStreamJson: boolean;
   steps: TaskStep[];
@@ -56,11 +73,16 @@ export interface ParsedTaskStream {
   usage?: TaskUsage;
   streamStatus?: string;
   streamError?: string;
+  sessionId?: string;
+  pauseRequest?: ParsedTaskPause;
+  updates?: Array<{ message: string; kind?: string }>;
 }
 
 export const TASK_TODO_MARKER = 'EEVEE_TODO_JSON:';
 export const TASK_TITLE_MARKER = 'EEVEE_TITLE_JSON:';
 export const TASK_ARTIFACT_MARKER = 'EEVEE_ARTIFACT_JSON:';
+export const TASK_PAUSE_MARKER = 'EEVEE_PAUSE_JSON:';
+export const TASK_UPDATE_MARKER = 'EEVEE_UPDATE_JSON:';
 
 const STEP_STATUSES = new Set<string>(['pending', 'in_progress', 'completed']);
 const ARTIFACT_KINDS = new Set<string>(['doc', 'table', 'image', 'file']);
@@ -229,7 +251,7 @@ function applyTaskUpdate(s: TaskFold, input: Record<string, unknown>): TaskFold 
   return s;
 }
 
-const INTERNAL_HELPER_CMD = /^\s*(?:eevee-todo|eevee-artifact)\b/;
+const INTERNAL_HELPER_CMD = /^\s*(?:eevee-todo|eevee-artifact|eevee-task|eevee-input)\b/;
 
 function friendlyToolLabel(toolName: string, params?: Record<string, unknown>): string | null {
   if (!toolName) return null;
@@ -240,6 +262,7 @@ function friendlyToolLabel(toolName: string, params?: Record<string, unknown>): 
     const cmd = typeof params?.CommandLine === 'string' ? params.CommandLine : '';
     if (INTERNAL_HELPER_CMD.test(cmd)) return null;
     if (/\beevee-vault\b/.test(cmd)) return 'Vault';
+    if (/\beevee-secret\b/.test(cmd)) return 'Secure Inputs';
     if (/\bop\b/.test(cmd)) return '1Password';
     return 'Shell';
   }
@@ -268,6 +291,8 @@ function extractMarkersFromText(
   foldRef: { current: TaskFold },
   artifacts: Map<string, ParsedTaskArtifactInput>,
   setTitle: (t: string) => void,
+  setPause: (p: ParsedTaskPause) => void,
+  updates: Array<{ message: string; kind?: string }>,
 ): void {
   if (!text) return;
   const lines = text.split(/\r?\n/);
@@ -292,6 +317,45 @@ function extractMarkersFromText(
         const parsed = JSON.parse(jsonStr);
         const t = typeof parsed === 'string' ? parsed : asString(parsed?.title);
         if (t) setTitle(t);
+      } catch {
+        // ignore malformed marker
+      }
+      continue;
+    }
+
+    const pauseIdx = line.indexOf(TASK_PAUSE_MARKER);
+    if (pauseIdx !== -1) {
+      const jsonStr = line.slice(pauseIdx + TASK_PAUSE_MARKER.length).trim();
+      try {
+        const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+        const message = asString(parsed.message);
+        if (message) {
+          const kind = parsed.kind === 'input' ? 'input' : 'action';
+          const checkpoint = asString(parsed.checkpoint);
+          const inputRequestId = asString(parsed.inputRequestId);
+          setPause({
+            message,
+            kind,
+            ...(checkpoint ? { checkpoint } : {}),
+            ...(inputRequestId ? { inputRequestId } : {}),
+          });
+        }
+      } catch {
+        // ignore malformed marker
+      }
+      continue;
+    }
+
+    const updateIdx = line.indexOf(TASK_UPDATE_MARKER);
+    if (updateIdx !== -1) {
+      const jsonStr = line.slice(updateIdx + TASK_UPDATE_MARKER.length).trim();
+      try {
+        const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+        const message = asString(parsed.message);
+        if (message) {
+          const kind = asString(parsed.kind);
+          updates.push({ message, ...(kind ? { kind } : {}) });
+        }
       } catch {
         // ignore malformed marker
       }
@@ -347,6 +411,9 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
   const artifactsMap = new Map<string, ParsedTaskArtifactInput>();
 
   let latestTitle: string | undefined;
+  let latestPause: ParsedTaskPause | undefined;
+  let latestSessionId: string | undefined;
+  const updates: Array<{ message: string; kind?: string }> = [];
   let lastResponseStepIndex = -1;
   let streamingResponse = '';
   let finalResponse: string | undefined;
@@ -373,6 +440,8 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
       // Claude Code CLI (`claude -p --output-format stream-json --verbose`) JSONL event format
       if (codexType === 'system' || codexType === 'assistant' || codexType === 'user' || codexType === 'result') {
         parsedJsonEvents++;
+        const claudeSid = asString(obj.session_id);
+        if (claudeSid) latestSessionId = claudeSid;
         if (codexType === 'assistant' && obj.message && typeof obj.message === 'object') {
           const msg = obj.message as Record<string, unknown>;
           const blocks = Array.isArray(msg.content) ? msg.content : [];
@@ -392,6 +461,7 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
                       const cmd = typeof input?.command === 'string' ? input.command : '';
                       if (INTERNAL_HELPER_CMD.test(cmd)) return null;
                       if (/\beevee-vault\b/.test(cmd)) return 'Vault';
+                      if (/\beevee-secret\b/.test(cmd)) return 'Secure Inputs';
                       if (/\bop\b/.test(cmd)) return '1Password';
                       return 'Shell';
                     })()
@@ -423,9 +493,19 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
                         .join('\n')
                     : '';
               if (contentStr) {
-                extractMarkersFromText(contentStr, parsedJsonEvents, foldRef, artifactsMap, (t) => {
-                  latestTitle = t;
-                });
+                extractMarkersFromText(
+                  contentStr,
+                  parsedJsonEvents,
+                  foldRef,
+                  artifactsMap,
+                  (t) => {
+                    latestTitle = t;
+                  },
+                  (p) => {
+                    latestPause = p;
+                  },
+                  updates,
+                );
               }
             }
           }
@@ -473,7 +553,10 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
         continue;
       }
 
-      if ((codexType === 'item.completed' || codexType === 'item.updated') && obj.item && typeof obj.item === 'object') {
+      if (codexType === 'thread.started') {
+        const tid = asString(obj.thread_id);
+        if (tid) latestSessionId = tid;
+      } else if ((codexType === 'item.completed' || codexType === 'item.updated') && obj.item && typeof obj.item === 'object') {
         const item = obj.item as Record<string, unknown>;
         const itemType = typeof item.type === 'string' ? item.type : '';
         if (itemType === 'agent_message' && typeof item.text === 'string' && item.text.trim()) {
@@ -483,14 +566,25 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
           const cmd = typeof item.command === 'string' ? item.command : '';
           if (cmd && !INTERNAL_HELPER_CMD.test(cmd)) {
             if (/\beevee-vault\b/.test(cmd)) toolsUsedSet.add('Vault');
+            else if (/\beevee-secret\b/.test(cmd)) toolsUsedSet.add('Secure Inputs');
             else if (/\bop\b/.test(cmd)) toolsUsedSet.add('1Password');
             else toolsUsedSet.add('Shell');
           }
           const out = typeof item.aggregated_output === 'string' ? item.aggregated_output : '';
           if (out) {
-            extractMarkersFromText(out, parsedJsonEvents, foldRef, artifactsMap, (t) => {
-              latestTitle = t;
-            });
+            extractMarkersFromText(
+              out,
+              parsedJsonEvents,
+              foldRef,
+              artifactsMap,
+              (t) => {
+                latestTitle = t;
+              },
+              (p) => {
+                latestPause = p;
+              },
+              updates,
+            );
           }
         } else if (itemType === 'mcp_tool_call') {
           const server = asString(item.server) ?? asString(item.tool) ?? 'MCP';
@@ -537,7 +631,10 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
 
     parsedJsonEvents++;
 
-    if (eventType === 'step_update' && obj.step_update && typeof obj.step_update === 'object') {
+    if (eventType === 'init') {
+      const cid = asString(obj.conversation_id);
+      if (cid) latestSessionId = cid;
+    } else if (eventType === 'step_update' && obj.step_update && typeof obj.step_update === 'object') {
       const su = obj.step_update as Record<string, unknown>;
       const stepIndex = typeof su.step_index === 'number' ? su.step_index : 0;
       const stepType = typeof su.step_type === 'string' ? su.step_type : '';
@@ -582,9 +679,19 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
         }
 
         if (output) {
-          extractMarkersFromText(output, stepIndex, foldRef, artifactsMap, (t) => {
-            latestTitle = t;
-          });
+          extractMarkersFromText(
+            output,
+            stepIndex,
+            foldRef,
+            artifactsMap,
+            (t) => {
+              latestTitle = t;
+            },
+            (p) => {
+              latestPause = p;
+            },
+            updates,
+          );
         }
       }
     } else if (eventType === 'result' && obj.result && typeof obj.result === 'object') {
@@ -626,6 +733,9 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
     toolsUsed: Array.from(toolsUsedSet),
     artifacts: Array.from(artifactsMap.values()),
     ...(latestTitle ? { title: latestTitle } : {}),
+    ...(latestSessionId ? { sessionId: latestSessionId } : {}),
+    ...(latestPause ? { pauseRequest: latestPause } : {}),
+    ...(updates.length > 0 ? { updates } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(usage ? { usage } : {}),
     ...(streamStatus ? { streamStatus } : {}),

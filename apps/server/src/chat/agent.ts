@@ -13,10 +13,13 @@
 import {
   EEVEE_CHAT_SYSTEM_INSTRUCTION,
   isLegacyDefaultChatInstruction,
+  secretRef,
   stripChatMarkdown,
+  type InputRequestView,
 } from '@eevee/shared';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
+import { createInputRequest, InputError, listAvailableInputNames } from '../inputs/store.js';
 import {
   DEFAULT_EDGE_CHAT_MODEL,
   DEFAULT_EDGE_THINKING_LEVEL,
@@ -37,6 +40,9 @@ import { callCloudMcpTool, getCloudMcpLiveToolset } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
+import { broadcastInputRequestUpdated } from '../tasks/notify.js';
+import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
+import { listVault } from '../vault/store.js';
 
 export interface UnifiedChatInputMessage {
   role: 'user' | 'model';
@@ -55,6 +61,7 @@ export interface UnifiedChatInput {
   systemInstruction?: string;
   timeZone?: string;
   sessionId?: string;
+  serverOrigin?: string;
   waitUntil?: (promise: Promise<unknown>) => void;
   fetchImpl?: typeof fetch;
 }
@@ -73,6 +80,7 @@ export interface UnifiedChatResult {
   thinkingLevel: ThinkingLevel;
   searchQueries: string[];
   startedTasks: StartedTaskNotice[];
+  inputRequests: InputRequestView[];
   roundsUsed: number;
   toolCallsUsed: number;
   error?: string;
@@ -180,27 +188,43 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const model = resolved.model;
   const memoryEngine = new MemoryEngine(env.DB, userId);
 
-  const [mcpToolset, memorySeed, location, desktopComputer] = await Promise.all([
-    getCloudMcpLiveToolset(env, userId).catch(() => ({
-      declarations: [],
-      contextHint: '',
-      connectedServerCount: 0,
-      enabledToolCount: 0,
-    })),
-    Promise.race([
-      (async () => {
-        const profile = await memoryEngine.getProfile();
-        if (!profile.enabled) return { enabled: false, context: '' };
-        const context = await memoryEngine.buildSessionMemoryContext();
-        return { enabled: true, context };
-      })().catch(() => ({ enabled: false, context: '' })),
-      new Promise<{ enabled: boolean; context: string }>((resolve) =>
-        setTimeout(() => resolve({ enabled: true, context: '' }), 350),
-      ),
-    ]),
-    loadUserLocation(env.DB, userId).catch(() => null),
-    resolveOnlineDesktopComputer(env.DB, userId).catch(() => null),
-  ]);
+  const [mcpToolset, memorySeed, location, desktopComputer, recentTasksRaw, availableInputs, vaultItems] =
+    await Promise.all([
+      getCloudMcpLiveToolset(env, userId).catch(() => ({
+        declarations: [],
+        contextHint: '',
+        connectedServerCount: 0,
+        enabledToolCount: 0,
+      })),
+      Promise.race([
+        (async () => {
+          const profile = await memoryEngine.getProfile();
+          if (!profile.enabled) return { enabled: false, context: '' };
+          const context = await memoryEngine.buildSessionMemoryContext();
+          return { enabled: true, context };
+        })().catch(() => ({ enabled: false, context: '' })),
+        new Promise<{ enabled: boolean; context: string }>((resolve) =>
+          setTimeout(() => resolve({ enabled: true, context: '' }), 350),
+        ),
+      ]),
+      loadUserLocation(env.DB, userId).catch(() => null),
+      resolveOnlineDesktopComputer(env.DB, userId).catch(() => null),
+      env.DB.prepare(
+        "select id, title, description, status, target from tasks where user_id = ? and status in ('queued', 'provisioning', 'running', 'paused') order by updated_at desc limit 6",
+      )
+        .bind(userId)
+        .all<{ id: string; title: string | null; description: string; status: string; target: string }>()
+        .then((r) => r.results ?? [])
+        .catch(() => []),
+      listAvailableInputNames(env, userId).catch(() => []),
+      listVault(env, userId).catch(() => []),
+    ]);
+
+  const runtimeByTask = await listTaskRuntimeStatesByTaskIds(
+    env,
+    userId,
+    recentTasksRaw.map((t) => t.id),
+  ).catch(() => new Map());
 
   const weather = location
     ? await fetchFastWeather(location, {
@@ -236,8 +260,38 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       `Connected desktop available: "${desktopComputer.name}" (use delegate_task with target: "computer" when the user wants actions performed on their Mac).`,
     );
   }
+  if (vaultItems.length > 0) {
+    const vaultLines = vaultItems
+      .slice(0, 20)
+      .map((v) => `- ${v.title} (${v.kind}, ref: ${v.name}${v.url ? `, ${v.url}` : ''})`)
+      .join('\n');
+    systemParts.push(
+      `Saved Vault items available to delegated work (metadata only, never ask the user for these again unless missing):\n${vaultLines}`,
+    );
+  }
+  if (availableInputs.length > 0) {
+    systemParts.push(
+      `Sealed secure inputs already provided by the user (pass via delegate_task inputNames or resume_task; raw values are never in chat): ${availableInputs.map((i) => i.name).join(', ')}.`,
+    );
+  }
+  if (recentTasksRaw.length > 0) {
+    const taskLines = recentTasksRaw
+      .map((t) => {
+        const rt = runtimeByTask.get(t.id);
+        const effStatus = resolveEffectiveTaskStatus(t.status, rt);
+        const label = t.title || t.description.slice(0, 80);
+        if (effStatus === 'paused') {
+          return `- [PAUSED, id=${t.id}] ${label} — waiting on user: "${rt?.pauseMessage ?? 'paused'}"`;
+        }
+        return `- [${effStatus}, id=${t.id}] ${label}`;
+      })
+      .join('\n');
+    systemParts.push(
+      `Active/paused background work (internal only — never cite raw IDs or sandbox jargon to the user; if a task is PAUSED and the user says they completed the action, call resume_task immediately):\n${taskLines}`,
+    );
+  }
 
-  // Build unified function declarations: web_search, delegate_task, task status/cancel, confirmation, memory, Cloud MCP.
+  // Build unified function declarations: web_search, delegate_task, pause/resume/cancel, secure inputs, confirmation, memory, Cloud MCP.
   const declarations: GeminiFunctionDeclaration[] = [
     {
       name: 'web_search',
@@ -251,9 +305,48 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       }),
     },
     {
+      name: 'request_secure_input',
+      description:
+        'Show a secure inline form in chat to collect sensitive info (login credentials, password, payment card, API key, or one-time code) without raw values ever entering chat history or model context. Sealed values can then be passed directly into delegate_task.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short card heading, e.g. "Google sign-in" or "Billing card".' },
+          description: { type: 'string', description: 'Brief 1-line explanation of why this is needed.' },
+          fields: {
+            type: 'array',
+            description: '1 to 8 fields to collect.',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string', description: 'Identifier for {{secret:NAME}}, e.g. google_password.' },
+                label: { type: 'string', description: 'Human label shown on the form.' },
+                kind: { type: 'string', enum: ['text', 'email', 'secret', 'otp'] },
+                description: { type: 'string', description: 'Short placeholder hint.' },
+                url: { type: 'string', description: 'Optional https:// URL where the user can find this value.' },
+                optional: { type: 'boolean' },
+              },
+              required: ['name', 'label', 'kind'],
+            },
+          },
+          link: {
+            type: 'object',
+            description: 'Optional https:// button link on the card.',
+            properties: {
+              label: { type: 'string' },
+              url: { type: 'string' },
+            },
+            required: ['label', 'url'],
+          },
+          taskId: { type: 'string', description: 'Optional paused task ID to resume automatically once answered.' },
+        },
+        required: ['title', 'fields'],
+      }),
+    },
+    {
       name: 'delegate_task',
       description:
-        'Delegate heavy, multi-step, or action-oriented work to the user\'s dedicated `agy` agent (cloud sandbox with browser/shell/Vault/1Password, or connected Mac desktop GUI). Use for opening support tickets, requesting refunds, cancelling subscriptions, filling forms, browsing sites, coding, deployments, bookings, checkouts, or desktop control. Do NOT use for quick lookups your MCP tools or web_search can answer directly.',
+        'Delegate heavy, multi-step, or action-oriented work to the user\'s dedicated cloud/desktop agent (browser, shell, Vault/1Password, secure inputs, or connected Mac desktop GUI). Use for subscribing to plans, opening support tickets, requesting refunds, cancelling subscriptions, filling forms, browsing sites, coding, deployments, bookings, checkouts, or desktop control. Do NOT use for quick lookups your MCP tools or web_search can answer directly.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
@@ -263,14 +356,52 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
             enum: ['cloud', 'computer'],
             description: 'Use "cloud" for isolated cloud sandbox work (default) or "computer" to control the user\'s Mac.',
           },
+          inputNames: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional list of secure input names already provided by the user to pass into this task.',
+          },
           urgency: { type: 'string', enum: ['routine', 'urgent', 'context_only'] },
         },
         required: ['task'],
       }),
     },
     {
+      name: 'pause_task',
+      description: 'Cleanly halt/pause a running background task without losing its progress or sandbox state.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: 'Task ID from list_tasks.' },
+          message: { type: 'string', description: 'Optional note explaining why it is paused.' },
+        },
+        required: ['taskId'],
+      }),
+    },
+    {
+      name: 'resume_task',
+      description:
+        'Resume a paused background task (re-waking its preserved sandbox without losing progress) once the user completes an action (e.g. clicking Yes on Gmail) or provides new info.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: 'Paused task ID.' },
+          message: {
+            type: 'string',
+            description: 'What the user did or replied (e.g. "User clicked Yes on Gmail").',
+          },
+          inputNames: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional secure input names to attach when resuming.',
+          },
+        },
+        required: ['taskId'],
+      }),
+    },
+    {
       name: 'list_tasks',
-      description: 'Check the status of recent or currently running background agent work.',
+      description: 'Check the status of recent, paused, or currently running background agent work.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
@@ -280,7 +411,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     },
     {
       name: 'cancel_task',
-      description: 'Cancel a currently running background task by id.',
+      description: 'Cancel a currently running or paused background task by id.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
@@ -370,6 +501,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       thinkingLevel,
       searchQueries: [],
       startedTasks: [],
+      inputRequests: [],
       roundsUsed: 0,
       toolCallsUsed: 0,
       error: 'No valid user messages provided.',
@@ -378,6 +510,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
 
   const searchQueries: string[] = [];
   const startedTasks: StartedTaskNotice[] = [];
+  const inputRequests: InputRequestView[] = [];
   const sessionId = input.sessionId?.trim() || 'web-chat';
   const useChatGpt = Boolean(input.chatgptAccessToken);
 
@@ -395,11 +528,40 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         });
       }
 
+      if (name === 'request_secure_input') {
+        try {
+          const req = await createInputRequest(env, userId, {
+            title: typeof args.title === 'string' ? args.title : '',
+            description: typeof args.description === 'string' ? args.description : null,
+            fields: args.fields,
+            link: args.link,
+            taskId: typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : null,
+            sessionId,
+          });
+          inputRequests.push(req);
+          await broadcastInputRequestUpdated(env, userId, req);
+          return {
+            ok: true,
+            requestId: req.id,
+            status: req.status,
+            refs: req.fields.map((f) => secretRef(f.name)),
+            note: 'A secure input form is now displayed inline in chat. Ask the user briefly to fill it in — raw values stay sealed and will be passed safely to delegated tasks.',
+          };
+        } catch (err) {
+          return {
+            error: err instanceof InputError ? err.message : err instanceof Error ? err.message : 'Invalid secure input request.',
+          };
+        }
+      }
+
       if (name === 'delegate_task') {
         const description = typeof args.task === 'string' ? args.task.trim() : '';
         if (!description) return { error: 'task description is required' };
         const requestedTarget = args.target === 'computer' ? 'computer' : 'cloud';
         const computerId = requestedTarget === 'computer' ? desktopComputer?.id : undefined;
+        const inputNames = Array.isArray(args.inputNames)
+          ? args.inputNames.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          : undefined;
 
         const taskStub = env.TASKS.get(env.TASKS.idFromName(`user:${userId}`));
         const taskRes = await taskStub.fetch('https://task-coordinator/tasks', {
@@ -410,6 +572,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
             description,
             target: requestedTarget,
             ...(computerId ? { computerId } : {}),
+            ...(inputNames && inputNames.length > 0 ? { inputNames } : {}),
+            ...(input.serverOrigin ? { serverOrigin: input.serverOrigin } : {}),
             sessionId,
             urgency:
               args.urgency === 'urgent' || args.urgency === 'context_only' ? args.urgency : 'routine',
@@ -433,7 +597,55 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           ok: true,
           taskId,
           status,
+          inputNames: Array.isArray(data.inputNames) ? data.inputNames : [],
           note: 'Started in the background on the user\'s agent. Give a concise, natural acknowledgement without citing internal task IDs or sandbox jargon.',
+        };
+      }
+
+      if (name === 'pause_task') {
+        const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+        if (!taskId) return { error: 'taskId is required' };
+        const taskStub = env.TASKS.get(env.TASKS.idFromName(`user:${userId}`));
+        const res = await taskStub.fetch('https://task-coordinator/pause', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            userId,
+            taskId,
+            kind: 'user',
+            message: typeof args.message === 'string' && args.message.trim() ? args.message.trim() : undefined,
+            notify: false,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        return { ok: res.ok, ...data };
+      }
+
+      if (name === 'resume_task') {
+        const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+        if (!taskId) return { error: 'taskId is required' };
+        const inputNames = Array.isArray(args.inputNames)
+          ? args.inputNames.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          : undefined;
+        const taskStub = env.TASKS.get(env.TASKS.idFromName(`user:${userId}`));
+        const res = await taskStub.fetch('https://task-coordinator/resume', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            userId,
+            taskId,
+            ...(typeof args.message === 'string' && args.message.trim() ? { message: args.message.trim() } : {}),
+            ...(inputNames && inputNames.length > 0 ? { inputNames } : {}),
+            ...(input.serverOrigin ? { serverOrigin: input.serverOrigin } : {}),
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        return {
+          ok: res.ok,
+          ...data,
+          note: res.ok
+            ? 'Task resumed from its preserved state. Send a brief natural reply (e.g. "got it, picking up right where I left off").'
+            : undefined,
         };
       }
 
@@ -443,8 +655,31 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           'select id, description, status, target, urgency, created_at as createdAt, finished_at as finishedAt from tasks where user_id = ? order by created_at desc limit ?',
         )
           .bind(userId, limit)
-          .all();
-        return { items: results ?? [] };
+          .all<{
+            id: string;
+            description: string;
+            status: string;
+            target: string;
+            urgency: string;
+            createdAt: number;
+            finishedAt: number | null;
+          }>();
+        const rows = results ?? [];
+        const rtMap = await listTaskRuntimeStatesByTaskIds(
+          env,
+          userId,
+          rows.map((r) => r.id),
+        ).catch(() => new Map());
+        return {
+          items: rows.map((r) => {
+            const rt = rtMap.get(r.id);
+            return {
+              ...r,
+              status: resolveEffectiveTaskStatus(r.status, rt),
+              ...(rt?.pauseMessage ? { pauseMessage: rt.pauseMessage, pauseKind: rt.pauseKind } : {}),
+            };
+          }),
+        };
       }
 
       if (name === 'cancel_task') {
@@ -558,6 +793,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       thinkingLevel,
       searchQueries,
       startedTasks,
+      inputRequests,
       roundsUsed: cgResult.roundsUsed,
       toolCallsUsed: cgResult.toolCallsUsed,
       ...(cgResult.error ? { error: cgResult.error } : {}),
@@ -572,6 +808,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       thinkingLevel,
       searchQueries: [],
       startedTasks: [],
+      inputRequests: [],
       roundsUsed: 0,
       toolCallsUsed: 0,
       error: 'Connect Sign in with ChatGPT or configure a Gemini API key in Settings.',
@@ -597,6 +834,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     thinkingLevel,
     searchQueries,
     startedTasks,
+    inputRequests,
     roundsUsed: result.roundsUsed,
     toolCallsUsed: result.toolCallsUsed,
     ...(result.error ? { error: result.error } : {}),

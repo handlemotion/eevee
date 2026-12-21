@@ -13,8 +13,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   deriveTaskTitle,
   type ConfirmationRequest,
+  type InputRequestView,
   type TaskArtifactSummary,
+  type TaskPauseKind,
   type TaskStep,
+  type TaskUpdateItem,
   type TaskUsage,
 } from '@eevee/shared';
 import {
@@ -28,14 +31,16 @@ import {
 } from '../api.js';
 import { ComposerCard } from '../components/ComposerCard.js';
 import { MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../components/ConnectionsSection.js';
+import { InputRequestCard } from '../components/InputRequestCard.js';
 import { MiniOrb } from '../components/MiniOrb.js';
+import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot, UserAvatar } from '../components/SettingsKit.js';
 import { TaskDetailView } from '../components/TaskDetailView.js';
 import { notify } from '../components/Toast.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { SettingsPage, type SettingsTab } from './SettingsPage.js';
 
-type TaskStatus = 'queued' | 'provisioning' | 'running' | 'completed' | 'failed' | 'cancelled';
+type TaskStatus = 'queued' | 'provisioning' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
 interface UserChatEntry {
   id: string;
@@ -73,6 +78,13 @@ interface TaskChatEntry {
   steps?: TaskStep[];
   toolsUsed?: string[];
   artifacts?: TaskArtifactSummary[];
+  pauseKind?: TaskPauseKind | null;
+  pauseMessage?: string | null;
+  pauseInputRequestId?: string | null;
+  pausedAt?: number | null;
+  resumeCount?: number;
+  updates?: TaskUpdateItem[];
+  inputs?: InputRequestView[];
   durationMs?: number;
   usage?: TaskUsage;
   createdAt: number;
@@ -199,6 +211,7 @@ function mapTaskStatus(raw: string): TaskStatus {
     case 'queued':
     case 'provisioning':
     case 'running':
+    case 'paused':
     case 'completed':
     case 'failed':
     case 'cancelled':
@@ -259,6 +272,13 @@ function mapCloudTaskSummary(t: CloudTaskSummary): TaskChatEntry {
     ...(t.steps && t.steps.length > 0 ? { steps: t.steps } : {}),
     ...(t.toolsUsed && t.toolsUsed.length > 0 ? { toolsUsed: t.toolsUsed } : {}),
     ...(t.artifacts && t.artifacts.length > 0 ? { artifacts: t.artifacts } : {}),
+    ...(t.pauseKind !== undefined ? { pauseKind: t.pauseKind } : {}),
+    ...(t.pauseMessage !== undefined ? { pauseMessage: t.pauseMessage } : {}),
+    ...(t.pauseInputRequestId !== undefined ? { pauseInputRequestId: t.pauseInputRequestId } : {}),
+    ...(t.pausedAt !== undefined ? { pausedAt: t.pausedAt } : {}),
+    ...(typeof t.resumeCount === 'number' ? { resumeCount: t.resumeCount } : {}),
+    ...(t.updates && t.updates.length > 0 ? { updates: t.updates } : {}),
+    ...(t.inputs && t.inputs.length > 0 ? { inputs: t.inputs } : {}),
     ...(typeof t.durationMs === 'number' ? { durationMs: t.durationMs } : {}),
     ...(t.usage ? { usage: t.usage } : {}),
     createdAt: t.createdAt,
@@ -269,7 +289,7 @@ function mapCloudTaskSummary(t: CloudTaskSummary): TaskChatEntry {
 }
 
 function isTaskActive(status: TaskStatus): boolean {
-  return status === 'queued' || status === 'provisioning' || status === 'running';
+  return status === 'queued' || status === 'provisioning' || status === 'running' || status === 'paused';
 }
 
 function taskStatusLabel(status: TaskStatus): string {
@@ -280,6 +300,8 @@ function taskStatusLabel(status: TaskStatus): string {
       return 'Starting';
     case 'running':
       return 'Running';
+    case 'paused':
+      return 'Waiting';
     case 'completed':
       return 'Completed';
     case 'failed':
@@ -476,6 +498,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     voiceMuted: false,
   });
   const [pendingConfirmations, setPendingConfirmations] = useState<ConfirmationRequest[]>([]);
+  const [inputRequests, setInputRequests] = useState<InputRequestView[]>([]);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -766,11 +789,19 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
     const loadDesktopCloudTasks = async () => {
       try {
-        const res = await api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30');
+        const [res, inputsRes] = await Promise.all([
+          api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30'),
+          api<{ inputs?: InputRequestView[] }>('/v1/inputs').catch(() => ({ inputs: [] })),
+        ]);
         if (cancelled) return;
         const mapped: TaskChatEntry[] = (res.tasks ?? []).map(mapCloudTaskSummary);
         setDesktopCloudTasks(mapped);
-        const hasActive = mapped.some((t) => isTaskActive(t.status));
+        if (Array.isArray(inputsRes.inputs)) {
+          setInputRequests(inputsRes.inputs);
+        }
+        const hasActive =
+          mapped.some((t) => isTaskActive(t.status)) ||
+          (inputsRes.inputs ?? []).some((r) => r.status === 'pending');
         scheduleNext(hasActive ? 4_000 : 30_000);
       } catch {
         if (!cancelled) scheduleNext(30_000);
@@ -869,14 +900,18 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     };
 
     const loadWebState = async () => {
-      const [msgRes, taskRes] = await Promise.all([
+      const [msgRes, taskRes, inputRes] = await Promise.all([
         api<{ messages?: SyncedChatMessage[] }>('/v1/chat/messages?limit=200').catch(() => ({ messages: [] })),
         api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30').catch(() => ({ tasks: [] })),
+        api<{ inputs?: InputRequestView[] }>('/v1/inputs').catch(() => ({ inputs: [] })),
       ]);
       if (cancelled) return;
 
       const msgEntries: AnyChatEntry[] = (msgRes.messages ?? []).map(toEntry);
       const taskEntries: TaskChatEntry[] = (taskRes.tasks ?? []).map(mapCloudTaskSummary);
+      if (Array.isArray(inputRes.inputs)) {
+        setInputRequests(inputRes.inputs);
+      }
 
       setChatState((prev) => ({
         ...prev,
@@ -884,6 +919,16 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           prev.entries.filter((e) => e.kind === 'assistant' && e.streaming),
           [...msgEntries, ...taskEntries],
         ),
+      }));
+    };
+
+    const refreshWebTasks = async () => {
+      const taskRes = await api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30').catch(() => ({ tasks: [] }));
+      if (cancelled) return;
+      const taskEntries: TaskChatEntry[] = (taskRes.tasks ?? []).map(mapCloudTaskSummary);
+      setChatState((prev) => ({
+        ...prev,
+        entries: mergeEntries(prev.entries, taskEntries),
       }));
     };
 
@@ -954,6 +999,20 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
             ...prev,
             entries: prev.entries.filter((e) => e.kind === 'task'),
           }));
+          return;
+        }
+        if (data.type === 'task.updated') {
+          void refreshWebTasks();
+          return;
+        }
+        if (data.type === 'input.updated' && data.request && typeof data.request === 'object') {
+          const req = data.request as InputRequestView;
+          if (typeof req.id === 'string') {
+            setInputRequests((prev) => {
+              const next = prev.filter((item) => item.id !== req.id);
+              return [req, ...next].sort((a, b) => b.createdAt - a.createdAt);
+            });
+          }
         }
       });
 
@@ -1010,7 +1069,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     if (activeSection === 'chat' && !selectedTask && stickToBottom && el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [conversation, pendingConfirmations, stickToBottom, selectedTask, composerHeight, activeSection]);
+  }, [conversation, pendingConfirmations, inputRequests, tasks, stickToBottom, selectedTask, composerHeight, activeSection]);
 
   // Observe composer + thread content size for dynamic bottom padding & auto-scroll
   useEffect(() => {
@@ -1046,13 +1105,15 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     webAbortRef.current = null;
   }, [bridge]);
 
-  const handleSubmit = async () => {
-    const text = draft.trim();
-    if (!text && attachments.length === 0) return;
+  const handleSubmit = async (overrideText?: string) => {
+    const text = (overrideText !== undefined ? overrideText : draft).trim();
+    const currentAttachments = overrideText !== undefined ? [] : [...attachments];
+    if (!text && currentAttachments.length === 0) return;
 
-    const currentAttachments = [...attachments];
-    setDraft('');
-    setAttachments([]);
+    if (overrideText === undefined) {
+      setDraft('');
+      setAttachments([]);
+    }
     setStickToBottom(true);
 
     if (bridge) {
@@ -1145,6 +1206,14 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         { messages: historyForModel, mode: 'auto' },
         (delta, meta) => {
           if (delta) accumulated += delta;
+          if (meta?.inputRequests?.length) {
+            setInputRequests((prev) => {
+              const byId = new Map<string, InputRequestView>();
+              for (const item of prev) byId.set(item.id, item);
+              for (const req of meta.inputRequests) byId.set(req.id, req);
+              return Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt);
+            });
+          }
           setChatState((prev) => {
             let entries = prev.entries.map((entry) =>
               entry.id === assistantId && entry.kind === 'assistant'
@@ -1261,6 +1330,96 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       reader.readAsDataURL(file);
     }
     inputRef.current?.focus();
+  };
+
+  const handlePauseTask = async (task: TaskChatEntry) => {
+    if (!task.taskId) return;
+    try {
+      await api(`/v1/tasks/${encodeURIComponent(task.taskId)}/pause`, { method: 'POST', body: '{}' });
+      const nowTs = Date.now();
+      const patch = (entry: TaskChatEntry): TaskChatEntry =>
+        entry.taskId === task.taskId
+          ? {
+              ...entry,
+              status: 'paused',
+              pauseKind: 'user',
+              pauseMessage: 'Paused by you. Resume whenever you are ready.',
+              pausedAt: nowTs,
+              updatedAt: nowTs,
+            }
+          : entry;
+      setDesktopCloudTasks((prev) => prev.map(patch));
+      setChatState((prev) => ({
+        ...prev,
+        entries: prev.entries.map((e) => (e.kind === 'task' ? patch(e) : e)),
+      }));
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : 'Could not pause task.');
+    }
+  };
+
+  const handleResumeTask = async (task: TaskChatEntry, message?: string) => {
+    if (!task.taskId) return;
+    try {
+      await api(`/v1/tasks/${encodeURIComponent(task.taskId)}/resume`, {
+        method: 'POST',
+        body: JSON.stringify(message ? { message } : {}),
+      });
+      const nowTs = Date.now();
+      const patch = (entry: TaskChatEntry): TaskChatEntry =>
+        entry.taskId === task.taskId
+          ? {
+              ...entry,
+              status: 'running',
+              pauseKind: null,
+              pauseMessage: null,
+              pauseInputRequestId: null,
+              updatedAt: nowTs,
+            }
+          : entry;
+      setDesktopCloudTasks((prev) => prev.map(patch));
+      setChatState((prev) => ({
+        ...prev,
+        entries: prev.entries.map((e) => (e.kind === 'task' ? patch(e) : e)),
+      }));
+      notify.success('Task resumed');
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : 'Could not resume task.');
+    }
+  };
+
+  const handleInputResolved = (res: {
+    request: InputRequestView;
+    status: 'provided' | 'dismissed';
+    names: string[];
+    resumed?: boolean;
+  }) => {
+    setInputRequests((prev) => {
+      const next = prev.filter((item) => item.id !== res.request.id);
+      return [res.request, ...next].sort((a, b) => b.createdAt - a.createdAt);
+    });
+    if (res.request.taskId && res.resumed) {
+      const nowTs = Date.now();
+      const patch = (entry: TaskChatEntry): TaskChatEntry =>
+        entry.taskId === res.request.taskId
+          ? {
+              ...entry,
+              status: 'running',
+              pauseKind: null,
+              pauseMessage: null,
+              pauseInputRequestId: null,
+              updatedAt: nowTs,
+            }
+          : entry;
+      setDesktopCloudTasks((prev) => prev.map(patch));
+      setChatState((prev) => ({
+        ...prev,
+        entries: prev.entries.map((e) => (e.kind === 'task' ? patch(e) : e)),
+      }));
+    } else if (!res.request.taskId && res.status === 'provided' && !chatState.streamingEntryId) {
+      // Automatically notify Eevee (with names/title only, never raw values) so it can immediately proceed.
+      void handleSubmit(`I provided ${res.request.title}.`);
+    }
   };
 
   const handleCancelTask = async (task: TaskChatEntry) => {
@@ -1466,6 +1625,23 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const activeTaskCount = useMemo(() => tasks.filter((t) => isTaskActive(t.status)).length, [tasks]);
   const activeFilteredTasks = useMemo(() => filteredTasks.filter((t) => isTaskActive(t.status)), [filteredTasks]);
   const pastFilteredTasks = useMemo(() => filteredTasks.filter((t) => !isTaskActive(t.status)), [filteredTasks]);
+  const chatInputCards = useMemo(() => {
+    const cutoff = Date.now() - 2 * 60 * 60_000;
+    return inputRequests
+      .filter((r) => r.status === 'pending' || (r.decidedAt ?? r.createdAt) >= cutoff)
+      .slice(0, 6)
+      .reverse();
+  }, [inputRequests]);
+  const chatPausedTasks = useMemo(() => {
+    const pendingInputIds = new Set(
+      inputRequests.filter((r) => r.status === 'pending').map((r) => r.id),
+    );
+    return tasks.filter(
+      (t) =>
+        t.status === 'paused' &&
+        (!t.pauseInputRequestId || !pendingInputIds.has(t.pauseInputRequestId)),
+    );
+  }, [tasks, inputRequests]);
 
   return (
     <div
@@ -1996,7 +2172,9 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                         }`}
                       >
                         <div className="flex items-center gap-[7px]">
-                          {active ? (
+                          {task.status === 'paused' ? (
+                            <StatusDot tone="signing_in" />
+                          ) : active ? (
                             <StatusDot tone="connected" />
                           ) : task.status === 'failed' ? (
                             <StatusDot tone="error" />
@@ -2097,6 +2275,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           {selectedTask ? (
             <TaskDetailView
               task={selectedTask}
+              taskInputs={inputRequests}
               onBack={
                 showTopRail || activeSection === 'tasks'
                   ? () => {
@@ -2105,6 +2284,9 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                     }
                   : undefined
               }
+              onPause={(t) => void handlePauseTask(t as TaskChatEntry)}
+              onResume={(t, msg) => void handleResumeTask(t as TaskChatEntry, msg)}
+              onInputResolved={handleInputResolved}
               onCancel={() => void handleCancelTask(selectedTask)}
               onOpenExternal={(url) => {
                 if (bridge?.openExternal) void bridge.openExternal(url);
@@ -2159,16 +2341,23 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                                   className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 border-0 bg-transparent p-0 text-left"
                                 >
                                   <div className="flex items-center gap-2">
-                                    <StatusDot tone="connected" />
+                                    <StatusDot tone={task.status === 'paused' ? 'signing_in' : 'connected'} />
                                     <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
-                                      {task.description}
+                                      {deriveTaskTitle(task.description, task.title)}
                                     </span>
                                   </div>
                                   <span className="text-[12px] text-[var(--muted)]">
-                                    {taskStatusLabel(task.status)} · {formatSidebarDate(task.createdAt)} ·{' '}
+                                    {taskStatusLabel(task.status)}
+                                    {task.status === 'paused' && task.pauseMessage ? ` · ${task.pauseMessage}` : ''} ·{' '}
+                                    {formatSidebarDate(task.createdAt)} ·{' '}
                                     {task.target === 'computer' ? 'This Mac' : 'Cloud'}
                                   </span>
                                 </button>
+                                {task.status === 'paused' ? (
+                                  <Button variant="primary" onClick={() => void handleResumeTask(task)}>
+                                    Continue
+                                  </Button>
+                                ) : null}
                                 <Button onClick={() => void handleCancelTask(task)}>Cancel</Button>
                               </div>
                             </div>
@@ -2279,7 +2468,10 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                   style={{ paddingBottom: composerHeight + 16 }}
                   className="mx-auto flex min-h-full w-full max-w-[680px] shrink-0 flex-col px-3.5 pt-8 sm:px-6 sm:pt-10"
                 >
-                  {conversation.length === 0 && pendingConfirmations.length === 0 ? (
+                  {conversation.length === 0 &&
+                  pendingConfirmations.length === 0 &&
+                  chatInputCards.length === 0 &&
+                  chatPausedTasks.length === 0 ? (
                     <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
                       <MiniOrb size="sm" />
                       <div className="text-[14px] font-medium text-[var(--ink)] opacity-75">
@@ -2306,6 +2498,40 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                           ? renderUserBubble(entry, isRun, afterCall)
                           : renderAssistantBubble(entry, isRun, isLastInRun, afterCall);
                       })}
+
+                      {chatInputCards.length > 0 ? (
+                        <div className="mt-3 flex flex-col gap-1">
+                          {chatInputCards.map((req) => (
+                            <InputRequestCard
+                              key={req.id}
+                              request={req}
+                              onResolved={handleInputResolved}
+                              onOpenExternal={(url) => {
+                                if (bridge?.openExternal) void bridge.openExternal(url);
+                                else window.open(url, '_blank', 'noopener,noreferrer');
+                              }}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {chatPausedTasks.length > 0 ? (
+                        <div className="mt-2 flex flex-col gap-1">
+                          {chatPausedTasks.map((task) => (
+                            <PausedTaskCard
+                              key={task.id}
+                              taskId={task.taskId}
+                              title={task.title}
+                              description={task.description}
+                              pauseKind={task.pauseKind}
+                              pauseMessage={task.pauseMessage}
+                              onResume={(msg) => handleResumeTask(task, msg)}
+                              onCancel={() => handleCancelTask(task)}
+                              onOpenTask={() => setSelectedTaskId(task.id)}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
 
                       {pendingConfirmations.length > 0 ? (
                         <div className="mt-3 flex flex-col gap-2">

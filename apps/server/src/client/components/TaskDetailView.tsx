@@ -1,18 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   deriveTaskTitle,
+  type InputRequestView,
   type TaskArtifact,
   type TaskArtifactKind,
   type TaskArtifactSummary,
+  type TaskPauseKind,
   type TaskStep,
+  type TaskUpdateItem,
   type TaskUsage,
 } from '@eevee/shared';
 import { api } from '../api.js';
+import { PauseIcon } from '../icons.js';
 import { renderChatMarkdown } from '../lib/chat-markdown.js';
+import { InputRequestCard } from './InputRequestCard.js';
+import { PausedTaskCard } from './PausedTaskCard.js';
 import { Button } from './SettingsKit.js';
 import { notify } from './Toast.js';
 
-export type TaskViewStatus = 'queued' | 'provisioning' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type TaskViewStatus = 'queued' | 'provisioning' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
 export interface TaskDetailModel {
   id: string;
@@ -29,6 +35,13 @@ export interface TaskDetailModel {
   steps?: TaskStep[];
   toolsUsed?: string[];
   artifacts?: TaskArtifactSummary[];
+  pauseKind?: TaskPauseKind | null;
+  pauseMessage?: string | null;
+  pauseInputRequestId?: string | null;
+  pausedAt?: number | null;
+  resumeCount?: number;
+  updates?: TaskUpdateItem[];
+  inputs?: InputRequestView[];
   durationMs?: number;
   usage?: TaskUsage;
   createdAt: number;
@@ -40,10 +53,10 @@ export interface TaskDetailModel {
 type DetailTab = 'overview' | 'artifacts' | 'logs';
 
 function isTaskActive(status: TaskViewStatus): boolean {
-  return status === 'queued' || status === 'provisioning' || status === 'running';
+  return status === 'queued' || status === 'provisioning' || status === 'running' || status === 'paused';
 }
 
-function taskStatusLabel(status: TaskViewStatus): string {
+function taskStatusLabel(status: TaskViewStatus, pauseKind?: TaskPauseKind | null): string {
   switch (status) {
     case 'queued':
       return 'Queued';
@@ -51,6 +64,8 @@ function taskStatusLabel(status: TaskViewStatus): string {
       return 'Starting';
     case 'running':
       return 'Running';
+    case 'paused':
+      return pauseKind === 'user' ? 'Paused' : 'Waiting';
     case 'completed':
       return 'Completed';
     case 'failed':
@@ -68,6 +83,8 @@ function statusDotClass(status: TaskViewStatus): string {
       return 'bg-[var(--err)]';
     case 'cancelled':
       return 'bg-[var(--muted)]';
+    case 'paused':
+      return 'bg-[var(--warn)]';
     case 'queued':
     case 'provisioning':
     case 'running':
@@ -295,12 +312,25 @@ function TabPill({
 
 export interface TaskDetailViewProps {
   task: TaskDetailModel;
+  taskInputs?: InputRequestView[];
+  onPause?: (task: TaskDetailModel) => Promise<void> | void;
+  onResume?: (task: TaskDetailModel, message?: string) => Promise<void> | void;
+  onInputResolved?: (res: { request: InputRequestView; status: 'provided' | 'dismissed'; names: string[]; resumed?: boolean }) => void;
   onCancel?: (task: TaskDetailModel) => void;
   onOpenExternal?: (url: string) => void;
   onBack?: () => void;
 }
 
-export function TaskDetailView({ task, onCancel, onOpenExternal, onBack }: TaskDetailViewProps) {
+export function TaskDetailView({
+  task,
+  taskInputs,
+  onPause,
+  onResume,
+  onInputResolved,
+  onCancel,
+  onOpenExternal,
+  onBack,
+}: TaskDetailViewProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [showFullPrompt, setShowFullPrompt] = useState(false);
   const [stepsExpanded, setStepsExpanded] = useState(true);
@@ -308,9 +338,28 @@ export function TaskDetailView({ task, onCancel, onOpenExternal, onBack }: TaskD
   const [loadedArtifacts, setLoadedArtifacts] = useState<Record<string, TaskArtifact>>({});
   const [artifactLoading, setArtifactLoading] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
+  const [pausing, setPausing] = useState(false);
+  const [taskUpdates, setTaskUpdates] = useState<TaskUpdateItem[]>(task.updates ?? []);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const active = isTaskActive(task.status);
+  const running = task.status === 'running';
+  const paused = task.status === 'paused';
+  const inputsForTask = useMemo(() => {
+    const merged = new Map<string, InputRequestView>();
+    for (const r of task.inputs ?? []) merged.set(r.id, r);
+    for (const r of taskInputs ?? []) {
+      if (r.taskId === task.taskId) merged.set(r.id, r);
+    }
+    return Array.from(merged.values()).sort((a, b) => a.createdAt - b.createdAt);
+  }, [task.inputs, taskInputs, task.taskId]);
+  const pendingInputForPause = useMemo(
+    () =>
+      inputsForTask.find(
+        (r) => r.status === 'pending' && (!task.pauseInputRequestId || r.id === task.pauseInputRequestId),
+      ) ?? null,
+    [inputsForTask, task.pauseInputRequestId],
+  );
   const displayTitle = useMemo(() => deriveTaskTitle(task.description, task.title), [task.description, task.title]);
   const promptDiffersFromTitle = task.description.trim() !== displayTitle.trim();
   const steps = task.steps ?? [];
@@ -326,7 +375,21 @@ export function TaskDetailView({ task, onCancel, onOpenExternal, onBack }: TaskD
     setStepsExpanded(true);
     setSelectedArtifactId(null);
     setArtifactError(null);
+    setTaskUpdates(task.updates ?? []);
   }, [task.taskId]);
+
+  // Fetch task updates timeline when viewing a task.
+  useEffect(() => {
+    let cancelled = false;
+    void api<{ updates?: TaskUpdateItem[] }>(`/v1/tasks/${encodeURIComponent(task.taskId)}/updates`)
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.updates)) setTaskUpdates(res.updates);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [task.taskId, task.status, task.updatedAt]);
 
   // Live duration ticker while a task is running.
   useEffect(() => {
@@ -477,7 +540,21 @@ export function TaskDetailView({ task, onCancel, onOpenExternal, onBack }: TaskD
             </div>
           ) : null}
         </div>
-        {active && onCancel ? <Button onClick={() => onCancel(task)}>Cancel</Button> : null}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {running && onPause ? (
+            <Button
+              disabled={pausing}
+              onClick={() => {
+                setPausing(true);
+                void Promise.resolve(onPause(task)).finally(() => setPausing(false));
+              }}
+            >
+              <PauseIcon />
+              <span>{pausing ? 'Pausing…' : 'Pause'}</span>
+            </Button>
+          ) : null}
+          {active && onCancel ? <Button onClick={() => onCancel(task)}>Cancel</Button> : null}
+        </div>
       </div>
 
       {/* Row 1: Image-2 style metadata pills */}
@@ -485,7 +562,7 @@ export function TaskDetailView({ task, onCancel, onOpenExternal, onBack }: TaskD
         <MetadataPill
           icon={<span className={`size-2 rounded-full ${statusDotClass(task.status)}`} aria-hidden="true" />}
         >
-          {taskStatusLabel(task.status)}
+          {taskStatusLabel(task.status, task.pauseKind)}
         </MetadataPill>
 
         <MetadataPill
@@ -577,6 +654,30 @@ export function TaskDetailView({ task, onCancel, onOpenExternal, onBack }: TaskD
       {/* OVERVIEW TAB */}
       {activeTab === 'overview' ? (
         <div className="mt-5 flex flex-col gap-5">
+          {paused && !pendingInputForPause && onResume ? (
+            <PausedTaskCard
+              taskId={task.taskId}
+              title={task.title}
+              description={task.description}
+              pauseKind={task.pauseKind}
+              pauseMessage={task.pauseMessage}
+              onResume={(msg) => onResume(task, msg)}
+            />
+          ) : null}
+
+          {inputsForTask.length > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              {inputsForTask.map((req) => (
+                <InputRequestCard
+                  key={req.id}
+                  request={req}
+                  onResolved={onInputResolved}
+                  onOpenExternal={onOpenExternal}
+                />
+              ))}
+            </div>
+          ) : null}
+
           {task.error ? (
             <div
               data-selectable
@@ -668,15 +769,31 @@ export function TaskDetailView({ task, onCancel, onOpenExternal, onBack }: TaskD
                 dangerouslySetInnerHTML={{ __html: renderedResultHtml }}
               />
             </section>
-          ) : active ? (
+          ) : active && !paused ? (
             <div className="flex items-center gap-2.5 rounded-[12px] border border-[var(--card-border)] bg-[var(--card-bg)] px-4 py-3.5 text-[13.5px] text-[var(--muted)]">
               <span className="size-2 rounded-full bg-[var(--warn)] animate-pulse" aria-hidden="true" />
               <span>Working on it…</span>
             </div>
-          ) : !task.error ? (
+          ) : !task.error && !paused ? (
             <div className="rounded-[12px] border border-[var(--card-border)] bg-[var(--card-bg)] px-4 py-3.5 text-[13.5px] text-[var(--muted)]">
               No final output recorded.
             </div>
+          ) : null}
+
+          {taskUpdates.length > 0 ? (
+            <section className="flex flex-col gap-2" data-testid="task-updates">
+              <span className="text-[12px] font-medium text-[var(--muted)]">Updates</span>
+              <div className="flex flex-col gap-1.5 rounded-[12px] border border-[var(--card-border)] bg-[var(--card-bg)] px-4 py-3">
+                {taskUpdates.map((u) => (
+                  <div key={u.id} className="flex items-start justify-between gap-3 text-[13px] leading-[1.45]">
+                    <span className="min-w-0 break-words text-[var(--text)]">{u.message}</span>
+                    <span className="shrink-0 text-[11.5px] text-[var(--muted)] tabular-nums">
+                      {formatDateLabel(u.createdAt)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
           ) : null}
 
           {/* Artifacts preview cards (handlemotion/dorks ArtifactCard abstraction) */}

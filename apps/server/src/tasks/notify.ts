@@ -1,0 +1,130 @@
+/**
+ * Cross-channel notification helpers for task updates, pauses, secure input requests, and completions.
+ *
+ * Ensures Eevee speaks proactively in Web/Desktop chat (`chat_messages` + `/chat/broadcast` WebSocket)
+ * AND in iMessage (`TextSession` DO) whenever a task sends an update, pauses needing user action
+ * ("I need you to click yes on gmail"), requests a secure input, or finishes.
+ */
+
+import type { InputRequestView } from '@eevee/shared';
+import type { Env } from '../env.js';
+
+const ensuredChatDbs = new WeakSet<D1Database>();
+
+async function ensureChatMessagesTable(db: D1Database): Promise<void> {
+  if (ensuredChatDbs.has(db)) return;
+  await db
+    .prepare(
+      `create table if not exists chat_messages (
+        id text primary key,
+        user_id text not null,
+        role text not null,
+        text text not null default '',
+        source text not null default 'text',
+        error text,
+        created_at integer not null
+      )`,
+    )
+    .run();
+  ensuredChatDbs.add(db);
+}
+
+/** Broadcasts a realtime WebSocket event to all connected Web/Desktop chat clients for `userId`. */
+export async function broadcastUserChatEvent(
+  env: Env,
+  userId: string,
+  event: Record<string, unknown>,
+  excludeDeviceId?: string,
+): Promise<void> {
+  if (!env.TEXT_SESSIONS) return;
+  const stub = env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
+  await stub
+    .fetch('https://text-session/chat/broadcast', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        event,
+        ...(excludeDeviceId ? { excludeDeviceId } : {}),
+      }),
+    })
+    .catch(() => {});
+}
+
+/**
+ * Persists an Eevee assistant message into `chat_messages` and broadcasts `chat.upsert`
+ * so Web and Desktop chat windows show Eevee's update immediately.
+ */
+export async function postEeveeChatMessage(
+  env: Env,
+  userId: string,
+  text: string,
+): Promise<{ id: string; at: number } | null> {
+  const cleaned = text.trim();
+  if (!cleaned) return null;
+  const id = crypto.randomUUID();
+  const at = Date.now();
+  try {
+    await ensureChatMessagesTable(env.DB);
+    await env.DB.prepare(
+      'insert into chat_messages (id, user_id, role, text, source, error, created_at) values (?, ?, ?, ?, ?, null, ?)',
+    )
+      .bind(id, userId, 'assistant', cleaned.slice(0, 16_000), 'text', at)
+      .run();
+  } catch {
+    // Non-fatal in minimal test envs without chat_messages table.
+  }
+
+  await broadcastUserChatEvent(env, userId, {
+    type: 'chat.upsert',
+    messages: [{ id, role: 'assistant', text: cleaned, source: 'text', at }],
+  });
+  return { id, at };
+}
+
+/** Broadcasts a task state change so Web & Desktop task lists and inline cards refresh instantly. */
+export async function broadcastTaskUpdated(
+  env: Env,
+  userId: string,
+  payload: {
+    taskId: string;
+    status: string;
+    pauseMessage?: string | null;
+    pauseKind?: string | null;
+    pauseInputRequestId?: string | null;
+  },
+): Promise<void> {
+  await broadcastUserChatEvent(env, userId, {
+    type: 'task.updated',
+    ...payload,
+  });
+}
+
+/** Broadcasts a secure input request create/update so Web & Desktop chat/task cards update immediately. */
+export async function broadcastInputRequestUpdated(
+  env: Env,
+  userId: string,
+  request: InputRequestView,
+): Promise<void> {
+  await broadcastUserChatEvent(env, userId, {
+    type: 'input.updated',
+    request,
+  });
+}
+
+/** Sends a direct iMessage update through the user's TextSession DO when a task came from iMessage. */
+export async function notifyImessageTaskEvent(
+  env: Env,
+  userId: string,
+  sessionId: string | null | undefined,
+  message: string,
+): Promise<void> {
+  if (!env.TEXT_SESSIONS || !sessionId?.startsWith('imessage:')) return;
+  const stub = env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
+  await stub
+    .fetch('https://text-session/task-update', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ userId, message }),
+    })
+    .catch(() => {});
+}

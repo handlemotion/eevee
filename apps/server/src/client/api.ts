@@ -1,12 +1,24 @@
 import type {
   DiscoveredTv,
+  InputRequestView,
   TaskArtifact,
   TaskArtifactSummary,
+  TaskPauseKind,
   TaskStep,
+  TaskUpdateItem,
   TaskUsage,
 } from '@eevee/shared';
 
-export type { DiscoveredTv, TaskArtifact, TaskArtifactSummary, TaskStep, TaskUsage };
+export type {
+  DiscoveredTv,
+  InputRequestView,
+  TaskArtifact,
+  TaskArtifactSummary,
+  TaskPauseKind,
+  TaskStep,
+  TaskUpdateItem,
+  TaskUsage,
+};
 
 export interface SessionUser {
   id?: string;
@@ -260,6 +272,13 @@ export interface CloudTaskSummary {
   steps?: TaskStep[];
   toolsUsed?: string[];
   artifacts?: TaskArtifactSummary[];
+  pauseKind?: TaskPauseKind | null;
+  pauseMessage?: string | null;
+  pauseInputRequestId?: string | null;
+  pausedAt?: number | null;
+  resumeCount?: number;
+  updates?: TaskUpdateItem[];
+  inputs?: InputRequestView[];
   durationMs?: number | null;
   usage?: TaskUsage | null;
   createdAt: number;
@@ -348,6 +367,7 @@ export async function api<T = Record<string, unknown>>(path: string, init: Reque
 export function parseGeminiSseChunk(buffer: string): {
   textDelta: string;
   startedTasks: StartedTaskMeta[];
+  inputRequests: InputRequestView[];
   remainder: string;
 } {
   const normalized = buffer.replace(/\r\n/g, '\n');
@@ -355,6 +375,7 @@ export function parseGeminiSseChunk(buffer: string): {
   const remainder = lines.pop() ?? '';
   let textDelta = '';
   const startedTasks: StartedTaskMeta[] = [];
+  const inputRequests: InputRequestView[] = [];
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -372,6 +393,7 @@ export function parseGeminiSseChunk(buffer: string): {
             target?: unknown;
             status?: unknown;
           }>;
+          inputRequests?: InputRequestView[];
         };
       };
       const parts = parsed.candidates?.[0]?.content?.parts;
@@ -395,12 +417,20 @@ export function parseGeminiSseChunk(buffer: string): {
           }
         }
       }
+      const reqs = parsed.eeveeMeta?.inputRequests;
+      if (Array.isArray(reqs)) {
+        for (const r of reqs) {
+          if (r && typeof r.id === 'string' && typeof r.title === 'string') {
+            inputRequests.push(r);
+          }
+        }
+      }
     } catch {
       // Ignore malformed chunk
     }
   }
 
-  return { textDelta, startedTasks, remainder };
+  return { textDelta, startedTasks, inputRequests, remainder };
 }
 
 export async function streamWebChat(
@@ -413,7 +443,7 @@ export async function streamWebChat(
     mode?: 'auto' | 'fast' | 'deep';
     timeZone?: string;
   },
-  onDelta: (delta: string, meta?: { startedTasks: StartedTaskMeta[] }) => void,
+  onDelta: (delta: string, meta?: { startedTasks: StartedTaskMeta[]; inputRequests: InputRequestView[] }) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch('/v1/chat/stream', {
@@ -451,15 +481,25 @@ export async function streamWebChat(
       buffer += decoder.decode(value, { stream: true });
       const parsed = parseGeminiSseChunk(buffer);
       buffer = parsed.remainder;
-      if (parsed.textDelta || parsed.startedTasks.length > 0) {
-        onDelta(parsed.textDelta, parsed.startedTasks.length > 0 ? { startedTasks: parsed.startedTasks } : undefined);
+      if (parsed.textDelta || parsed.startedTasks.length > 0 || parsed.inputRequests.length > 0) {
+        onDelta(
+          parsed.textDelta,
+          parsed.startedTasks.length > 0 || parsed.inputRequests.length > 0
+            ? { startedTasks: parsed.startedTasks, inputRequests: parsed.inputRequests }
+            : undefined,
+        );
       }
     }
     buffer += decoder.decode();
     if (buffer.trim()) {
       const parsed = parseGeminiSseChunk(`${buffer}\n`);
-      if (parsed.textDelta || parsed.startedTasks.length > 0) {
-        onDelta(parsed.textDelta, parsed.startedTasks.length > 0 ? { startedTasks: parsed.startedTasks } : undefined);
+      if (parsed.textDelta || parsed.startedTasks.length > 0 || parsed.inputRequests.length > 0) {
+        onDelta(
+          parsed.textDelta,
+          parsed.startedTasks.length > 0 || parsed.inputRequests.length > 0
+            ? { startedTasks: parsed.startedTasks, inputRequests: parsed.inputRequests }
+            : undefined,
+        );
       }
     }
   } finally {

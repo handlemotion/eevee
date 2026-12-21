@@ -1,5 +1,6 @@
 // Eevee Vault types, templates, and naming helpers.
 // Adapted 1:1 from handlemotion/dorks packages/shared/src/vault.ts.
+import type { InputField } from '@eevee/shared';
 
 export const VAULT_KINDS = ['login', 'card', 'secret', 'note'] as const;
 export type VaultKind = (typeof VAULT_KINDS)[number];
@@ -91,6 +92,82 @@ export function freeVaultName(name: string, taken: ReadonlySet<string>): string 
 
 export function isVaultKind(v: unknown): v is VaultKind {
   return typeof v === 'string' && (VAULT_KINDS as readonly string[]).includes(v);
+}
+
+/**
+ * Converts answered secure input fields into a Vault item template (kind + mapped fields).
+ * Adapted 1:1 from handlemotion/dorks packages/shared/src/vault.ts `vaultFromInput`.
+ * One-time codes (`otp`) are never saved to Vault.
+ */
+export function vaultFromInput(
+  fields: InputField[],
+  filled: ReadonlySet<string>,
+): { kind: VaultKind; fields: Array<VaultField & { from: string }> } | null {
+  const kept = fields.filter((f) => f.kind !== 'otp' && filled.has(f.name));
+  if (!kept.length) return null;
+  const secrets = kept.filter((f) => f.kind === 'secret');
+  const plain = kept.filter((f) => f.kind !== 'secret');
+  const looks = (f: InputField, re: RegExp) => re.test(f.name) || re.test(f.label);
+  const cvc = kept.find((f) => looks(f, /cvc|cvv|security.?code/i));
+  const number = kept.find((f) => f !== cvc && f.kind === 'secret' && looks(f, /card|number|pan/i));
+  if (number && cvc) {
+    const expiry = kept.find((f) => f !== number && f !== cvc && looks(f, /exp/i));
+    const holder = kept.find((f) => f !== number && f !== cvc && f !== expiry && looks(f, /name|holder/i));
+    const [tHolder, tNumber, tExpiry, tCvc] = VAULT_TEMPLATES.card as [
+      VaultField,
+      VaultField,
+      VaultField,
+      VaultField,
+    ];
+    const map: Array<[InputField | undefined, VaultField]> = [
+      [holder, tHolder],
+      [number, tNumber],
+      [expiry, tExpiry],
+      [cvc, tCvc],
+    ];
+    return {
+      kind: 'card',
+      fields: map.flatMap(([f, t]) => (f ? [{ key: t.key, label: t.label, kind: t.kind, from: f.name }] : [])),
+    };
+  }
+  if (kept.length === 1 && secrets.length === 1) {
+    return {
+      kind: 'secret',
+      fields: [{ key: 'value', label: 'Value', kind: 'secret', from: secrets[0]!.name }],
+    };
+  }
+  if (secrets.length === 1 && plain.length === 1) {
+    return {
+      kind: 'login',
+      fields: [
+        {
+          key: 'username',
+          label: 'Username or email',
+          kind: plain[0]!.kind === 'email' ? 'email' : 'text',
+          from: plain[0]!.name,
+        },
+        { key: 'password', label: 'Password', kind: 'secret', from: secrets[0]!.name },
+      ],
+    };
+  }
+  const taken = new Set<string>();
+  const keyFor = (name: string) => {
+    let key = name.slice(0, 31);
+    for (let i = 2; taken.has(key); i++) {
+      key = `${name.slice(0, 31 - String(i).length - 1).replace(/_+$/, '')}_${i}`;
+    }
+    taken.add(key);
+    return key;
+  };
+  return {
+    kind: 'secret',
+    fields: kept.slice(0, MAX_VAULT_FIELDS).map((f) => ({
+      key: keyFor(f.name),
+      label: f.label,
+      kind: f.kind as VaultField['kind'],
+      from: f.name,
+    })),
+  };
 }
 
 export interface TaskVaultEntry {

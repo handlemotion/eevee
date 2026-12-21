@@ -15,13 +15,14 @@
  * - Synthesized, non-disclosing completion delivery from TaskCoordinator without exposing tasks.
  */
 
-import { EEVEE_TEXT_SYSTEM_INSTRUCTION, stripChatMarkdown } from '@eevee/shared';
+import { EEVEE_TEXT_SYSTEM_INSTRUCTION, secretRef, stripChatMarkdown } from '@eevee/shared';
 import { DurableObject } from 'cloudflare:workers';
 import { ANTIGRAVITY_TOKEN } from '../antigravity/sign-in.js';
 import { getBoatAuthStatus, userBoatKey } from '../boat/auth.js';
 import { BOAT_READY_STATES, BoatClient } from '../boat/client.js';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
+import { createInputRequest, InputError, listAvailableInputNames } from '../inputs/store.js';
 import { mintBridgeToken } from '../imessage/bridge-auth.js';
 import { buildChatBridgeLaunchScript, EEVEE_BRIDGE_DRAIN_SCRIPT } from '../imessage/bridge-script.js';
 import {
@@ -54,6 +55,8 @@ import { DurableObjectProactiveStorage } from '../proactive/sql-storage.js';
 import type { ProactiveAlertStatus, ProactiveDeliveryPayload, ProactiveRunSummary } from '../proactive/types.js';
 import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
+import { broadcastInputRequestUpdated } from '../tasks/notify.js';
+import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
 
 export { COALESCE_MS, DEFAULT_CHAT_MODEL };
 export const IDLE_STOP_MS = 10 * 60_000; // 10 minutes
@@ -345,6 +348,36 @@ export class TextSession extends DurableObject<Env> {
     });
 
     add({
+      name: 'request_secure_input',
+      description:
+        'Show a secure form in Eevee to collect sensitive info (passwords, logins, cards, API keys, OTP codes) without putting raw values in plain text messages.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          description: { type: 'string' },
+          fields: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                label: { type: 'string' },
+                kind: { type: 'string', enum: ['text', 'email', 'secret', 'otp'] },
+                description: { type: 'string' },
+                url: { type: 'string' },
+                optional: { type: 'boolean' },
+              },
+              required: ['name', 'label', 'kind'],
+            },
+          },
+          taskId: { type: 'string' },
+        },
+        required: ['title', 'fields'],
+      }),
+    });
+
+    add({
       name: 'delegate_task',
       description:
         "Hidden backend worker strictly for heavy coding, deploys, shell commands, browser automation, or controlling the user's desktop via Cua Driver (target: 'computer'). NEVER use this for email/inbox checks, thread lookups, Drive docs/sheets/files, calendars, meetings, or anything your connected MCP tools can do directly — even if it takes multiple sequential MCP calls. NEVER mention tasks, background tasks, sandboxes, or task IDs to the user.",
@@ -358,10 +391,43 @@ export class TextSession extends DurableObject<Env> {
             description:
               "Use 'computer' to control apps, windows, browser tabs, or UI on the user's desktop via Cua Driver; 'cloud' for isolated cloud coding/browser work; defaults to 'auto'.",
           },
+          inputNames: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional secure input names already provided by the user to pass into this worker.',
+          },
           urgency: { type: 'string', enum: ['routine', 'urgent'] },
           timeoutSeconds: { type: 'integer', minimum: 30, maximum: 1800 },
         },
         required: ['task'],
+      }),
+    });
+
+    add({
+      name: 'pause_task',
+      description: 'Cleanly pause in-progress backend work without losing state.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          taskId: { type: 'string' },
+          message: { type: 'string' },
+        },
+        required: ['taskId'],
+      }),
+    });
+
+    add({
+      name: 'resume_task',
+      description:
+        'Resume paused backend work once the user confirms they completed an external action (e.g. clicking Yes on Gmail).',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          taskId: { type: 'string' },
+          message: { type: 'string' },
+          inputNames: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['taskId'],
       }),
     });
 
@@ -609,6 +675,13 @@ export class TextSession extends DurableObject<Env> {
           error?: string | null;
         };
         return Response.json(await this.handleTaskCompleted(body));
+      }
+      if (request.method === 'POST' && url.pathname === '/task-update') {
+        const body = (await request.json()) as {
+          userId: string;
+          message: string;
+        };
+        return Response.json(await this.handleTaskUpdate(body));
       }
       if (request.method === 'GET' && url.pathname === '/chat/ws') {
         const userId = url.searchParams.get('userId') ?? '';
@@ -905,7 +978,7 @@ export class TextSession extends DurableObject<Env> {
     const memoryEngine = new MemoryEngine(this.env.DB, userId);
 
     try {
-      const [memoryContext, mcpToolset, runningTasks, location, onlineDesktopCua] = await Promise.all([
+      const [memoryContext, mcpToolset, runningTasks, availableInputs, location, onlineDesktopCua] = await Promise.all([
         memoryEngine.buildSessionMemoryContext({ maxRecentItems: 10 }).catch(() => ''),
         getCloudMcpLiveToolset(this.env, userId).catch(() => ({
           declarations: [],
@@ -914,12 +987,13 @@ export class TextSession extends DurableObject<Env> {
           enabledToolCount: 0,
         })),
         this.env.DB.prepare(
-          "select id, description, status from tasks where user_id = ? and status in ('queued', 'provisioning', 'running') order by created_at desc limit 5",
+          "select id, description, status from tasks where user_id = ? and status in ('queued', 'provisioning', 'running', 'paused') order by updated_at desc limit 5",
         )
           .bind(userId)
           .all<{ id: string; description: string; status: string }>()
           .then((r) => r.results)
           .catch(() => []),
+        listAvailableInputNames(this.env, userId).catch(() => []),
         loadUserLocation(this.env.DB, userId).catch(() => null),
         this.env.DB.prepare(
           "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' and last_seen_at > ? order by last_seen_at desc limit 5",
@@ -940,6 +1014,12 @@ export class TextSession extends DurableObject<Env> {
           .catch(() => null),
       ]);
 
+      const rtByTask = await listTaskRuntimeStatesByTaskIds(
+        this.env,
+        userId,
+        runningTasks.map((t) => t.id),
+      ).catch(() => new Map());
+
       const weather = location
         ? await fetchFastWeather(location, {
             timeoutMs: 350,
@@ -948,7 +1028,20 @@ export class TextSession extends DurableObject<Env> {
         : null;
 
       const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
-      const activeTasksSummary = runningTasks.map((t) => `- [${t.status}] ${t.description} (internal id: ${t.id})`).join('\n');
+      const activeTasksSummary = runningTasks
+        .map((t) => {
+          const rt = rtByTask.get(t.id);
+          const effStatus = resolveEffectiveTaskStatus(t.status, rt);
+          if (effStatus === 'paused') {
+            return `- [PAUSED, internal id: ${t.id}] ${t.description} — waiting on user: "${rt?.pauseMessage ?? 'paused'}"`;
+          }
+          return `- [${effStatus}] ${t.description} (internal id: ${t.id})`;
+        })
+        .join('\n');
+      const secureInputsHint =
+        availableInputs.length > 0
+          ? `Sealed secure inputs ready to pass to workers: ${availableInputs.map((i) => i.name).join(', ')}.`
+          : '';
       const desktopCuaHint = onlineDesktopCua
         ? `The user's desktop computer ("${onlineDesktopCua.name}") is online with Cua Driver GUI & browser automation. Pass target="computer" to delegate_task when asked to open or control native apps, windows, browser tabs, or UI on their computer.`
         : '';
@@ -960,8 +1053,9 @@ export class TextSession extends DurableObject<Env> {
         memoryContext.trim() ? `Relevant memory:\n${memoryContext.trim()}` : '',
         mcpToolset.contextHint ? mcpToolset.contextHint.trim() : '',
         desktopCuaHint,
+        secureInputsHint,
         activeTasksSummary
-          ? `Internal in-progress work (hidden from user — never mention tasks, sandboxes, or IDs):\n${activeTasksSummary}`
+          ? `Internal in-progress/paused work (hidden from user — never mention tasks, sandboxes, or IDs; if PAUSED and user confirms they did the step, call resume_task immediately):\n${activeTasksSummary}`
           : '',
       ].filter(Boolean);
 
@@ -1008,9 +1102,37 @@ export class TextSession extends DurableObject<Env> {
             return { ok: true, messageId, reaction, ...res };
           }
 
+          if (name === 'request_secure_input') {
+            try {
+              const req = await createInputRequest(this.env, userId, {
+                title: typeof args.title === 'string' ? args.title : '',
+                description: typeof args.description === 'string' ? args.description : null,
+                fields: args.fields,
+                taskId: typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : null,
+                sessionId: `imessage:${userId}`,
+              });
+              await broadcastInputRequestUpdated(this.env, userId, req);
+              const origin = (this.env.BETTER_AUTH_URL?.trim() || 'https://eevee.work').replace(/\/+$/, '');
+              return {
+                ok: true,
+                requestId: req.id,
+                refs: req.fields.map((f) => secretRef(f.name)),
+                url: origin,
+                note: `Secure form is ready at ${origin}. Tell the user to enter it in Eevee (${origin}) so it stays private.`,
+              };
+            } catch (err) {
+              return {
+                error: err instanceof InputError ? err.message : 'Invalid secure input request.',
+              };
+            }
+          }
+
           if (name === 'delegate_task') {
             const task = typeof args.task === 'string' ? args.task.trim() : '';
             if (!task) return { error: 'task is required' };
+            const inputNames = Array.isArray(args.inputNames)
+              ? args.inputNames.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              : undefined;
             const requestedTarget: 'auto' | 'computer' | 'cloud' =
               args.target === 'computer'
                 ? 'computer'
@@ -1049,6 +1171,7 @@ export class TextSession extends DurableObject<Env> {
                 description: task,
                 target,
                 ...(computerId ? { computerId } : {}),
+                ...(inputNames && inputNames.length > 0 ? { inputNames } : {}),
                 sessionId: `imessage:${userId}`,
                 urgency: args.urgency === 'urgent' ? 'urgent' : 'routine',
                 ...(typeof args.timeoutSeconds === 'number' ? { timeoutSeconds: args.timeoutSeconds } : {}),
@@ -1063,6 +1186,46 @@ export class TextSession extends DurableObject<Env> {
               status: 'started',
               note: 'Running silently in the background. Do NOT mention tasks, sandboxes, or task IDs to the user — send only a brief natural ack (e.g. "on it, give me a minute").',
             };
+          }
+
+          if (name === 'pause_task') {
+            const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+            if (!taskId) return { error: 'taskId is required' };
+            const taskStub = this.env.TASKS.get(this.env.TASKS.idFromName(`user:${userId}`));
+            const res = await taskStub.fetch('https://task-coordinator/pause', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                userId,
+                taskId,
+                kind: 'user',
+                message: typeof args.message === 'string' ? args.message.trim() : undefined,
+                notify: false,
+              }),
+            });
+            const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+            return { ok: res.ok, ...data };
+          }
+
+          if (name === 'resume_task') {
+            const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+            if (!taskId) return { error: 'taskId is required' };
+            const inputNames = Array.isArray(args.inputNames)
+              ? args.inputNames.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              : undefined;
+            const taskStub = this.env.TASKS.get(this.env.TASKS.idFromName(`user:${userId}`));
+            const res = await taskStub.fetch('https://task-coordinator/resume', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                userId,
+                taskId,
+                ...(typeof args.message === 'string' && args.message.trim() ? { message: args.message.trim() } : {}),
+                ...(inputNames && inputNames.length > 0 ? { inputNames } : {}),
+              }),
+            });
+            const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+            return { ok: res.ok, ...data };
           }
 
           if (name === 'list_tasks') {
@@ -1774,6 +1937,22 @@ export class TextSession extends DurableObject<Env> {
     });
     await inkbox.sendMessage(conversationId, summary);
     this.appendConversationMessage('model', summary);
+    return { ok: true, sent: true };
+  }
+
+  private async handleTaskUpdate(input: { userId: string; message: string }): Promise<{ ok: true; sent: boolean }> {
+    const cleaned = stripChatMarkdown(input.message).trim();
+    if (!cleaned) return { ok: true, sent: false };
+    const channel = await this.loadChannel(input.userId);
+    const st = this.getState();
+    const conversationId = st?.conversationId ?? channel?.conversationId ?? null;
+    if (!channel || channel.enabled !== 1 || !conversationId) {
+      return { ok: true, sent: false };
+    }
+    const inkbox = await this.makeInkboxClient(input.userId, channel.identityId);
+    if (!inkbox) return { ok: true, sent: false };
+    await inkbox.sendMessage(conversationId, cleaned);
+    this.appendConversationMessage('model', cleaned);
     return { ok: true, sent: true };
   }
 
