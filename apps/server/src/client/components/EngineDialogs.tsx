@@ -1014,7 +1014,7 @@ export function TaskEngineDialog({
       : view === 'codex'
         ? codex?.verificationUrl && codex?.userCode && !codexShowPaste
           ? 'Open the OpenAI device link, enter the code below, then click Check status.'
-          : 'Paste your ~/.codex/auth.json from `codex login --device-auth`, or connect Boat.dev for automatic device sign-in.'
+          : 'Paste your ~/.codex/auth.json from `codex login --device-auth`.'
         : view === 'agy'
           ? agy?.url
             ? 'Open Google to authorize, then paste the authorization code or callback URL below.'

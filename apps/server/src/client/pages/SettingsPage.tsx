@@ -4,7 +4,6 @@ import {
   openOAuthUrl,
   type AccountSettings,
   type AntigravityStatus,
-  type BoatStatus,
   type ChatGptStatus,
   type ClaudeStatus,
   type CodexStatus,
@@ -55,7 +54,6 @@ import {
 } from '../components/SettingsKit.js';
 import {
   AppleIcon,
-  BoatAppIcon,
   BrainIcon,
   CheckIcon,
   CopyIcon,
@@ -316,13 +314,6 @@ export function SettingsPage({
   const [codex, setCodex] = useState<CodexStatus | null>(null);
   const [claude, setClaude] = useState<ClaudeStatus | null>(null);
 
-  // Boat.dev state
-  const [boat, setBoat] = useState<BoatStatus | null>(null);
-  const [boatBusy, setBoatBusy] = useState(false);
-  const [boatError, setBoatError] = useState(
-    () => new URLSearchParams(window.location.search).get('boat_error') ?? '',
-  );
-
   // 1Password state
   const [onePassword, setOnePassword] = useState<OnePasswordStatus | null>(null);
   const [opBusy, setOpBusy] = useState(false);
@@ -431,25 +422,6 @@ export function SettingsPage({
     }
   }, []);
 
-  const loadBoat = useCallback(async () => {
-    try {
-      const st = await api<BoatStatus>('/v1/boat/status');
-      setBoat(st);
-      if (st.lastFailure?.reason) {
-        const msg = `Last refresh warning: ${st.lastFailure.reason}`;
-        setBoatError(msg);
-        notify.error('Boat.dev refresh failed', { description: st.lastFailure.reason, id: 'boat-error' });
-      } else if (!st.connected && st.revoked?.reason) {
-        setBoatError(st.revoked.reason);
-        notify.error('Boat.dev disconnected', { description: st.revoked.reason, id: 'boat-error' });
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Failed to load Boat.dev status';
-      setBoatError(msg);
-      notify.error('Boat.dev error', { description: msg, id: 'boat-error' });
-    }
-  }, []);
-
   const loadOnePassword = useCallback(async () => {
     try {
       const st = await api<OnePasswordStatus>('/v1/onepassword/status');
@@ -474,10 +446,6 @@ export function SettingsPage({
     const chatgptErrParam = params.get('chatgpt_error');
     if (chatgptErrParam) {
       notify.error('ChatGPT sign-in failed', { description: chatgptErrParam, id: 'chatgpt-oauth-err' });
-    }
-    const boatErrParam = params.get('boat_error');
-    if (boatErrParam) {
-      notify.error('Boat.dev sign-in failed', { description: boatErrParam, id: 'boat-oauth-err' });
     }
     const opErrParam = params.get('onepassword_error');
     if (opErrParam) {
@@ -512,11 +480,10 @@ export function SettingsPage({
     void loadChatGpt();
     void loadCodex();
     void loadClaude();
-    void loadBoat();
     void loadOnePassword();
     void loadApiKeys();
     void loadComputers();
-  }, [loadAccountSettings, loadAgy, loadChatGpt, loadCodex, loadClaude, loadBoat, loadOnePassword, loadApiKeys, loadComputers]);
+  }, [loadAccountSettings, loadAgy, loadChatGpt, loadCodex, loadClaude, loadOnePassword, loadApiKeys, loadComputers]);
 
   // If opened via `/?device=<id>` from the desktop menu bar, open that device's edit dialog automatically.
   useEffect(() => {
@@ -678,40 +645,6 @@ export function SettingsPage({
       notify.error('Could not remove device', { description: msg });
     } finally {
       setDeviceSaving(false);
-    }
-  }
-
-  async function handleBoatConnect() {
-    setBoatBusy(true);
-    setBoatError('');
-    try {
-      const { url } = await api<{ url: string }>('/v1/boat/connect', {
-        method: 'POST',
-        body: JSON.stringify({ returnTo: '/' }),
-      });
-      openOAuthUrl(url);
-      setBoatBusy(false);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not connect Boat.dev';
-      setBoatError(msg);
-      notify.error('Boat.dev connection failed', { description: msg });
-      setBoatBusy(false);
-    }
-  }
-
-  async function handleBoatDisconnect() {
-    setBoatBusy(true);
-    setBoatError('');
-    try {
-      await api('/v1/boat', { method: 'DELETE' });
-      await loadBoat();
-      notify.success('Boat.dev disconnected');
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not disconnect Boat.dev';
-      setBoatError(msg);
-      notify.error('Could not disconnect Boat.dev', { description: msg });
-    } finally {
-      setBoatBusy(false);
     }
   }
 
@@ -1172,9 +1105,10 @@ export function SettingsPage({
             </div>
           </SettingsCard>
 
-          {/* Chat */}
-          <SettingsSection title="Chat">
+          {/* Assistant (Chat, Voice, Tasks & Voice preferences) */}
+          <SettingsSection title="Assistant">
             <SettingsCard>
+              {/* Chat */}
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <IconBadge>
@@ -1190,7 +1124,7 @@ export function SettingsPage({
                   <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                     <div className="flex items-center gap-[7px] min-w-0">
                       <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Engine
+                        Chat
                       </span>
                       <StatusDot
                         tone={chatEngineReady ? 'connected' : 'idle'}
@@ -1206,12 +1140,9 @@ export function SettingsPage({
                   <Button onClick={() => setChatEngineDialogOpen(true)}>Configure</Button>
                 </div>
               </div>
-            </SettingsCard>
-          </SettingsSection>
+              <RowDivider />
 
-          {/* Voice (All-device account settings) */}
-          <SettingsSection title="Voice">
-            <SettingsCard>
+              {/* Voice */}
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <IconBadge>
@@ -1227,7 +1158,7 @@ export function SettingsPage({
                   <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                     <div className="flex items-center gap-[7px] min-w-0">
                       <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Engine
+                        Voice
                       </span>
                       <StatusDot
                         tone={voiceKeyReady ? 'connected' : 'idle'}
@@ -1244,10 +1175,57 @@ export function SettingsPage({
                 </div>
               </div>
               <RowDivider />
+
+              {/* Tasks */}
+              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <IconBadge>
+                    {taskResolvedProvider === 'claude' ? (
+                      <ServiceFavicon
+                        url="https://claude.ai"
+                        fallback={<span className="text-[12px] font-semibold">CL</span>}
+                      />
+                    ) : taskResolvedProvider === 'codex' ? (
+                      <ServiceFavicon
+                        url="https://openai.com"
+                        fallback={<span className="text-[12px] font-semibold">CX</span>}
+                      />
+                    ) : (
+                      <GoogleIcon />
+                    )}
+                  </IconBadge>
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-[7px] min-w-0">
+                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                        Tasks
+                      </span>
+                      <StatusDot
+                        tone={taskEngineTone}
+                        title={
+                          taskEngineTone === 'connected'
+                            ? 'Connected'
+                            : taskEngineTone === 'signing_in'
+                              ? 'Signing in'
+                              : 'Not connected'
+                        }
+                      />
+                    </div>
+                    <span className="text-[12px] text-[var(--muted)] truncate">
+                      {taskEngineSubtitle}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button onClick={() => setTaskEngineDialogOpen(true)}>Configure</Button>
+                </div>
+              </div>
+              <RowDivider />
+
+              {/* Voice preferences */}
               <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-                <span className="text-[13.5px] font-normal text-[var(--text)]">Voice</span>
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Spoken voice</span>
                 <InlineSelect
-                  ariaLabel="Voice"
+                  ariaLabel="Spoken voice"
                   value={
                     (voiceIsOpenAi ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS).some(
                       (o) => o.value === accountSettings.voice,
@@ -1283,108 +1261,6 @@ export function SettingsPage({
                   disabled={!settingsLoaded}
                   onChange={(val) => void updateAccountSetting({ idleTimeoutMs: Number(val) })}
                 />
-              </div>
-            </SettingsCard>
-          </SettingsSection>
-
-          {/* Background Tasks */}
-          <SettingsSection title="Tasks">
-            <SettingsCard>
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    {taskResolvedProvider === 'claude' ? (
-                      <ServiceFavicon
-                        url="https://claude.ai"
-                        fallback={<span className="text-[12px] font-semibold">CL</span>}
-                      />
-                    ) : taskResolvedProvider === 'codex' ? (
-                      <ServiceFavicon
-                        url="https://openai.com"
-                        fallback={<span className="text-[12px] font-semibold">CX</span>}
-                      />
-                    ) : (
-                      <GoogleIcon />
-                    )}
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Engine
-                      </span>
-                      <StatusDot
-                        tone={taskEngineTone}
-                        title={
-                          taskEngineTone === 'connected'
-                            ? 'Connected'
-                            : taskEngineTone === 'signing_in'
-                              ? 'Signing in'
-                              : 'Not connected'
-                        }
-                      />
-                    </div>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      {taskEngineSubtitle}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Button onClick={() => setTaskEngineDialogOpen(true)}>Configure</Button>
-                </div>
-              </div>
-
-              <RowDivider />
-
-              {/* Boat.dev */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    <ServiceFavicon url="https://boat.dev" fallback={<BoatAppIcon />} />
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Boat.dev
-                      </span>
-                      <StatusDot
-                        tone={boat?.connected ? 'connected' : 'idle'}
-                        title={
-                          boat?.connected
-                            ? 'Connected'
-                            : boat?.oauthConfigured === false
-                              ? 'Setup required'
-                              : 'Not connected'
-                        }
-                      />
-                    </div>
-                    <span
-                      title={boatError || undefined}
-                      className={`text-[12px] truncate ${
-                        boatError ? 'text-[var(--err)]' : 'text-[var(--muted)]'
-                      }`}
-                    >
-                      {boatError || 'Cloud machines for agent tasks'}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {boat?.connected ? (
-                    <Button
-                      variant="danger"
-                      disabled={boatBusy}
-                      onClick={() => void handleBoatDisconnect()}
-                    >
-                      Disconnect
-                    </Button>
-                  ) : (
-                    <Button
-                      disabled={boatBusy || boat?.oauthConfigured === false}
-                      onClick={() => void handleBoatConnect()}
-                    >
-                      Connect
-                    </Button>
-                  )}
-                </div>
               </div>
             </SettingsCard>
           </SettingsSection>
