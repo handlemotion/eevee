@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/handlemotion/eevee/compare/desktop-v0.10.0...desktop-v0.10.1) (2026-12-21)
+
+
+### Fixes
+
+* **desktop:** remove duplicate granola:sign-in-cloud IPC handler blocking startup ([d7d7bb9](https://github.com/handlemotion/eevee/commit/d7d7bb9b00a407d81b79f39e0b57eea28cd12bed))
+
 ## [0.10.0](https://github.com/handlemotion/eevee/compare/desktop-v0.9.1...desktop-v0.10.0) (2026-12-21)
 
 
