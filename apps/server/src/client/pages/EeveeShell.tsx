@@ -1,9 +1,14 @@
 import { IconBrain } from '@central-icons-react/round-filled-radius-2-stroke-2/IconBrain';
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
+import { IconChecklist } from '@central-icons-react/round-filled-radius-2-stroke-2/IconChecklist';
 import { IconKeyhole2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconKeyhole2';
 import { IconPuzzle } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPuzzle';
+import { IconArrowDown } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowDown';
+import { IconArrowLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowLeft';
+import { IconArrowRotateClockwise } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowRotateClockwise';
+import { IconChevronDownMedium } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconChevronDownMedium';
+import { IconChevronTopMedium } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconChevronTopMedium';
 import { IconMagnifyingGlass2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconMagnifyingGlass2';
-import { IconSidebarSimpleLeftSquare } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconSidebarSimpleLeftSquare';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ConfirmationRequest } from '@eevee/shared';
 import {
@@ -18,7 +23,7 @@ import {
 import { ComposerCard } from '../components/ComposerCard.js';
 import { MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../components/ConnectionsSection.js';
 import { MiniOrb } from '../components/MiniOrb.js';
-import { Button, StatusDot, UserAvatar } from '../components/SettingsKit.js';
+import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot, UserAvatar } from '../components/SettingsKit.js';
 import { notify } from '../components/Toast.js';
 import { renderChatMarkdown } from '../lib/chat-markdown.js';
 import { SettingsPage, type SettingsTab } from './SettingsPage.js';
@@ -139,7 +144,7 @@ interface DesktopBridge {
   onOpenSettings?(handler: (tab?: SettingsTab) => void): () => void;
 }
 
-type ActiveSection = 'chat' | SettingsTab;
+type ActiveSection = 'chat' | 'tasks' | SettingsTab;
 
 function getDesktopBridge(): DesktopBridge | undefined {
   return (window as unknown as { granola?: DesktopBridge }).granola;
@@ -147,6 +152,7 @@ function getDesktopBridge(): DesktopBridge | undefined {
 
 function getInitialSection(): ActiveSection {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/tasks') return 'tasks';
   if (path === '/connections') return 'connections';
   if (path === '/vault') return 'vault';
   if (path === '/memory') return 'memory';
@@ -154,7 +160,7 @@ function getInitialSection(): ActiveSection {
 
   const params = new URLSearchParams(window.location.search);
   const tab = params.get('tab');
-  if (tab === 'connections' || tab === 'vault' || tab === 'memory' || tab === 'general') {
+  if (tab === 'tasks' || tab === 'connections' || tab === 'vault' || tab === 'memory' || tab === 'general') {
     return tab;
   }
   if (
@@ -417,7 +423,10 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [stickToBottom, setStickToBottom] = useState(true);
   const [composerHeight, setComposerHeight] = useState(76);
-  const [settingsMounted, setSettingsMounted] = useState(() => getInitialSection() !== 'chat');
+  const [settingsMounted, setSettingsMounted] = useState(() => {
+    const initial = getInitialSection();
+    return initial !== 'chat' && initial !== 'tasks';
+  });
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const threadContentRef = useRef<HTMLDivElement | null>(null);
@@ -481,9 +490,9 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     (next: ActiveSection) => {
       setSelectedTaskId(null);
       setActiveSection(next);
-      if (next !== 'chat') {
+      if (next !== 'chat' && next !== 'tasks') {
         setSettingsMounted(true);
-      } else {
+      } else if (next === 'chat') {
         requestAnimationFrame(() => inputRef.current?.focus());
       }
       if (!isDesktop) {
@@ -1375,10 +1384,18 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     </div>
   );
 
-  const isSettingsView = !selectedTask && activeSection !== 'chat';
+  const isSettingsView = !selectedTask && activeSection !== 'chat' && activeSection !== 'tasks';
+  const showTopRail = isDesktop && !sidebarOpen;
+  const activeTaskCount = useMemo(() => tasks.filter((t) => isTaskActive(t.status)).length, [tasks]);
+  const activeFilteredTasks = useMemo(() => filteredTasks.filter((t) => isTaskActive(t.status)), [filteredTasks]);
+  const pastFilteredTasks = useMemo(() => filteredTasks.filter((t) => !isTaskActive(t.status)), [filteredTasks]);
 
   return (
-    <div className="eevee-shell-root flex h-dvh w-full overflow-hidden bg-[var(--shell-bg)] p-1">
+    <div
+      className={`eevee-shell-root flex h-dvh w-full overflow-hidden bg-[var(--shell-bg)] p-1 ${
+        showTopRail ? 'flex-col' : ''
+      }`}
+    >
       <input
         ref={fileInputRef}
         type="file"
@@ -1388,8 +1405,196 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         onChange={handleWebFileChange}
       />
 
+      {/* Collapsed desktop top rail: traffic lights + chevron down left, nav pills center, update + user icons right */}
+      {showTopRail ? (
+        <header className="app-drag mb-1 grid h-8 shrink-0 grid-cols-[1fr_auto_1fr] items-center select-none">
+          <div className={`flex items-center justify-self-start ${isMacDesktop ? 'pl-[72px]' : 'pl-1.5'}`}>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+              className="app-no-drag inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]"
+            >
+              <IconChevronDownMedium size={15} aria-hidden="true" />
+            </button>
+          </div>
+
+          <nav
+            className="app-no-drag grid grid-cols-[1fr_auto_1fr] items-center gap-1 justify-self-center"
+            aria-label="Primary"
+          >
+            <div className="flex items-center justify-end gap-1">
+              <button
+                type="button"
+                onClick={() => selectSection('tasks')}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors ${
+                  activeSection === 'tasks' || selectedTask !== null
+                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
+                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <IconChecklist
+                  size={14}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    activeSection === 'tasks' || selectedTask !== null
+                      ? 'text-[var(--sidebar-nav-icon-active)]'
+                      : 'text-[var(--sidebar-nav-icon)]'
+                  }`}
+                />
+                <span>Tasks</span>
+                {activeTaskCount > 0 ? <StatusDot tone="connected" /> : null}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => selectSection('connections')}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors ${
+                  selectedTask === null && activeSection === 'connections'
+                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
+                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <IconPuzzle
+                  size={14}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    selectedTask === null && activeSection === 'connections'
+                      ? 'text-[var(--sidebar-nav-icon-active)]'
+                      : 'text-[var(--sidebar-nav-icon)]'
+                  }`}
+                />
+                <span>Connections</span>
+                {mcpAuthRequired.length > 0 ? (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--warn)]"
+                    title={`${mcpAuthRequired.map((c) => c.name).join(', ')} need${mcpAuthRequired.length === 1 ? 's' : ''} sign-in`}
+                  />
+                ) : null}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => selectSection('chat')}
+              title="Eevee"
+              aria-label="Eevee"
+              className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-0 p-0 transition-colors ${
+                selectedTask === null && activeSection === 'chat'
+                  ? 'bg-[var(--sidebar-item-active)]'
+                  : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
+              }`}
+            >
+              <MiniOrb size="2xs" live={voiceActive && !chatState.voiceMuted} />
+            </button>
+
+            <div className="flex items-center justify-start gap-1">
+              <button
+                type="button"
+                onClick={() => selectSection('vault')}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors ${
+                  selectedTask === null && activeSection === 'vault'
+                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
+                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <IconKeyhole2
+                  size={14}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    selectedTask === null && activeSection === 'vault'
+                      ? 'text-[var(--sidebar-nav-icon-active)]'
+                      : 'text-[var(--sidebar-nav-icon)]'
+                  }`}
+                />
+                <span>Vault</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => selectSection('memory')}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors ${
+                  selectedTask === null && activeSection === 'memory'
+                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
+                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <IconBrain
+                  size={14}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    selectedTask === null && activeSection === 'memory'
+                      ? 'text-[var(--sidebar-nav-icon-active)]'
+                      : 'text-[var(--sidebar-nav-icon)]'
+                  }`}
+                />
+                <span>Memory</span>
+              </button>
+            </div>
+          </nav>
+
+          <div className="flex items-center gap-1.5 justify-self-end pr-1.5">
+            {updateStatus && (updateStatus.phase === 'downloading' || updateStatus.phase === 'installing') ? (
+              <span
+                title={
+                  updateStatus.phase === 'downloading' && updateStatus.percent > 0
+                    ? `Downloading Eevee v${updateStatus.version} (${updateStatus.percent}%)`
+                    : `Updating Eevee to v${updateStatus.version}…`
+                }
+                aria-label={
+                  updateStatus.phase === 'downloading' && updateStatus.percent > 0
+                    ? `Downloading update ${updateStatus.percent}%`
+                    : 'Updating'
+                }
+                className="app-no-drag inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--sidebar-item-active)] text-[var(--muted)]"
+              >
+                <IconArrowRotateClockwise size={13} aria-hidden="true" className="animate-spin" />
+              </span>
+            ) : updateStatus && (updateStatus.phase === 'downloaded' || updateStatus.phase === 'available') ? (
+              <button
+                type="button"
+                onClick={() => void bridge?.installOrOpenUpdate?.()}
+                title={
+                  updateStatus.phase === 'downloaded'
+                    ? `Restart to update to v${updateStatus.version}`
+                    : `Update to v${updateStatus.version}`
+                }
+                aria-label={
+                  updateStatus.phase === 'downloaded'
+                    ? `Restart to update to v${updateStatus.version}`
+                    : `Update to v${updateStatus.version}`
+                }
+                className="app-no-drag inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-[#007AFF] text-white transition-colors hover:bg-[#0066E5] active:scale-[0.97]"
+              >
+                <IconArrowDown size={13} aria-hidden="true" />
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => selectSection('general')}
+              title={activeUser ? `${activeUser.name || activeUser.email} · Settings` : 'Settings'}
+              aria-label={activeUser ? `${activeUser.name || activeUser.email} settings` : 'Account and settings'}
+              className={`app-no-drag inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 p-0 overflow-hidden transition-colors ${
+                selectedTask === null && activeSection === 'general'
+                  ? 'ring-1 ring-[var(--composer-border-focus)]'
+                  : 'hover:opacity-90'
+              }`}
+            >
+              <UserAvatar
+                src={activeUser?.image}
+                name={activeUser?.name}
+                email={activeUser?.email}
+                size="xs"
+              />
+            </button>
+          </div>
+        </header>
+      ) : null}
+
       {/* Left greyish sidebar */}
-      {!isDesktop || sidebarOpen ? (
+      {!showTopRail ? (
         <aside className="flex w-[264px] shrink-0 flex-col bg-[var(--shell-bg)] select-none">
           {/* Desktop top strip: draggable for macOS traffic lights + collapse button. Web: clean top padding, no collapse button. */}
           {isDesktop ? (
@@ -1397,11 +1602,11 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
               <button
                 type="button"
                 onClick={() => setSidebarOpen(false)}
-                title="Collapse sidebar"
-                aria-label="Collapse sidebar"
+                title="Switch to top rail"
+                aria-label="Switch to top rail"
                 className="app-no-drag inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]"
               >
-                <IconSidebarSimpleLeftSquare size={15} aria-hidden="true" />
+                <IconChevronTopMedium size={15} aria-hidden="true" />
               </button>
             </div>
           ) : (
@@ -1603,30 +1808,12 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         </aside>
       ) : null}
 
-      {/* Right inset rounded content canvas */}
-      <main className={`flex min-w-0 flex-1 ${!isDesktop || sidebarOpen ? 'pl-1' : ''}`}>
+      {/* Right (or bottom in top rail mode) inset rounded content canvas */}
+      <main className={`flex min-h-0 min-w-0 flex-1 ${!showTopRail ? 'pl-1' : ''}`}>
         <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[12px] border border-[var(--canvas-border)] bg-[var(--canvas-bg)]">
           {/* Overlaid top chrome: never crops the scroll area */}
-          <header
-            className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-8 items-center justify-between pr-4 pt-[1px] ${
-              !isDesktop || sidebarOpen ? 'pl-4' : isMacDesktop ? 'pl-[76px]' : 'pl-4'
-            }`}
-          >
-            <div className="pointer-events-auto app-no-drag flex items-center">
-              {isDesktop && !sidebarOpen ? (
-                <button
-                  type="button"
-                  onClick={() => setSidebarOpen(true)}
-                  title="Expand sidebar"
-                  aria-label="Expand sidebar"
-                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
-                >
-                  <IconSidebarSimpleLeftSquare size={15} aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
-            {!sidebarOpen && isDesktop ? <div className="app-drag pointer-events-auto h-full flex-1" /> : null}
-            {voiceActive && bridge ? (
+          {voiceActive && bridge ? (
+            <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex h-8 items-center justify-end pr-4 pt-[1px]">
               <div className="pointer-events-auto app-no-drag flex items-center gap-2">
                 <button
                   type="button"
@@ -1637,12 +1824,25 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                   <span>{chatState.voiceMuted ? 'Muted' : 'Listening'}</span>
                 </button>
               </div>
-            ) : null}
-          </header>
+            </header>
+          ) : null}
 
           {/* Task detail view */}
           {selectedTask ? (
             <div className="mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col overflow-y-auto px-6 pt-10 pb-6">
+              {showTopRail || activeSection === 'tasks' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedTaskId(null);
+                    setActiveSection('tasks');
+                  }}
+                  className="mb-4 inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-[7px] border-0 bg-transparent px-1.5 py-1 -ml-1.5 text-[13px] font-normal text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
+                >
+                  <IconArrowLeft size={14} aria-hidden="true" />
+                  <span>Tasks</span>
+                </button>
+              ) : null}
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <h1 className="m-0 text-[20px] leading-snug font-medium text-[var(--ink)]">
@@ -1698,12 +1898,113 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
             </div>
           ) : null}
 
+          {/* Tasks list page (accessible from top rail) */}
+          {!selectedTask && activeSection === 'tasks' ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pt-10 pb-12">
+              <div className="mx-auto flex w-full max-w-[520px] flex-col gap-5">
+                <label className="flex h-9 w-full cursor-text items-center gap-2 rounded-[10px] bg-[var(--input-bg)] px-3 text-[13.5px] text-[var(--muted)]">
+                  <IconMagnifyingGlass2 size={15} aria-hidden="true" className="shrink-0" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search tasks"
+                    aria-label="Search tasks"
+                    className="w-full cursor-text border-0 bg-transparent p-0 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
+                  />
+                </label>
+
+                {filteredTasks.length === 0 ? (
+                  <SettingsSection title="Tasks">
+                    <SettingsCard>
+                      <div className="px-4 py-8 text-center">
+                        <div className="text-[13.5px] font-medium text-[var(--ink)]">
+                          {searchQuery.trim() ? 'No matching tasks' : 'No tasks yet'}
+                        </div>
+                        <div className="mt-1 text-[12.5px] text-[var(--muted)]">
+                          {searchQuery.trim()
+                            ? 'Try a different search term.'
+                            : 'Ask Eevee to run a background task on your Mac or in the cloud.'}
+                        </div>
+                      </div>
+                    </SettingsCard>
+                  </SettingsSection>
+                ) : (
+                  <>
+                    {activeFilteredTasks.length > 0 ? (
+                      <SettingsSection title="Active">
+                        <SettingsCard>
+                          {activeFilteredTasks.map((task, idx) => (
+                            <div key={task.id}>
+                              {idx > 0 ? <RowDivider /> : null}
+                              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-[var(--row-hover)]">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedTaskId(task.id)}
+                                  className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 border-0 bg-transparent p-0 text-left"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <StatusDot tone="connected" />
+                                    <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
+                                      {task.description}
+                                    </span>
+                                  </div>
+                                  <span className="text-[12px] text-[var(--muted)]">
+                                    {taskStatusLabel(task.status)} · {formatSidebarDate(task.createdAt)} ·{' '}
+                                    {task.target === 'computer' ? 'This Mac' : 'Cloud'}
+                                  </span>
+                                </button>
+                                <Button onClick={() => void handleCancelTask(task)}>Cancel</Button>
+                              </div>
+                            </div>
+                          ))}
+                        </SettingsCard>
+                      </SettingsSection>
+                    ) : null}
+
+                    {pastFilteredTasks.length > 0 ? (
+                      <SettingsSection title={activeFilteredTasks.length > 0 ? 'History' : 'Tasks'}>
+                        <SettingsCard>
+                          {pastFilteredTasks.map((task, idx) => (
+                            <div key={task.id}>
+                              {idx > 0 ? <RowDivider /> : null}
+                              <button
+                                type="button"
+                                onClick={() => setSelectedTaskId(task.id)}
+                                className="flex w-full cursor-pointer items-center justify-between gap-3 border-0 bg-transparent px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--row-hover)]"
+                              >
+                                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                  <div className="flex items-center gap-2">
+                                    {task.status === 'failed' ? <StatusDot tone="error" /> : null}
+                                    <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
+                                      {task.description}
+                                    </span>
+                                  </div>
+                                  <span className="text-[12px] text-[var(--muted)]">
+                                    {taskStatusLabel(task.status)} · {formatSidebarDate(task.finishedAt ?? task.updatedAt)} ·{' '}
+                                    {task.target === 'computer' ? 'This Mac' : 'Cloud'}
+                                  </span>
+                                </div>
+                              </button>
+                            </div>
+                          ))}
+                        </SettingsCard>
+                      </SettingsSection>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            </div>
+          ) : null}
+
           {/* Embedded Settings sections (Connections / Vault / Memory / General) */}
           {settingsMounted && activeUser ? (
             <div className={isSettingsView ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
               <SettingsPage
                 user={activeUser}
-                embeddedSection={activeSection === 'chat' ? 'general' : activeSection}
+                embeddedSection={
+                  activeSection === 'chat' || activeSection === 'tasks' ? 'general' : activeSection
+                }
                 onUserUpdated={(next) => {
                   if (isDesktop) setDesktopUser(next);
                   onUserUpdated?.(next);
