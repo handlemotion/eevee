@@ -3,7 +3,7 @@ import { Toaster } from 'sonner';
 import { api, type SessionUser } from './api.js';
 import { notify } from './components/Toast.js';
 import { LoginPage } from './pages/LoginPage.js';
-import { SettingsPage } from './pages/SettingsPage.js';
+import { EeveeShell } from './pages/EeveeShell.js';
 
 function OnePasswordCallback({ onDone }: { onDone: (to: string) => void }) {
   const ranRef = useRef(false);
@@ -59,9 +59,10 @@ function getSafeNext(): string {
 }
 
 export function App() {
+  const isDesktop = Boolean((window as unknown as { granola?: unknown }).granola);
   const [pathname, setPathname] = useState(() => window.location.pathname);
   const [user, setUser] = useState<SessionUser | null>(null);
-  const [checked, setChecked] = useState(false);
+  const [checked, setChecked] = useState(isDesktop);
 
   const navigate = useCallback((to: string) => {
     window.history.replaceState(null, '', to);
@@ -92,6 +93,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (isDesktop) return;
     void checkSession().then((authed) => {
       const isLogin = window.location.pathname === '/login' || window.location.pathname === '/signin';
       if (authed && isLogin) {
@@ -105,13 +107,15 @@ export function App() {
         navigate('/login');
       }
     });
-  }, [checkSession, navigate]);
+  }, [checkSession, isDesktop, navigate]);
 
-  const isLoginRoute = pathname === '/login' || pathname === '/signin';
-  const isOnePasswordCallback = pathname === '/connections/1password/callback';
+  const isLoginRoute = !isDesktop && (pathname === '/login' || pathname === '/signin');
+  const isOnePasswordCallback = !isDesktop && pathname === '/connections/1password/callback';
 
   let content: React.ReactNode;
-  if (isLoginRoute) {
+  if (isDesktop) {
+    content = <EeveeShell user={null} />;
+  } else if (isLoginRoute) {
     content = (
       <LoginPage
         nextPath={getSafeNext()}
@@ -126,7 +130,7 @@ export function App() {
     content = <OnePasswordCallback onDone={(to) => navigate(to)} />;
   } else {
     content = (
-      <SettingsPage
+      <EeveeShell
         user={user}
         onUserUpdated={(next) => setUser(next)}
         onSignedOut={() => {

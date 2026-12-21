@@ -37,6 +37,7 @@ import type {
   DesktopBootstrap,
   OrbUpdatePayload,
   RendererStateReport,
+  SettingsTab,
   WakeWordEngineState,
 } from './bridge.js';
 import { loadDesktopConfig } from './config.js';
@@ -298,11 +299,16 @@ function defaultDeviceName(): string {
   return raw || (process.platform === 'darwin' ? 'Mac' : process.platform === 'win32' ? 'Windows PC' : 'Computer');
 }
 
-function openWebSettings(): void {
+function openWebSettings(tab: SettingsTab = 'general'): void {
+  if (chatWindow !== undefined && !chatWindow.isDestroyed()) {
+    showChatWindow();
+    chatWindow.webContents.send('granola:open-settings', tab);
+    return;
+  }
   const baseUrl = store.getSettings().backendUrl.replace(/\/+$/, '');
   const deviceId = store.getOrCreateDeviceId();
   const target = store.getCloudSession()
-    ? `${baseUrl}/?device=${encodeURIComponent(deviceId)}`
+    ? `${baseUrl}/?device=${encodeURIComponent(deviceId)}&tab=${encodeURIComponent(tab)}`
     : baseUrl;
   void shell.openExternal(target);
 }
@@ -860,11 +866,43 @@ async function createChatWindow(): Promise<BrowserWindow> {
     }
   });
 
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  const localChatPath = join(here, 'renderer', 'chat.html');
   const viteDevUrl = !app.isPackaged ? process.env.EEVEE_VITE_DEV_URL?.trim() : undefined;
   if (viteDevUrl) {
     await win.loadURL(`${viteDevUrl.replace(/\/+$/, '')}/chat.html`);
+  } else if (
+    app.isPackaged &&
+    store.getCloudSession() !== undefined &&
+    process.env.EEVEE_DISABLE_OTA_UI !== '1'
+  ) {
+    // Load the live hosted web UI for instant OTA updates, falling back to the
+    // bundled local UI automatically when offline or unreachable.
+    const remoteUrl = `${store.getSettings().backendUrl.replace(/\/+$/, '')}/`;
+    let fellBack = false;
+    win.webContents.on('did-fail-load', (_event, errorCode, _desc, validatedURL, isMainFrame) => {
+      if (!isMainFrame || fellBack || errorCode === -3) return;
+      if (validatedURL.startsWith('http://') || validatedURL.startsWith('https://')) {
+        fellBack = true;
+        void win.loadFile(localChatPath);
+      }
+    });
+    try {
+      await win.loadURL(remoteUrl);
+    } catch {
+      if (!fellBack) {
+        fellBack = true;
+        await win.loadFile(localChatPath);
+      }
+    }
   } else {
-    await win.loadFile(join(here, 'renderer', 'chat.html'));
+    await win.loadFile(localChatPath);
   }
   return win;
 }
@@ -944,6 +982,7 @@ function registerIpcHandlers(): void {
         : fallbackName
           ? { name: fallbackName, email: '' }
           : null,
+      deviceId: store.getOrCreateDeviceId(),
       wakeWord: wakeStatus,
       mcpServers: mcpManager.listStatuses(),
       platform: process.platform,
@@ -1382,8 +1421,51 @@ function registerIpcHandlers(): void {
     sendToRenderer('granola:toggle-mute');
   });
 
-  ipcMain.on('granola:open-settings-req', () => {
-    openWebSettings();
+  ipcMain.handle(
+    'granola:api-fetch',
+    async (
+      _event,
+      payload: {
+        path: string;
+        init?: { method?: string; body?: string; headers?: Record<string, string> };
+      },
+    ) => {
+      const rawPath = typeof payload?.path === 'string' ? payload.path : '';
+      if (!rawPath.startsWith('/')) {
+        return {
+          ok: false,
+          status: 400,
+          bodyText: JSON.stringify({ error: 'invalid_path', message: 'API path must start with /' }),
+        };
+      }
+      const baseUrl = store.getSettings().backendUrl.replace(/\/+$/, '');
+      const token = store.getCloudSession()?.token;
+      try {
+        const res = await fetch(`${baseUrl}${rawPath}`, {
+          method: payload.init?.method ?? 'GET',
+          headers: {
+            'content-type': 'application/json',
+            ...(token ? { authorization: `Bearer ${token}` } : {}),
+            ...(payload.init?.headers ?? {}),
+          },
+          ...(payload.init?.body !== undefined ? { body: payload.init.body } : {}),
+        });
+        const bodyText = await res.text().catch(() => '');
+        return { ok: res.ok, status: res.status, bodyText };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return { ok: false, status: 0, bodyText: JSON.stringify({ error: 'network_error', message }) };
+      }
+    },
+  );
+
+  ipcMain.handle('granola:sign-in-cloud', async () => {
+    const res = await startCloudSignIn();
+    return { ok: res.ok, ...(res.error ? { error: res.error } : {}) };
+  });
+
+  ipcMain.on('granola:open-settings-req', (_event, tab?: SettingsTab) => {
+    openWebSettings(tab ?? 'general');
   });
 }
 

@@ -149,7 +149,95 @@ export interface McpConnection {
   updatedAt: number;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+  kind: 'image' | 'screen';
+}
+
+export interface SyncedChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  source?: 'text' | 'voice';
+  error?: string;
+  at: number;
+}
+
+export interface CloudTaskSummary {
+  id: string;
+  sessionId?: string;
+  description: string;
+  status: string;
+  target: 'cloud' | 'computer' | 'boat';
+  stdout?: string | null;
+  stderr?: string | null;
+  error?: string | null;
+  createdAt: number;
+  updatedAt?: number | null;
+  finishedAt?: number | null;
+}
+
+interface DesktopApiBridge {
+  apiFetch?: (
+    path: string,
+    init?: { method?: string; body?: string; headers?: Record<string, string> },
+  ) => Promise<{ ok: boolean; status: number; bodyText: string }>;
+  openExternal?: (url: string) => Promise<void>;
+}
+
+function getDesktopApiBridge(): DesktopApiBridge | undefined {
+  return (window as unknown as { granola?: DesktopApiBridge }).granola;
+}
+
+/**
+ * Navigates to an OAuth authorization URL. On desktop (Electron/Tauri), opens
+ * in the user's system browser so the app window isn't navigated away; on web,
+ * redirects the current tab as usual.
+ */
+export function openOAuthUrl(url: string): void {
+  const desktopBridge = getDesktopApiBridge();
+  if (desktopBridge?.openExternal) {
+    void desktopBridge.openExternal(url);
+    return;
+  }
+  window.location.href = url;
+}
+
 export async function api<T = Record<string, unknown>>(path: string, init: RequestInit = {}): Promise<T> {
+  const desktopBridge = getDesktopApiBridge();
+  if (desktopBridge?.apiFetch && path.startsWith('/')) {
+    const headers: Record<string, string> = {};
+    if (init.headers) {
+      const h = new Headers(init.headers);
+      h.forEach((value, key) => {
+        headers[key] = value;
+      });
+    }
+    const body = typeof init.body === 'string' ? init.body : undefined;
+    const res = await desktopBridge.apiFetch(path, {
+      ...(init.method ? { method: init.method } : {}),
+      ...(body !== undefined ? { body } : {}),
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    });
+    let data: Record<string, unknown> = {};
+    try {
+      data = res.bodyText.trim() ? (JSON.parse(res.bodyText) as Record<string, unknown>) : {};
+    } catch {
+      data = {};
+    }
+    if (!res.ok) {
+      const message =
+        (typeof data.message === 'string' && data.message) ||
+        (typeof data.error === 'string' && data.error) ||
+        `Request failed (${res.status})`;
+      throw new Error(message);
+    }
+    return data as T;
+  }
+
   const res = await fetch(path, {
     credentials: 'include',
     ...init,
@@ -167,4 +255,99 @@ export async function api<T = Record<string, unknown>>(path: string, init: Reque
     throw new Error(message);
   }
   return data as T;
+}
+
+export function parseGeminiSseChunk(buffer: string): {
+  textDelta: string;
+  remainder: string;
+} {
+  const normalized = buffer.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const remainder = lines.pop() ?? '';
+  let textDelta = '';
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) continue;
+    const data = line.slice(5).trim();
+    if (!data || data === '[DONE]') continue;
+
+    try {
+      const parsed = JSON.parse(data) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }>;
+      };
+      const parts = parsed.candidates?.[0]?.content?.parts;
+      if (Array.isArray(parts)) {
+        for (const part of parts) {
+          if (typeof part?.text === 'string' && part.text.length > 0) {
+            textDelta += part.text;
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed chunk
+    }
+  }
+
+  return { textDelta, remainder };
+}
+
+export async function streamWebChat(
+  input: {
+    messages: Array<{
+      role: 'user' | 'model';
+      text: string;
+      attachments?: Array<{ mimeType: string; dataBase64: string }>;
+    }>;
+    mode?: 'auto' | 'fast' | 'deep';
+    timeZone?: string;
+  },
+  onDelta: (delta: string) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch('/v1/chat/stream', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      messages: input.messages,
+      mode: input.mode ?? 'auto',
+      timeZone: input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }),
+    signal,
+  });
+
+  if (!res.ok || !res.body) {
+    const text = await res.text().catch(() => '');
+    let msg = text.slice(0, 300) || `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(text) as { message?: string; error?: string };
+      if (typeof parsed.message === 'string' && parsed.message) msg = parsed.message;
+      else if (typeof parsed.error === 'string' && parsed.error) msg = parsed.error;
+    } catch {
+      // Keep raw text
+    }
+    throw new Error(msg);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parsed = parseGeminiSseChunk(buffer);
+      buffer = parsed.remainder;
+      if (parsed.textDelta) onDelta(parsed.textDelta);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const parsed = parseGeminiSseChunk(`${buffer}\n`);
+      if (parsed.textDelta) onDelta(parsed.textDelta);
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }

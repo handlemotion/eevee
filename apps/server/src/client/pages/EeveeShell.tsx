@@ -5,18 +5,145 @@ import { IconMagnifyingGlass2 } from '@central-icons-react/round-outlined-radius
 import { IconSidebarSimpleLeftSquare } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconSidebarSimpleLeftSquare';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ConfirmationRequest } from '@eevee/shared';
-import { Button, StatusDot } from '../../../../server/src/client/components/SettingsKit';
-import type {
-  AssistantChatEntry,
-  ChatAttachment,
-  ChatStateSnapshot,
-  TaskChatEntry,
-  TaskStatus,
-  UserChatEntry,
-} from '../../chat/types';
-import { renderChatMarkdown } from '../chat-markdown';
-import { ComposerCard } from './ComposerCard';
-import { MiniOrb } from './MiniOrb';
+import {
+  api,
+  streamWebChat,
+  type ChatAttachment,
+  type CloudTaskSummary,
+  type SessionUser,
+  type SyncedChatMessage,
+} from '../api.js';
+import { ComposerCard } from '../components/ComposerCard.js';
+import { MiniOrb } from '../components/MiniOrb.js';
+import { Button, StatusDot } from '../components/SettingsKit.js';
+import { renderChatMarkdown } from '../lib/chat-markdown.js';
+import { SettingsPage, type SettingsTab } from './SettingsPage.js';
+
+type TaskStatus = 'queued' | 'provisioning' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+interface UserChatEntry {
+  id: string;
+  kind: 'user';
+  text: string;
+  at: number;
+  source?: 'text' | 'voice';
+  attachments?: ChatAttachment[];
+}
+
+interface AssistantChatEntry {
+  id: string;
+  kind: 'assistant';
+  text: string;
+  at: number;
+  source?: 'text' | 'voice';
+  streaming?: boolean;
+  error?: string;
+}
+
+interface TaskChatEntry {
+  id: string;
+  kind: 'task';
+  taskId: string;
+  description: string;
+  target: 'cloud' | 'computer' | 'boat';
+  status: TaskStatus;
+  output?: string;
+  stderr?: string;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+}
+
+type AnyChatEntry = UserChatEntry | AssistantChatEntry | TaskChatEntry | { id: string; kind: 'divider'; at: number };
+
+interface DesktopChatSnapshot {
+  entries: AnyChatEntry[];
+  streamingEntryId: string | null;
+  activeTaskIds: string[];
+  voicePhase: 'idle' | 'connecting' | 'live' | 'error';
+  voiceMuted: boolean;
+}
+
+interface DesktopBridge {
+  bootstrap(): Promise<{
+    user?: { name: string; email: string } | null;
+    platform?: string;
+  }>;
+  getChatState(): Promise<DesktopChatSnapshot>;
+  sendChatPrompt(input: {
+    text: string;
+    mode: 'chat' | 'task';
+    thinking: 'auto' | 'fast' | 'deep';
+    attachments?: ChatAttachment[];
+  }): Promise<void>;
+  stopChatStream(): Promise<void>;
+  cancelChatTask(entryId: string): Promise<void>;
+  pickImageAttachments(): Promise<ChatAttachment[]>;
+  openExternal(url: string): Promise<void>;
+  toggleTalk(): void;
+  toggleMute(): void;
+  decide(confirmationId: string, decision: 'approved' | 'denied'): Promise<{ executed: boolean }>;
+  signInCloud?(): Promise<{ ok: boolean; error?: string }>;
+  signOutCloud?(): Promise<void>;
+  onChatUpdated(handler: (state: DesktopChatSnapshot) => void): () => void;
+  onComposerFocus(handler: (opts?: { expandHistory?: boolean }) => void): () => void;
+  onChatDraft(handler: (draft: { text: string; attachments: ChatAttachment[] }) => void): () => void;
+  onConfirmation(handler: (request: ConfirmationRequest) => void): () => void;
+  onApiKeyChanged(handler: () => void): () => void;
+  onOpenSettings?(handler: (tab?: SettingsTab) => void): () => void;
+}
+
+type ActiveSection = 'chat' | SettingsTab;
+
+function getDesktopBridge(): DesktopBridge | undefined {
+  return (window as unknown as { granola?: DesktopBridge }).granola;
+}
+
+function getInitialSection(): ActiveSection {
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/connections') return 'connections';
+  if (path === '/vault') return 'vault';
+  if (path === '/memory') return 'memory';
+  if (path === '/settings') return 'general';
+
+  const params = new URLSearchParams(window.location.search);
+  const tab = params.get('tab');
+  if (tab === 'connections' || tab === 'vault' || tab === 'memory' || tab === 'general') {
+    return tab;
+  }
+  if (
+    params.has('mcp_connected') ||
+    params.has('mcp_error') ||
+    params.has('onepassword_connected') ||
+    params.has('onepassword_error')
+  ) {
+    return 'connections';
+  }
+  if (params.has('device')) {
+    return 'general';
+  }
+  return 'chat';
+}
+
+function mapTaskStatus(raw: string): TaskStatus {
+  switch (raw) {
+    case 'queued':
+    case 'provisioning':
+    case 'running':
+    case 'completed':
+    case 'failed':
+    case 'cancelled':
+      return raw;
+    case 'done':
+    case 'succeeded':
+      return 'completed';
+    case 'error':
+      return 'failed';
+    default:
+      return 'running';
+  }
+}
 
 function formatTimestamp(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -73,106 +200,71 @@ function getUserLetter(user: { name: string; email: string } | null): string {
   return source[0]!.toUpperCase();
 }
 
-function createPreviewState(): ChatStateSnapshot {
-  const now = Date.now();
-  return {
-    entries: [
-      { id: 'u1', kind: 'user', text: 'Did my deploy finish?', at: now - 4 * 60_000, source: 'voice', mode: 'chat' },
-      {
-        id: 'a1',
-        kind: 'assistant',
-        text: 'Yes — production deploy **#418** succeeded in `42s` with zero warnings.',
-        at: now - 3.9 * 60_000,
-        source: 'voice',
-      },
-      { id: 'u2', kind: 'user', text: 'What port is the local bridge on?', at: now - 1.5 * 60_000, source: 'text', mode: 'chat' },
-      {
-        id: 'a2',
-        kind: 'assistant',
-        text: 'It binds automatically on `127.0.0.1` and syncs the port to your account.',
-        at: now - 1.4 * 60_000,
-        source: 'text',
-      },
-      {
-        id: 't1',
-        kind: 'task',
-        taskId: 'task-1',
-        description: 'Sync Intercom MCP credentials',
-        target: 'cloud',
-        status: 'running',
-        output: 'Connecting to workspace and verifying OAuth scopes…',
-        createdAt: now - 2 * 60_000,
-        updatedAt: now - 10_000,
-      },
-      {
-        id: 't2',
-        kind: 'task',
-        taskId: 'task-2',
-        description: 'Check production deploy logs',
-        target: 'cloud',
-        status: 'completed',
-        output: 'Deploy #418 healthy across all regions.',
-        createdAt: now - 50 * 60_000,
-        updatedAt: now - 49 * 60_000,
-        finishedAt: now - 49 * 60_000,
-      },
-    ],
-    streamingEntryId: null,
-    activeTaskIds: ['task-1'],
-    voicePhase: 'idle',
-    voiceMuted: false,
-  };
-}
-
 const TIME_RUN_GAP_MS = 20 * 60_000;
 
+export interface EeveeShellProps {
+  /** Provided on web when authenticated; on desktop populated from `window.granola.bootstrap()`. */
+  user: SessionUser | null;
+  onUserUpdated?: (user: SessionUser) => void;
+  onSignedOut?: () => void;
+}
+
 /**
- * Clean macOS desktop app shell:
- * - Left greyish sidebar: traffic lights top-left, Chat row on top, Search, and Tasks list underneath.
- * - Right inset rounded canvas: user bubble top-right, flat-fill messages thread, and composer docked at bottom.
+ * Unified Eevee app shell shared by both Web (`eevee.work`) and Desktop (Electron/Tauri).
+ * - Left sidebar: Eevee chat, Connections, Vault, Memory, Search + Tasks, and bottom-left user avatar (Settings).
+ * - Right inset rounded canvas: Chat thread, Task detail, or full Settings sections (Connections, Vault, Memory, General).
+ * - Adapts top strip & traffic-light spacing automatically when running inside macOS desktop.
  */
-export function ChatApp() {
-  const bridge = window.granola;
-  const [state, setState] = useState<ChatStateSnapshot>(() =>
-    bridge
-      ? {
-          entries: [],
-          streamingEntryId: null,
-          activeTaskIds: [],
-          voicePhase: 'idle',
-          voiceMuted: false,
-        }
-      : createPreviewState(),
-  );
-  const [user, setUser] = useState<{ name: string; email: string } | null>(null);
+export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: EeveeShellProps) {
+  const bridge = getDesktopBridge();
+  const isDesktop = Boolean(bridge);
+
+  const [desktopUser, setDesktopUser] = useState<SessionUser | null>(null);
+  const [desktopPlatform, setDesktopPlatform] = useState<string>('');
+  const [signingInCloud, setSigningInCloud] = useState(false);
+
+  const activeUser = isDesktop ? desktopUser : externalUser;
+  const isMacDesktop = isDesktop && (desktopPlatform === 'darwin' || /Mac/i.test(navigator.platform));
+
+  const [chatState, setChatState] = useState<DesktopChatSnapshot>({
+    entries: [],
+    streamingEntryId: null,
+    activeTaskIds: [],
+    voicePhase: 'idle',
+    voiceMuted: false,
+  });
   const [pendingConfirmations, setPendingConfirmations] = useState<ConfirmationRequest[]>([]);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeSection, setActiveSection] = useState<ActiveSection>(getInitialSection);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [stickToBottom, setStickToBottom] = useState(true);
   const [composerHeight, setComposerHeight] = useState(76);
+  const [settingsMounted, setSettingsMounted] = useState(() => getInitialSection() !== 'chat');
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const threadContentRef = useRef<HTMLDivElement | null>(null);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const webAbortRef = useRef<AbortController | null>(null);
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
 
   const conversation = useMemo(
     () =>
-      state.entries.filter(
+      chatState.entries.filter(
         (entry): entry is UserChatEntry | AssistantChatEntry =>
           entry.kind === 'user' || entry.kind === 'assistant',
       ),
-    [state.entries],
+    [chatState.entries],
   );
 
   const tasks = useMemo(
     () =>
-      state.entries
+      chatState.entries
         .filter((entry): entry is TaskChatEntry => entry.kind === 'task')
         .sort((a, b) => {
           const aActive = isTaskActive(a.status) ? 1 : 0;
@@ -180,7 +272,7 @@ export function ChatApp() {
           if (aActive !== bActive) return bActive - aActive;
           return b.createdAt - a.createdAt;
         }),
-    [state.entries],
+    [chatState.entries],
   );
 
   const filteredTasks = useMemo(() => {
@@ -199,21 +291,51 @@ export function ChatApp() {
     [tasks, selectedTaskId],
   );
 
-  const voiceActive = state.voicePhase === 'live' || state.voicePhase === 'connecting';
-  const userLetter = useMemo(() => getUserLetter(user), [user]);
+  const voiceActive = chatState.voicePhase === 'live' || chatState.voicePhase === 'connecting';
+  const userLetter = useMemo(() => getUserLetter(activeUser), [activeUser]);
 
+  const selectSection = useCallback(
+    (next: ActiveSection) => {
+      setSelectedTaskId(null);
+      setActiveSection(next);
+      if (next !== 'chat') {
+        setSettingsMounted(true);
+      } else {
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }
+      if (!isDesktop) {
+        const nextPath =
+          next === 'chat'
+            ? '/'
+            : next === 'general'
+              ? '/settings'
+              : `/${next}`;
+        if (window.location.pathname !== nextPath) {
+          window.history.replaceState(null, '', nextPath);
+        }
+      }
+    },
+    [isDesktop],
+  );
+
+  // Sync theme on mount
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const theme = params.get('theme');
+    const theme = params.get('theme') ?? localStorage.getItem('eevee.theme');
     if (theme === 'dark' || theme === 'light') {
       document.documentElement.dataset.theme = theme;
     }
+  }, []);
+
+  // Desktop bridge wiring
+  useEffect(() => {
+    if (!bridge) return;
 
     const focusComposer = () => {
-      inputRef.current?.focus();
-      requestAnimationFrame(() => {
+      if (activeSection === 'chat' && !selectedTaskId) {
         inputRef.current?.focus();
-      });
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }
     };
 
     const rafId = requestAnimationFrame(() => {
@@ -221,26 +343,29 @@ export function ChatApp() {
     });
     window.addEventListener('focus', focusComposer);
 
-    if (!bridge) {
-      cancelAnimationFrame(rafId);
-      document.documentElement.classList.add('is-preview');
-      return () => {
-        window.removeEventListener('focus', focusComposer);
-      };
-    }
+    const refreshBootstrap = () => {
+      void bridge.bootstrap().then((boot) => {
+        setDesktopPlatform(boot.platform ?? '');
+        if (boot.user?.email) {
+          setDesktopUser({ name: boot.user.name, email: boot.user.email });
+        } else {
+          setDesktopUser(null);
+        }
+      });
+    };
 
-    void bridge.getChatState().then((snap) => setState(snap));
-    void bridge.bootstrap().then((boot) => {
-      setUser(boot.user ?? null);
-    });
+    void bridge.getChatState().then((snap) => setChatState(snap));
+    refreshBootstrap();
 
-    const offChat = bridge.onChatUpdated((next) => setState(next));
+    const offChat = bridge.onChatUpdated((next) => setChatState(next));
     const offFocus = bridge.onComposerFocus(() => {
       setSelectedTaskId(null);
-      focusComposer();
+      setActiveSection('chat');
+      requestAnimationFrame(() => inputRef.current?.focus());
     });
     const offDraft = bridge.onChatDraft((d) => {
       setSelectedTaskId(null);
+      setActiveSection('chat');
       setDraft(d.text);
       setAttachments([...d.attachments]);
       setTimeout(() => inputRef.current?.focus(), 20);
@@ -249,9 +374,10 @@ export function ChatApp() {
       setPendingConfirmations((prev) => (prev.some((x) => x.id === req.id) ? prev : [...prev, req]));
     });
     const offAuth = bridge.onApiKeyChanged(() => {
-      void bridge.bootstrap().then((boot) => {
-        setUser(boot.user ?? null);
-      });
+      refreshBootstrap();
+    });
+    const offOpenSettings = bridge.onOpenSettings?.((tab) => {
+      selectSection(tab ?? 'general');
     });
 
     return () => {
@@ -262,18 +388,79 @@ export function ChatApp() {
       offDraft();
       offConfirm();
       offAuth();
+      offOpenSettings?.();
     };
-  }, [bridge]);
+  }, [bridge, selectSection]);
 
+  // Web mode: load synced chat history + cloud tasks from D1
+  useEffect(() => {
+    if (bridge || !externalUser) return;
+    let cancelled = false;
+
+    const loadWebState = async () => {
+      const [msgRes, taskRes] = await Promise.all([
+        api<{ messages?: SyncedChatMessage[] }>('/v1/chat/messages?limit=200').catch(() => ({ messages: [] })),
+        api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30').catch(() => ({ tasks: [] })),
+      ]);
+      if (cancelled) return;
+
+      const msgEntries: AnyChatEntry[] = (msgRes.messages ?? []).map((m) =>
+        m.role === 'assistant'
+          ? {
+              id: m.id,
+              kind: 'assistant' as const,
+              text: m.text,
+              at: m.at,
+              source: m.source ?? 'text',
+              ...(m.error ? { error: m.error } : {}),
+            }
+          : {
+              id: m.id,
+              kind: 'user' as const,
+              text: m.text,
+              at: m.at,
+              source: m.source ?? 'text',
+            },
+      );
+
+      const taskEntries: TaskChatEntry[] = (taskRes.tasks ?? []).map((t) => ({
+        id: `task-${t.id}`,
+        kind: 'task',
+        taskId: t.id,
+        description: t.description,
+        target: t.target,
+        status: mapTaskStatus(t.status),
+        ...(t.stdout ? { output: t.stdout } : {}),
+        ...(t.stderr ? { stderr: t.stderr } : {}),
+        ...(t.error ? { error: t.error } : {}),
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt ?? t.createdAt,
+        ...(t.finishedAt ? { finishedAt: t.finishedAt } : {}),
+      }));
+
+      setChatState((prev) => ({
+        ...prev,
+        entries: [...msgEntries, ...taskEntries],
+      }));
+    };
+
+    void loadWebState();
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, externalUser]);
+
+  // Keep chat scrolled to bottom when stickToBottom is active
   useEffect(() => {
     const el = viewportRef.current;
-    if (!selectedTask && stickToBottom && el) {
+    if (activeSection === 'chat' && !selectedTask && stickToBottom && el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [conversation, pendingConfirmations, stickToBottom, selectedTask, composerHeight]);
+  }, [conversation, pendingConfirmations, stickToBottom, selectedTask, composerHeight, activeSection]);
 
+  // Observe composer + thread content size for dynamic bottom padding & auto-scroll
   useEffect(() => {
-    if (selectedTask) return;
+    if (activeSection !== 'chat' || selectedTask) return;
     const viewport = viewportRef.current;
     const content = threadContentRef.current;
     const composerWrap = composerWrapRef.current;
@@ -294,63 +481,221 @@ export function ChatApp() {
     if (composerWrap) ro.observe(composerWrap);
 
     return () => ro.disconnect();
-  }, [selectedTask]);
+  }, [activeSection, selectedTask]);
+
+  const handleStopStream = useCallback(() => {
+    if (bridge) {
+      void bridge.stopChatStream();
+      return;
+    }
+    webAbortRef.current?.abort();
+    webAbortRef.current = null;
+  }, [bridge]);
 
   const handleSubmit = async () => {
     const text = draft.trim();
     if (!text && attachments.length === 0) return;
 
-    const payload = {
-      text,
-      mode: 'chat' as const,
-      thinking: 'auto' as const,
-      attachments: [...attachments],
-    };
-
+    const currentAttachments = [...attachments];
     setDraft('');
     setAttachments([]);
     setStickToBottom(true);
 
     if (bridge) {
-      await bridge.sendChatPrompt(payload);
-    } else {
-      const now = Date.now();
-      setState((prev) => ({
+      await bridge.sendChatPrompt({
+        text,
+        mode: 'chat',
+        thinking: 'auto',
+        attachments: currentAttachments,
+      });
+      return;
+    }
+
+    // Web streaming via /v1/chat/stream + D1 persistence
+    webAbortRef.current?.abort();
+    const controller = new AbortController();
+    webAbortRef.current = controller;
+
+    const now = Date.now();
+    const userId = crypto.randomUUID();
+    const assistantId = crypto.randomUUID();
+
+    const userEntry: UserChatEntry = {
+      id: userId,
+      kind: 'user',
+      text,
+      at: now,
+      source: 'text',
+      ...(currentAttachments.length > 0 ? { attachments: currentAttachments } : {}),
+    };
+    const assistantEntry: AssistantChatEntry = {
+      id: assistantId,
+      kind: 'assistant',
+      text: '',
+      at: now + 1,
+      source: 'text',
+      streaming: true,
+    };
+
+    const historyForModel = [
+      ...conversation
+        .filter((e) => e.kind === 'user' || (!e.error && !e.streaming && e.text.trim()))
+        .slice(-19)
+        .map((e) => ({
+          role: (e.kind === 'assistant' ? 'model' : 'user') as 'user' | 'model',
+          text: e.text,
+          ...(e.kind === 'user' && e.attachments?.length
+            ? {
+                attachments: e.attachments.map((att) => ({
+                  mimeType: att.mimeType,
+                  dataBase64: att.dataBase64,
+                })),
+              }
+            : {}),
+        })),
+      {
+        role: 'user' as const,
+        text,
+        ...(currentAttachments.length > 0
+          ? {
+              attachments: currentAttachments.map((att) => ({
+                mimeType: att.mimeType,
+                dataBase64: att.dataBase64,
+              })),
+            }
+          : {}),
+      },
+    ];
+
+    setChatState((prev) => ({
+      ...prev,
+      entries: [...prev.entries, userEntry, assistantEntry],
+      streamingEntryId: assistantId,
+    }));
+
+    let accumulated = '';
+    try {
+      await streamWebChat(
+        { messages: historyForModel, mode: 'auto' },
+        (delta) => {
+          accumulated += delta;
+          setChatState((prev) => ({
+            ...prev,
+            entries: prev.entries.map((entry) =>
+              entry.id === assistantId && entry.kind === 'assistant'
+                ? { ...entry, text: accumulated }
+                : entry,
+            ),
+          }));
+        },
+        controller.signal,
+      );
+
+      const replyAt = Date.now();
+      setChatState((prev) => ({
         ...prev,
-        entries: [
-          ...prev.entries,
-          { id: `u-${now}`, kind: 'user', text, at: now, source: 'text', mode: 'chat' },
-          {
-            id: `a-${now}`,
-            kind: 'assistant',
-            text: `Preview reply to **${text}**`,
-            at: now + 50,
-            source: 'text',
-          },
-        ],
+        streamingEntryId: prev.streamingEntryId === assistantId ? null : prev.streamingEntryId,
+        entries: prev.entries.map((entry) =>
+          entry.id === assistantId && entry.kind === 'assistant'
+            ? { ...entry, text: accumulated, streaming: false }
+            : entry,
+        ),
       }));
+
+      void api('/v1/chat/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          messages: [
+            { id: userId, role: 'user', text: text || '[attachment]', source: 'text', at: now },
+            ...(accumulated.trim()
+              ? [{ id: assistantId, role: 'assistant', text: accumulated, source: 'text', at: replyAt }]
+              : []),
+          ],
+        }),
+      }).catch(() => undefined);
+    } catch (err) {
+      const aborted = controller.signal.aborted;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setChatState((prev) => ({
+        ...prev,
+        streamingEntryId: prev.streamingEntryId === assistantId ? null : prev.streamingEntryId,
+        entries: prev.entries.map((entry) =>
+          entry.id === assistantId && entry.kind === 'assistant'
+            ? {
+                ...entry,
+                streaming: false,
+                ...(aborted ? {} : { error: errMsg }),
+              }
+            : entry,
+        ),
+      }));
+    } finally {
+      if (webAbortRef.current === controller) {
+        webAbortRef.current = null;
+      }
     }
   };
 
   const handlePickImages = async () => {
-    if (!bridge) return;
-    const picked = await bridge.pickImageAttachments();
-    if (picked.length > 0) {
-      setAttachments((prev) => [...prev, ...picked].slice(0, 6));
+    if (bridge) {
+      const picked = await bridge.pickImageAttachments();
+      if (picked.length > 0) {
+        setAttachments((prev) => [...prev, ...picked].slice(0, 6));
+      }
+      inputRef.current?.focus();
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleWebFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []).slice(0, 6);
+    event.target.value = '';
+    for (const file of files) {
+      if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) continue;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const comma = result.indexOf(',');
+        if (comma === -1) return;
+        setAttachments((prev) =>
+          [
+            ...prev,
+            {
+              id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name: file.name || 'Image',
+              mimeType: file.type,
+              dataBase64: result.slice(comma + 1),
+              kind: 'image' as const,
+            },
+          ].slice(0, 6),
+        );
+      };
+      reader.readAsDataURL(file);
     }
     inputRef.current?.focus();
   };
 
-  const handleSelectChat = useCallback(() => {
-    setSelectedTaskId(null);
-    requestAnimationFrame(() => inputRef.current?.focus());
-  }, []);
+  const handleCancelTask = async (task: TaskChatEntry) => {
+    if (bridge) {
+      await bridge.cancelChatTask(task.id);
+      return;
+    }
+    await api(`/v1/tasks/${encodeURIComponent(task.taskId)}/cancel`, { method: 'POST', body: '{}' }).catch(
+      () => undefined,
+    );
+    setChatState((prev) => ({
+      ...prev,
+      entries: prev.entries.map((entry) =>
+        entry.id === task.id && entry.kind === 'task'
+          ? { ...entry, status: 'cancelled', finishedAt: Date.now(), updatedAt: Date.now() }
+          : entry,
+      ),
+    }));
+  };
 
   const renderUserBubble = (entry: UserChatEntry, isRun: boolean) => (
-    <div
-      key={entry.id}
-      className={`animate-rise-in flex flex-col items-end ${isRun ? 'mt-1' : 'mt-3'}`}
-    >
+    <div key={entry.id} className={`animate-rise-in flex flex-col items-end ${isRun ? 'mt-1' : 'mt-3'}`}>
       {entry.attachments && entry.attachments.length > 0 ? (
         <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
           {entry.attachments.map((att) => (
@@ -377,10 +722,7 @@ export function ChatApp() {
   );
 
   const renderAssistantBubble = (entry: AssistantChatEntry, isRun: boolean, showAvatar: boolean) => (
-    <div
-      key={entry.id}
-      className={`animate-rise-in flex items-end gap-2 ${isRun ? 'mt-1' : 'mt-3'}`}
-    >
+    <div key={entry.id} className={`animate-rise-in flex items-end gap-2 ${isRun ? 'mt-1' : 'mt-3'}`}>
       <div className="flex h-7 w-7 shrink-0 items-center justify-center">
         {showAvatar ? <MiniOrb size="xs" live={entry.streaming} /> : null}
       </div>
@@ -409,7 +751,11 @@ export function ChatApp() {
               const a = (event.target as HTMLElement).closest('a[data-external-href]') as HTMLAnchorElement | null;
               if (a?.dataset.externalHref) {
                 event.preventDefault();
-                void bridge?.openExternal(a.dataset.externalHref);
+                if (bridge) {
+                  void bridge.openExternal(a.dataset.externalHref);
+                } else {
+                  window.open(a.dataset.externalHref, '_blank', 'noopener,noreferrer');
+                }
                 return;
               }
               const btn = (event.target as HTMLElement).closest('button[data-copy-code]') as HTMLButtonElement | null;
@@ -430,13 +776,26 @@ export function ChatApp() {
     </div>
   );
 
+  const isSettingsView = !selectedTask && activeSection !== 'chat';
+
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--shell-bg)] p-1">
+    <div className="eevee-shell-root flex h-dvh w-full overflow-hidden bg-[var(--shell-bg)] p-1">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={handleWebFileChange}
+      />
+
       {/* Left greyish sidebar */}
       {sidebarOpen ? (
         <aside className="flex w-[264px] shrink-0 flex-col bg-[var(--shell-bg)] select-none">
-          {/* Top draggable strip: native traffic lights left, collapse sidebar button aligned right */}
-          <div className="app-drag mb-1.5 flex h-8 shrink-0 items-center justify-end pr-1.5 pt-[1px]">
+          {/* Top strip: draggable for macOS traffic lights on desktop, clean collapse button on right */}
+          <div
+            className={`${isDesktop ? 'app-drag' : ''} mb-1.5 flex h-8 shrink-0 items-center justify-end pr-1.5 pt-[1px]`}
+          >
             <button
               type="button"
               onClick={() => setSidebarOpen(false)}
@@ -453,23 +812,27 @@ export function ChatApp() {
             <nav className="flex flex-col gap-[3px]" aria-label="Primary">
               <button
                 type="button"
-                onClick={handleSelectChat}
+                onClick={() => selectSection('chat')}
                 className={`flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors ${
-                  selectedTask === null
+                  selectedTask === null && activeSection === 'chat'
                     ? 'bg-[var(--sidebar-item-active)]'
                     : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
                 }`}
               >
                 <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
-                  <MiniOrb size="2xs" live={voiceActive && !state.voiceMuted} />
+                  <MiniOrb size="2xs" live={voiceActive && !chatState.voiceMuted} />
                 </span>
                 <span className="truncate">Eevee</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => bridge?.openSettings()}
-                className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 bg-transparent px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors hover:bg-[var(--sidebar-item-hover)]"
+                onClick={() => selectSection('connections')}
+                className={`flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors ${
+                  selectedTask === null && activeSection === 'connections'
+                    ? 'bg-[var(--sidebar-item-active)]'
+                    : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
+                }`}
               >
                 <IconPuzzle size={16} aria-hidden="true" className="shrink-0 text-[var(--sidebar-nav-icon)]" />
                 <span className="truncate">Connections</span>
@@ -477,8 +840,12 @@ export function ChatApp() {
 
               <button
                 type="button"
-                onClick={() => bridge?.openSettings()}
-                className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 bg-transparent px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors hover:bg-[var(--sidebar-item-hover)]"
+                onClick={() => selectSection('vault')}
+                className={`flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors ${
+                  selectedTask === null && activeSection === 'vault'
+                    ? 'bg-[var(--sidebar-item-active)]'
+                    : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
+                }`}
               >
                 <IconKeyhole2 size={16} aria-hidden="true" className="shrink-0 text-[var(--sidebar-nav-icon)]" />
                 <span className="truncate">Vault</span>
@@ -486,15 +853,19 @@ export function ChatApp() {
 
               <button
                 type="button"
-                onClick={() => bridge?.openSettings()}
-                className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 bg-transparent px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors hover:bg-[var(--sidebar-item-hover)]"
+                onClick={() => selectSection('memory')}
+                className={`flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[8px] border-0 px-2 text-left text-[14px] font-normal text-[var(--ink)] transition-colors ${
+                  selectedTask === null && activeSection === 'memory'
+                    ? 'bg-[var(--sidebar-item-active)]'
+                    : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
+                }`}
               >
                 <IconBrain size={16} aria-hidden="true" className="shrink-0 text-[var(--sidebar-nav-icon)]" />
                 <span className="truncate">Memory</span>
               </button>
             </nav>
 
-            {/* Search + Tasks list (no dividers) */}
+            {/* Search + Tasks list (nothing rendered below Search when empty) */}
             <div className="flex min-h-0 flex-1 flex-col gap-1">
               <label className="flex h-8 shrink-0 cursor-text items-center gap-2 px-2 text-[14px] text-[var(--sidebar-search)]">
                 <IconMagnifyingGlass2 size={15} aria-hidden="true" className="shrink-0" />
@@ -514,20 +885,7 @@ export function ChatApp() {
                     <div className="px-3 py-2.5 text-[12.5px] text-[var(--muted)] opacity-75">
                       No matching tasks
                     </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleSelectChat}
-                      className="flex w-full cursor-pointer flex-col gap-[3px] rounded-[10px] border border-dashed border-[var(--composer-border-focus)] bg-transparent px-3 py-2.5 text-left transition-colors hover:bg-[var(--sidebar-item-hover)]"
-                    >
-                      <span className="truncate text-[13.5px] font-medium text-[var(--muted)]">
-                        New task
-                      </span>
-                      <span className="text-[12.5px] text-[var(--muted)] opacity-75">
-                        Ask Eevee to run something
-                      </span>
-                    </button>
-                  )
+                  ) : null
                 ) : (
                   filteredTasks.map((task) => {
                     const active = isTaskActive(task.status);
@@ -565,14 +923,18 @@ export function ChatApp() {
               </div>
             </div>
 
-            {/* Bottom-left user pfp */}
+            {/* Bottom-left user avatar -> General Settings */}
             <div className="flex shrink-0 items-center px-2 pt-1">
               <button
                 type="button"
-                onClick={() => bridge?.openSettings()}
-                title={user ? `${user.name || user.email} · Settings` : 'Settings'}
-                aria-label={user ? `${user.name || user.email} settings` : 'Account and settings'}
-                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--user-avatar-bg)] text-[11px] font-medium text-[var(--ink)] transition-colors hover:bg-[var(--sidebar-item-hover)]"
+                onClick={() => selectSection('general')}
+                title={activeUser ? `${activeUser.name || activeUser.email} · Settings` : 'Settings'}
+                aria-label={activeUser ? `${activeUser.name || activeUser.email} settings` : 'Account and settings'}
+                className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 text-[11px] font-medium text-[var(--ink)] transition-colors ${
+                  selectedTask === null && activeSection === 'general'
+                    ? 'bg-[var(--sidebar-item-active)] ring-1 ring-[var(--composer-border-focus)]'
+                    : 'bg-[var(--user-avatar-bg)] hover:bg-[var(--sidebar-item-hover)]'
+                }`}
               >
                 <span>{userLetter}</span>
               </button>
@@ -584,10 +946,10 @@ export function ChatApp() {
       {/* Right inset rounded content canvas */}
       <main className={`flex min-w-0 flex-1 ${sidebarOpen ? 'pl-1' : ''}`}>
         <div className="relative flex h-full w-full flex-col overflow-hidden rounded-[12px] border border-[var(--canvas-border)] bg-[var(--canvas-bg)]">
-          {/* Overlaid top chrome: never crops the chat scroll area */}
+          {/* Overlaid top chrome: never crops the scroll area */}
           <header
             className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-8 items-center justify-between pr-4 pt-[1px] ${
-              sidebarOpen ? 'pl-4' : 'pl-[76px]'
+              sidebarOpen ? 'pl-4' : isMacDesktop ? 'pl-[76px]' : 'pl-4'
             }`}
           >
             <div className="pointer-events-auto app-no-drag flex items-center">
@@ -603,23 +965,23 @@ export function ChatApp() {
                 </button>
               ) : null}
             </div>
-            {!sidebarOpen ? <div className="app-drag pointer-events-auto h-full flex-1" /> : null}
-            {voiceActive ? (
+            {!sidebarOpen && isDesktop ? <div className="app-drag pointer-events-auto h-full flex-1" /> : null}
+            {voiceActive && bridge ? (
               <div className="pointer-events-auto app-no-drag flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => bridge?.toggleMute()}
+                  onClick={() => bridge.toggleMute()}
                   className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-[var(--dork-bubble)] px-3 text-[12px] font-medium text-[var(--text)] transition-opacity hover:opacity-85"
                 >
-                  <StatusDot tone={state.voiceMuted ? 'signing_in' : 'connected'} />
-                  <span>{state.voiceMuted ? 'Muted' : 'Listening'}</span>
+                  <StatusDot tone={chatState.voiceMuted ? 'signing_in' : 'connected'} />
+                  <span>{chatState.voiceMuted ? 'Muted' : 'Listening'}</span>
                 </button>
               </div>
             ) : null}
           </header>
 
+          {/* Task detail view */}
           {selectedTask ? (
-            /* Selected task detail view */
             <div className="mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col overflow-y-auto px-6 pt-10 pb-6">
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0">
@@ -635,9 +997,7 @@ export function ChatApp() {
                   </div>
                 </div>
                 {isTaskActive(selectedTask.status) ? (
-                  <Button onClick={() => void bridge?.cancelChatTask(selectedTask.id)}>
-                    Cancel
-                  </Button>
+                  <Button onClick={() => void handleCancelTask(selectedTask)}>Cancel</Button>
                 ) : null}
               </div>
 
@@ -676,8 +1036,52 @@ export function ChatApp() {
                 </div>
               ) : null}
             </div>
-          ) : (
-            /* Full-bleed scroll viewport + floating bottom composer */
+          ) : null}
+
+          {/* Embedded Settings sections (Connections / Vault / Memory / General) */}
+          {settingsMounted && activeUser ? (
+            <div className={isSettingsView ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+              <SettingsPage
+                user={activeUser}
+                embeddedSection={activeSection === 'chat' ? 'general' : activeSection}
+                onUserUpdated={(next) => {
+                  if (isDesktop) setDesktopUser(next);
+                  onUserUpdated?.(next);
+                }}
+                onSignedOut={() => {
+                  if (isDesktop) {
+                    setDesktopUser(null);
+                    setSettingsMounted(false);
+                    selectSection('chat');
+                  }
+                  onSignedOut?.();
+                }}
+              />
+            </div>
+          ) : isSettingsView && !activeUser ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+              <MiniOrb size="sm" />
+              <div className="text-[14px] font-medium text-[var(--ink)]">Sign in to Eevee</div>
+              <div className="max-w-[300px] text-[12.5px] text-[var(--muted)]">
+                Sign in to manage Connections, Vault, Memory, and synced devices.
+              </div>
+              {bridge?.signInCloud ? (
+                <Button
+                  variant="primary"
+                  disabled={signingInCloud}
+                  onClick={() => {
+                    setSigningInCloud(true);
+                    void bridge.signInCloud?.().finally(() => setSigningInCloud(false));
+                  }}
+                >
+                  {signingInCloud ? 'Signing in…' : 'Sign in'}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Chat view */}
+          {!selectedTask && activeSection === 'chat' ? (
             <div className="relative flex min-h-0 flex-1 flex-col">
               <div
                 ref={viewportRef}
@@ -690,7 +1094,7 @@ export function ChatApp() {
                 <div
                   ref={threadContentRef}
                   style={{ paddingBottom: composerHeight + 16 }}
-                  className="mx-auto flex min-h-full w-full max-w-[680px] flex-col px-6 pt-5"
+                  className="mx-auto flex min-h-full w-full max-w-[680px] shrink-0 flex-col px-6 pt-5"
                 >
                   {conversation.length === 0 && pendingConfirmations.length === 0 ? (
                     <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
@@ -716,10 +1120,7 @@ export function ChatApp() {
                       {pendingConfirmations.length > 0 ? (
                         <div className="mt-3 flex flex-col gap-2">
                           {pendingConfirmations.map((req) => (
-                            <div
-                              key={req.id}
-                              className="rounded-[16px] bg-[var(--dork-bubble)] p-3.5"
-                            >
+                            <div key={req.id} className="rounded-[16px] bg-[var(--dork-bubble)] p-3.5">
                               <div className="text-[13.5px] font-medium text-[var(--ink)]">{req.summary}</div>
                               {req.details ? (
                                 <div className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--muted)]">
@@ -772,14 +1173,14 @@ export function ChatApp() {
                     onPickImages={() => void handlePickImages()}
                     onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
                     onSubmit={() => void handleSubmit()}
-                    onStop={() => void bridge?.stopChatStream()}
-                    onFallbackVoice={() => bridge?.toggleTalk()}
-                    isStreaming={state.streamingEntryId !== null}
+                    onStop={handleStopStream}
+                    onFallbackVoice={bridge ? () => bridge.toggleTalk() : undefined}
+                    isStreaming={chatState.streamingEntryId !== null}
                   />
                 </div>
               </div>
             </div>
-          )}
+          ) : null}
         </div>
       </main>
     </div>

@@ -118,7 +118,10 @@ const bridge: GranolaBridge = {
   appendVoiceTurn: (source, text) => ipcRenderer.send('granola:append-voice-turn', { source, text }),
   toggleTalk: () => ipcRenderer.send('granola:toggle-talk-req'),
   toggleMute: () => ipcRenderer.send('granola:toggle-mute-req'),
-  openSettings: () => ipcRenderer.send('granola:open-settings-req'),
+  openSettings: (tab) => ipcRenderer.send('granola:open-settings-req', tab),
+  apiFetch: (path, init) => ipcRenderer.invoke('granola:api-fetch', { path, init }),
+  signInCloud: () => ipcRenderer.invoke('granola:sign-in-cloud'),
+  signOutCloud: () => ipcRenderer.invoke('granola:sign-out-cloud'),
   onChatUpdated: (handler) => {
     const listener = (_event: unknown, state: ChatStateSnapshot) => handler(state);
     ipcRenderer.on('granola:chat-updated', listener);

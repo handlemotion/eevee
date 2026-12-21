@@ -207,6 +207,22 @@ export class BackendClient {
     });
   }
 
+  saveChatMessages(
+    messages: Array<{
+      id: string;
+      role: 'user' | 'assistant';
+      text: string;
+      source?: 'text' | 'voice';
+      error?: string | null;
+      at?: number;
+    }>,
+  ): Promise<{ ok: boolean; count: number }> {
+    return this.request('/v1/chat/messages', {
+      method: 'POST',
+      body: JSON.stringify({ messages }),
+    });
+  }
+
   callTool(input: {
     callId: string;
     toolName: string;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ChatAttachment } from '../../chat/types';
-import { ComposerCard } from './ComposerCard';
+import { ComposerCard } from '../../../../server/src/client/components/ComposerCard';
 import './theme.css';
 
 function ComposerApp() {

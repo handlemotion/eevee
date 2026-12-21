@@ -326,18 +326,25 @@ export class ChatService {
           : entry,
       );
 
-      // Best-effort async reflection into cross-device memory when signed in.
+      // Best-effort async reflection into cross-device memory & synced chat history when signed in.
       if (cloudSession !== undefined && accumulatedText.trim() !== '') {
-        void this.deps
-          .getBackend()
+        const backend = this.deps.getBackend();
+        const replyAt = Date.now();
+        void backend
           .ingestSessionMemory({
             sessionId: 'desktop-chat',
             deviceId: this.deps.desktopStore.getOrCreateDeviceId(),
             turns: [
               { source: 'user', text: trimmed || '[attachment]', at: now },
-              { source: 'model', text: accumulatedText, at: Date.now() },
+              { source: 'model', text: accumulatedText, at: replyAt },
             ],
           })
+          .catch(() => undefined);
+        void backend
+          .saveChatMessages([
+            { id: userEntry.id, role: 'user', text: trimmed || '[attachment]', source: 'text', at: now },
+            { id: assistantId, role: 'assistant', text: accumulatedText, source: 'text', at: replyAt },
+          ])
           .catch(() => undefined);
       }
     } catch (error) {

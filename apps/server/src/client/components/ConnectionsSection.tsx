@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, type McpAuthMode, type McpConnection } from '../api.js';
+import { api, openOAuthUrl, type McpAuthMode, type McpConnection } from '../api.js';
 import {
   EllipsisIcon,
   PauseIcon,
@@ -323,7 +323,8 @@ export function ConnectionsSection() {
           body: JSON.stringify({ returnTo: '/' }),
         },
       );
-      window.location.href = authUrl;
+      openOAuthUrl(authUrl);
+      setBusyId(null);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Could not start OAuth sign-in';
       notify.error('OAuth sign-in failed', { description: msg });

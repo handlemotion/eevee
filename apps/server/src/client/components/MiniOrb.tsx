@@ -1,7 +1,5 @@
 /**
- * Reuses Eevee web's exact `.orb` / `.orb-orange` / `.orb-cyan` / rim art
- * (`apps/server/src/client/styles.css`) at compact sizes for sidebar, header pill,
- * and message rail avatars.
+ * Compact variants of Eevee's speech orb for sidebar, header pill, and message rail avatars.
  */
 export function MiniOrb({
   size = 'xs',

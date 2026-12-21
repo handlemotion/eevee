@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
+  openOAuthUrl,
   type AccountSettings,
   type AntigravityStatus,
   type BoatStatus,
@@ -55,7 +56,7 @@ import {
   WindowsIcon,
 } from '../icons.js';
 
-type SettingsTab = 'general' | 'connections' | 'memory' | 'vault';
+export type SettingsTab = 'general' | 'connections' | 'memory' | 'vault';
 
 function getInitialTab(): SettingsTab {
   const params = new URLSearchParams(window.location.search);
@@ -194,11 +195,15 @@ export function SettingsPage({
   user,
   onUserUpdated,
   onSignedOut,
+  embeddedSection,
 }: {
   user: SessionUser;
   onUserUpdated: (user: SessionUser) => void;
   onSignedOut: () => void;
+  /** When set, renders inside the unified EeveeShell canvas without the standalone pill-tab header. */
+  embeddedSection?: SettingsTab;
 }) {
+  const isEmbedded = embeddedSection !== undefined;
   const trimmedUserName = user.name?.trim() ?? '';
   const hasCustomName =
     trimmedUserName.length > 0 &&
@@ -206,7 +211,13 @@ export function SettingsPage({
   const accountName = hasCustomName ? trimmedUserName : '';
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
-  const [activeTab, setActiveTab] = useState<SettingsTab>(getInitialTab);
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() => embeddedSection ?? getInitialTab());
+
+  useEffect(() => {
+    if (embeddedSection !== undefined) {
+      setActiveTab(embeddedSection);
+    }
+  }, [embeddedSection]);
 
   // Account profile edit dialog state
   const [profileDialogOpen, setProfileDialogOpen] = useState(false);
@@ -647,7 +658,8 @@ export function SettingsPage({
         method: 'POST',
         body: JSON.stringify({ returnTo: '/' }),
       });
-      window.location.href = url;
+      openOAuthUrl(url);
+      setBoatBusy(false);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Could not connect Boat.dev';
       setBoatError(msg);
@@ -680,7 +692,8 @@ export function SettingsPage({
         method: 'POST',
         body: JSON.stringify({ returnTo: '/?tab=connections' }),
       });
-      window.location.href = url;
+      openOAuthUrl(url);
+      setOpBusy(false);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Could not connect 1Password';
       setOpError(msg);
@@ -843,6 +856,12 @@ export function SettingsPage({
   }
 
   async function handleSignOut() {
+    const desktopBridge = (window as unknown as { granola?: { signOutCloud?: () => Promise<void> } }).granola;
+    if (desktopBridge?.signOutCloud) {
+      await desktopBridge.signOutCloud();
+      onSignedOut();
+      return;
+    }
     await fetch('/api/auth/sign-out', { method: 'POST', credentials: 'include' });
     onSignedOut();
   }
@@ -873,47 +892,61 @@ export function SettingsPage({
     : '';
 
   return (
-    <div className="min-h-dvh px-4 pb-[72px] flex justify-center">
-      <main className="w-full max-w-[450px] flex flex-col gap-5">
-        {/* Sticky Pill Tabs (always on top, progressive fade/blur underneath) */}
-        <div className="sticky top-0 z-20 -mx-4 px-4 pt-8 pb-3 flex justify-center">
-          <div
-            aria-hidden="true"
-            className="sticky-tabs-backdrop pointer-events-none absolute inset-x-0 top-0 -bottom-5 -z-10"
-          />
-          <nav
-            aria-label="Settings sections"
-            className="flex flex-wrap items-center justify-center gap-1"
-          >
-            {SETTINGS_TABS.map((tab) => {
-              const selected = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  aria-current={selected ? 'page' : undefined}
-                  onClick={() => handleTabChange(tab.id)}
-                  className={`group inline-flex items-center gap-1.5 h-[30px] px-3 rounded-full border-0 text-[13px] font-normal leading-none cursor-pointer select-none transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.98] ${
-                    selected
-                      ? 'bg-[var(--btn-bg)] text-[var(--text)]'
-                      : 'bg-transparent text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]'
-                  }`}
-                >
-                  <span
-                    className={`inline-flex items-center justify-center shrink-0 transition-colors duration-150 ease-out ${
+    <div
+      className={
+        isEmbedded
+          ? 'flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pt-10 pb-12'
+          : 'min-h-dvh px-4 pb-[72px] flex justify-center'
+      }
+    >
+      <main
+        className={
+          isEmbedded
+            ? 'mx-auto w-full max-w-[520px] flex flex-col gap-5'
+            : 'w-full max-w-[450px] flex flex-col gap-5'
+        }
+      >
+        {!isEmbedded ? (
+          /* Sticky Pill Tabs (standalone mode) */
+          <div className="sticky top-0 z-20 -mx-4 px-4 pt-8 pb-3 flex justify-center">
+            <div
+              aria-hidden="true"
+              className="sticky-tabs-backdrop pointer-events-none absolute inset-x-0 top-0 -bottom-5 -z-10"
+            />
+            <nav
+              aria-label="Settings sections"
+              className="flex flex-wrap items-center justify-center gap-1"
+            >
+              {SETTINGS_TABS.map((tab) => {
+                const selected = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-current={selected ? 'page' : undefined}
+                    onClick={() => handleTabChange(tab.id)}
+                    className={`group inline-flex items-center gap-1.5 h-[30px] px-3 rounded-full border-0 text-[13px] font-normal leading-none cursor-pointer select-none transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.98] ${
                       selected
-                        ? 'text-[var(--tab-icon-active)]'
-                        : 'text-[var(--tab-icon)] group-hover:text-[var(--tab-icon-active)]'
+                        ? 'bg-[var(--btn-bg)] text-[var(--text)]'
+                        : 'bg-transparent text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]'
                     }`}
                   >
-                    {tab.icon}
-                  </span>
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
+                    <span
+                      className={`inline-flex items-center justify-center shrink-0 transition-colors duration-150 ease-out ${
+                        selected
+                          ? 'text-[var(--tab-icon-active)]'
+                          : 'text-[var(--tab-icon)] group-hover:text-[var(--tab-icon-active)]'
+                      }`}
+                    >
+                      {tab.icon}
+                    </span>
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        ) : null}
 
         <div className={activeTab === 'connections' ? 'flex flex-col gap-5' : 'hidden'}>
           {/* 1Password Integration */}

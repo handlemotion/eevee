@@ -11,7 +11,7 @@ import type { McpServerStatus, McpServerUpsertInput } from './mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from './secrets.js';
 import type { UpdateStatus } from './updater.js';
 
-export type SettingsTab = 'general' | 'connections';
+export type SettingsTab = 'general' | 'connections' | 'vault' | 'memory';
 
 export interface BackendHealthStatus {
   reachable: boolean;
@@ -31,6 +31,7 @@ export interface DesktopBootstrap {
   settings: UserSettings;
   apiKey: ApiKeyStatus;
   user?: { name: string; email: string } | null;
+  deviceId?: string;
   wakeWord: WakeWordEngineState;
   mcpServers: McpServerStatus[];
   platform: string;
@@ -133,7 +134,13 @@ export interface GranolaBridge {
   appendVoiceTurn(source: 'user' | 'model', text: string): void;
   toggleTalk(): void;
   toggleMute(): void;
-  openSettings(): void;
+  openSettings(tab?: SettingsTab): void;
+  apiFetch(
+    path: string,
+    init?: { method?: string; body?: string; headers?: Record<string, string> },
+  ): Promise<{ ok: boolean; status: number; bodyText: string }>;
+  signInCloud(): Promise<{ ok: boolean; error?: string }>;
+  signOutCloud(): Promise<void>;
   onChatUpdated(handler: (state: ChatStateSnapshot) => void): () => void;
   onComposerFocus(handler: (opts?: { expandHistory?: boolean }) => void): () => void;
   onChatDraft(handler: (draft: ComposerDraftTransfer) => void): () => void;

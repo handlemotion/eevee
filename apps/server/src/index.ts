@@ -1427,6 +1427,127 @@ app.post('/v1/chat/stream', async (c) => {
   });
 });
 
+let chatMessagesTableReady = false;
+async function ensureChatMessagesTable(db: D1Database): Promise<void> {
+  if (chatMessagesTableReady) return;
+  await db
+    .prepare(
+      `create table if not exists chat_messages (
+        id text primary key,
+        user_id text not null,
+        role text not null,
+        text text not null default '',
+        source text not null default 'text',
+        error text,
+        created_at integer not null
+      )`,
+    )
+    .run();
+  await db
+    .prepare(
+      `create index if not exists idx_chat_messages_user_created
+       on chat_messages(user_id, created_at desc)`,
+    )
+    .run();
+  chatMessagesTableReady = true;
+}
+
+app.get('/v1/chat/messages', async (c) => {
+  const user = c.get('user');
+  const rawLimit = Number(c.req.query('limit') ?? 200);
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 500) : 200;
+
+  try {
+    await ensureChatMessagesTable(c.env.DB);
+    const { results } = await c.env.DB.prepare(
+      `select id, role, text, source, error, created_at as at
+       from (
+         select id, role, text, source, error, created_at
+         from chat_messages
+         where user_id = ?
+         order by created_at desc
+         limit ?
+       )
+       order by created_at asc`,
+    )
+      .bind(user.id, limit)
+      .all<{
+        id: string;
+        role: 'user' | 'assistant';
+        text: string;
+        source: 'text' | 'voice';
+        error: string | null;
+        at: number;
+      }>();
+
+    return c.json({
+      messages: (results ?? []).map((row) => ({
+        id: row.id,
+        role: row.role === 'assistant' ? 'assistant' : 'user',
+        text: row.text ?? '',
+        source: row.source === 'voice' ? 'voice' : 'text',
+        ...(row.error ? { error: row.error } : {}),
+        at: row.at,
+      })),
+    });
+  } catch {
+    return c.json({ messages: [] });
+  }
+});
+
+app.post('/v1/chat/messages', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    messages?: Array<{
+      id?: string;
+      role?: string;
+      text?: string;
+      source?: string;
+      error?: string | null;
+      at?: number;
+    }>;
+  }>(c);
+
+  const items = Array.isArray(body.messages) ? body.messages.slice(0, 50) : [];
+  if (items.length === 0) {
+    return c.json({ ok: true, count: 0 });
+  }
+
+  const now = Date.now();
+  const stmts = items
+    .map((item, idx) => {
+      const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 128) : crypto.randomUUID();
+      const role = item.role === 'assistant' ? 'assistant' : 'user';
+      const text = typeof item.text === 'string' ? item.text.slice(0, 32_000) : '';
+      const source = item.source === 'voice' ? 'voice' : 'text';
+      const error = typeof item.error === 'string' && item.error.trim() ? item.error.trim().slice(0, 2000) : null;
+      const createdAt = typeof item.at === 'number' && Number.isFinite(item.at) ? Math.trunc(item.at) : now + idx;
+      if (!text && !error) return null;
+      return c.env.DB.prepare(
+        `insert into chat_messages (id, user_id, role, text, source, error, created_at)
+         values (?, ?, ?, ?, ?, ?, ?)
+         on conflict(id) do update set
+           text = excluded.text,
+           error = excluded.error
+         where chat_messages.user_id = excluded.user_id`,
+      ).bind(id, user.id, role, text, source, error, createdAt);
+    })
+    .filter((s): s is NonNullable<typeof s> => s !== null);
+
+  if (stmts.length > 0) {
+    await ensureChatMessagesTable(c.env.DB);
+    await c.env.DB.batch(stmts);
+  }
+  return c.json({ ok: true, count: stmts.length });
+});
+
+app.delete('/v1/chat/messages', async (c) => {
+  const user = c.get('user');
+  await ensureChatMessagesTable(c.env.DB);
+  await c.env.DB.prepare('delete from chat_messages where user_id = ?').bind(user.id).run();
+  return c.json({ ok: true });
+});
+
 // --- Per-User Cross-Device Memory Engine (D1 + FTS5 + Async Reflection) ---
 
 function memoryFor(env: Env, userId: string): MemoryEngine {

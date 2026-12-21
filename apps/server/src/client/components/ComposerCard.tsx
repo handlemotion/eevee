@@ -1,6 +1,6 @@
 import { IconMicrophone } from '@central-icons-react/round-filled-radius-2-stroke-2/IconMicrophone';
 import { useEffect, useRef, useState } from 'react';
-import type { ChatAttachment } from '../../chat/types';
+import type { ChatAttachment } from '../api.js';
 
 interface SpeechRecognitionLike {
   continuous: boolean;
@@ -41,9 +41,6 @@ export interface ComposerCardProps {
 /**
  * Single-row concentric pill composer:
  *   [ + ]  Ask Eevee                               [ mic ]  [  ↑  ]
- *
- * Tight, even 6px inner padding (`p-1.5`) with a 22px outer radius concentric
- * around the 32px controls. Black pill send button (wider than tall).
  */
 export function ComposerCard({
   value,
@@ -191,7 +188,6 @@ export function ComposerCard({
       style={focused ? { borderColor: 'var(--composer-border-focus)' } : undefined}
       className="relative flex cursor-text flex-col gap-1.5 rounded-[16px] border border-[var(--composer-border)] bg-[var(--composer-bg)] p-1.5 transition-colors duration-150"
     >
-      {/* Attachments preview strip (only shown when images are attached) */}
       {attachments.length > 0 ? (
         <div className="flex flex-wrap gap-1.5 px-1.5 pt-1">
           {attachments.map((att) => (
@@ -218,7 +214,6 @@ export function ComposerCard({
         </div>
       ) : null}
 
-      {/* Single-row compact bar matched to Dorks control sizing: [ + ] [ Ask Eevee ] [ mic ] [ ↑ ] */}
       <div className="flex items-end gap-1">
         <button
           type="button"
@@ -273,7 +268,6 @@ export function ComposerCard({
           <IconMicrophone size={15} aria-hidden="true" />
         </button>
 
-        {/* Compact pill send button */}
         <button
           type="button"
           onClick={handlePrimary}
