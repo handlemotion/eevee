@@ -10,14 +10,17 @@ const execFileAsync = promisify(execFile);
 
 export const GITHUB_REPO_OWNER = 'handlemotion';
 export const GITHUB_REPO_NAME = 'eevee';
-export const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
+export const DEFAULT_CHECK_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 export const INITIAL_CHECK_DELAY_MS = 12_000;
+const MANIFEST_TIMEOUT_MS = 30_000;
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 
 export interface GitHubReleaseAsset {
   name: string;
   browser_download_url: string;
   size?: number;
   digest?: string | null;
+  sha512?: string | null;
 }
 
 export interface StagedMacUpdate {
@@ -181,6 +184,92 @@ export function verifySha256Digest(actualHex: string, expectedDigest?: string | 
   return actualHex.toLowerCase() === match[1]!.toLowerCase();
 }
 
+/** Verifies a computed SHA-512 base64 digest against an optional `latest-mac.yml` `sha512` field. */
+export function verifySha512Base64(actualBase64: string, expectedBase64?: string | null): boolean {
+  if (!expectedBase64 || expectedBase64.trim() === '') return true;
+  return actualBase64.trim() === expectedBase64.trim();
+}
+
+/**
+ * Parses `electron-builder`'s `latest-mac.yml` manifest into a version and downloadable
+ * GitHub Release assets. Returns `null` if the payload is not a valid manifest.
+ */
+export function parseLatestMacYml(
+  yaml: string,
+): { version: string; assets: GitHubReleaseAsset[] } | null {
+  const versionMatch = /^version:\s*['"]?([^'"\r\n#]+?)['"]?\s*$/m.exec(yaml);
+  const version = versionMatch?.[1]?.trim() ?? '';
+  if (!version || parseSemver(version) === null) return null;
+
+  const downloadBase = `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/download/desktop-v${version}`;
+  const assets: GitHubReleaseAsset[] = [];
+
+  const lines = yaml.split(/\r?\n/);
+  let inFiles = false;
+  let current: { url?: string; sha512?: string; size?: number } | null = null;
+
+  const flushCurrent = (): void => {
+    if (current?.url) {
+      const cleanName = current.url.replace(/^['"]|['"]$/g, '').trim();
+      if (cleanName && !cleanName.includes('/') && !cleanName.includes('..')) {
+        assets.push({
+          name: cleanName,
+          browser_download_url: `${downloadBase}/${encodeURIComponent(cleanName)}`,
+          size: current.size,
+          sha512: current.sha512 ?? null,
+        });
+      }
+    }
+    current = null;
+  };
+
+  for (const line of lines) {
+    if (/^files:\s*$/.test(line)) {
+      inFiles = true;
+      continue;
+    }
+    if (inFiles && /^\S/.test(line) && line.trim() !== '') {
+      flushCurrent();
+      inFiles = false;
+    }
+    if (!inFiles) continue;
+
+    const itemUrl = /^\s*-\s+url:\s*(.+)$/.exec(line);
+    if (itemUrl) {
+      flushCurrent();
+      current = { url: itemUrl[1]!.trim() };
+      continue;
+    }
+    if (current === null) continue;
+
+    const shaMatch = /^\s+sha512:\s*(.+)$/.exec(line);
+    if (shaMatch) {
+      current.sha512 = shaMatch[1]!.replace(/^['"]|['"]$/g, '').trim();
+      continue;
+    }
+    const sizeMatch = /^\s+size:\s*(\d+)\s*$/.exec(line);
+    if (sizeMatch) {
+      current.size = Number.parseInt(sizeMatch[1]!, 10);
+    }
+  }
+  flushCurrent();
+
+  if (assets.length === 0) {
+    const pathMatch = /^path:\s*['"]?([^'"\r\n#]+?)['"]?\s*$/m.exec(yaml);
+    const shaMatch = /^sha512:\s*['"]?([^'"\r\n#]+?)['"]?\s*$/m.exec(yaml);
+    const fallbackName = pathMatch?.[1]?.trim() ?? '';
+    if (fallbackName && !fallbackName.includes('/') && !fallbackName.includes('..')) {
+      assets.push({
+        name: fallbackName,
+        browser_download_url: `${downloadBase}/${encodeURIComponent(fallbackName)}`,
+        sha512: shaMatch?.[1]?.trim() ?? null,
+      });
+    }
+  }
+
+  return { version, assets };
+}
+
 function isWritableDir(dirPath: string): boolean {
   try {
     accessSync(dirPath, fsConstants.W_OK);
@@ -286,7 +375,7 @@ function spawnMacSwapper(staged: StagedMacUpdate, relaunch: boolean): void {
     '  exit 1',
     'fi',
     'xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true',
-    ...(relaunch ? ['sleep 0.3', 'open "$TARGET_APP"'] : []),
+    ...(relaunch ? ['sleep 0.3', '/usr/bin/open "$TARGET_APP"'] : []),
     'rm -rf "$STAGING_DIR"',
   ].join('\n');
 
@@ -337,6 +426,7 @@ export function createMacZipInstaller(options: {
           'User-Agent': `Eevee/${options.currentVersion} (darwin)`,
         },
         redirect: 'follow',
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
       });
       if (!response.ok) {
         throw new Error(`Download failed with HTTP ${response.status}`);
@@ -344,7 +434,8 @@ export function createMacZipInstaller(options: {
 
       const totalBytes =
         Number.parseInt(response.headers.get('content-length') ?? '', 10) || asset.size || 0;
-      const hash = createHash('sha256');
+      const sha256Hash = createHash('sha256');
+      const sha512Hash = createHash('sha512');
       const out = createWriteStream(zipPath);
 
       let downloaded = 0;
@@ -357,7 +448,8 @@ export function createMacZipInstaller(options: {
             const { done, value } = await reader.read();
             if (done) break;
             if (value && value.byteLength > 0) {
-              hash.update(value);
+              sha256Hash.update(value);
+              sha512Hash.update(value);
               if (!out.write(value)) {
                 await new Promise<void>((resolve) => out.once('drain', resolve));
               }
@@ -373,7 +465,8 @@ export function createMacZipInstaller(options: {
           }
         } else {
           const buf = Buffer.from(await response.arrayBuffer());
-          hash.update(buf);
+          sha256Hash.update(buf);
+          sha512Hash.update(buf);
           out.write(buf);
           onProgress(100);
         }
@@ -386,13 +479,18 @@ export function createMacZipInstaller(options: {
         throw err;
       }
 
-      const actualHex = hash.digest('hex');
-      if (!verifySha256Digest(actualHex, asset.digest)) {
+      const actualSha256 = sha256Hash.digest('hex');
+      if (!verifySha256Digest(actualSha256, asset.digest)) {
         throw new Error('Downloaded update failed SHA-256 checksum verification.');
+      }
+      const actualSha512 = sha512Hash.digest('base64');
+      if (!verifySha512Base64(actualSha512, asset.sha512)) {
+        throw new Error('Downloaded update failed SHA-512 checksum verification.');
       }
 
       onExtracting();
       await execFileAsync('ditto', ['-xk', zipPath, extractDir]);
+      rmSync(zipPath, { force: true });
 
       const entries = readdirSync(extractDir);
       const appName = entries.find((entry) => entry.endsWith('.app'));
@@ -472,14 +570,16 @@ export function compareSemver(a: string, b: string): number {
 
 /**
  * Manages automatic background update checks, background downloads,
- * install-on-quit, and menu-bar update recommendations for Granola Desktop.
+ * install-on-quit, and menu-bar update recommendations for Eevee Desktop.
  *
- * - On signed macOS builds and all Windows builds, `electron-updater` downloads
- *   the update in the background from GitHub Releases and offers one-click
- *   "Restart to Install" in the menu bar (and auto-installs on quit).
- * - On unsigned macOS builds (where Squirrel.Mac refuses in-place replacement)
- *   or unpacked dev runs, falls back to checking the GitHub Releases API so the
- *   menu bar still recommends the new version with a one-click download link.
+ * - On macOS, checks `latest-mac.yml` on GitHub Releases (falling back to the
+ *   GitHub Releases API), pre-downloads and verifies the `.zip` in the background,
+ *   preserves official Developer ID signatures (or signs inside-out if unsigned),
+ *   and atomically swaps + relaunches the `.app` in place on click (or on quit).
+ *   Squirrel.Mac is bypassed on macOS so signature transitions or ShipIt hiccups
+ *   never regress the updater to opening GitHub in a browser.
+ * - On Windows, `electron-updater` downloads the NSIS update in the background
+ *   and offers one-click "Restart to Install" (and auto-installs on quit).
  */
 export class UpdateController {
   private status: UpdateStatus;
@@ -491,6 +591,7 @@ export class UpdateController {
   private pendingMacAsset: { version: string; releaseUrl: string; asset: GitHubReleaseAsset } | undefined;
   private stagedMacUpdate: StagedMacUpdate | undefined;
   private stagedMacApplied = false;
+  private installAfterAutoDownload = false;
   private initialTimer: NodeJS.Timeout | undefined;
   private pollTimer: NodeJS.Timeout | undefined;
   private checking = false;
@@ -517,6 +618,10 @@ export class UpdateController {
         : undefined);
   }
 
+  private shouldUseMacZipUpdater(): boolean {
+    return this.platform === 'darwin' && this.macZipInstaller !== undefined;
+  }
+
   getStatus(): UpdateStatus {
     return this.status;
   }
@@ -524,7 +629,7 @@ export class UpdateController {
   start(): void {
     if (this.disposed) return;
 
-    if (this.options.isPackaged && this.autoUpdater !== undefined) {
+    if (this.options.isPackaged && !this.shouldUseMacZipUpdater() && this.autoUpdater !== undefined) {
       this.wireAutoUpdater(this.autoUpdater);
     }
 
@@ -563,6 +668,9 @@ export class UpdateController {
     this.setStatus({ phase: 'checking', currentVersion: this.options.currentVersion });
 
     try {
+      if (this.shouldUseMacZipUpdater()) {
+        return await this.checkMacUpdates(manual);
+      }
       if (this.options.isPackaged && this.autoUpdater !== undefined) {
         await this.autoUpdater.checkForUpdates();
         return this.status;
@@ -570,8 +678,6 @@ export class UpdateController {
       return await this.checkGitHubReleasesFallback(manual);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      // Unsigned macOS builds cannot use Squirrel.Mac in-place replacement;
-      // fall back to GitHub Releases check + in-app zip self-updater.
       if (this.isSignatureOrFeedFallbackError(message)) {
         return await this.checkGitHubReleasesFallback(manual);
       }
@@ -606,23 +712,49 @@ export class UpdateController {
       }
     }
     if (this.status.phase === 'available') {
-      if (this.pendingMacAsset !== undefined && this.macZipInstaller !== undefined) {
+      if (this.pendingMacAsset !== undefined && this.macZipInstaller?.canInstallInPlace()) {
         await this.runMacSelfUpdate(this.pendingMacAsset);
         return;
       }
+      if (this.shouldUseMacZipUpdater() && this.macZipInstaller?.canInstallInPlace()) {
+        const refreshed = await this.checkForUpdates(true);
+        if (refreshed.phase === 'available' && this.pendingMacAsset !== undefined) {
+          await this.runMacSelfUpdate(this.pendingMacAsset);
+        }
+        return;
+      }
       if (this.status.canAutoInstall && this.autoUpdater !== undefined) {
+        this.installAfterAutoDownload = true;
         try {
           await this.autoUpdater.downloadUpdate();
-          return;
-        } catch {
-          // Fall through to opening the release page directly.
+        } catch (error) {
+          this.installAfterAutoDownload = false;
+          const message = error instanceof Error ? error.message : String(error);
+          this.setStatus({
+            phase: 'error',
+            currentVersion: this.options.currentVersion,
+            message,
+            releaseUrl: this.status.releaseUrl,
+          });
         }
+        return;
       }
       await this.options.onOpenExternal(this.status.releaseUrl);
       return;
     }
     if (this.status.phase === 'error') {
-      await this.options.onOpenExternal(this.status.releaseUrl);
+      if (this.pendingMacAsset !== undefined && this.macZipInstaller?.canInstallInPlace()) {
+        await this.runMacSelfUpdate(this.pendingMacAsset);
+        return;
+      }
+      const refreshed = await this.checkForUpdates(true);
+      if (
+        refreshed.phase === 'available' &&
+        this.pendingMacAsset !== undefined &&
+        this.macZipInstaller?.canInstallInPlace()
+      ) {
+        await this.runMacSelfUpdate(this.pendingMacAsset);
+      }
     }
   }
 
@@ -762,9 +894,9 @@ export class UpdateController {
       });
       this.options.onNotify?.(
         `Could not install Eevee v${target.version}`,
-        `${message} Click to open the release page.`,
+        `${message} Click to try again.`,
         () => {
-          void this.options.onOpenExternal(target.releaseUrl);
+          void this.installOrOpenUpdate();
         },
       );
     } finally {
@@ -849,6 +981,12 @@ export class UpdateController {
         version,
         releaseUrl,
       });
+      if (this.installAfterAutoDownload) {
+        this.installAfterAutoDownload = false;
+        this.options.onBeforeQuitAndInstall?.();
+        updater.quitAndInstall(true, true);
+        return;
+      }
       if (this.notifiedVersion !== version) {
         this.notifiedVersion = version;
         this.options.onNotify?.(
@@ -892,6 +1030,130 @@ export class UpdateController {
     });
   }
 
+  private async fetchLatestMacManifest(): Promise<{
+    version: string;
+    releaseUrl: string;
+    assets: GitHubReleaseAsset[];
+  } | null> {
+    const manifestUrl = `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/latest/download/latest-mac.yml`;
+    try {
+      const response = await this.fetchImpl(manifestUrl, {
+        headers: {
+          'User-Agent': `Eevee/${this.options.currentVersion} (${this.platform})`,
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(MANIFEST_TIMEOUT_MS),
+      });
+      if (!response.ok) return null;
+      const text = await response.text();
+      const parsed = parseLatestMacYml(text);
+      if (parsed === null) return null;
+      return {
+        version: parsed.version,
+        releaseUrl: buildReleaseUrl(parsed.version),
+        assets: parsed.assets,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async checkMacUpdates(manual: boolean): Promise<UpdateStatus> {
+    const manifest = await this.fetchLatestMacManifest();
+    if (manifest !== null) {
+      return this.applyMacReleaseCandidate(manifest, manual);
+    }
+    return this.checkGitHubReleasesFallback(manual);
+  }
+
+  private applyMacReleaseCandidate(
+    candidate: { version: string; releaseUrl: string; assets: GitHubReleaseAsset[] },
+    manual: boolean,
+  ): UpdateStatus {
+    const { version: latestVersion, releaseUrl, assets } = candidate;
+
+    if (latestVersion !== '' && compareSemver(latestVersion, this.options.currentVersion) > 0) {
+      const macZipAsset = selectMacZipAsset(assets, this.arch);
+      if (macZipAsset === null) {
+        // Release tag exists, but CI has not finished uploading the macOS `.zip` asset yet.
+        // Do not offer a broken update that would open GitHub in the browser; wait for the next poll.
+        this.pendingMacAsset = undefined;
+        this.setStatus({
+          phase: 'up-to-date',
+          currentVersion: this.options.currentVersion,
+          checkedAt: Date.now(),
+        });
+        if (manual) {
+          this.options.onNotify?.(
+            'Eevee is up to date',
+            `You’re running Eevee v${this.options.currentVersion}.`,
+          );
+        }
+        return this.status;
+      }
+
+      const canAutoInstall = this.macZipInstaller?.canInstallInPlace() ?? false;
+      this.pendingMacAsset = canAutoInstall
+        ? { version: latestVersion, releaseUrl, asset: macZipAsset }
+        : undefined;
+
+      if (canAutoInstall && this.stagedMacUpdate?.version === latestVersion) {
+        this.setStatus({
+          phase: 'downloaded',
+          currentVersion: this.options.currentVersion,
+          version: latestVersion,
+          releaseUrl,
+        });
+        return this.status;
+      }
+
+      if (canAutoInstall && this.macZipInstaller?.stageUpdate && this.pendingMacAsset) {
+        // Pre-download & stage in the background so updating is 1 click (or 0 clicks on quit).
+        void this.stageMacUpdateInBackground(this.pendingMacAsset);
+        return this.status;
+      }
+
+      this.setStatus({
+        phase: 'available',
+        currentVersion: this.options.currentVersion,
+        version: latestVersion,
+        releaseUrl,
+        canAutoInstall,
+      });
+      if (this.notifiedVersion !== latestVersion) {
+        this.notifiedVersion = latestVersion;
+        this.options.onNotify?.(
+          `Eevee v${latestVersion} is available`,
+          canAutoInstall
+            ? `Click here or choose "Update to v${latestVersion}" in the menu bar.`
+            : 'Open the menu bar or click here to download the update.',
+          () => {
+            if (canAutoInstall) {
+              void this.installOrOpenUpdate();
+            } else {
+              void this.options.onOpenExternal(releaseUrl);
+            }
+          },
+        );
+      }
+      return this.status;
+    }
+
+    this.pendingMacAsset = undefined;
+    this.setStatus({
+      phase: 'up-to-date',
+      currentVersion: this.options.currentVersion,
+      checkedAt: Date.now(),
+    });
+    if (manual) {
+      this.options.onNotify?.(
+        'Eevee is up to date',
+        `You’re running Eevee v${this.options.currentVersion}.`,
+      );
+    }
+    return this.status;
+  }
+
   private async checkGitHubReleasesFallback(manual: boolean): Promise<UpdateStatus> {
     const apiUrl = `https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/latest`;
     try {
@@ -900,6 +1162,7 @@ export class UpdateController {
           Accept: 'application/vnd.github+json',
           'User-Agent': `Eevee/${this.options.currentVersion} (${this.platform})`,
         },
+        signal: AbortSignal.timeout(MANIFEST_TIMEOUT_MS),
       });
       if (response.status === 404) {
         // No published GitHub releases yet.
@@ -927,43 +1190,27 @@ export class UpdateController {
       const tagName = data.tag_name?.trim() ?? '';
       const latestVersion = tagName.replace(/^(?:desktop-)?v/i, '');
       const releaseUrl = data.html_url?.trim() || buildReleaseUrl(latestVersion);
+      const assets = Array.isArray(data.assets) ? data.assets : [];
+
+      if (this.platform === 'darwin') {
+        return this.applyMacReleaseCandidate({ version: latestVersion, releaseUrl, assets }, manual);
+      }
 
       if (latestVersion !== '' && compareSemver(latestVersion, this.options.currentVersion) > 0) {
-        const macZipAsset =
-          this.platform === 'darwin' && this.macZipInstaller?.canInstallInPlace()
-            ? selectMacZipAsset(Array.isArray(data.assets) ? data.assets : [], this.arch)
-            : null;
-
-        const canAutoInstall = macZipAsset !== null;
-        this.pendingMacAsset =
-          macZipAsset !== null ? { version: latestVersion, releaseUrl, asset: macZipAsset } : undefined;
-
-        if (canAutoInstall && this.macZipInstaller?.stageUpdate && this.pendingMacAsset) {
-          // Pre-download & stage in the background so updating is 1 click (or 0 clicks on quit).
-          void this.stageMacUpdateInBackground(this.pendingMacAsset);
-          return this.status;
-        }
-
         this.setStatus({
           phase: 'available',
           currentVersion: this.options.currentVersion,
           version: latestVersion,
           releaseUrl,
-          canAutoInstall,
+          canAutoInstall: false,
         });
         if (this.notifiedVersion !== latestVersion) {
           this.notifiedVersion = latestVersion;
           this.options.onNotify?.(
             `Eevee v${latestVersion} is available`,
-            canAutoInstall
-              ? `Click here or choose "Update to v${latestVersion}" in the menu bar.`
-              : 'Open the menu bar or click here to download the update.',
+            'Open the menu bar or click here to download the update.',
             () => {
-              if (canAutoInstall) {
-                void this.installOrOpenUpdate();
-              } else {
-                void this.options.onOpenExternal(releaseUrl);
-              }
+              void this.options.onOpenExternal(releaseUrl);
             },
           );
         }
