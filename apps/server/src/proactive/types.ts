@@ -21,9 +21,9 @@ export interface ProactiveSettings {
 
 export const DEFAULT_PROACTIVE_SETTINGS: ProactiveSettings = {
   enabled: true,
-  maxDailyAlerts: 3,
-  quietHoursStart: 22,
-  quietHoursEnd: 7,
+  maxDailyAlerts: 20,
+  quietHoursStart: -1,
+  quietHoursEnd: -1,
   pollIntervalMinutes: 15,
   disabledConnectionIds: [],
 };
