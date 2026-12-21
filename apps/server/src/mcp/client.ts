@@ -534,8 +534,9 @@ export class RemoteMcpClient {
     payload: Record<string, unknown>,
     timeoutMs: number,
     hasRetriedAuth: boolean,
+    overrideHeaders?: Record<string, string>,
   ): Promise<Record<string, unknown>> {
-    const authHeaders = await this.options.getAuthHeaders(hasRetriedAuth);
+    const authHeaders = overrideHeaders ?? (await this.options.getAuthHeaders(false));
     const res = await this.fetchImpl(this.options.url, {
       method: 'POST',
       headers: {
@@ -559,7 +560,7 @@ export class RemoteMcpClient {
       if (res.status === 401 && !hasRetriedAuth) {
         const refreshedHeaders = await this.options.getAuthHeaders(true);
         if (Object.keys(refreshedHeaders).length > 0 && JSON.stringify(refreshedHeaders) !== JSON.stringify(authHeaders)) {
-          return this.requestHttp(id, payload, timeoutMs, true);
+          return this.requestHttp(id, payload, timeoutMs, true, refreshedHeaders);
         }
       }
       const rawText = await res.text().catch(() => '');
@@ -587,7 +588,11 @@ export class RemoteMcpClient {
     return parsed.result ?? {};
   }
 
-  private async openSseTransport(url: string, hasRetriedAuth = false): Promise<void> {
+  private async openSseTransport(
+    url: string,
+    hasRetriedAuth = false,
+    overrideHeaders?: Record<string, string>,
+  ): Promise<void> {
     if (this.sseAbort !== undefined) {
       this.sseAbort.abort();
     }
@@ -610,7 +615,7 @@ export class RemoteMcpClient {
       }
     }, this.connectTimeoutMs);
 
-    const authHeaders = await this.options.getAuthHeaders(hasRetriedAuth);
+    const authHeaders = overrideHeaders ?? (await this.options.getAuthHeaders(false));
     let res: Response;
     try {
       res = await this.fetchImpl(url, {
@@ -633,7 +638,7 @@ export class RemoteMcpClient {
       if (res.status === 401 && !hasRetriedAuth) {
         const refreshedHeaders = await this.options.getAuthHeaders(true);
         if (Object.keys(refreshedHeaders).length > 0 && JSON.stringify(refreshedHeaders) !== JSON.stringify(authHeaders)) {
-          await this.openSseTransport(url, true);
+          await this.openSseTransport(url, true, refreshedHeaders);
           return;
         }
       }
