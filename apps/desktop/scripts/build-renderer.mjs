@@ -35,6 +35,14 @@ async function main() {
       outfile: join(rendererOutDir, 'orb-bundle.js'),
     }),
     build({
+      entryPoints: [join(desktopDir, 'src', 'renderer', 'call-button.ts')],
+      bundle: true,
+      platform: 'browser',
+      format: 'iife',
+      target: 'chrome120',
+      outfile: join(rendererOutDir, 'call-button-bundle.js'),
+    }),
+    build({
       entryPoints: [join(desktopDir, 'src', 'preload.ts')],
       bundle: true,
       platform: 'node',
@@ -44,7 +52,7 @@ async function main() {
     }),
   ]);
 
-  const staticFiles = ['index.html', 'styles.css', 'orb.html', 'orb.css'];
+  const staticFiles = ['index.html', 'styles.css', 'orb.html', 'orb.css', 'call-button.html', 'call-button.css'];
   for (const file of staticFiles) {
     copyFileSync(join(desktopDir, 'src', 'renderer', file), join(rendererOutDir, file));
   }

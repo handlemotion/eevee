@@ -1182,7 +1182,7 @@ async function boot(): Promise<void> {
         }
         if (phase === 'connecting' || phase === 'live') {
           const now = performance.now();
-          if (now - lastMicLevelSentAt >= 48) {
+          if (now - lastMicLevelSentAt >= 32) {
             lastMicLevelSentAt = now;
             bridge.reportMicLevel(muted ? 0 : level);
           }

@@ -87,8 +87,8 @@ const desktopConfig = loadDesktopConfig();
 const SETTINGS_WIDTH = 448;
 const SETTINGS_HEIGHT = 610;
 const ORB_SIZE = 116;
-const CALL_OVERLAY_WIDTH = 244;
-const CALL_OVERLAY_HEIGHT = ORB_SIZE;
+const CALL_BTN_SIZE = 44;
+const CALL_BTN_OFFSET_X = 86;
 const ORB_BOTTOM_MARGIN = 22;
 const CHAT_APP_WIDTH = 1200;
 const CHAT_APP_HEIGHT = 800;
@@ -121,6 +121,8 @@ let cuaStatus: CuaDriverStatus = {
 };
 let settingsWindow: BrowserWindow | undefined;
 let orbWindow: BrowserWindow | undefined;
+let callMuteWindow: BrowserWindow | undefined;
+let callEndWindow: BrowserWindow | undefined;
 let chatWindow: BrowserWindow | undefined;
 let chatWindowPositioned = false;
 let composerDialogOpen = false;
@@ -165,6 +167,31 @@ function loadElectronAutoUpdater(): AutoUpdaterLike | undefined {
   }
 }
 
+interface LiquidGlassModule {
+  isGlassSupported(): boolean;
+  addView(handle: Buffer, options?: { cornerRadius?: number; tintColor?: string; opaque?: boolean }): number;
+}
+
+let cachedLiquidGlass: LiquidGlassModule | null | undefined;
+
+function loadLiquidGlass(): LiquidGlassModule | undefined {
+  if (cachedLiquidGlass !== undefined) return cachedLiquidGlass ?? undefined;
+  if (process.platform !== 'darwin') {
+    cachedLiquidGlass = null;
+    return undefined;
+  }
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req('electron-liquid-glass') as { default?: LiquidGlassModule } & Partial<LiquidGlassModule>;
+    const resolved = mod.default ?? (typeof mod.addView === 'function' ? (mod as LiquidGlassModule) : undefined);
+    cachedLiquidGlass = resolved ?? null;
+    return resolved;
+  } catch {
+    cachedLiquidGlass = null;
+    return undefined;
+  }
+}
+
 function sendToRenderer(channel: string, ...args: unknown[]): void {
   if (settingsWindow !== undefined && !settingsWindow.isDestroyed()) {
     settingsWindow.webContents.send(channel, ...args);
@@ -181,6 +208,15 @@ function sendToRenderer(channel: string, ...args: unknown[]): void {
 function sendToOrb(payload: OrbUpdatePayload): void {
   if (orbWindow !== undefined && !orbWindow.isDestroyed()) {
     orbWindow.webContents.send('granola:orb-update', payload);
+  }
+}
+
+function sendToCallButtons(payload: OrbUpdatePayload): void {
+  if (callMuteWindow !== undefined && !callMuteWindow.isDestroyed()) {
+    callMuteWindow.webContents.send('granola:orb-update', payload);
+  }
+  if (callEndWindow !== undefined && !callEndWindow.isDestroyed()) {
+    callEndWindow.webContents.send('granola:orb-update', payload);
   }
 }
 
@@ -521,13 +557,34 @@ function startCloudSignIn(): Promise<{ ok: boolean; status: ReturnType<DesktopSt
   return promise;
 }
 
-function positionOrbWindow(win: BrowserWindow): void {
+function positionCallModeWindows(): void {
   const cursor = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(cursor);
   const workArea = display.workArea;
-  const x = Math.round(workArea.x + (workArea.width - CALL_OVERLAY_WIDTH) / 2);
-  const y = Math.round(workArea.y + workArea.height - CALL_OVERLAY_HEIGHT - ORB_BOTTOM_MARGIN);
-  win.setPosition(x, y, false);
+  const centerX = workArea.x + workArea.width / 2;
+  const centerY = workArea.y + workArea.height - ORB_BOTTOM_MARGIN - ORB_SIZE / 2;
+
+  if (orbWindow !== undefined && !orbWindow.isDestroyed()) {
+    orbWindow.setPosition(
+      Math.round(centerX - ORB_SIZE / 2),
+      Math.round(centerY - ORB_SIZE / 2),
+      false,
+    );
+  }
+  if (callMuteWindow !== undefined && !callMuteWindow.isDestroyed()) {
+    callMuteWindow.setPosition(
+      Math.round(centerX - CALL_BTN_OFFSET_X - CALL_BTN_SIZE / 2),
+      Math.round(centerY - CALL_BTN_SIZE / 2),
+      false,
+    );
+  }
+  if (callEndWindow !== undefined && !callEndWindow.isDestroyed()) {
+    callEndWindow.setPosition(
+      Math.round(centerX + CALL_BTN_OFFSET_X - CALL_BTN_SIZE / 2),
+      Math.round(centerY - CALL_BTN_SIZE / 2),
+      false,
+    );
+  }
 }
 
 function syncOrbForState(state: RendererStateReport): void {
@@ -546,25 +603,32 @@ function syncOrbForState(state: RendererStateReport): void {
     orbPhase = nextPhase;
 
     if (!orbVisible) {
-      positionOrbWindow(orbWindow);
+      positionCallModeWindows();
       orbWindow.showInactive();
+      if (callMuteWindow !== undefined && !callMuteWindow.isDestroyed()) callMuteWindow.showInactive();
+      if (callEndWindow !== undefined && !callEndWindow.isDestroyed()) callEndWindow.showInactive();
       orbVisible = true;
     }
-    sendToOrb({ visible: true, phase: nextPhase });
+    const payload: OrbUpdatePayload = { visible: true, phase: nextPhase };
+    sendToOrb(payload);
+    sendToCallButtons(payload);
   } else if (orbVisible) {
     orbVisible = false;
     orbPhase = 'hidden';
-    orbWindow.setIgnoreMouseEvents(true, { forward: true });
-    sendToOrb({ visible: false, phase: 'hidden', level: 0 });
+    const payload: OrbUpdatePayload = { visible: false, phase: 'hidden', level: 0, userLevel: 0 };
+    sendToOrb(payload);
+    sendToCallButtons(payload);
     if (orbHideTimer !== undefined) {
       clearTimeout(orbHideTimer);
     }
     orbHideTimer = setTimeout(() => {
       orbHideTimer = undefined;
-      if (!orbVisible && orbWindow !== undefined && !orbWindow.isDestroyed()) {
-        orbWindow.hide();
+      if (!orbVisible) {
+        if (orbWindow !== undefined && !orbWindow.isDestroyed()) orbWindow.hide();
+        if (callMuteWindow !== undefined && !callMuteWindow.isDestroyed()) callMuteWindow.hide();
+        if (callEndWindow !== undefined && !callEndWindow.isDestroyed()) callEndWindow.hide();
       }
-    }, 280);
+    }, 190);
     orbHideTimer.unref();
   }
 }
@@ -773,8 +837,8 @@ async function createSettingsWindow(): Promise<BrowserWindow> {
 
 async function createOrbWindow(): Promise<BrowserWindow> {
   const win = new BrowserWindow({
-    width: CALL_OVERLAY_WIDTH,
-    height: CALL_OVERLAY_HEIGHT,
+    width: ORB_SIZE,
+    height: ORB_SIZE,
     show: false,
     frame: false,
     transparent: true,
@@ -796,7 +860,7 @@ async function createOrbWindow(): Promise<BrowserWindow> {
     },
   });
 
-  win.setIgnoreMouseEvents(true, { forward: true });
+  win.setIgnoreMouseEvents(true);
   win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
 
@@ -808,6 +872,67 @@ async function createOrbWindow(): Promise<BrowserWindow> {
   });
 
   await win.loadFile(join(here, 'renderer', 'orb.html'));
+  return win;
+}
+
+async function createCallButtonWindow(action: 'mute' | 'end'): Promise<BrowserWindow> {
+  const liquidGlass = loadLiquidGlass();
+  const useNativeGlass = liquidGlass?.isGlassSupported() === true;
+
+  const win = new BrowserWindow({
+    width: CALL_BTN_SIZE,
+    height: CALL_BTN_SIZE,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    fullscreenable: false,
+    maximizable: false,
+    minimizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: join(here, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  win.setAlwaysOnTop(true, process.platform === 'darwin' ? 'floating' : 'pop-up-menu');
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+
+  win.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+
+  await win.loadFile(join(here, 'renderer', 'call-button.html'), {
+    query: {
+      action,
+      nativeGlass: useNativeGlass ? '1' : '0',
+    },
+  });
+
+  if (useNativeGlass && liquidGlass !== undefined) {
+    try {
+      const glassId = liquidGlass.addView(win.getNativeWindowHandle(), {
+        cornerRadius: CALL_BTN_SIZE / 2,
+      });
+      if (glassId >= 0) {
+        console.log(`[eevee] native macOS Liquid Glass attached to call-${action} button (id=${glassId})`);
+      }
+    } catch (error) {
+      console.warn(`[eevee] failed to attach native Liquid Glass to call-${action}:`, error);
+    }
+  }
+
   return win;
 }
 
@@ -1254,7 +1379,11 @@ function registerIpcHandlers(): void {
 
   ipcMain.on('granola:mic-level', (_event, level: number) => {
     if (typeof level !== 'number' || !Number.isFinite(level)) return;
-    tray.setUserAudioLevel(Math.max(0, Math.min(1, level)));
+    const clamped = Math.max(0, Math.min(1, level));
+    tray.setUserAudioLevel(clamped);
+    if (orbVisible) {
+      sendToOrb({ visible: true, phase: orbPhase, userLevel: clamped });
+    }
   });
 
   ipcMain.handle('granola:open-external', async (_event, url: string) => {
@@ -1725,6 +1854,8 @@ if (!gotSingleInstanceLock) {
 
     settingsWindow = await createSettingsWindow();
     orbWindow = await createOrbWindow();
+    callMuteWindow = await createCallButtonWindow('mute');
+    callEndWindow = await createCallButtonWindow('end');
     chatWindow = await createChatWindow();
     startConfirmationPolling();
     startCloudSyncPolling();

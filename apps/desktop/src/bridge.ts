@@ -56,6 +56,7 @@ export interface OrbUpdatePayload {
   visible: boolean;
   phase: 'hidden' | 'connecting' | 'live' | 'muted';
   level?: number;
+  userLevel?: number;
 }
 
 /** What the preload script exposes to the renderer as `window.granola`. */

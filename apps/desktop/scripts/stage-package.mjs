@@ -131,6 +131,7 @@ function stagePackageTree(pkgName, parentRequire, optional = false) {
 stagePackageTree('@eevee/shared', desktopRequire, false);
 stagePackageTree('sherpa-onnx-node', desktopRequire, false);
 stagePackageTree('electron-updater', desktopRequire, false);
+stagePackageTree('electron-liquid-glass', desktopRequire, true);
 
 if (stagedSherpaPlatforms.length === 0) {
   throw new Error(

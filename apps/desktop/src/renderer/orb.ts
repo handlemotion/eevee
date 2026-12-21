@@ -41,6 +41,8 @@ const FRAGMENT_SHADER = `
   uniform float uFlowTime;       // Energy-accelerated phase accumulator for silk gradient
   uniform float uLevel;          // Responsive AI speech amplitude (0..1)
   uniform float uEnergy;         // Smoother AI speaking presence envelope (0..1)
+  uniform float uUserLevel;      // Responsive user microphone amplitude (0..1)
+  uniform float uUserEnergy;     // Smoother user speaking presence envelope (0..1)
   uniform float uPhase;          // 0 = connecting, 1 = live, 2 = muted
   uniform float uReducedMotion;
   uniform float uLightMode;      // 0 = dark (pitch black), 1 = light (glossy porcelain white)
@@ -69,25 +71,32 @@ const FRAGMENT_SHADER = `
     float isConnecting = 1.0 - step(0.5, uPhase);
     float motionScale = mix(1.0, 0.12, uReducedMotion);
 
-    float level = mix(uLevel, 0.0, isMuted);
-    float energy = mix(uEnergy, 0.0, isMuted);
+    float aiLevel = uLevel;
+    float aiEnergy = uEnergy;
+    float userLevel = mix(uUserLevel, 0.0, isMuted);
+    float userEnergy = mix(uUserEnergy, 0.0, isMuted);
+    float level = max(aiLevel, userLevel);
+    float energy = max(aiEnergy, userEnergy);
     float t = uTime;
     float ft = uFlowTime;
 
     // Gentle living float (tiny drift, stays well inside canvas)
     vec2 centerShift = vec2(
       sin(t * 0.52) * 0.004,
-      sin(t * 0.78 + 0.8) * 0.006 + energy * 0.005
-    ) * motionScale * (1.0 - isMuted * 0.75);
+      sin(t * 0.78 + 0.8) * 0.006 + (aiEnergy - userEnergy * 0.65) * 0.005
+    ) * motionScale * (1.0 - isMuted * 0.65);
 
     vec2 p = (vUv * 2.0 - 1.0) - centerShift;
     float r = length(p);
     float theta = atan(p.y, p.x);
 
-    // Near-perfect sphere with subtle breathing and delicate speech micro-wiggle
+    // Near-perfect sphere with subtle breathing and lively dual-side speech swell & micro-wiggle
     float breath = (sin(t * 1.12) * 0.0042 + sin(t * 0.58 + 1.3) * 0.0020) * motionScale;
-    float speakSwell = energy * 0.018 + level * 0.008;
-    float wiggleAmp = (0.0012 + energy * 0.0028 + level * 0.0032) * motionScale * (1.0 - isMuted * 0.85);
+    float speakSwell = energy * 0.018 + userEnergy * 0.016 + level * 0.010 + userLevel * 0.010;
+    float wiggleAmp =
+      (0.0012 + aiEnergy * 0.0026 + userEnergy * 0.0038 + level * 0.0034 + userLevel * 0.0028) *
+      motionScale *
+      (1.0 - isMuted * 0.55);
     float wobble =
       sin(theta * 2.0 + t * 1.35) * 0.45 +
       sin(theta * 3.0 - t * 1.85 + 1.1) * 0.35 +
@@ -120,15 +129,24 @@ const FRAGMENT_SHADER = `
     float st = sin(lensTilt);
     vec2 lq = mat2(ct, -st, st, ct) * (np - lensCenter);
 
-    // Silky slow wave travelling horizontally along the arch & horizon seam
-    float wave =
-      sin(lq.x * 2.9 + ft * 0.92) * (0.018 + energy * 0.024) +
-      sin(lq.x * 4.6 - ft * 0.68) * (0.006 + energy * 0.010);
+    // Silky dual-side waves travelling along the arch & horizon seam:
+    // Upper wave responds to Eevee's speech, counter-wave responds to user's speech
+    float aiWave =
+      sin(lq.x * 2.9 + ft * 0.92) * (0.018 + aiEnergy * 0.032 + aiLevel * 0.014) +
+      sin(lq.x * 4.6 - ft * 0.68) * (0.006 + aiEnergy * 0.014);
+    float userWave =
+      sin(lq.x * 3.4 - ft * 1.28 + 1.4) * (userEnergy * 0.042 + userLevel * 0.022) +
+      sin(lq.x * 5.8 + ft * 1.65) * (userEnergy * 0.016);
+    float wave = aiWave + userWave;
 
-    // Daytime-aware band proportions (stays pure 2-hue, shifts orange vs cyan balance)
-    float splitY = mix(-0.075, -0.015, uBlueBalance) + sin(ft * 0.52) * 0.014;
-    float rx = 0.60 + energy * 0.075 + level * 0.025;
-    float ry = 0.34 + energy * 0.065 + level * 0.020;
+    // Daytime-aware band proportions + live shift toward the active speaker
+    float splitY =
+      mix(-0.075, -0.015, uBlueBalance) +
+      sin(ft * 0.52) * 0.014 +
+      userEnergy * 0.13 -
+      aiEnergy * 0.06;
+    float rx = 0.60 + energy * 0.085 + level * 0.030;
+    float ry = 0.34 + energy * 0.075 + level * 0.024;
 
     // Slight gentle curve on the upper dome arch so it feels spherical inside the lens
     float domeCurve = lq.x * lq.x * 0.24;
@@ -142,37 +160,41 @@ const FRAGMENT_SHADER = `
     float lensContain = smoothstep(0.95, 0.72, nr);
     lensAlpha *= lensContain;
 
-    // Pure, ultra-saturated warm orange -> amber-gold (upper band)
+    // Pure, ultra-saturated warm orange -> amber-gold (upper band — Eevee's speech)
     vec3 fireDeep = boostSaturation(mix(uOrangeDeep, vec3(1.0, 0.24, 0.0), 0.42), 1.22);
     vec3 fireBright = boostSaturation(mix(uOrangeBright, vec3(1.0, 0.76, 0.04), 0.46), 1.18);
     float warmShadeT = smoothstep(0.28, -0.04, lq.y - wave - splitY);
-    vec3 warmBandCol = mix(fireDeep, fireBright, warmShadeT);
+    vec3 warmBandCol = mix(fireDeep, fireBright, warmShadeT) * (0.94 + aiEnergy * 0.36 + aiLevel * 0.14);
 
-    // Crisp, bright luminous ice-cyan (lower band — clean aqua-sky, less dark royal blue)
+    // Crisp, bright luminous ice-cyan (lower band — user's speech)
     vec3 coolDeep = boostSaturation(mix(uBlueLight, vec3(0.18, 0.72, 0.96), 0.45), 1.12);
-    vec3 coolBright = mix(uBlueLight, vec3(0.88, 1.0, 1.0), 0.56 + energy * 0.14);
-    float coolCenter = exp(-pow(lq.x / (rx * 0.66), 2.0) * 1.15) *
+    vec3 coolBright = mix(uBlueLight, vec3(0.90, 1.0, 1.0), 0.56 + userEnergy * 0.28 + userLevel * 0.12);
+    float coolCenter = exp(-pow(lq.x / (rx * (0.66 + userEnergy * 0.16)), 2.0) * 1.15) *
                        smoothstep(-0.34, -0.04, lq.y - wave - splitY);
-    vec3 coolBandCol = mix(coolDeep, coolBright, clamp(coolCenter * 1.20, 0.0, 1.0));
+    vec3 coolBandCol = mix(coolDeep, coolBright, clamp(coolCenter * (1.20 + userEnergy * 0.35), 0.0, 1.0)) *
+                       (0.94 + userEnergy * 0.42 + userLevel * 0.18);
 
     // Subtle glowing amber-to-ice horizon seam (avoids muddy taupe/brown RGB overlap)
     float hy = lq.y - wave - splitY;
     float coolMask = smoothstep(0.055, -0.085, hy);
     // Slight inward narrowing on the cyan pocket so the warm orange wraps warmly around its sides
     float sideWrap = smoothstep(rx * 0.88, rx * 0.26, abs(lq.x));
-    coolMask *= mix(0.20, 1.0, sideWrap);
+    coolMask *= mix(0.20 + userEnergy * 0.28, 1.0, sideWrap);
 
     vec3 lensCol = mix(warmBandCol, coolBandCol, coolMask);
 
-    // Clean inner shine right along the bright golden/cyan horizon when speaking
+    // Dual horizon sheen: warm gold when Eevee speaks, luminous ice-cyan when user speaks
     float horizonSheen = exp(-pow((hy + 0.015) / 0.075, 2.0)) * sideWrap;
     float sweepX = sin(ft * 1.25) * rx * 0.62;
     float sweepMask = exp(-pow((lq.x - sweepX) / 0.26, 2.0));
-    vec3 horizonShineCol = mix(fireBright, vec3(1.0, 0.96, 0.82), 0.32);
-    lensCol += horizonShineCol * horizonSheen * (0.10 + energy * 0.30 + level * 0.12 + sweepMask * energy * 0.18);
+    vec3 aiShineCol = mix(fireBright, vec3(1.0, 0.96, 0.82), 0.32);
+    vec3 userShineCol = mix(coolBright, vec3(0.86, 0.98, 1.0), 0.40);
+    lensCol += aiShineCol * horizonSheen * (0.08 + aiEnergy * 0.30 + aiLevel * 0.12 + sweepMask * aiEnergy * 0.18);
+    lensCol += userShineCol * horizonSheen * (userEnergy * 0.36 + userLevel * 0.16 + sweepMask * userEnergy * 0.20);
 
-    // Clear calm idle -> radiant clean speaking lift
-    float stateGain = mix(mix(1.0, 0.74, isConnecting), 0.24, isMuted);
+    // Clear calm idle -> radiant clean speaking lift (dimmed when muted unless Eevee is speaking)
+    float mutedFloor = mix(0.24, 0.82, clamp(aiEnergy * 1.4, 0.0, 1.0));
+    float stateGain = mix(mix(1.0, 0.74, isConnecting), mutedFloor, isMuted);
     float speakLift = 0.74 + energy * 0.48 + level * 0.16;
 
     // Slight warm saturation boost against pure obsidian
@@ -186,10 +208,10 @@ const FRAGMENT_SHADER = `
     vec3 bleedCol = mix(fireDeep, fireBright, smoothstep(-0.20, -0.82, sin(theta)) * 0.52);
     col += bleedCol * innerWarmBleed * stateGain;
 
-    // Subtle cool inner bounce tucked tightly along the bottom curve
+    // Subtle cool inner bounce tucked tightly along the bottom curve (brightens with user speech)
     float bottomCurve = smoothstep(-0.32, -0.96, sin(theta));
-    float innerCoolBleed = innerSideBand * bottomCurve * (0.20 + energy * 0.24);
-    col += mix(coolDeep, coolBright, 0.55) * innerCoolBleed * stateGain;
+    float innerCoolBleed = innerSideBand * bottomCurve * (0.20 + energy * 0.16 + userEnergy * 0.42);
+    col += mix(coolDeep, coolBright, 0.55 + userEnergy * 0.25) * innerCoolBleed * stateGain;
 
     // --- 4. Razor-thin hairline gradient rim (some edges fade completely into pitch black) ---
     float crispRim = smoothstep(0.976, 0.997, nr);
@@ -319,6 +341,8 @@ interface OrbRenderer {
     flowTimeSec: number,
     level: number,
     energy: number,
+    userLevel: number,
+    userEnergy: number,
     phase: OrbPhase,
     reducedMotion: boolean,
     lightMode: number,
@@ -358,6 +382,8 @@ function createWebGLRenderer(canvas: HTMLCanvasElement): OrbRenderer | null {
   const uFlowTime = gl.getUniformLocation(program, 'uFlowTime');
   const uLevel = gl.getUniformLocation(program, 'uLevel');
   const uEnergy = gl.getUniformLocation(program, 'uEnergy');
+  const uUserLevel = gl.getUniformLocation(program, 'uUserLevel');
+  const uUserEnergy = gl.getUniformLocation(program, 'uUserEnergy');
   const uPhase = gl.getUniformLocation(program, 'uPhase');
   const uReducedMotion = gl.getUniformLocation(program, 'uReducedMotion');
   const uLightMode = gl.getUniformLocation(program, 'uLightMode');
@@ -383,12 +409,14 @@ function createWebGLRenderer(canvas: HTMLCanvasElement): OrbRenderer | null {
       canvas.height = Math.max(1, Math.round(height * dpr));
       gl.viewport(0, 0, canvas.width, canvas.height);
     },
-    draw(timeSec, flowTimeSec, level, energy, phase, reducedMotion, lightMode, palette) {
+    draw(timeSec, flowTimeSec, level, energy, userLevel, userEnergy, phase, reducedMotion, lightMode, palette) {
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.uniform1f(uTime, timeSec);
       gl.uniform1f(uFlowTime, flowTimeSec);
       gl.uniform1f(uLevel, level);
       gl.uniform1f(uEnergy, energy);
+      gl.uniform1f(uUserLevel, userLevel);
+      gl.uniform1f(uUserEnergy, userEnergy);
       gl.uniform1f(uPhase, phase === 'muted' ? 2 : phase === 'live' ? 1 : 0);
       gl.uniform1f(uReducedMotion, reducedMotion ? 1 : 0);
       gl.uniform1f(uLightMode, lightMode);
@@ -424,15 +452,17 @@ function createCanvas2DRenderer(canvas: HTMLCanvasElement): OrbRenderer {
       canvas.height = Math.max(1, Math.round(height * dpr));
       ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
     },
-    draw(timeSec, flowTimeSec, level, energy, phase, reducedMotion, lightMode, palette) {
+    draw(timeSec, flowTimeSec, level, energy, userLevel, userEnergy, phase, reducedMotion, lightMode, palette) {
       if (ctx === null) return;
       ctx.clearRect(0, 0, cssWidth, cssHeight);
 
       const isLight = lightMode > 0.5;
       const t = reducedMotion ? 0 : timeSec;
       const ft = reducedMotion ? 0 : flowTimeSec;
-      const activeEnergy = phase === 'muted' ? 0 : energy;
-      const activeLevel = phase === 'muted' ? 0 : level;
+      const activeUserEnergy = phase === 'muted' ? 0 : userEnergy;
+      const activeUserLevel = phase === 'muted' ? 0 : userLevel;
+      const activeEnergy = Math.max(energy, activeUserEnergy);
+      const activeLevel = Math.max(level, activeUserLevel);
       const cx = cssWidth / 2;
       const cy = cssHeight / 2 + (reducedMotion ? 0 : Math.sin(t * 0.78) * 0.8);
       const baseRadius = Math.min(cssWidth, cssHeight) * 0.3575;
@@ -495,10 +525,7 @@ function createCanvas2DRenderer(canvas: HTMLCanvasElement): OrbRenderer {
 
 function bootOrb(): void {
   const stage = document.getElementById('orb-stage');
-  const orbWrap = document.getElementById('orb-wrap');
   const canvas = document.getElementById('orb-canvas') as HTMLCanvasElement | null;
-  const btnMute = document.getElementById('btn-mute') as HTMLButtonElement | null;
-  const btnEnd = document.getElementById('btn-end') as HTMLButtonElement | null;
   if (stage === null || canvas === null) return;
 
   const renderer = createWebGLRenderer(canvas) ?? createCanvas2DRenderer(canvas);
@@ -527,6 +554,9 @@ function bootOrb(): void {
   let targetLevel = 0;
   let smoothLevel = 0;
   let smoothEnergy = 0;
+  let targetUserLevel = 0;
+  let smoothUserLevel = 0;
+  let smoothUserEnergy = 0;
   let smoothLightMode = getTargetLightMode();
   let clockTime = 0;
   let flowTime = 0;
@@ -534,70 +564,12 @@ function bootOrb(): void {
   let rafId: number | undefined;
 
   const resize = (): void => {
-    const rect = (orbWrap ?? canvas).getBoundingClientRect();
+    const rect = stage.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.resize(rect.width || 116, rect.height || 116, dpr);
   };
   resize();
   window.addEventListener('resize', resize);
-
-  // Dynamic mouse passthrough: only capture pointer events while hovering a Call Mode control.
-  let passthroughIgnored = true;
-  const setMousePassthrough = (ignore: boolean): void => {
-    if (passthroughIgnored === ignore) return;
-    passthroughIgnored = ignore;
-    window.granola?.setOverlayMousePassthrough(ignore);
-  };
-
-  const syncControls = (): void => {
-    if (btnMute !== null) {
-      const isMuted = phase === 'muted';
-      const canMute = phase === 'live' || phase === 'muted';
-      btnMute.disabled = !canMute;
-      btnMute.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
-      const label = isMuted ? 'Unmute microphone' : 'Mute microphone';
-      btnMute.setAttribute('aria-label', label);
-      btnMute.title = label;
-    }
-    if (btnEnd !== null) {
-      btnEnd.disabled = !visible;
-    }
-  };
-
-  if (window.granola !== undefined) {
-    const updatePassthroughAt = (clientX: number, clientY: number): void => {
-      if (!visible) {
-        setMousePassthrough(true);
-        return;
-      }
-      const el = document.elementFromPoint(clientX, clientY);
-      const overButton = el !== null && el.closest('.call-btn:not(:disabled)') !== null;
-      setMousePassthrough(!overButton);
-    };
-    window.addEventListener('mousemove', (event) => {
-      updatePassthroughAt(event.clientX, event.clientY);
-    });
-    document.documentElement.addEventListener('mouseleave', () => setMousePassthrough(true));
-    window.addEventListener('blur', () => setMousePassthrough(true));
-  }
-
-  btnMute?.addEventListener('click', () => {
-    if (window.granola !== undefined) {
-      window.granola.toggleMute();
-      return;
-    }
-    // Interactive preview fallback
-    if (phase === 'live' || phase === 'muted') {
-      applyState({ visible: true, phase: phase === 'muted' ? 'live' : 'muted' });
-    }
-  });
-
-  btnEnd?.addEventListener('click', () => {
-    if (window.granola !== undefined) {
-      setMousePassthrough(true);
-      window.granola.endCall();
-    }
-  });
 
   const tick = (now: number): void => {
     rafId = undefined;
@@ -611,18 +583,27 @@ function bootOrb(): void {
       palette = getDaytimeOrbPalette(getFractionalHour());
     }
 
-    // Framerate-independent asymmetric smoothing: responsive speech attack, silky release
+    // Framerate-independent asymmetric smoothing for Eevee's speech
     const levelRate = targetLevel > smoothLevel ? 14 : 6.2;
     smoothLevel += (targetLevel - smoothLevel) * (1 - Math.exp(-dt * levelRate));
 
     const energyRate = targetLevel > smoothEnergy ? 7.5 : 2.8;
     smoothEnergy += (targetLevel - smoothEnergy) * (1 - Math.exp(-dt * energyRate));
 
+    // Snappy smoothing for user's microphone speech so the orb responds immediately
+    const effectiveUserTarget = phase === 'muted' ? 0 : targetUserLevel;
+    const userLevelRate = effectiveUserTarget > smoothUserLevel ? 18 : 7.5;
+    smoothUserLevel += (effectiveUserTarget - smoothUserLevel) * (1 - Math.exp(-dt * userLevelRate));
+
+    const userEnergyRate = effectiveUserTarget > smoothUserEnergy ? 11 : 3.6;
+    smoothUserEnergy += (effectiveUserTarget - smoothUserEnergy) * (1 - Math.exp(-dt * userEnergyRate));
+
+    const combinedEnergy = Math.max(smoothEnergy, smoothUserEnergy);
     const motionMult = reducedMotionQuery.matches ? 0.12 : 1.0;
-    const phaseSpeed = phase === 'muted' ? 0.30 : phase === 'connecting' ? 0.72 : 1.0;
+    const phaseSpeed = phase === 'muted' ? 0.35 : phase === 'connecting' ? 0.72 : 1.0;
     clockTime += dt * phaseSpeed;
     // Continuous phase accumulator prevents sudden jumps when speaking starts/stops
-    flowTime += dt * (0.78 + smoothEnergy * 1.15) * phaseSpeed * motionMult;
+    flowTime += dt * (0.78 + combinedEnergy * 1.25) * phaseSpeed * motionMult;
 
     const targetLight = getTargetLightMode();
     smoothLightMode += (targetLight - smoothLightMode) * (1 - Math.exp(-dt * 8.0));
@@ -632,6 +613,8 @@ function bootOrb(): void {
       flowTime,
       smoothLevel,
       smoothEnergy,
+      smoothUserLevel,
+      smoothUserEnergy,
       phase,
       reducedMotionQuery.matches,
       smoothLightMode,
@@ -640,19 +623,18 @@ function bootOrb(): void {
     rafId = window.requestAnimationFrame(tick);
   };
 
-  const applyState = (next: { visible: boolean; phase: OrbPhase; level?: number }): void => {
+  const applyState = (next: { visible: boolean; phase: OrbPhase; level?: number; userLevel?: number }): void => {
     visible = next.visible;
     phase = next.phase;
     if (typeof next.level === 'number' && Number.isFinite(next.level)) {
       targetLevel = Math.max(0, Math.min(1, next.level));
     }
+    if (typeof next.userLevel === 'number' && Number.isFinite(next.userLevel)) {
+      targetUserLevel = Math.max(0, Math.min(1, next.userLevel));
+    }
 
     stage.dataset.visible = visible ? 'true' : 'false';
     stage.dataset.phase = phase;
-    syncControls();
-    if (!visible) {
-      setMousePassthrough(true);
-    }
 
     if (visible && rafId === undefined) {
       if (fixedHour === undefined) {

@@ -24,8 +24,8 @@
     "clean": "node -e \"import('node:fs').then(fs => ['dist','release','.pack-stage'].forEach(p => fs.rmSync(p, {recursive:true,force:true})))\""
   },
   "dependencies": {
-    "@google/genai": "^3.12.0",
     "@eevee/shared": "workspace:*",
+    "@google/genai": "^3.12.0",
     "electron-updater": "^6.8.11",
     "sherpa-onnx-node": "^2.0.4"
   },
@@ -48,5 +48,8 @@
     "tsx": "^4.19.1",
     "typescript": "^5.6.3",
     "vite": "^7.0.0"
+  },
+  "optionalDependencies": {
+    "electron-liquid-glass": "^1.1.1"
   }
 }
