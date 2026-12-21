@@ -71,11 +71,18 @@ const EEVEE_BILINGUAL_KEYWORDS: readonly { tokens: string; tag: 'Hey_Eevee' | 'O
   { tokens: '▁HE Y ▁E E VE E', tag: 'Hey_Eevee' },
   { tokens: '▁HE Y ▁E VI E', tag: 'Hey_Eevee' },
   { tokens: '▁HE Y ▁E V Y', tag: 'Hey_Eevee' },
+  { tokens: '▁HE Y ▁I V Y', tag: 'Hey_Eevee' },
   { tokens: '▁HE Y ▁ V', tag: 'Hey_Eevee' },
   { tokens: '▁O Y E ▁E E VE E', tag: 'Oye_Eevee' },
+  { tokens: '▁O Y E ▁E VI E', tag: 'Oye_Eevee' },
+  { tokens: '▁O Y E ▁I V Y', tag: 'Oye_Eevee' },
+  { tokens: '▁O Y E ▁ V', tag: 'Oye_Eevee' },
   { tokens: '▁O ▁ Y E ▁WE', tag: 'Oye_Eevee' },
   { tokens: '▁O ▁ Y E ▁ V', tag: 'Oye_Eevee' },
   { tokens: '▁OH ▁ Y E ▁E VI E', tag: 'Oye_Eevee' },
+  { tokens: '▁OH ▁YEAH ▁E VI E', tag: 'Oye_Eevee' },
+  { tokens: '▁OH ▁YEAH ▁I V Y', tag: 'Oye_Eevee' },
+  { tokens: '▁OH ▁YEAH ▁ V', tag: 'Oye_Eevee' },
 ];
 
 const EEVEE_PHRASE_PATTERN = /^(?:(?:hey|hi|ok|okay|oye|hola|ey)\s+)?(?:eevee|evie|evee|ivi|evi)$/i;

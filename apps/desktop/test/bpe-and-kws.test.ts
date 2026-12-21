@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { selectPreferredMicDeviceId } from '../src/audio/mic.js';
 import { WakeAudioNormalizer, WakeSpeechGate, shouldReopenWakeMic } from '../src/audio/wakeword.js';
 import { formatKeywordLine, loadSentencePieceModel } from '../src/wakeword/bpe.js';
 import { HeyGranolaWakeWordEngine, buildKeywordLines, sensitivityToKwsTuning } from '../src/wakeword/kws-engine.js';
@@ -174,6 +175,24 @@ test('shouldReopenWakeMic detects ended tracks, default input device switches, a
     }),
     'stalled',
   );
+});
+
+test('selectPreferredMicDeviceId prefers built-in Mac mic over AirPods Bluetooth HFP and keeps non-BT defaults', () => {
+  const withAirPodsDefault = [
+    { kind: 'audioinput', deviceId: 'default', label: 'Default - AirPods (Bluetooth)' },
+    { kind: 'audioinput', deviceId: 'iphone-id', label: 'iPhone de Rodrigo Microphone' },
+    { kind: 'audioinput', deviceId: 'mbp-mic-id', label: 'MacBook Pro Microphone (Built-in)' },
+    { kind: 'audioinput', deviceId: 'airpods-id', label: 'AirPods (Bluetooth)' },
+    { kind: 'audioinput', deviceId: 'teams-id', label: 'Microsoft Teams Audio Device (Virtual)' },
+  ];
+  assert.equal(selectPreferredMicDeviceId(withAirPodsDefault), 'mbp-mic-id');
+
+  // When OS default is already built-in or an external USB mic, keep OS default (undefined).
+  const withUsbDefault = [
+    { kind: 'audioinput', deviceId: 'default', label: 'Default - Shure MV7 (USB)' },
+    { kind: 'audioinput', deviceId: 'mbp-mic-id', label: 'MacBook Pro Microphone (Built-in)' },
+  ];
+  assert.equal(selectPreferredMicDeviceId(withUsbDefault), undefined);
 });
 
 test('SentencePiece Viterbi tokenizer matches GigaSpeech BPE tokens and formats Hey Eevee', (t) => {

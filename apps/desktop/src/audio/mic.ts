@@ -11,13 +11,59 @@ export interface MicOptions {
   echoCancellation: boolean;
   noiseSuppression: boolean;
   autoGainControl: boolean;
+  /**
+   * When true (default), prefer the built-in Mac microphone over Bluetooth
+   * headset mics (e.g. AirPods HFP) so wake-word audio stays clean 48 kHz and
+   * AirPods playback isn't forced into low-bandwidth SCO mode.
+   */
+  preferBuiltInOverBluetooth?: boolean;
 }
 
 export const DEFAULT_MIC_OPTIONS: MicOptions = {
   echoCancellation: true,
   noiseSuppression: true,
   autoGainControl: true,
+  preferBuiltInOverBluetooth: true,
 };
+
+export interface AudioInputDeviceInfo {
+  kind: string;
+  deviceId: string;
+  label: string;
+  groupId?: string;
+}
+
+const BLUETOOTH_INPUT_RE = /\b(airpods|bluetooth|hands[- ]?free|headset|hfp|sco|buds|beats)\b/i;
+const VIRTUAL_OR_CONTINUITY_INPUT_RE = /\b(virtual|teams|zoom|blackhole|loopback|obs|iphone|ipad|continuity)\b/i;
+const BUILTIN_MAC_INPUT_RE = /\b(macbook|built[- ]?in|internal|studio display|imac)\b/i;
+
+/**
+ * Picks the cleanest microphone deviceId for wake-word / voice capture.
+ *
+ * When the OS default input is a Bluetooth headset (e.g. AirPods Pro), macOS
+ * forces the headset into low-bandwidth HFP/SCO mode with aggressive onboard
+ * noise gating that degrades wake-word recall. If a built-in Mac microphone is
+ * available, prefer it instead; otherwise return `undefined` to use OS default.
+ */
+export function selectPreferredMicDeviceId(devices: ReadonlyArray<AudioInputDeviceInfo>): string | undefined {
+  const inputs = devices.filter((d) => d.kind === 'audioinput' && d.deviceId !== '');
+  if (inputs.length === 0) return undefined;
+
+  const defaultInput = inputs.find((d) => d.deviceId === 'default');
+  if (!defaultInput || !BLUETOOTH_INPUT_RE.test(defaultInput.label)) {
+    return undefined;
+  }
+
+  const builtIn = inputs.find(
+    (d) =>
+      d.deviceId !== 'default' &&
+      d.deviceId !== 'communications' &&
+      !BLUETOOTH_INPUT_RE.test(d.label) &&
+      !VIRTUAL_OR_CONTINUITY_INPUT_RE.test(d.label) &&
+      BUILTIN_MAC_INPUT_RE.test(d.label),
+  );
+  return builtIn?.deviceId;
+}
 
 export interface MicStream {
   stream: MediaStream;
@@ -137,8 +183,19 @@ export function downsampleTo16k(input: Float32Array, inputSampleRate: number): F
 }
 
 export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS): Promise<MicStream> {
+  let preferredDeviceId: string | undefined;
+  if (options.preferBuiltInOverBluetooth !== false && navigator.mediaDevices?.enumerateDevices) {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      preferredDeviceId = selectPreferredMicDeviceId(devices);
+    } catch {
+      // Best-effort enumeration; fall back to OS default.
+    }
+  }
+
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
+      ...(preferredDeviceId !== undefined ? { deviceId: { ideal: preferredDeviceId } } : {}),
       echoCancellation: options.echoCancellation,
       noiseSuppression: options.noiseSuppression,
       autoGainControl: options.autoGainControl,

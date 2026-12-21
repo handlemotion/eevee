@@ -1,5 +1,5 @@
 import { playCloseChime, playTickChime, playWakeChime, preloadListeningChimes } from '../audio/chimes.js';
-import { openMicrophone, type MicStream } from '../audio/mic.js';
+import { openMicrophone, selectPreferredMicDeviceId, type MicStream } from '../audio/mic.js';
 import { RemoteAudioMonitor } from '../audio/remote-level.js';
 import { createStartupAudioBuffer, type StartupAudioBuffer } from '../audio/startup-buffer.js';
 import { WakeWordBridge, shouldReopenWakeMic } from '../audio/wakeword.js';
@@ -1257,11 +1257,15 @@ async function boot(): Promise<void> {
     if (!navigator.mediaDevices?.enumerateDevices) return {};
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
-      const def = devices.find((d) => d.kind === 'audioinput' && d.deviceId === 'default');
-      if (!def) return {};
+      const preferredId = selectPreferredMicDeviceId(devices);
+      const target =
+        (preferredId !== undefined
+          ? devices.find((d) => d.kind === 'audioinput' && d.deviceId === preferredId)
+          : undefined) ?? devices.find((d) => d.kind === 'audioinput' && d.deviceId === 'default');
+      if (!target) return {};
       return {
-        ...(def.label ? { label: def.label } : {}),
-        ...(def.groupId ? { groupId: def.groupId } : {}),
+        ...(target.label ? { label: target.label } : {}),
+        ...(target.groupId ? { groupId: target.groupId } : {}),
       };
     } catch {
       return {};

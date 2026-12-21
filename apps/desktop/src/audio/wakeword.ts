@@ -36,8 +36,8 @@ export class WakeAudioNormalizer {
   process(input: Float32Array): Float32Array {
     if (input.length === 0) return input;
     const targetRms = this.options.targetRms ?? 0.1;
-    const noiseFloorRms = this.options.noiseFloorRms ?? 0.005;
-    const maxGain = this.options.maxGain ?? 6.0;
+    const noiseFloorRms = this.options.noiseFloorRms ?? 0.002;
+    const maxGain = this.options.maxGain ?? 8.0;
 
     let sumSq = 0;
     for (let i = 0; i < input.length; i++) {
@@ -48,8 +48,8 @@ export class WakeAudioNormalizer {
 
     const desiredGain =
       rms >= noiseFloorRms ? Math.min(maxGain, Math.max(0.5, targetRms / rms)) : 1;
-    // Smooth transitions (faster attenuation on loud spikes, gentler ramp-up).
-    const alpha = desiredGain < this.gain ? 0.45 : 0.18;
+    // Fast attack for 160 ms chunks so the first syllable ("Hey"/"Oye") reaches target RMS immediately.
+    const alpha = desiredGain < this.gain ? 0.55 : 0.5;
     this.gain += (desiredGain - this.gain) * alpha;
 
     const out = new Float32Array(input.length);
@@ -110,9 +110,9 @@ export class WakeSpeechGate {
 
   constructor(options: WakeSpeechGateOptions = {}) {
     this.sampleRate = options.sampleRate ?? 16_000;
-    this.minSpeechRms = options.minSpeechRms ?? 0.003;
-    this.snrThreshold = options.snrThreshold ?? 2.0;
-    this.maxNoiseFloor = options.maxNoiseFloor ?? 0.025;
+    this.minSpeechRms = options.minSpeechRms ?? 0.0018;
+    this.snrThreshold = options.snrThreshold ?? 1.45;
+    this.maxNoiseFloor = options.maxNoiseFloor ?? 0.012;
     this.preRollMs = options.preRollMs ?? 480;
     this.hangoverMs = options.hangoverMs ?? 1440;
   }
