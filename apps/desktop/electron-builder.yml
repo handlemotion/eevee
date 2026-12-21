@@ -57,6 +57,8 @@ mac:
     - zip
   hardenedRuntime: true
   gatekeeperAssess: false
+  entitlements: assets/macos/entitlements.mac.plist
+  entitlementsInherit: assets/macos/entitlements.mac.plist
   extraResources:
     - from: assets/macos/Assets.car
       to: Assets.car
