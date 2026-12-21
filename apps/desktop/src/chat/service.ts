@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { LIVE_INTERACTIONS_API_BASE, formatCurrentTimeContext } from '@eevee/shared';
+import { EEVEE_CHAT_SYSTEM_INSTRUCTION, LIVE_INTERACTIONS_API_BASE, formatCurrentTimeContext } from '@eevee/shared';
 import type { BackendClient, CloudTaskRecord, SyncedChatMessage } from '../backend-client.js';
 import type { ComputerTaskRunner } from '../cua/task-runner.js';
 import type { DesktopStore } from '../secrets.js';
@@ -17,9 +17,6 @@ import type {
   UserChatEntry,
   VoicePhase,
 } from './types.js';
-
-const DEFAULT_CHAT_SYSTEM_INSTRUCTION =
-  'You are Eevee, a concise, helpful, capable personal desktop assistant. Use clear markdown formatting when helpful and answer directly without filler.';
 
 const TASK_POLL_INTERVAL_MS = 3_000;
 const TERMINAL_TASK_STATUSES = new Set<TaskStatus>(['completed', 'failed', 'cancelled']);
@@ -757,7 +754,6 @@ export class ChatService {
           {
             messages: contextMessages,
             mode: input.thinking,
-            systemInstruction: DEFAULT_CHAT_SYSTEM_INSTRUCTION,
             timeZone,
           },
           appendDelta,
@@ -891,7 +887,7 @@ export class ChatService {
           },
           body: JSON.stringify({
             systemInstruction: {
-              parts: [{ text: `${DEFAULT_CHAT_SYSTEM_INSTRUCTION}\n\n${timeContext}` }],
+              parts: [{ text: `${EEVEE_CHAT_SYSTEM_INSTRUCTION}\n\n${timeContext}` }],
             },
             contents,
             tools: [{ google_search: {} }],

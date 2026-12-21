@@ -634,6 +634,10 @@
 .eevee-md li {
   margin: 2px 0;
 }
+.eevee-md strong,
+.eevee-md b {
+  font-weight: 500;
+}
 .eevee-md .md-heading {
   font-weight: 500;
   color: var(--ink);

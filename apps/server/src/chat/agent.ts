@@ -10,6 +10,11 @@
  *   subscription (or connected Mac Cua Driver)
  */
 
+import {
+  EEVEE_CHAT_SYSTEM_INSTRUCTION,
+  isLegacyDefaultChatInstruction,
+  stripChatMarkdown,
+} from '@eevee/shared';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
 import {
@@ -70,10 +75,13 @@ export interface UnifiedChatResult {
   error?: string;
 }
 
-const DEFAULT_UNIFIED_CHAT_SYSTEM_INSTRUCTION =
-  'You are Eevee, a concise, helpful, capable personal assistant. Use clear markdown formatting when helpful and answer directly without filler. ' +
-  'Use your connected tools directly for quick lookups (memory, web search, calendar, email, Drive, Notion, Slack, etc.). ' +
-  'When the user asks for heavy, multi-step, or action-oriented work—browsing websites, filling forms, coding, running shell commands, using Vault/1Password credentials, or controlling their desktop—call `delegate_task` so it runs on their dedicated agent (`agy`) and give a concise natural acknowledgement without exposing internal jargon like sandbox IDs or task queues.';
+export function resolveUnifiedChatSystemInstruction(override?: string): string {
+  const trimmed = override?.trim() ?? '';
+  if (!trimmed || isLegacyDefaultChatInstruction(trimmed)) {
+    return EEVEE_CHAT_SYSTEM_INSTRUCTION;
+  }
+  return trimmed;
+}
 
 export function resolveChatThinkingLevel(mode?: 'auto' | 'fast' | 'deep'): ThinkingLevel {
   if (mode === 'deep') return 'high';
@@ -205,7 +213,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   });
 
   const systemParts: string[] = [
-    input.systemInstruction?.trim() || DEFAULT_UNIFIED_CHAT_SYSTEM_INSTRUCTION,
+    resolveUnifiedChatSystemInstruction(input.systemInstruction),
     timeContext,
   ];
   if (ambientContext.trim()) {
@@ -242,7 +250,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'delegate_task',
       description:
-        'Delegate heavy, multi-step, or action-oriented work to the user\'s dedicated `agy` agent (cloud sandbox with browser/shell/Vault/1Password, or connected Mac desktop GUI). Use for browsing sites, coding, deployments, bookings, checkouts, or desktop control. Do NOT use for quick lookups your MCP tools or web_search can answer directly.',
+        'Delegate heavy, multi-step, or action-oriented work to the user\'s dedicated `agy` agent (cloud sandbox with browser/shell/Vault/1Password, or connected Mac desktop GUI). Use for opening support tickets, requesting refunds, cancelling subscriptions, filling forms, browsing sites, coding, deployments, bookings, checkouts, or desktop control. Do NOT use for quick lookups your MCP tools or web_search can answer directly.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
@@ -459,7 +467,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
 
   return {
     ok: result.ok,
-    reply: result.reply,
+    reply: stripChatMarkdown(result.reply, { preserveLinks: true }),
     modelUsed: result.modelUsed,
     thinkingLevel,
     searchQueries,

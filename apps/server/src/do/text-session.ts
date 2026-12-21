@@ -15,7 +15,7 @@
  * - Synthesized, non-disclosing completion delivery from TaskCoordinator without exposing tasks.
  */
 
-import { EEVEE_TEXT_SYSTEM_INSTRUCTION } from '@eevee/shared';
+import { EEVEE_TEXT_SYSTEM_INSTRUCTION, stripChatMarkdown } from '@eevee/shared';
 import { DurableObject } from 'cloudflare:workers';
 import { ANTIGRAVITY_TOKEN } from '../antigravity/sign-in.js';
 import { getBoatAuthStatus, userBoatKey } from '../boat/auth.js';
@@ -988,7 +988,7 @@ export class TextSession extends DurableObject<Env> {
         },
       });
 
-      const replyText = result.ok ? result.reply.trim() : '';
+      const replyText = result.ok ? stripChatMarkdown(result.reply).trim() : '';
       if (result.ok && !result.suppressed && replyText) {
         if (inkbox) {
           await inkbox.sendMessage(conversationId, replyText).catch((err) => {
