@@ -8,6 +8,7 @@ import {
   revokeInteractionToken,
   validateGeminiApiKey,
 } from '../src/live/interactions.js';
+import { connectOpenAiLive } from '../src/session/openai-realtime.js';
 
 const NOW = 1_750_000_000_000;
 
@@ -123,4 +124,145 @@ test('buildEffectiveSystemInstruction upgrades legacy saved prompts with end_cal
   assert.match(effective, /MUST call the end_call tool/i);
   assert.match(effective, /colgar/i);
   assert.match(effective, /stay completely silent/i);
+});
+
+test('connectOpenAiLive exchanges WebRTC SDP via /v1/live/sessions and translates GPT-Live oai-events', async () => {
+  const sentMessages: Array<Record<string, unknown>> = [];
+  let remoteSdp = '';
+  let dcHandlers: {
+    onmessage?: (ev: { data: string }) => void;
+    onclose?: () => void;
+  } = {};
+
+  const fakeDc = {
+    readyState: 'open',
+    send(raw: string) {
+      sentMessages.push(JSON.parse(raw) as Record<string, unknown>);
+    },
+    close() {
+      this.readyState = 'closed';
+      dcHandlers.onclose?.();
+    },
+    set onmessage(fn: ((ev: { data: string }) => void) | undefined) {
+      dcHandlers.onmessage = fn;
+    },
+    get onmessage() {
+      return dcHandlers.onmessage;
+    },
+    set onclose(fn: (() => void) | undefined) {
+      dcHandlers.onclose = fn;
+    },
+    get onclose() {
+      return dcHandlers.onclose;
+    },
+  };
+
+  const fakePc = {
+    iceGatheringState: 'complete',
+    localDescription: { sdp: 'v=0\r\ns=client-offer\r\n' },
+    ontrack: null as unknown,
+    addTrack() {},
+    addEventListener() {},
+    removeEventListener() {},
+    createDataChannel(label: string) {
+      assert.equal(label, 'oai-events');
+      return fakeDc;
+    },
+    async createOffer() {
+      return { type: 'offer', sdp: 'v=0\r\ns=client-offer\r\n' };
+    },
+    async setLocalDescription(desc: { sdp?: string }) {
+      this.localDescription = { sdp: desc.sdp ?? '' };
+    },
+    async setRemoteDescription(desc: { type: string; sdp: string }) {
+      assert.equal(desc.type, 'answer');
+      remoteSdp = desc.sdp;
+    },
+    close() {},
+  };
+
+  let exchangedOffer = '';
+  const { grant, connection } = await connectOpenAiLive({
+    mediaStream: {
+      getTracks: () => [],
+      getAudioTracks: () => [],
+    } as unknown as MediaStream,
+    audioElement: { srcObject: null },
+    createPeerConnection: () => fakePc as unknown as RTCPeerConnection,
+    transcriptFlushMs: 20,
+    exchangeSdp: async (sdpOffer) => {
+      exchangedOffer = sdpOffer;
+      return {
+        provider: 'openai',
+        protocol: 'openai-live',
+        interactionId: 'live_test_1',
+        authToken: '',
+        sdpAnswer: 'v=0\r\ns=openai-answer\r\n',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        model: 'gpt-live-1.2',
+        voice: 'marin',
+        thinkingLevel: 'low',
+      };
+    },
+  });
+
+  assert.equal(exchangedOffer, 'v=0\r\ns=client-offer\r\n');
+  assert.equal(remoteSdp, 'v=0\r\ns=openai-answer\r\n');
+  assert.equal(grant.interactionId, 'live_test_1');
+
+  const received: Array<Record<string, unknown>> = [];
+  const collectDone = (async () => {
+    for await (const ev of connection.receive()) {
+      received.push(ev as Record<string, unknown>);
+    }
+  })();
+
+  dcHandlers.onmessage?.({ data: JSON.stringify({ type: 'session.started', session: { id: 'live_test_1' } }) });
+  dcHandlers.onmessage?.({ data: JSON.stringify({ type: 'session.input_transcript.delta', delta: 'Hey Eevee' }) });
+  dcHandlers.onmessage?.({ data: JSON.stringify({ type: 'session.output_transcript.delta', delta: 'Hey!' }) });
+  // Non-fatal responses_validation_failed should NOT emit an error event that kills the call.
+  dcHandlers.onmessage?.({
+    data: JSON.stringify({
+      type: 'error',
+      error: { code: 'responses_validation_failed', message: 'non-fatal warning' },
+    }),
+  });
+  dcHandlers.onmessage?.({
+    data: JSON.stringify({
+      type: 'response.event',
+      delegation_id: 'del_1',
+      event: {
+        type: 'response.output_item.done',
+        item: {
+          type: 'function_call',
+          call_id: 'call_end_1',
+          name: 'end_call',
+          arguments: '{"reason":"user_goodbye"}',
+        },
+      },
+    }),
+  });
+
+  await connection.send({
+    event_type: 'function_result',
+    call_id: 'call_end_1',
+    name: 'end_call',
+    result: { ended: true },
+  } as never);
+
+  assert.equal(sentMessages[0]?.type, 'response.item.create');
+  assert.equal(sentMessages[1]?.type, 'response.create');
+
+  // Graceful close sends session.close and closes cleanly when session.closed arrives.
+  const completePromise = connection.complete();
+  assert.equal(sentMessages[2]?.type, 'session.close');
+  dcHandlers.onmessage?.({ data: JSON.stringify({ type: 'session.closed', reason: 'close_requested' }) });
+  await completePromise;
+  await collectDone;
+
+  assert.equal(received.some((e) => e.event_type === 'interaction.connected'), true);
+  assert.equal(received.some((e) => e.event_type === 'output.transcript.delta' && e.source === 'user' && e.delta === 'Hey Eevee'), true);
+  assert.equal(received.some((e) => e.event_type === 'output.transcript.delta' && e.source === 'model' && e.delta === 'Hey!'), true);
+  assert.equal(received.some((e) => e.event_type === 'function_call' && e.name === 'end_call' && e.call_id === 'call_end_1'), true);
+  assert.equal(received.some((e) => e.event_type === 'error'), false);
 });

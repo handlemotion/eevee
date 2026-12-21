@@ -8,6 +8,7 @@
  * expects (transcripts, tool calls, `end_call`, and deferred results).
  */
 
+import type { LiveInteractionGrant } from '../live/interactions.js';
 import type { LiveConnectionLike } from './live-session.js';
 
 export interface OpenAiRealtimeConnectOptions {
@@ -15,6 +16,14 @@ export interface OpenAiRealtimeConnectOptions {
   mediaStream: MediaStream;
   audioElement: Pick<HTMLAudioElement, 'srcObject'>;
   fetchImpl?: typeof fetch;
+}
+
+export interface OpenAiLiveConnectOptions {
+  mediaStream: MediaStream;
+  audioElement: Pick<HTMLAudioElement, 'srcObject'>;
+  exchangeSdp: (sdpOffer: string) => Promise<LiveInteractionGrant>;
+  createPeerConnection?: () => RTCPeerConnection;
+  transcriptFlushMs?: number;
 }
 
 class AsyncEventQueue<T> {
@@ -67,7 +76,7 @@ export async function connectOpenAiRealtime(
   let audioEnabled = true;
 
   pc.ontrack = (event) => {
-    const stream = event.streams[0];
+    const stream = event.streams[0] ?? (event.track ? new MediaStream([event.track]) : null);
     if (stream) {
       opts.audioElement.srcObject = stream;
     }
@@ -301,6 +310,334 @@ export async function connectOpenAiRealtime(
   };
 
   return {
+    connection,
+    transport: { close: closeAll },
+  };
+}
+
+async function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 10_000): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return;
+  await new Promise<void>((resolve) => {
+    const timer = globalThis.setTimeout(() => {
+      pc.removeEventListener('icegatheringstatechange', onState);
+      resolve();
+    }, timeoutMs);
+    function onState(): void {
+      if (pc.iceGatheringState !== 'complete') return;
+      globalThis.clearTimeout(timer);
+      pc.removeEventListener('icegatheringstatechange', onState);
+      resolve();
+    }
+    pc.addEventListener('icegatheringstatechange', onState);
+    onState();
+  });
+}
+
+function makeEventId(prefix: string): string {
+  const rand =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().slice(0, 12)
+      : Math.random().toString(36).slice(2, 14);
+  return `${prefix}_${rand}`;
+}
+
+/**
+ * OpenAI GPT-Live (`gpt-live-1.2`, `gpt-live-1`) WebRTC adapter.
+ *
+ * Connects via server-side SDP exchange (`POST /v1/live/sessions` on the server):
+ *   1. Creates an `RTCPeerConnection`, attaches mic tracks, creates `oai-events` DataChannel.
+ *   2. Generates an SDP offer and waits for ICE candidate gathering to complete.
+ *   3. Calls `exchangeSdp(sdpOffer)` so the server posts to `https://api.openai.com/v1/live/sessions`.
+ *   4. Applies the returned `transport.sdp` answer and translates GPT-Live `oai-events`
+ *      (`session.started`, `session.input_transcript.delta`, `session.output_transcript.delta`,
+ *      nested `response.event` function calls, and `session.closed`) into `LiveSession` wire events.
+ */
+export async function connectOpenAiLive(
+  opts: OpenAiLiveConnectOptions,
+): Promise<{ grant: LiveInteractionGrant; connection: LiveConnectionLike; transport: { close(): void } }> {
+  const pc = opts.createPeerConnection ? opts.createPeerConnection() : new RTCPeerConnection();
+  const queue = new AsyncEventQueue<Record<string, unknown>>();
+  const flushMs = opts.transcriptFlushMs ?? 900;
+  let audioEnabled = true;
+  let closed = false;
+  let sessionClosedResolve: (() => void) | undefined;
+
+  let turnSeq = 0;
+  const openTurns: Record<'user' | 'model', { id: string; timer: ReturnType<typeof setTimeout> } | undefined> = {
+    user: undefined,
+    model: undefined,
+  };
+
+  const flushTurn = (source: 'user' | 'model'): void => {
+    const active = openTurns[source];
+    if (!active) return;
+    globalThis.clearTimeout(active.timer);
+    openTurns[source] = undefined;
+    queue.push({
+      event_type: 'output.transcript.stop',
+      source,
+      transcript_id: active.id,
+    });
+  };
+
+  const pushTranscriptDelta = (source: 'user' | 'model', delta: string): void => {
+    if (!delta) return;
+    let active = openTurns[source];
+    if (!active) {
+      turnSeq += 1;
+      const id = `${source}_${turnSeq}`;
+      queue.push({
+        event_type: 'output.transcript.start',
+        source,
+        transcript_id: id,
+      });
+      active = {
+        id,
+        timer: globalThis.setTimeout(() => flushTurn(source), flushMs),
+      };
+      openTurns[source] = active;
+    } else {
+      globalThis.clearTimeout(active.timer);
+      active.timer = globalThis.setTimeout(() => flushTurn(source), flushMs);
+    }
+    queue.push({
+      event_type: 'output.transcript.delta',
+      source,
+      transcript_id: active.id,
+      delta,
+    });
+  };
+
+  pc.ontrack = (event) => {
+    const stream = event.streams[0] ?? (event.track ? new MediaStream([event.track]) : null);
+    if (stream) {
+      opts.audioElement.srcObject = stream;
+    }
+  };
+
+  for (const track of opts.mediaStream.getTracks()) {
+    pc.addTrack(track, opts.mediaStream);
+  }
+
+  const dc = pc.createDataChannel('oai-events');
+
+  dc.onclose = () => {
+    flushTurn('user');
+    flushTurn('model');
+    sessionClosedResolve?.();
+    sessionClosedResolve = undefined;
+    queue.close();
+  };
+
+  dc.onmessage = (msgEvent) => {
+    let ev: Record<string, unknown>;
+    try {
+      ev = JSON.parse(String(msgEvent.data)) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const type = typeof ev.type === 'string' ? ev.type : '';
+
+    if (type === 'session.started' || type === 'session.updated') {
+      queue.push({ event_type: 'interaction.connected' });
+      return;
+    }
+
+    if (type === 'session.input_transcript.delta') {
+      const delta = typeof ev.delta === 'string' ? ev.delta : '';
+      if (delta) {
+        flushTurn('model');
+        pushTranscriptDelta('user', delta);
+      }
+      return;
+    }
+
+    if (type === 'session.output_transcript.delta') {
+      const delta = typeof ev.delta === 'string' ? ev.delta : '';
+      if (delta) {
+        flushTurn('user');
+        pushTranscriptDelta('model', delta);
+      }
+      return;
+    }
+
+    if (type === 'response.event') {
+      const nested = ev.event && typeof ev.event === 'object' ? (ev.event as Record<string, unknown>) : undefined;
+      if (nested?.type === 'response.output_item.done') {
+        const item =
+          nested.item && typeof nested.item === 'object' ? (nested.item as Record<string, unknown>) : undefined;
+        if (item?.type === 'function_call') {
+          const callId = typeof item.call_id === 'string' ? item.call_id : '';
+          const name = typeof item.name === 'string' ? item.name : '';
+          let parsedArgs: Record<string, unknown> = {};
+          if (typeof item.arguments === 'string' && item.arguments.trim()) {
+            try {
+              const parsed = JSON.parse(item.arguments) as unknown;
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                parsedArgs = parsed as Record<string, unknown>;
+              }
+            } catch {
+              parsedArgs = {};
+            }
+          }
+          if (name) {
+            queue.push({
+              event_type: 'function_call',
+              call_id: callId,
+              name,
+              arguments: parsedArgs,
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    if (type === 'session.closed') {
+      flushTurn('user');
+      flushTurn('model');
+      sessionClosedResolve?.();
+      sessionClosedResolve = undefined;
+      queue.push({ event_type: 'interaction.completed' });
+      queue.close();
+      return;
+    }
+
+    if (type === 'error') {
+      const errObj = ev.error && typeof ev.error === 'object' ? (ev.error as Record<string, unknown>) : {};
+      const code = typeof errObj.code === 'string' ? errObj.code : undefined;
+      // Non-fatal Responses validation errors keep the live voice session open.
+      if (code === 'responses_validation_failed') {
+        return;
+      }
+      queue.push({
+        event_type: 'error',
+        error: {
+          code: errObj.code,
+          message: typeof errObj.message === 'string' ? errObj.message : 'OpenAI GPT-Live error',
+        },
+      });
+    }
+  };
+
+  const closeAll = () => {
+    if (closed) return;
+    closed = true;
+    flushTurn('user');
+    flushTurn('model');
+    sessionClosedResolve?.();
+    sessionClosedResolve = undefined;
+    try {
+      dc.close();
+    } catch {
+      // ignore
+    }
+    try {
+      pc.close();
+    } catch {
+      // ignore
+    }
+    queue.close();
+  };
+
+  let grant: LiveInteractionGrant;
+  try {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitForIceGathering(pc);
+
+    const sdpOffer = pc.localDescription?.sdp || offer.sdp || '';
+    if (!sdpOffer.trim()) {
+      throw new Error('Could not build WebRTC SDP offer for OpenAI GPT-Live.');
+    }
+
+    grant = await opts.exchangeSdp(sdpOffer);
+    const sdpAnswer = grant.sdpAnswer ?? '';
+    if (!sdpAnswer.trim()) {
+      throw new Error('Server did not return an SDP answer for OpenAI GPT-Live.');
+    }
+
+    await pc.setRemoteDescription({ type: 'answer', sdp: sdpAnswer });
+  } catch (error) {
+    closeAll();
+    throw error;
+  }
+
+  const sendDc = (payload: Record<string, unknown>) => {
+    if (dc.readyState === 'open') {
+      dc.send(JSON.stringify(payload));
+    }
+  };
+
+  const connection: LiveConnectionLike = {
+    transport: {
+      setAudioEnabled(enabled: boolean) {
+        audioEnabled = enabled;
+        for (const track of opts.mediaStream.getAudioTracks()) {
+          track.enabled = enabled;
+        }
+        return audioEnabled;
+      },
+    },
+    receive() {
+      return queue;
+    },
+    async send(rawEvent: never) {
+      const ev = rawEvent as unknown as Record<string, unknown>;
+      const eventType = typeof ev.event_type === 'string' ? ev.event_type : '';
+      if (eventType === 'function_result' || typeof ev.call_id === 'string') {
+        const callId = typeof ev.call_id === 'string' ? ev.call_id : '';
+        const scheduling = typeof ev.scheduling === 'string' ? ev.scheduling : 'WHEN_IDLE';
+        const output =
+          typeof ev.result === 'string' ? ev.result : JSON.stringify(ev.result ?? { ok: true });
+        if (callId) {
+          sendDc({
+            type: 'response.item.create',
+            event_id: makeEventId('tool_result'),
+            item: {
+              type: 'function_call_output',
+              call_id: callId,
+              output,
+            },
+          });
+          if (scheduling !== 'SILENT') {
+            sendDc({
+              type: 'response.create',
+              event_id: makeEventId('continue'),
+            });
+          }
+        }
+        return;
+      }
+
+      if (typeof ev.text === 'string' && ev.text.trim()) {
+        sendDc({
+          type: 'session.thinking.append',
+          event_id: makeEventId('ctx'),
+          delegation_id: null,
+          content: ev.text,
+        });
+      }
+    },
+    async complete() {
+      if (dc.readyState === 'open') {
+        const closedPromise = new Promise<void>((resolve) => {
+          sessionClosedResolve = resolve;
+          globalThis.setTimeout(resolve, 500);
+        });
+        sendDc({ type: 'session.close' });
+        await closedPromise;
+      }
+      closeAll();
+    },
+    detach() {
+      closeAll();
+    },
+  };
+
+  return {
+    grant,
     connection,
     transport: { close: closeAll },
   };

@@ -1,7 +1,13 @@
 import { GoogleGenAI, InteractionWebRTCTransport, type InteractionWebRTCConnection } from '@google/genai';
-import { isOpenAiLiveModel, type DeferredToolResult, type LiveSessionState, type LiveTeardownReason } from '@eevee/shared';
+import {
+  isOpenAiGptLiveModel,
+  isOpenAiLiveModel,
+  type DeferredToolResult,
+  type LiveSessionState,
+  type LiveTeardownReason,
+} from '@eevee/shared';
 import { END_CALL_TOOL_NAME, type LiveInteractionGrant } from '../live/interactions.js';
-import { connectOpenAiRealtime } from './openai-realtime.js';
+import { connectOpenAiLive, connectOpenAiRealtime } from './openai-realtime.js';
 import { RollingCaptions, type CaptionRow, type TranscriptWireEvent } from './rolling-captions.js';
 
 /**
@@ -53,7 +59,8 @@ export interface LiveConnectionLike {
 }
 
 export interface LiveSessionDeps {
-  createGrant: () => Promise<LiveInteractionGrant>;
+  model?: string;
+  createGrant: (opts?: { sdpOffer?: string }) => Promise<LiveInteractionGrant>;
   revokeGrant?: (grant: { interactionId: string; authToken: string }) => Promise<void>;
   onToolCall?: LiveToolHandler;
   audioElement: Pick<HTMLAudioElement, 'srcObject'>;
@@ -231,51 +238,70 @@ export class LiveSession {
     this.deps.callbacks.onCaptions?.([]);
     this.setState('connecting', 'Minting ephemeral token');
 
-    const grant = await this.deps.createGrant();
-    if (this.closed) {
-      void this.deps.revokeGrant?.({ interactionId: grant.interactionId, authToken: grant.authToken });
-      return;
-    }
-    this.grant = grant;
-    this.deps.callbacks.onLog?.(`Interaction ${grant.interactionId.slice(0, 14)}… (${grant.model}, voice ${grant.voice})`);
-    this.setState('connecting', 'Connecting WebRTC');
-
     let clientAi: GoogleGenAI | undefined;
     let transport: InteractionWebRTCTransport | { close(): void } | undefined;
     let connection: LiveConnectionLike;
+    let grant: LiveInteractionGrant;
 
-    if (this.deps.connectInteraction !== undefined) {
-      const result = await this.deps.connectInteraction(grant, mediaStream);
-      connection = result.connection;
-      transport = result.transport;
-    } else if (grant.provider === 'openai' || isOpenAiLiveModel(grant.model)) {
-      const result = await connectOpenAiRealtime({
-        ephemeralKey: grant.authToken,
+    if (this.deps.connectInteraction === undefined && isOpenAiGptLiveModel(this.deps.model ?? '')) {
+      this.setState('connecting', 'Connecting WebRTC');
+      const result = await connectOpenAiLive({
         mediaStream,
         audioElement: this.deps.audioElement,
+        exchangeSdp: (sdpOffer) => this.deps.createGrant({ sdpOffer }),
       });
+      grant = result.grant;
+      if (this.closed) {
+        result.connection.detach();
+        return;
+      }
+      this.grant = grant;
+      this.deps.callbacks.onLog?.(`Interaction ${grant.interactionId.slice(0, 14)}… (${grant.model}, voice ${grant.voice})`);
       connection = result.connection;
       transport = result.transport;
     } else {
-      clientAi = new GoogleGenAI({
-        apiKey: grant.authToken,
-        apiVersion: 'v1beta',
-      });
+      grant = await this.deps.createGrant();
+      if (this.closed) {
+        void this.deps.revokeGrant?.({ interactionId: grant.interactionId, authToken: grant.authToken });
+        return;
+      }
+      this.grant = grant;
+      this.deps.callbacks.onLog?.(`Interaction ${grant.interactionId.slice(0, 14)}… (${grant.model}, voice ${grant.voice})`);
+      this.setState('connecting', 'Connecting WebRTC');
 
-      const webrtcTransport = new InteractionWebRTCTransport({
-        mediaStream,
-        audioElement: this.deps.audioElement as HTMLAudioElement,
-      });
-      transport = webrtcTransport;
+      if (this.deps.connectInteraction !== undefined) {
+        const result = await this.deps.connectInteraction(grant, mediaStream);
+        connection = result.connection;
+        transport = result.transport;
+      } else if (grant.provider === 'openai' || isOpenAiLiveModel(grant.model)) {
+        const result = await connectOpenAiRealtime({
+          ephemeralKey: grant.authToken,
+          mediaStream,
+          audioElement: this.deps.audioElement,
+        });
+        connection = result.connection;
+        transport = result.transport;
+      } else {
+        clientAi = new GoogleGenAI({
+          apiKey: grant.authToken,
+          apiVersion: 'v1beta',
+        });
 
-      connection = (await clientAi.interactions.connect(
-        grant.interactionId,
-        {
-          transport: webrtcTransport,
-          api_version: 'v1beta',
-        },
-        { timeout: 30_000 },
-      )) as InteractionWebRTCConnection;
+        const webrtcTransport = new InteractionWebRTCTransport({
+          mediaStream,
+          audioElement: this.deps.audioElement as HTMLAudioElement,
+        });
+        transport = webrtcTransport;
+
+        connection = (await clientAi.interactions.connect(
+          grant.interactionId,
+          {
+            transport: webrtcTransport,
+            api_version: 'v1beta',
+          },
+          { timeout: 30_000 },
+        )) as InteractionWebRTCConnection;
+      }
     }
 
     this.transport = transport;

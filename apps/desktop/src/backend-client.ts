@@ -141,6 +141,7 @@ export class BackendClient {
     systemInstruction: string;
     memoryContext?: string;
     tools?: LiveInteractionTool[];
+    sdpOffer?: string;
   }): Promise<LiveInteractionGrant> {
     return this.request('/v1/live/interactions', {
       method: 'POST',

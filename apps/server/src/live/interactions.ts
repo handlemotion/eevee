@@ -10,9 +10,11 @@ import {
   DEFAULT_THINKING_LEVEL,
   DEFAULT_VOICE,
   EEVEE_VOICE_SYSTEM_INSTRUCTION,
+  GEMINI_VOICES,
   LIVE_INTERACTIONS_API_BASE,
   OPENAI_VOICES,
   buildEffectiveVoiceSystemInstruction,
+  isOpenAiGptLiveModel,
   isOpenAiLiveModel,
   type ThinkingLevel,
   type UserLocation,
@@ -26,6 +28,7 @@ import type { Env } from '../env.js';
 import { getCloudMcpLiveToolset } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
+import { DEFAULT_CHATGPT_MODEL } from '../openai/responses-chat.js';
 import { getSecret } from '../secrets.js';
 import { TokenNotConfiguredError } from '../token.js';
 
@@ -69,12 +72,17 @@ export interface CloudLiveInteractionInput {
   memoryContext?: string;
   tools?: Array<Record<string, unknown>>;
   tokenTtlSeconds?: number;
+  /** Required for OpenAI GPT-Live models (`gpt-live-1.2`, `gpt-live-1`), which exchange WebRTC SDP via `POST /v1/live/sessions`. */
+  sdpOffer?: string;
+  fetchImpl?: typeof fetch;
 }
 
 export interface CloudLiveInteractionGrant {
   provider: 'gemini' | 'openai';
+  protocol?: 'gemini-live' | 'openai-realtime' | 'openai-live';
   interactionId: string;
   authToken: string;
+  sdpAnswer?: string;
   expiresAt: string;
   model: string;
   voice: string;
@@ -253,6 +261,8 @@ export async function createCloudLiveInteraction(
     .filter(Boolean)
     .join('\n\n');
 
+  const fetchImpl = input.fetchImpl ?? fetch;
+
   if (useOpenAi && openAiKey) {
     const resolvedOpenAiVoice = (OPENAI_VOICES as readonly string[]).includes(voice.toLowerCase())
       ? voice.toLowerCase()
@@ -270,7 +280,76 @@ export async function createCloudLiveInteraction(
       }));
     const fullInstructions = [effectiveSystemInstruction, combinedMemoryContext].filter(Boolean).join('\n\n');
 
-    const secretRes = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
+    if (isOpenAiGptLiveModel(model)) {
+      const sdpOffer = typeof input.sdpOffer === 'string' ? input.sdpOffer : '';
+      if (!sdpOffer.trim()) {
+        throw new Error(
+          `GPT-Live (${model}) requires a WebRTC SDP offer from the desktop app. Update Eevee desktop to the latest version and try again.`,
+        );
+      }
+
+      const liveRes = await fetchImpl('https://api.openai.com/v1/live/sessions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${openAiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          session: {
+            model,
+            ...(fullInstructions ? { instructions: fullInstructions } : {}),
+            audio: {
+              output: {
+                voice: resolvedOpenAiVoice,
+              },
+            },
+            delegation: {
+              type: 'responses',
+              responses: {
+                model: DEFAULT_CHATGPT_MODEL,
+                instructions:
+                  fullInstructions ||
+                  'Use tools when needed and return concise, grounded results for a spoken conversation.',
+                tools: [{ type: 'web_search' }, ...openAiTools],
+                tool_choice: 'auto',
+              },
+            },
+          },
+          transport: {
+            type: 'webrtc',
+            sdp: sdpOffer,
+          },
+        }),
+      });
+
+      if (!liveRes.ok) {
+        const text = await liveRes.text().catch(() => '');
+        throw new Error(`Could not create OpenAI GPT-Live session (${liveRes.status}): ${text.slice(0, 220)}`);
+      }
+
+      const liveData = (await liveRes.json()) as {
+        session?: { id?: string };
+        transport?: { type?: string; sdp?: string };
+      };
+      const sdpAnswer = typeof liveData.transport?.sdp === 'string' ? liveData.transport.sdp : '';
+      if (!sdpAnswer.trim()) {
+        throw new Error('OpenAI GPT-Live session response missing transport.sdp');
+      }
+
+      return {
+        provider: 'openai',
+        protocol: 'openai-live',
+        interactionId: liveData.session?.id ?? `live_${crypto.randomUUID().slice(0, 12)}`,
+        authToken: '',
+        sdpAnswer,
+        expiresAt: expireTimeIso,
+        model,
+        voice: resolvedOpenAiVoice,
+        thinkingLevel,
+      };
+    }
+
+    const secretRes = await fetchImpl('https://api.openai.com/v1/realtime/client_secrets', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${openAiKey}`,
@@ -315,6 +394,7 @@ export async function createCloudLiveInteraction(
 
     return {
       provider: 'openai',
+      protocol: 'openai-realtime',
       interactionId: secretData.session?.id ?? `oai_rt_${crypto.randomUUID().slice(0, 12)}`,
       authToken: secretData.value,
       expiresAt: expiresAtIso,
@@ -324,6 +404,9 @@ export async function createCloudLiveInteraction(
     };
   }
 
+  const resolvedGeminiVoice =
+    (GEMINI_VOICES as readonly string[]).find((v) => v.toLowerCase() === voice.toLowerCase()) ?? DEFAULT_VOICE;
+
   const createBody: Record<string, unknown> = {
     model,
     store: false,
@@ -331,7 +414,7 @@ export async function createCloudLiveInteraction(
     ...(mergedTools.length > 0 ? { tools: mergedTools } : {}),
     generation_config: {
       thinking_level: thinkingLevel,
-      speech_config: [{ voice, language: input.language ?? 'en-US' }],
+      speech_config: [{ voice: resolvedGeminiVoice, language: input.language ?? 'en-US' }],
     },
   };
 
@@ -340,7 +423,7 @@ export async function createCloudLiveInteraction(
     createBody.input_mode = 'silent';
   }
 
-  const createRes = await fetch(`${LIVE_INTERACTIONS_API_BASE}/interactions`, {
+  const createRes = await fetchImpl(`${LIVE_INTERACTIONS_API_BASE}/interactions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
     body: JSON.stringify(createBody),
@@ -354,7 +437,7 @@ export async function createCloudLiveInteraction(
   const created = (await createRes.json()) as { id?: string };
   if (!created.id) throw new Error('Gemini Live interaction response missing id');
 
-  const tokenRes = await fetch(
+  const tokenRes = await fetchImpl(
     `${LIVE_INTERACTIONS_API_BASE}/interactions/${encodeURIComponent(created.id)}/auth_tokens`,
     {
       method: 'POST',
@@ -373,11 +456,12 @@ export async function createCloudLiveInteraction(
 
   return {
     provider: 'gemini',
+    protocol: 'gemini-live',
     interactionId: created.id,
     authToken: tokenData.auth_token,
     expiresAt: tokenData.expires_at ?? expireTimeIso,
     model,
-    voice,
+    voice: resolvedGeminiVoice,
     thinkingLevel,
   };
 }
@@ -388,8 +472,15 @@ export async function revokeCloudLiveToken(
   interactionId: string,
   authToken: string,
 ): Promise<void> {
-  // OpenAI Realtime client_secrets are short-lived and have no revoke endpoint.
-  if (interactionId.startsWith('oai_rt_') || authToken.startsWith('ek_')) return;
+  // OpenAI Realtime / GPT-Live sessions do not use Gemini's auth_tokens:revoke endpoint.
+  if (
+    !authToken.trim() ||
+    interactionId.startsWith('oai_rt_') ||
+    interactionId.startsWith('live_') ||
+    authToken.startsWith('ek_')
+  ) {
+    return;
+  }
   const apiKey = await resolveVoiceKey(env, userId).catch(() => '');
   if (!apiKey) return;
   await fetch(

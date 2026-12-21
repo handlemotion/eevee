@@ -1157,7 +1157,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('granola:update-settings', (_event, patch: Partial<UserSettings>) => applySettingsPatch(patch));
 
-  ipcMain.handle('granola:create-live-session', async () => {
+  ipcMain.handle('granola:create-live-session', async (_event, opts?: { sdpOffer?: string }) => {
     const settings = store.getSettings();
     const mcpToolset = mcpManager.getGeminiFunctionTools();
     const tools = [...DEFAULT_LIVE_TOOLS, ...mcpToolset.declarations];
@@ -1177,6 +1177,7 @@ function registerIpcHandlers(): void {
           mcpToolset.contextHint,
         ),
         tools,
+        ...(opts?.sdpOffer ? { sdpOffer: opts.sdpOffer } : {}),
       });
     }
 

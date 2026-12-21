@@ -65,7 +65,7 @@ export interface GranolaBridge {
   saveApiKey(apiKey: string, options?: { verify?: boolean }): Promise<SaveApiKeyResult>;
   clearApiKey(): Promise<ApiKeyStatus>;
   updateSettings(patch: Partial<UserSettings>): Promise<UserSettings>;
-  createLiveSession(): Promise<LiveInteractionGrant>;
+  createLiveSession(opts?: { sdpOffer?: string }): Promise<LiveInteractionGrant>;
   revokeLiveToken(interactionId: string, authToken: string): Promise<void>;
   ingestSessionMemory(input: {
     sessionId?: string;

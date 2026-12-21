@@ -1412,8 +1412,9 @@ async function boot(): Promise<void> {
     let memoryIngested = false;
 
     const next: LiveSession = new LiveSession({
-      createGrant: async () => {
-        const grant = await bridge.createLiveSession();
+      model: settings.model,
+      createGrant: async (opts) => {
+        const grant = await bridge.createLiveSession(opts);
         sessionIdForMemory = grant.interactionId;
         return grant;
       },

@@ -27,6 +27,15 @@ export function isOpenAiLiveModel(model: string): boolean {
   return model.startsWith('gpt-');
 }
 
+/**
+ * True for OpenAI's full-duplex GPT-Live API models (`gpt-live-1.2`, `gpt-live-1`),
+ * which connect via server-side SDP exchange at `POST /v1/live/sessions` rather
+ * than the Realtime API's `POST /v1/realtime/client_secrets` + `/v1/realtime/calls`.
+ */
+export function isOpenAiGptLiveModel(model: string): boolean {
+  return model.startsWith('gpt-live-');
+}
+
 export const GEMINI_VOICES = [
   'Fola',
   'Aoede',

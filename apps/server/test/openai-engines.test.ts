@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  isOpenAiGptLiveModel,
   isOpenAiLiveModel,
   parseTaskStream,
   TASK_ARTIFACT_MARKER,
@@ -14,6 +15,7 @@ import {
   validateClaudeOAuthToken,
 } from '../src/claude/auth.js';
 import type { Env } from '../src/env.js';
+import { createCloudLiveInteraction } from '../src/live/interactions.js';
 import { ChatGptAuthError, parseChatGptCallbackInput } from '../src/openai/chatgpt-auth.js';
 import {
   buildCodexMcpConfigToml,
@@ -354,4 +356,101 @@ test('Claude Code OAuth validator, MCP config builder, and stream-json parser wo
   assert.equal(parsed.streamStatus, 'SUCCESS');
   assert.equal(parsed.usage?.inputTokens, 900);
   assert.equal(parsed.usage?.cacheReadTokens, 300);
+});
+
+test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions with SDP exchange', async () => {
+  assert.equal(isOpenAiGptLiveModel('gpt-live-1.2'), true);
+  assert.equal(isOpenAiGptLiveModel('gpt-live-1'), true);
+  assert.equal(isOpenAiGptLiveModel('gpt-realtime'), false);
+  assert.equal(isOpenAiLiveModel('gpt-realtime'), true);
+
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    calls.push({ url, body });
+    return Response.json(
+      {
+        session: { id: 'live_sess_42' },
+        transport: { type: 'webrtc', sdp: 'v=0\r\ns=answer\r\n' },
+      },
+      { status: 201 },
+    );
+  };
+
+  const env = { ...makeStubEnv(), OPENAI_API_KEY: 'sk-test-openai' } as Env;
+
+  await assert.rejects(
+    () =>
+      createCloudLiveInteraction(env, 'user-1', {
+        model: 'gpt-live-1.2',
+        voice: 'marin',
+        fetchImpl: fakeFetch,
+      }),
+    /SDP offer/i,
+  );
+
+  const grant = await createCloudLiveInteraction(env, 'user-1', {
+    model: 'gpt-live-1.2',
+    voice: 'marin',
+    sdpOffer: 'v=0\r\ns=offer\r\n',
+    fetchImpl: fakeFetch,
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.url, 'https://api.openai.com/v1/live/sessions');
+  const session = calls[0]!.body.session as Record<string, unknown>;
+  const transport = calls[0]!.body.transport as Record<string, unknown>;
+  assert.equal(session.model, 'gpt-live-1.2');
+  assert.deepEqual(session.audio, { output: { voice: 'marin' } });
+  assert.equal((session.delegation as Record<string, unknown>).type, 'responses');
+  assert.deepEqual(transport, { type: 'webrtc', sdp: 'v=0\r\ns=offer\r\n' });
+
+  assert.equal(grant.provider, 'openai');
+  assert.equal(grant.protocol, 'openai-live');
+  assert.equal(grant.interactionId, 'live_sess_42');
+  assert.equal(grant.sdpAnswer, 'v=0\r\ns=answer\r\n');
+  assert.equal(grant.voice, 'marin');
+});
+
+test('createCloudLiveInteraction routes gpt-realtime to /v1/realtime/client_secrets and guards Gemini voice fallback', async () => {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    calls.push({ url, body });
+    if (url.includes('/v1/realtime/client_secrets')) {
+      return Response.json({ value: 'ek_test_123', session: { id: 'rt_1' } });
+    }
+    if (url.endsWith('/interactions')) {
+      return Response.json({ id: 'gem_int_1' });
+    }
+    return Response.json({ auth_token: 'auth_tokens/gem_tok' });
+  };
+
+  const env = {
+    ...makeStubEnv(),
+    OPENAI_API_KEY: 'sk-test-openai',
+    GEMINI_API_KEY: 'AIza-test-gemini',
+  } as Env;
+
+  const rtGrant = await createCloudLiveInteraction(env, 'user-1', {
+    model: 'gpt-realtime',
+    voice: 'marin',
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(rtGrant.protocol, 'openai-realtime');
+  assert.equal(rtGrant.authToken, 'ek_test_123');
+  assert.equal(calls[0]!.url, 'https://api.openai.com/v1/realtime/client_secrets');
+
+  // If a stale desktop client sends an OpenAI voice ("marin") with a Gemini model, fall back to Fola.
+  const gemGrant = await createCloudLiveInteraction(env, 'user-1', {
+    model: 'gemini-live-duplex-1',
+    voice: 'marin',
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(gemGrant.provider, 'gemini');
+  assert.equal(gemGrant.voice, 'Fola');
+  const gemBody = calls[1]!.body.generation_config as { speech_config: Array<{ voice: string }> };
+  assert.equal(gemBody.speech_config[0]!.voice, 'Fola');
 });

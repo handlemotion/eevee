@@ -11,7 +11,7 @@ const bridge: GranolaBridge = {
   saveApiKey: (apiKey, options) => ipcRenderer.invoke('granola:save-api-key', { apiKey, verify: options?.verify ?? true }),
   clearApiKey: () => ipcRenderer.invoke('granola:clear-api-key'),
   updateSettings: (patch) => ipcRenderer.invoke('granola:update-settings', patch),
-  createLiveSession: () => ipcRenderer.invoke('granola:create-live-session'),
+  createLiveSession: (opts) => ipcRenderer.invoke('granola:create-live-session', opts),
   revokeLiveToken: (interactionId, authToken) =>
     ipcRenderer.invoke('granola:revoke-live-token', { interactionId, authToken }),
   ingestSessionMemory: (input) => ipcRenderer.invoke('granola:ingest-session-memory', input),
