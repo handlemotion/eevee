@@ -43,6 +43,9 @@ import { InkboxClient, normalizeInkboxReaction } from '../imessage/inkbox.js';
 import { buildChatTurnPrompt, resolveBridgeReply } from '../imessage/persona.js';
 import { resolveVoiceKey } from '../live/interactions.js';
 import { buildTaskMcpConfig, callCloudMcpTool, getCloudMcpLiveToolset } from '../mcp/store.js';
+import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
+import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
+import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS } from '../memory/tools.js';
 import { getSecret } from '../secrets.js';
@@ -652,14 +655,27 @@ export class TextSession extends DurableObject<Env> {
     const recentHistory = this.loadRecentConversationMessages(24);
     this.appendConversationMessage('user', userText || '(attachment)', lastMessageId);
 
-    const apiKey = await resolveVoiceKey(this.env, st.userId).catch(() => undefined);
+    const [settingsRow, chatgptAccessToken, apiKey] = await Promise.all([
+      this.env.DB.prepare('select settings_json from user_settings where user_id = ?')
+        .bind(st.userId)
+        .first<{ settings_json: string }>()
+        .catch(() => null),
+      userChatGptAccessToken(this.env, st.userId).catch(() => undefined),
+      resolveVoiceKey(this.env, st.userId).catch(() => undefined),
+    ]);
+    const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
+    const useChatGpt =
+      Boolean(chatgptAccessToken) &&
+      (accountSettings.chatEngine === 'chatgpt' || accountSettings.chatEngine === 'auto');
 
     // Fast path: run directly on the edge with Cloud MCP tool calling & persisted history (no VM wake).
-    if (apiKey && channel && channel.enabled === 1 && st.conversationId) {
+    if ((useChatGpt || (accountSettings.chatEngine !== 'chatgpt' && apiKey)) && channel && channel.enabled === 1 && st.conversationId) {
       return await this.runDirectEdgeTurn({
         st,
         channel,
-        apiKey,
+        ...(apiKey ? { apiKey } : {}),
+        ...(useChatGpt && chatgptAccessToken ? { chatgptAccessToken } : {}),
+        ...(accountSettings.chatgptModel ? { chatgptModel: accountSettings.chatgptModel } : {}),
         userText: userText || '(attachment)',
         ...(lastMessageId ? { lastMessageId } : {}),
         mediaUrls,
@@ -736,13 +752,15 @@ export class TextSession extends DurableObject<Env> {
   private async runDirectEdgeTurn(input: {
     st: SessionRow;
     channel: ChannelRow;
-    apiKey: string;
+    apiKey?: string;
+    chatgptAccessToken?: string;
+    chatgptModel?: string;
     userText: string;
     lastMessageId?: string;
     mediaUrls: string[];
     recentHistory: ConversationMessage[];
   }): Promise<SessionRow> {
-    const { st, channel, apiKey, userText, lastMessageId, mediaUrls, recentHistory } = input;
+    const { st, channel, apiKey, chatgptAccessToken, chatgptModel, userText, lastMessageId, mediaUrls, recentHistory } = input;
     const conversationId = st.conversationId!;
     const userId = st.userId;
 
@@ -828,23 +846,17 @@ export class TextSession extends DurableObject<Env> {
       let lastReactionSent: string | null = null;
       let lastTypingAt = startNow;
 
-      const result = await runEdgeChatTurn({
-        apiKey,
-        model: resolvedModel.model,
-        thinkingLevel: resolvedModel.thinkingLevel,
-        fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
-        systemInstruction: systemSections.join('\n\n'),
-        contents,
-        functionDeclarations,
-        onBeforeRound: async () => {
-          const now = Date.now();
-          if (inkbox && now - lastTypingAt >= TYPING_HEARTBEAT_MS) {
-            lastTypingAt = now;
-            this.ctx.waitUntil(inkbox.sendTyping(conversationId));
-          }
-        },
-        executeTool: async (name, args) => {
+      const onBeforeRound = async () => {
+        const now = Date.now();
+        if (inkbox && now - lastTypingAt >= TYPING_HEARTBEAT_MS) {
+          lastTypingAt = now;
+          this.ctx.waitUntil(inkbox.sendTyping(conversationId));
+        }
+      };
+
+      const executeTool = async (name: string, args: Record<string, unknown>) => {
           if (name === 'web_search') {
+            if (!apiKey) return { error: 'web_search is handled natively by ChatGPT.' };
             const query = typeof args.query === 'string' ? args.query : '';
             return await runEdgeWebSearch(apiKey, query, {
               model: resolvedModel.model,
@@ -985,8 +997,30 @@ export class TextSession extends DurableObject<Env> {
           }
 
           return { error: `Unknown tool: ${name}` };
-        },
-      });
+      };
+
+      const result = chatgptAccessToken
+        ? await runChatGptResponsesTurn({
+            accessToken: chatgptAccessToken,
+            model: chatgptModel?.trim() || this.env.CHATGPT_MODEL?.trim() || DEFAULT_CHATGPT_MODEL,
+            thinkingLevel: resolvedModel.thinkingLevel,
+            systemInstruction: systemSections.join('\n\n'),
+            contents,
+            functionDeclarations,
+            onBeforeRound,
+            executeTool,
+          })
+        : await runEdgeChatTurn({
+            apiKey: apiKey ?? '',
+            model: resolvedModel.model,
+            thinkingLevel: resolvedModel.thinkingLevel,
+            fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
+            systemInstruction: systemSections.join('\n\n'),
+            contents,
+            functionDeclarations,
+            onBeforeRound,
+            executeTool,
+          });
 
       const replyText = result.ok ? stripChatMarkdown(result.reply).trim() : '';
       if (result.ok && !result.suppressed && replyText) {
@@ -1001,7 +1035,9 @@ export class TextSession extends DurableObject<Env> {
           memoryEngine
             .ingestSession({
               deviceId: 'imessage',
-              apiKey,
+              ...(chatgptAccessToken ? { chatgptAccessToken } : {}),
+              ...(chatgptModel ? { chatgptModel } : {}),
+              ...(apiKey ? { apiKey } : {}),
               ...(this.env.MEMORY_MODEL?.trim() ? { model: this.env.MEMORY_MODEL.trim() } : {}),
               turns: [
                 { source: 'user', text: userText },

@@ -1,3 +1,4 @@
+import { runChatGptTextCompletion } from '../openai/responses-chat.js';
 import {
   MEMORY_ITEM_KINDS,
   type ConsolidationPlan,
@@ -658,7 +659,9 @@ export class MemoryEngine {
   async ingestSession(input: {
     turns: SessionTranscriptTurn[];
     deviceId?: string;
-    apiKey: string;
+    apiKey?: string;
+    chatgptAccessToken?: string;
+    chatgptModel?: string;
     model?: string;
     fetchImpl?: typeof fetch;
   }): Promise<IngestSessionResult> {
@@ -682,38 +685,51 @@ export class MemoryEngine {
 
     const activeItems = await this.listActiveItems({ limit: 25 });
     const prompt = buildConsolidationPrompt(profile, activeItems, cleanedTurns);
-    const model = input.model?.trim() || DEFAULT_CONSOLIDATION_MODEL;
     const fetchImpl = input.fetchImpl ?? fetch;
 
-    const res = await fetchImpl(
-      `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-goog-api-key': input.apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.2,
-            maxOutputTokens: 900,
-            responseMimeType: 'application/json',
-            thinkingConfig: { thinkingLevel: 'low' },
+    let rawText = '';
+    if (input.chatgptAccessToken) {
+      rawText = await runChatGptTextCompletion({
+        accessToken: input.chatgptAccessToken,
+        ...(input.chatgptModel ? { model: input.chatgptModel } : {}),
+        systemInstruction: 'You are a careful memory consolidation engine. Output strict JSON only.',
+        prompt,
+        fetchImpl,
+      });
+    } else if (input.apiKey) {
+      const model = input.model?.trim() || DEFAULT_CONSOLIDATION_MODEL;
+      const res = await fetchImpl(
+        `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': input.apiKey,
           },
-        }),
-      },
-    );
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.2,
+              maxOutputTokens: 900,
+              responseMimeType: 'application/json',
+              thinkingConfig: { thinkingLevel: 'low' },
+            },
+          }),
+        },
+      );
 
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      throw new Error(`Memory consolidation failed (${res.status}): ${detail.slice(0, 200)}`);
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        throw new Error(`Memory consolidation failed (${res.status}): ${detail.slice(0, 200)}`);
+      }
+
+      const payload = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      rawText = payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    } else {
+      return { skipped: true, reason: 'no_model_credentials', applied: 0, profileUpdated: false };
     }
-
-    const payload = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const rawText = payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
     const plan = parseConsolidationResponse(rawText);
 
     return this.applyConsolidationPlan(plan, input.deviceId);

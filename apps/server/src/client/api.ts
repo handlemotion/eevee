@@ -23,6 +23,28 @@ export interface AntigravityStatus {
   models?: Array<{ model: string; name?: string }>;
 }
 
+export interface ChatGptStatus {
+  connected: boolean;
+  email?: string;
+  name?: string;
+  scope?: string;
+  expiresAt?: number;
+  models?: Array<{ id: string; name: string }>;
+  webCallbackConfigured?: boolean;
+}
+
+export interface CodexStatus {
+  connected: boolean;
+  state?: 'signed_out' | 'installing' | 'signing_in' | 'connected' | 'failed';
+  verificationUrl?: string;
+  userCode?: string;
+  error?: string;
+}
+
+export interface ClaudeStatus {
+  connected: boolean;
+}
+
 export interface BoatStatus {
   connected: boolean;
   oauthConfigured: boolean;
@@ -64,6 +86,11 @@ export interface AccountSettings {
   voice: string;
   thinkingLevel: 'low' | 'medium' | 'high';
   idleTimeoutMs: number;
+  chatEngine?: 'auto' | 'chatgpt' | 'gemini';
+  taskEngine?: 'auto' | 'claude' | 'codex' | 'agy';
+  chatgptModel?: string;
+  codexModel?: string;
+  claudeModel?: string;
 }
 
 export interface Computer {

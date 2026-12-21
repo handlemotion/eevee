@@ -97,6 +97,8 @@ test('normalizeAccountSettings validates and clamps values', () => {
       voice: 'Aoede',
       thinkingLevel: 'high',
       idleTimeoutMs: 45_000,
+      chatEngine: 'auto',
+      taskEngine: 'auto',
     },
   );
   assert.deepEqual(
@@ -111,6 +113,8 @@ test('normalizeAccountSettings validates and clamps values', () => {
       voice: 'Fola',
       thinkingLevel: 'low',
       idleTimeoutMs: 10_000,
+      chatEngine: 'auto',
+      taskEngine: 'auto',
     },
   );
 });

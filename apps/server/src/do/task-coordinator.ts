@@ -24,11 +24,14 @@ import {
 import { ANTIGRAVITY_TOKEN } from '../antigravity/sign-in.js';
 import { userBoatKey } from '../boat/auth.js';
 import { BoatClient, shellQuote } from '../boat/client.js';
+import { buildClaudeMcpConfigJson, CLAUDE_CODE_TOKEN_SECRET } from '../claude/auth.js';
 import type { Env } from '../env.js';
+import { buildCodexMcpConfigToml, CODEX_AUTH_SECRET } from '../openai/codex-sign-in.js';
 import { userOnePasswordCredentials } from '../onepassword/auth.js';
 import { buildOnePasswordTaskPrompt } from '../onepassword/helpers.js';
 import { buildTaskMcpConfig, withSandboxComputerMcp } from '../mcp/store.js';
 import { getSecret } from '../secrets.js';
+import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { upsertTaskArtifacts } from '../tasks/artifacts.js';
 import { openVaultForTask } from '../vault/store.js';
 import { buildVaultPromptSection } from '../vault/types.js';
@@ -326,15 +329,42 @@ export class TaskCoordinator extends DurableObject<Env> {
     }
 
     // Target === 'cloud': launch 1 isolated Boat.dev cloud sandbox for this task.
-    const [boatKey, snapshot, agyToken, userGeminiKey, opCreds, taskMcp, vaultItems] = await Promise.all([
-      userBoatKey(this.env, input.userId),
-      getSecret(this.env, input.userId, 'BOAT_SNAPSHOT'),
-      getSecret(this.env, input.userId, ANTIGRAVITY_TOKEN),
-      getSecret(this.env, input.userId, 'GEMINI_API_KEY'),
-      userOnePasswordCredentials(this.env, input.userId).catch(() => undefined),
-      buildTaskMcpConfig(this.env, input.userId).catch(() => ({ config: { mcpServers: {} }, serverNames: [] as string[] })),
-      openVaultForTask(this.env, input.userId).catch(() => []),
-    ]);
+    const [boatKey, snapshot, claudeToken, codexAuthJson, agyToken, userGeminiKey, settingsRow, opCreds, taskMcp, vaultItems] =
+      await Promise.all([
+        userBoatKey(this.env, input.userId),
+        getSecret(this.env, input.userId, 'BOAT_SNAPSHOT'),
+        getSecret(this.env, input.userId, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
+        getSecret(this.env, input.userId, CODEX_AUTH_SECRET).catch(() => undefined),
+        getSecret(this.env, input.userId, ANTIGRAVITY_TOKEN),
+        getSecret(this.env, input.userId, 'GEMINI_API_KEY'),
+        this.env.DB.prepare('select settings_json from user_settings where user_id = ?')
+          .bind(input.userId)
+          .first<{ settings_json: string }>()
+          .catch(() => null),
+        userOnePasswordCredentials(this.env, input.userId).catch(() => undefined),
+        buildTaskMcpConfig(this.env, input.userId).catch(() => ({ config: { mcpServers: {} }, serverNames: [] as string[] })),
+        openVaultForTask(this.env, input.userId).catch(() => []),
+      ]);
+
+    const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
+    const runner: 'claude' | 'codex' | 'agy' =
+      accountSettings.taskEngine === 'claude'
+        ? 'claude'
+        : accountSettings.taskEngine === 'codex'
+          ? 'codex'
+          : accountSettings.taskEngine === 'agy'
+            ? 'agy'
+            : claudeToken
+              ? 'claude'
+              : codexAuthJson
+                ? 'codex'
+                : 'agy';
+
+    if (runner !== 'agy') {
+      await this.env.DB.prepare('update tasks set runner = ?, updated_at = ? where id = ?')
+        .bind(runner, Date.now(), taskId)
+        .run();
+    }
 
     if (!boatKey) {
       await this.failTask(taskId, 'Boat.dev is not connected. Click Connect Boat first.');
@@ -348,14 +378,40 @@ export class TaskCoordinator extends DurableObject<Env> {
       };
     }
 
+    if (runner === 'claude' && !claudeToken) {
+      await this.failTask(taskId, 'Claude Code is not connected. Connect Claude Code in Settings first.');
+      return {
+        status: 400,
+        body: {
+          error: 'claude_not_configured',
+          taskId,
+          message: 'Connect Claude Code (subscription token) in Settings before running Claude tasks.',
+        },
+      };
+    }
+
+    if (runner === 'codex' && !codexAuthJson) {
+      await this.failTask(taskId, 'Codex is not connected. Sign in to Codex in Settings first.');
+      return {
+        status: 400,
+        body: {
+          error: 'codex_not_configured',
+          taskId,
+          message: 'Connect your Codex (ChatGPT subscription) in Settings before running Codex tasks.',
+        },
+      };
+    }
+
     const timeoutSeconds = Math.min(Math.max(input.timeoutSeconds ?? 600, 30), 1800);
     const boat = new BoatClient(boatKey);
     let sandboxId: string | null = null;
 
     try {
-      // Subscription-first: only inject GEMINI_API_KEY if the user has no Google AI subscription token.
+      // Subscription-first: never inject API keys when running on Claude, Codex, or Antigravity subscription.
       const sandboxEnv: Record<string, string> = {};
-      if (!agyToken && userGeminiKey) {
+      if (runner === 'claude' && claudeToken) {
+        sandboxEnv.CLAUDE_CODE_OAUTH_TOKEN = claudeToken;
+      } else if (runner === 'agy' && !agyToken && userGeminiKey) {
         sandboxEnv.GEMINI_API_KEY = userGeminiKey;
       }
       if (opCreds?.mode === 'service_account') {
@@ -384,35 +440,71 @@ export class TaskCoordinator extends DurableObject<Env> {
 
       await boat.waitReady(sandboxId, 120_000);
 
-      // Write user's own sealed agy OAuth token file (0600) so unmodified `agy -p` uses their subscription.
-      const setupLines = [
-        'set -euo pipefail',
-        'if ! command -v agy >/dev/null 2>&1; then',
-        '  curl -fsSL https://antigravity.google/cli/install.sh | bash >/dev/null 2>&1',
-        '  export PATH="$HOME/.local/bin:$PATH"',
-        'fi',
-      ];
-      if (agyToken) {
-        const b64Token = utf8ToBase64(agyToken);
-        setupLines.push(
-          'mkdir -p "$HOME/.gemini/antigravity-cli"',
-          'chmod 700 "$HOME/.gemini/antigravity-cli"',
-          `printf '%s' ${shellQuote(b64Token)} | base64 -d > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`,
-          'chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"',
-        );
-      }
-
       const sandboxMcpConfig = withSandboxComputerMcp(taskMcp.config);
       const sandboxMcpNames = taskMcp.serverNames.includes('computer')
         ? taskMcp.serverNames
         : ['computer', ...taskMcp.serverNames];
-      const b64Mcp = utf8ToBase64(JSON.stringify(sandboxMcpConfig, null, 2));
-      setupLines.push(
-        'mkdir -p "$HOME/.gemini/config"',
-        'chmod 700 "$HOME/.gemini/config"',
-        `printf '%s' ${shellQuote(b64Mcp)} | base64 -d > "$HOME/.gemini/config/mcp_config.json"`,
-        'chmod 600 "$HOME/.gemini/config/mcp_config.json"',
-      );
+
+      const setupLines = ['set -euo pipefail'];
+      if (runner === 'claude') {
+        setupLines.push(
+          'if ! command -v claude >/dev/null 2>&1; then',
+          '  npm install -g @anthropic-ai/claude-code >/dev/null 2>&1',
+          'fi',
+        );
+        const b64ClaudeMcp = utf8ToBase64(buildClaudeMcpConfigJson(sandboxMcpConfig));
+        setupLines.push(
+          'mkdir -p "$HOME/.eevee"',
+          'chmod 700 "$HOME/.eevee"',
+          `printf '%s' ${shellQuote(b64ClaudeMcp)} | base64 -d > "$HOME/.eevee/claude-mcp.json"`,
+          'chmod 600 "$HOME/.eevee/claude-mcp.json"',
+        );
+      } else if (runner === 'codex') {
+        setupLines.push(
+          'if ! command -v codex >/dev/null 2>&1; then',
+          '  npm install -g @openai/codex >/dev/null 2>&1',
+          'fi',
+        );
+        if (codexAuthJson) {
+          const b64Auth = utf8ToBase64(codexAuthJson);
+          setupLines.push(
+            'mkdir -p "$HOME/.codex"',
+            'chmod 700 "$HOME/.codex"',
+            `printf '%s' ${shellQuote(b64Auth)} | base64 -d > "$HOME/.codex/auth.json"`,
+            'chmod 600 "$HOME/.codex/auth.json"',
+          );
+        }
+        const b64Toml = utf8ToBase64(buildCodexMcpConfigToml(sandboxMcpConfig));
+        setupLines.push(
+          'mkdir -p "$HOME/.codex"',
+          `printf '%s' ${shellQuote(b64Toml)} | base64 -d > "$HOME/.codex/config.toml"`,
+          'chmod 600 "$HOME/.codex/config.toml"',
+        );
+      } else {
+        // Write user's own sealed agy OAuth token file (0600) so unmodified `agy -p` uses their subscription.
+        setupLines.push(
+          'if ! command -v agy >/dev/null 2>&1; then',
+          '  curl -fsSL https://antigravity.google/cli/install.sh | bash >/dev/null 2>&1',
+          '  export PATH="$HOME/.local/bin:$PATH"',
+          'fi',
+        );
+        if (agyToken) {
+          const b64Token = utf8ToBase64(agyToken);
+          setupLines.push(
+            'mkdir -p "$HOME/.gemini/antigravity-cli"',
+            'chmod 700 "$HOME/.gemini/antigravity-cli"',
+            `printf '%s' ${shellQuote(b64Token)} | base64 -d > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`,
+            'chmod 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"',
+          );
+        }
+        const b64Mcp = utf8ToBase64(JSON.stringify(sandboxMcpConfig, null, 2));
+        setupLines.push(
+          'mkdir -p "$HOME/.gemini/config"',
+          'chmod 700 "$HOME/.gemini/config"',
+          `printf '%s' ${shellQuote(b64Mcp)} | base64 -d > "$HOME/.gemini/config/mcp_config.json"`,
+          'chmod 600 "$HOME/.gemini/config/mcp_config.json"',
+        );
+      }
       if (opCreds?.mode === 'service_account') {
         setupLines.push(
           'if ! command -v op >/dev/null 2>&1; then',
@@ -458,11 +550,21 @@ export class TaskCoordinator extends DurableObject<Env> {
         ? '\n- Output rules: Print a brief plain-text final answer directly to stdout (1 to 3 concise sentences, no markdown walls). Never mention tasks, background tasks, sandboxes, or internal execution details.'
         : '\n- End with a clear, well-structured Markdown final answer summarizing the outcome.';
       const taskPrompt = `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${taskProtocolHint}${outputHint}`;
-      const modelFlag = model ? ` --model ${shellQuote(model)}` : '';
-      const taskCmd = [
-        ...setupLines,
-        `DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/no-keyring" agy -p ${shellQuote(taskPrompt)} --output-format stream-json --dangerously-skip-permissions${modelFlag}`,
-      ].join('\n');
+      const effectiveModel =
+        model ||
+        (runner === 'claude'
+          ? accountSettings.claudeModel || this.env.CLAUDE_MODEL?.trim() || null
+          : runner === 'codex'
+            ? accountSettings.codexModel || this.env.CODEX_MODEL?.trim() || null
+            : null);
+      const modelFlag = effectiveModel ? ` --model ${shellQuote(effectiveModel)}` : '';
+      const execLine =
+        runner === 'claude'
+          ? `claude -p ${shellQuote(taskPrompt)} --output-format stream-json --verbose --dangerously-skip-permissions --mcp-config "$HOME/.eevee/claude-mcp.json"${modelFlag}`
+          : runner === 'codex'
+            ? `codex exec --json --dangerously-bypass-approvals-and-sandbox${modelFlag} ${shellQuote(taskPrompt)}`
+            : `DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/no-keyring" agy -p ${shellQuote(taskPrompt)} --output-format stream-json --dangerously-skip-permissions${modelFlag}`;
+      const taskCmd = [...setupLines, execLine].join('\n');
 
       const started = await boat.execDetached(sandboxId, taskCmd);
       const startedAt = Date.now();
@@ -492,7 +594,21 @@ export class TaskCoordinator extends DurableObject<Env> {
           target: 'cloud',
           sandboxId,
           commandId: started.commandId,
-          authMode: agyToken ? 'subscription' : userGeminiKey ? 'api-key' : 'unauthenticated',
+          runner,
+          authMode:
+            runner === 'claude'
+              ? claudeToken
+                ? 'subscription'
+                : 'unauthenticated'
+              : runner === 'codex'
+                ? codexAuthJson
+                  ? 'subscription'
+                  : 'unauthenticated'
+                : agyToken
+                  ? 'subscription'
+                  : userGeminiKey
+                    ? 'api-key'
+                    : 'unauthenticated',
           onePasswordMode: opCreds?.mode ?? null,
           vaultItemCount: vaultItems.length,
           mcpServers: sandboxMcpNames,
