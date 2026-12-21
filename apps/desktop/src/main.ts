@@ -1472,11 +1472,6 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle('granola:sign-in-cloud', async () => {
-    const res = await startCloudSignIn();
-    return { ok: res.ok, ...(res.error ? { error: res.error } : {}) };
-  });
-
   ipcMain.on('granola:open-settings-req', (_event, tab?: SettingsTab) => {
     openWebSettings(tab ?? 'general');
   });
