@@ -1424,7 +1424,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       {/* Collapsed desktop top rail: traffic lights + chevron down left, nav pills center, update + user icons right */}
       {showTopRail ? (
         <header className="app-drag mb-1 grid h-8 shrink-0 grid-cols-[1fr_auto_1fr] items-center select-none">
-          <div className={`flex items-center justify-self-start ${isMacDesktop ? 'pl-[75.5px] translate-y-[1px]' : 'pl-1.5'}`}>
+          <div className={`flex items-center justify-self-start ${isMacDesktop ? 'pl-[75.5px]' : 'pl-1.5'}`}>
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
