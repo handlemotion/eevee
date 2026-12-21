@@ -426,3 +426,136 @@ test('LiveSession handles end_call delivered via step.start and missing call_id'
   assert.equal(fake2.completedCalls, 1);
   assert.equal(session2.state, 'closed');
 });
+
+test('IdleWatchdog suspends silence timeout while busy and resets countdown after work completes', async () => {
+  let fakeNow = 10_000;
+  let silenceCount = 0;
+
+  const watchdog = new IdleWatchdog({
+    timeoutMs: 1_000,
+    pollIntervalMs: 30,
+    now: () => fakeNow,
+    onSilence: () => {
+      silenceCount += 1;
+    },
+  });
+
+  watchdog.start();
+  watchdog.beginBusy();
+  watchdog.beginBusy(); // concurrent tool call
+  assert.equal(watchdog.isBusy, true);
+
+  // Advance well past the 1s silence timeout while work is running.
+  fakeNow += 5_000;
+  await sleep(70);
+  assert.equal(silenceCount, 0, 'must not fire onSilence while busy');
+  assert.equal(watchdog.idleMs, 0);
+
+  // First tool finishes; second is still in flight.
+  watchdog.endBusy();
+  assert.equal(watchdog.isBusy, true);
+  fakeNow += 5_000;
+  await sleep(70);
+  assert.equal(silenceCount, 0, 'must stay suspended until all busy work completes');
+
+  // Second tool finishes -> countdown starts fresh from fakeNow.
+  watchdog.endBusy();
+  assert.equal(watchdog.isBusy, false);
+  assert.equal(watchdog.idleMs, 0);
+
+  // Half a timeout later: still alive.
+  fakeNow += 600;
+  await sleep(50);
+  assert.equal(silenceCount, 0);
+
+  // Full timeout after work finished: fires once.
+  fakeNow += 500;
+  await sleep(70);
+  watchdog.stop();
+  assert.equal(silenceCount, 1);
+});
+
+test('LiveSession keeps watchdog busy during long tool calls and blocks premature auto-close', async () => {
+  const fake = createFakeConnection();
+  let fakeNow = 50_000;
+  let silenceCount = 0;
+  let toolStarted = 0;
+  let toolEnded = 0;
+
+  const watchdog = new IdleWatchdog({
+    timeoutMs: 1_000,
+    pollIntervalMs: 25,
+    now: () => fakeNow,
+    onSilence: () => {
+      silenceCount += 1;
+      void session.complete('silence');
+    },
+  });
+
+  let resolveTool!: (val: { isError?: boolean; result: unknown }) => void;
+  const toolPromise = new Promise<{ isError?: boolean; result: unknown }>((resolve) => {
+    resolveTool = resolve;
+  });
+
+  const session = new LiveSession({
+    createGrant: async () => FAKE_GRANT,
+    audioElement: { srcObject: null },
+    autoCloseGraceMs: 30,
+    autoCloseMaxWaitMs: 200,
+    connectInteraction: async () => ({ connection: fake.connection }),
+    onToolCall: async () => toolPromise,
+    callbacks: {
+      onState: (state) => {
+        if (state === 'live') watchdog.start();
+        if (state === 'closed') watchdog.stop();
+      },
+      onActivity: () => watchdog.noteActivity(),
+      onToolStart: () => {
+        toolStarted += 1;
+        watchdog.beginBusy();
+      },
+      onToolEnd: () => {
+        toolEnded += 1;
+        watchdog.endBusy();
+      },
+    },
+  });
+
+  await session.start({} as MediaStream);
+
+  // Model initiates a slow tool call (e.g. waking up TV and launching Apple Music).
+  fake.pushEvent({
+    event_type: 'function_call',
+    call_id: 'call_tv_1',
+    name: 'mcp_home_tv_control',
+    arguments: { action: 'launch_app', app: 'apple_music' },
+  });
+  await sleep(30);
+  assert.equal(toolStarted, 1);
+  assert.equal(session.hasActiveToolCalls, true);
+  assert.equal(watchdog.isBusy, true);
+
+  // Simulate 20 seconds of silence passing while the tool executes.
+  fakeNow += 20_000;
+  await sleep(70);
+  assert.equal(silenceCount, 0, 'silence watchdog must not kill call while tool is running');
+  assert.equal(session.state, 'live');
+
+  // Tool finishes and returns result.
+  resolveTool({ isError: false, result: { ok: true, appId: 'com.apple.applemusic' } });
+  await sleep(40);
+  assert.equal(toolEnded, 1);
+  assert.equal(session.hasActiveToolCalls, false);
+  assert.equal(watchdog.isBusy, false);
+  assert.equal(fake.sent.length, 1);
+  assert.deepEqual(fake.sent[0], {
+    event_type: 'function_result',
+    call_id: 'call_tv_1',
+    name: 'mcp_home_tv_control',
+    is_error: false,
+    result: { ok: true, appId: 'com.apple.applemusic' },
+  });
+
+  await session.complete('user_request');
+  watchdog.stop();
+});

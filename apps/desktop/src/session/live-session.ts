@@ -35,6 +35,10 @@ export interface LiveSessionCallbacks {
   onCaptions?: (rows: CaptionRow[]) => void;
   onTranscript?: (source: 'user' | 'model', text: string) => void;
   onActivity?: () => void;
+  /** Fires when a non-end_call tool starts executing (keeps silence watchdog suspended). */
+  onToolStart?: (call: { callId: string; name: string }) => void;
+  /** Fires when a non-end_call tool finishes executing. */
+  onToolEnd?: (call: { callId: string; name: string; isError: boolean }) => void;
   onResult?: (result: DeferredToolResult) => void;
   onLog?: (message: string) => void;
 }
@@ -137,6 +141,7 @@ export class LiveSession {
   private currentState: LiveSessionState = 'idle';
   private readonly captions = new RollingCaptions();
   private readonly openModelTranscriptIds = new Set<string>();
+  private activeToolCalls = 0;
   private pendingAutoClose: PendingAutoClose | undefined;
 
   constructor(private readonly deps: LiveSessionDeps) {}
@@ -151,6 +156,10 @@ export class LiveSession {
 
   get isMuted(): boolean {
     return this.muted;
+  }
+
+  get hasActiveToolCalls(): boolean {
+    return this.activeToolCalls > 0;
   }
 
   private setState(state: LiveSessionState, detail?: string): void {
@@ -214,6 +223,7 @@ export class LiveSession {
     this.completing = false;
     this.muted = false;
     this.connectedNotified = false;
+    this.activeToolCalls = 0;
     this.openModelTranscriptIds.clear();
     this.clearPendingAutoClose();
     this.captions.clear();
@@ -351,6 +361,7 @@ export class LiveSession {
                 } else if (
                   this.pendingAutoClose === undefined &&
                   this.openModelTranscriptIds.size === 0 &&
+                  this.activeToolCalls === 0 &&
                   detectModelSignOff(update.completedTurn.text)
                 ) {
                   this.scheduleAutoClose('model_sign_off');
@@ -473,6 +484,12 @@ export class LiveSession {
 
     if (callId === '') return;
 
+    // A real tool call arrived — cancel any accidental sign-off auto-close so
+    // Eevee can finish her work and report back.
+    if (this.pendingAutoClose !== undefined && this.pendingAutoClose.source !== 'hang_up') {
+      this.clearPendingAutoClose();
+    }
+
     if (this.deps.onToolCall === undefined) {
       await connection
         .send({
@@ -486,8 +503,12 @@ export class LiveSession {
       return;
     }
 
+    this.activeToolCalls += 1;
+    this.deps.callbacks.onToolStart?.({ callId, name });
+    let isError = false;
     try {
       const outcome = await this.deps.onToolCall({ callId, name, arguments: args });
+      isError = outcome.isError === true;
       this.deps.callbacks.onResult?.({
         callId,
         sessionId: this.grant?.interactionId ?? '',
@@ -496,17 +517,20 @@ export class LiveSession {
         scheduling: 'WHEN_IDLE',
       });
       if (this.closed) return;
+      this.deps.callbacks.onActivity?.();
       await connection
         .send({
           event_type: 'function_result',
           call_id: callId,
           name,
-          is_error: outcome.isError === true,
+          is_error: isError,
           result: outcome.result,
         } as never)
         .catch(() => undefined);
     } catch (error) {
+      isError = true;
       if (this.closed) return;
+      this.deps.callbacks.onActivity?.();
       await connection
         .send({
           event_type: 'function_result',
@@ -516,6 +540,9 @@ export class LiveSession {
           result: { error: error instanceof Error ? error.message : String(error) },
         } as never)
         .catch(() => undefined);
+    } finally {
+      this.activeToolCalls = Math.max(0, this.activeToolCalls - 1);
+      this.deps.callbacks.onToolEnd?.({ callId, name, isError });
     }
   }
 
@@ -542,6 +569,7 @@ export class LiveSession {
     if (this.closed) return;
     this.closed = true;
     this.completing = false;
+    this.activeToolCalls = 0;
     this.openModelTranscriptIds.clear();
     this.clearPendingAutoClose();
 

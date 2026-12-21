@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -13,7 +13,10 @@ export interface LgTvConfig {
   broadcastAddress: string;
   clientKey?: string;
   keyStorePath: string;
+  configPath?: string;
   name: string;
+  /** Tracks which TV fields came from env vars so disk reloads never overwrite explicit env config. */
+  envLockedFields?: Partial<Record<'ip' | 'mac' | 'port' | 'broadcastAddress' | 'clientKey' | 'name', boolean>>;
 }
 
 export interface MusicConfig {
@@ -120,7 +123,16 @@ export function loadConfig(
         env.LGTV_BROADCAST?.trim() || disk.tv?.broadcastAddress?.trim() || '255.255.255.255',
       clientKey: env.LGTV_CLIENT_KEY?.trim() || disk.tv?.clientKey?.trim() || undefined,
       keyStorePath,
+      configPath,
       name: env.LGTV_NAME?.trim() || disk.tv?.name?.trim() || 'LG TV',
+      envLockedFields: {
+        ...(env.LGTV_IP?.trim() ? { ip: true } : {}),
+        ...(env.LGTV_MAC?.trim() ? { mac: true } : {}),
+        ...(parseOptionalInt(env.LGTV_PORT) !== undefined ? { port: true } : {}),
+        ...(env.LGTV_BROADCAST?.trim() ? { broadcastAddress: true } : {}),
+        ...(env.LGTV_CLIENT_KEY?.trim() ? { clientKey: true } : {}),
+        ...(env.LGTV_NAME?.trim() ? { name: true } : {}),
+      },
     },
     music: {
       backend: normalizeBackend(env.MUSIC_BACKEND?.trim() || disk.music?.backend),
@@ -138,6 +150,21 @@ export function loadConfig(
       authToken: env.HOME_MCP_AUTH_TOKEN?.trim() || disk.http?.authToken?.trim() || undefined,
     },
   };
+}
+
+export function readDiskTvConfig(configPath: string): {
+  mtimeMs: number;
+  tv: NonNullable<DiskConfigFile['tv']>;
+} | null {
+  if (!existsSync(configPath)) return null;
+  try {
+    const mtimeMs = statSync(configPath).mtimeMs;
+    const disk = readJsonFile<DiskConfigFile>(configPath);
+    if (!disk?.tv || typeof disk.tv !== 'object') return null;
+    return { mtimeMs, tv: disk.tv };
+  } catch {
+    return null;
+  }
 }
 
 export function loadPersistedTvKey(keyStorePath: string, tvIp: string): string | undefined {

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadConfig } from '../src/config.js';
-import { LgTvClient, resolveLgAppId } from '../src/lgtv/client.js';
+import { LgTvClient, matchInstalledApp, resolveLgAppId } from '../src/lgtv/client.js';
 import {
   parseArpOutput,
   parseSsdpResponse,
@@ -38,6 +41,40 @@ describe('LG webOS app aliases', () => {
     assert.equal(resolveLgAppId('Apple Music'), 'com.apple.applemusic');
     assert.equal(resolveLgAppId('apple_music'), 'com.apple.applemusic');
     assert.equal(resolveLgAppId('com.custom.app'), 'com.custom.app');
+  });
+
+  it('fuzzy-matches installed apps when an alias differs from the TV app ID', () => {
+    const installed = [
+      { id: 'netflix', title: 'Netflix' },
+      { id: 'com.apple.applemusic.alt', title: 'Apple Music' },
+      { id: 'youtube.leanback.v4', title: 'YouTube' },
+    ];
+    assert.equal(matchInstalledApp('apple_music', installed)?.id, 'com.apple.applemusic.alt');
+    assert.equal(matchInstalledApp('Apple Music', installed)?.id, 'com.apple.applemusic.alt');
+    assert.equal(matchInstalledApp('nonexistent_app', installed), undefined);
+  });
+
+  it('reloads newly paired TV config from disk without restarting home-mcp', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'eevee-home-mcp-test-'));
+    try {
+      const configPath = join(tempDir, 'config.json');
+      const config = loadConfig({ HOME_MCP_STATE_DIR: tempDir }, []);
+      const client = new LgTvClient(config.tv);
+      assert.equal(client.isConfigured(), false);
+
+      writeFileSync(
+        configPath,
+        JSON.stringify({ tv: { ip: '192.168.1.77', mac: 'AA:BB:CC:DD:EE:FF', name: 'Living Room OLED' } }),
+        'utf8',
+      );
+
+      assert.equal(client.isConfigured(), true);
+      assert.equal(client.hasMacConfigured(), true);
+      assert.equal(client.getTvName(), 'Living Room OLED');
+      assert.equal(client.getStatusSummary().ip, '192.168.1.77');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
 

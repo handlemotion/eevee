@@ -442,7 +442,7 @@ export class HomeMcpServer {
 
       case 'power_off':
         await this.tv.powerOff();
-        return { ok: true, action: 'power_off', tv: this.config.tv.name };
+        return { ok: true, action: 'power_off', tv: this.tv.getTvName() };
 
       case 'launch_app': {
         const app = typeof args.app === 'string' ? args.app.trim() : '';
@@ -458,18 +458,18 @@ export class HomeMcpServer {
           action: 'launch_app',
           appId: launched.appId,
           wokeTv: launched.wokeTv,
-          tv: this.config.tv.name,
+          tv: this.tv.getTvName(),
         };
       }
 
       case 'list_apps': {
         const apps = await this.tv.listApps();
-        return { tv: this.config.tv.name, count: apps.length, apps };
+        return { tv: this.tv.getTvName(), count: apps.length, apps };
       }
 
       case 'list_inputs': {
         const inputs = await this.tv.listInputs();
-        return { tv: this.config.tv.name, count: inputs.length, inputs };
+        return { tv: this.tv.getTvName(), count: inputs.length, inputs };
       }
 
       case 'switch_input': {
@@ -524,11 +524,18 @@ export class HomeMcpServer {
     params: Record<string, unknown> | undefined,
     wakeIfAsleep: boolean,
   ): Promise<{ appId: string; wokeTv: boolean }> {
+    const canWake = wakeIfAsleep && this.tv.hasMacConfigured();
     try {
-      const res = await this.tv.launchApp(app, params);
+      // When Wake-on-LAN is available, probe quickly (1.5s) instead of waiting 10s
+      // so a sleeping TV wakes up and launches almost immediately.
+      const res = await this.tv.launchApp(
+        app,
+        params,
+        canWake ? { connectTimeoutMs: 1_500 } : undefined,
+      );
       return { appId: res.appId, wokeTv: false };
     } catch (firstErr) {
-      if (!wakeIfAsleep || !this.config.tv.mac) {
+      if (!canWake) {
         throw firstErr;
       }
       // TV may be asleep — send Wake-on-LAN, wait until reachable, then launch the app.

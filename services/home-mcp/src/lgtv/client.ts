@@ -1,4 +1,4 @@
-import { loadPersistedTvKey, savePersistedTvKey, type LgTvConfig } from '../config.js';
+import { loadPersistedTvKey, readDiskTvConfig, savePersistedTvKey, type LgTvConfig } from '../config.js';
 import { sendWakeOnLan } from './wol.js';
 import { MinimalWebSocket } from './ws.js';
 
@@ -107,21 +107,117 @@ export function resolveLgAppId(nameOrId: string): string {
   return LG_APP_ALIASES[normalized] ?? LG_APP_ALIASES[spaced] ?? trimmed;
 }
 
+/** Normalizes app names for fuzzy matching against `listLaunchPoints` titles/IDs. */
+function normalizeAppMatchKey(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/** Finds the best matching installed app ID from `listApps()` for a friendly name. */
+export function matchInstalledApp(query: string, apps: TvAppInfo[]): TvAppInfo | undefined {
+  const target = normalizeAppMatchKey(query);
+  if (!target) return undefined;
+
+  // 1. Exact normalized title or ID match
+  const exact = apps.find(
+    (a) => normalizeAppMatchKey(a.title) === target || normalizeAppMatchKey(a.id) === target,
+  );
+  if (exact) return exact;
+
+  // 2. Title or ID contains the target (e.g. "applemusic" in "Apple Music" or "com.apple.applemusic")
+  const contains = apps.find(
+    (a) => normalizeAppMatchKey(a.title).includes(target) || normalizeAppMatchKey(a.id).includes(target),
+  );
+  return contains;
+}
+
+class SsapRemoteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SsapRemoteError';
+  }
+}
+
+interface PendingSsapWaiter {
+  resolve: (msg: SsapMessage) => void;
+  reject: (err: Error) => void;
+  onPrompt?: () => void;
+}
+
+interface PooledSsapSession {
+  ws: MinimalWebSocket;
+  ip: string;
+  port: number;
+  pending: Map<string, PendingSsapWaiter>;
+  idleTimer?: NodeJS.Timeout;
+  closed: boolean;
+}
+
+const SESSION_IDLE_TTL_MS = 60_000;
+
 export class LgTvClient {
   private reqCounter = 1;
+  private preferredPort: number | undefined;
+  private activeSession: PooledSsapSession | null = null;
+  private lastConfigMtimeMs = -1;
 
-  constructor(private readonly config: LgTvConfig) {}
+  constructor(private readonly config: LgTvConfig) {
+    this.preferredPort = config.port;
+  }
+
+  /**
+   * Reloads TV fields from `~/.eevee-home/config.json` when the file changes on
+   * disk (e.g. after pairing a TV in Eevee Settings), without overwriting
+   * explicit environment variable overrides.
+   */
+  refreshConfigFromDisk(): void {
+    const cfg = this.config;
+    if (!cfg?.configPath) return;
+    const disk = readDiskTvConfig(cfg.configPath);
+    if (!disk || disk.mtimeMs === this.lastConfigMtimeMs) return;
+    this.lastConfigMtimeMs = disk.mtimeMs;
+    const locked = cfg.envLockedFields ?? {};
+
+    const nextIp = !locked.ip && disk.tv.ip?.trim() ? disk.tv.ip.trim() : cfg.ip;
+    if (nextIp !== cfg.ip) {
+      cfg.ip = nextIp;
+      this.close();
+      this.preferredPort = cfg.port;
+    }
+    if (!locked.mac && disk.tv.mac?.trim()) cfg.mac = disk.tv.mac.trim();
+    if (!locked.port && typeof disk.tv.port === 'number' && disk.tv.port > 0) {
+      cfg.port = disk.tv.port;
+      this.preferredPort = disk.tv.port;
+    }
+    if (!locked.broadcastAddress && disk.tv.broadcastAddress?.trim()) {
+      cfg.broadcastAddress = disk.tv.broadcastAddress.trim();
+    }
+    if (!locked.clientKey && disk.tv.clientKey?.trim()) cfg.clientKey = disk.tv.clientKey.trim();
+    if (!locked.name && disk.tv.name?.trim()) cfg.name = disk.tv.name.trim();
+  }
+
+  getTvName(): string {
+    this.refreshConfigFromDisk();
+    return this.config?.name || 'LG TV';
+  }
+
+  hasMacConfigured(): boolean {
+    this.refreshConfigFromDisk();
+    return Boolean(this.config?.mac);
+  }
 
   isConfigured(): boolean {
-    return Boolean(this.config.ip);
+    this.refreshConfigFromDisk();
+    return Boolean(this.config?.ip);
   }
 
   hasPairingKey(): boolean {
-    if (!this.config.ip) return false;
+    this.refreshConfigFromDisk();
+    if (!this.config?.ip) return false;
     return Boolean(this.config.clientKey || loadPersistedTvKey(this.config.keyStorePath, this.config.ip));
   }
 
   getStatusSummary(): Record<string, unknown> {
+    this.refreshConfigFromDisk();
     return {
       name: this.config.name,
       configured: this.isConfigured(),
@@ -131,7 +227,21 @@ export class LgTvClient {
     };
   }
 
+  /** Closes any pooled WebSocket session cleanly. */
+  close(): void {
+    const session = this.activeSession;
+    if (!session) return;
+    this.activeSession = null;
+    session.closed = true;
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = undefined;
+    }
+    session.ws.close();
+  }
+
   async powerOn(waitForReady = true): Promise<{ woke: boolean; ready: boolean; message: string }> {
+    this.refreshConfigFromDisk();
     if (!this.config.mac) {
       throw new Error(
         'LGTV_MAC is not configured. Set LGTV_MAC (e.g. AA:BB:CC:DD:EE:FF) to wake the LG TV over Wake-on-LAN.',
@@ -140,6 +250,7 @@ export class LgTvClient {
 
     await sendWakeOnLan(this.config.mac, {
       broadcastAddress: this.config.broadcastAddress,
+      intervalMs: 50,
     });
 
     if (!waitForReady || !this.config.ip) {
@@ -150,18 +261,22 @@ export class LgTvClient {
       };
     }
 
-    // Poll briefly until webOS accepts a socket connection (usually 3-8 seconds).
-    const deadline = Date.now() + 10_000;
+    // Poll with fast parallel port race until webOS accepts a socket connection
+    // (usually 2-6 seconds). Keeps the registered session pooled so the next
+    // command (like launchApp) executes immediately with zero reconnect delay.
+    const deadline = Date.now() + 12_000;
     while (Date.now() < deadline) {
       try {
-        await this.withSession(async () => undefined, 2_500);
+        await this.ensureSession(1_500);
         return {
           woke: true,
           ready: true,
           message: `${this.config.name} is awake and connected.`,
         };
       } catch {
-        await new Promise((r) => setTimeout(r, 1_200));
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise((r) => setTimeout(r, Math.min(400, remaining)));
       }
     }
 
@@ -173,20 +288,53 @@ export class LgTvClient {
   }
 
   async powerOff(): Promise<Record<string, unknown>> {
-    return this.request('ssap://system/turnOff');
+    const res = await this.request('ssap://system/turnOff');
+    this.close();
+    return res;
   }
 
   async launchApp(
     appNameOrId: string,
     params?: Record<string, unknown>,
+    options?: { connectTimeoutMs?: number },
   ): Promise<{ appId: string; response: Record<string, unknown> }> {
     const appId = resolveLgAppId(appNameOrId);
-    const payload: Record<string, unknown> = { id: appId };
-    if (params && Object.keys(params).length > 0) {
-      payload.params = params;
+    const buildPayload = (id: string): Record<string, unknown> => {
+      const payload: Record<string, unknown> = { id };
+      if (params && Object.keys(params).length > 0) {
+        payload.params = params;
+      }
+      return payload;
+    };
+
+    try {
+      const response = await this.request(
+        'ssap://system.launcher/launch',
+        buildPayload(appId),
+        options?.connectTimeoutMs,
+      );
+      return { appId, response };
+    } catch (err) {
+      // If the TV itself rejected the app ID (connected & registered, so TV is awake),
+      // look up the real installed app ID via listApps() on the already-open session and retry.
+      if (err instanceof SsapRemoteError) {
+        try {
+          const installed = await this.listApps();
+          const match = matchInstalledApp(appNameOrId, installed);
+          if (match && match.id !== appId) {
+            const response = await this.request(
+              'ssap://system.launcher/launch',
+              buildPayload(match.id),
+              options?.connectTimeoutMs,
+            );
+            return { appId: match.id, response };
+          }
+        } catch {
+          // Fall through and throw the original error.
+        }
+      }
+      throw err;
     }
-    const response = await this.request('ssap://system.launcher/launch', payload);
-    return { appId, response };
   }
 
   async listApps(): Promise<TvAppInfo[]> {
@@ -256,14 +404,108 @@ export class LgTvClient {
     return this.request('ssap://system.notifications/createToast', { message });
   }
 
-  async request(uri: string, payload?: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return this.withSession(async (send) => send(uri, payload));
+  async request(
+    uri: string,
+    payload?: Record<string, unknown>,
+    connectTimeoutMs = 3_000,
+  ): Promise<Record<string, unknown>> {
+    const reused = this.activeSession !== null && !this.activeSession.closed;
+    try {
+      const session = await this.ensureSession(connectTimeoutMs);
+      return await this.sendOnSession(session, uri, payload);
+    } catch (err) {
+      // If a previously pooled socket went stale (e.g. TV closed idle socket),
+      // transparently reconnect once and retry.
+      if (reused && !(err instanceof SsapRemoteError)) {
+        this.close();
+        const fresh = await this.ensureSession(connectTimeoutMs);
+        return await this.sendOnSession(fresh, uri, payload);
+      }
+      throw err;
+    }
   }
 
-  private async withSession<T>(
-    fn: (send: (uri: string, payload?: Record<string, unknown>) => Promise<Record<string, unknown>>) => Promise<T>,
-    connectTimeoutMs = 5_000,
-  ): Promise<T> {
+  private bumpIdleTimer(session: PooledSsapSession): void {
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    session.idleTimer = setTimeout(() => {
+      if (this.activeSession === session) {
+        this.close();
+      }
+    }, SESSION_IDLE_TTL_MS);
+    session.idleTimer.unref();
+  }
+
+  private async connectFastestPort(
+    ip: string,
+    connectTimeoutMs: number,
+  ): Promise<{ ws: MinimalWebSocket; port: number }> {
+    const explicitPort = this.config.port ?? this.preferredPort;
+    const trySingle = async (port: number): Promise<{ ws: MinimalWebSocket; port: number }> => {
+      const protocol = port === 3001 ? 'wss' : 'ws';
+      const candidate = new MinimalWebSocket({
+        url: `${protocol}://${ip}:${port}`,
+        timeoutMs: connectTimeoutMs,
+        rejectUnauthorized: false,
+      });
+      await candidate.connect();
+      return { ws: candidate, port };
+    };
+
+    // If we know the working port, try it directly first (zero wasted sockets).
+    if (explicitPort !== undefined) {
+      try {
+        return await trySingle(explicitPort);
+      } catch (err) {
+        // If this was only a cached preferredPort (not user-pinned config.port),
+        // clear it and fall back to racing both ports.
+        if (this.config.port !== undefined) {
+          throw err;
+        }
+        this.preferredPort = undefined;
+      }
+    }
+
+    // Race wss://:3001 and ws://:3000 in parallel so port-3000 TVs don't stall
+    // for 5s and sleeping TVs fail in 1x timeout instead of 2x timeout.
+    const candidates: Array<{ port: number; ws: MinimalWebSocket }> = [3001, 3000].map((port) => ({
+      port,
+      ws: new MinimalWebSocket({
+        url: `${port === 3001 ? 'wss' : 'ws'}://${ip}:${port}`,
+        timeoutMs: connectTimeoutMs,
+        rejectUnauthorized: false,
+      }),
+    }));
+
+    let winner: MinimalWebSocket | null = null;
+    try {
+      const result = await Promise.any(
+        candidates.map(async (entry) => {
+          await entry.ws.connect();
+          return entry;
+        }),
+      );
+      winner = result.ws;
+      for (const entry of candidates) {
+        if (entry.ws !== winner) {
+          entry.ws.close();
+        }
+      }
+      this.preferredPort = result.port;
+      return result;
+    } catch (aggErr) {
+      for (const entry of candidates) {
+        entry.ws.close();
+      }
+      const firstErr =
+        aggErr instanceof AggregateError && aggErr.errors.length > 0
+          ? aggErr.errors[0]
+          : aggErr;
+      throw firstErr instanceof Error ? firstErr : new Error(String(firstErr));
+    }
+  }
+
+  private async ensureSession(connectTimeoutMs = 3_000): Promise<PooledSsapSession> {
+    this.refreshConfigFromDisk();
     if (!this.config.ip) {
       throw new Error(
         'LG TV is not configured. Set LGTV_IP (and optionally LGTV_MAC for Wake-on-LAN) in your environment or ~/.eevee-home/config.json.',
@@ -271,42 +513,33 @@ export class LgTvClient {
     }
 
     const ip = this.config.ip;
-    const candidateUrls = this.config.port
-      ? [`${this.config.port === 3001 ? 'wss' : 'ws'}://${ip}:${this.config.port}`]
-      : [`wss://${ip}:3001`, `ws://${ip}:3000`];
-
-    let ws: MinimalWebSocket | null = null;
-    let lastError: Error | null = null;
-
-    for (const url of candidateUrls) {
-      const candidate = new MinimalWebSocket({
-        url,
-        timeoutMs: connectTimeoutMs,
-        rejectUnauthorized: false,
-      });
-      try {
-        await candidate.connect();
-        ws = candidate;
-        break;
-      } catch (err) {
-        lastError = err instanceof Error ? err : new Error(String(err));
-        candidate.close();
-      }
+    if (this.activeSession && !this.activeSession.closed && this.activeSession.ip === ip) {
+      this.bumpIdleTimer(this.activeSession);
+      return this.activeSession;
     }
 
-    if (!ws) {
+    this.close();
+
+    let connected: { ws: MinimalWebSocket; port: number };
+    try {
+      connected = await this.connectFastestPort(ip, connectTimeoutMs);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
       throw new Error(
-        `Could not connect to ${this.config.name} at ${ip}. Is the TV turned on and connected to the same Wi-Fi? (${lastError?.message ?? 'connection failed'})`,
+        `Could not connect to ${this.config.name} at ${ip}. Is the TV turned on and connected to the same Wi-Fi? (${message})`,
       );
     }
 
-    const activeWs = ws;
-    const pending = new Map<
-      string,
-      { resolve: (msg: SsapMessage) => void; reject: (err: Error) => void; onPrompt?: () => void }
-    >();
+    const pending = new Map<string, PendingSsapWaiter>();
+    const session: PooledSsapSession = {
+      ws: connected.ws,
+      ip,
+      port: connected.port,
+      pending,
+      closed: false,
+    };
 
-    activeWs.on('message', (raw: string) => {
+    connected.ws.on('message', (raw: string) => {
       let msg: SsapMessage;
       try {
         msg = JSON.parse(raw) as SsapMessage;
@@ -324,65 +557,83 @@ export class LgTvClient {
 
       pending.delete(msg.id);
       if (msg.type === 'error') {
-        waiter.reject(new Error(msg.error || 'LG TV returned an error'));
+        waiter.reject(new SsapRemoteError(msg.error || 'LG TV returned an error'));
       } else {
         waiter.resolve(msg);
       }
     });
 
-    activeWs.on('close', () => {
+    const onDisconnect = (): void => {
+      session.closed = true;
+      if (session.idleTimer) {
+        clearTimeout(session.idleTimer);
+        session.idleTimer = undefined;
+      }
+      if (this.activeSession === session) {
+        this.activeSession = null;
+      }
       for (const waiter of pending.values()) {
         waiter.reject(new Error('LG TV closed the connection'));
       }
       pending.clear();
-    });
+    };
+
+    connected.ws.on('close', onDisconnect);
+    connected.ws.on('error', onDisconnect);
 
     try {
-      await this.register(activeWs, ip, pending);
-
-      const send = (uri: string, payload?: Record<string, unknown>): Promise<Record<string, unknown>> => {
-        const id = `req_${this.reqCounter++}`;
-        return new Promise<Record<string, unknown>>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            pending.delete(id);
-            reject(new Error(`LG TV request timed out (${uri})`));
-          }, 8_000);
-
-          pending.set(id, {
-            resolve: (msg) => {
-              clearTimeout(timer);
-              resolve(msg.payload ?? { returnValue: true });
-            },
-            reject: (err) => {
-              clearTimeout(timer);
-              reject(err);
-            },
-          });
-
-          activeWs.sendText(
-            JSON.stringify({
-              id,
-              type: 'request',
-              uri,
-              ...(payload ? { payload } : {}),
-            }),
-          );
-        });
-      };
-
-      return await fn(send);
-    } finally {
-      activeWs.close();
+      await this.register(connected.ws, ip, pending);
+    } catch (err) {
+      session.closed = true;
+      connected.ws.close();
+      throw err;
     }
+
+    this.activeSession = session;
+    this.bumpIdleTimer(session);
+    return session;
+  }
+
+  private sendOnSession(
+    session: PooledSsapSession,
+    uri: string,
+    payload?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    this.bumpIdleTimer(session);
+    const id = `req_${this.reqCounter++}`;
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        session.pending.delete(id);
+        reject(new Error(`LG TV request timed out (${uri})`));
+      }, 8_000);
+
+      session.pending.set(id, {
+        resolve: (msg) => {
+          clearTimeout(timer);
+          this.bumpIdleTimer(session);
+          resolve(msg.payload ?? { returnValue: true });
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+
+      session.ws.sendText(
+        JSON.stringify({
+          id,
+          type: 'request',
+          uri,
+          ...(payload ? { payload } : {}),
+        }),
+      );
+    });
   }
 
   private async register(
     ws: MinimalWebSocket,
     ip: string,
-    pending: Map<
-      string,
-      { resolve: (msg: SsapMessage) => void; reject: (err: Error) => void; onPrompt?: () => void }
-    >,
+    pending: Map<string, PendingSsapWaiter>,
   ): Promise<void> {
     const savedKey = this.config.clientKey || loadPersistedTvKey(this.config.keyStorePath, ip);
     const id = `reg_${this.reqCounter++}`;

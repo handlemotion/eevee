@@ -22,11 +22,14 @@ export interface IdleWatchdogOptions {
 export class IdleWatchdog {
   private timer: ReturnType<typeof setInterval> | undefined;
   private lastSoundAt: number;
+  private busyCount = 0;
+  private timeoutMs: number;
   private readonly threshold: number;
   private readonly pollIntervalMs: number;
   private readonly now: () => number;
 
   constructor(private readonly options: IdleWatchdogOptions) {
+    this.timeoutMs = options.timeoutMs;
     this.threshold = options.silenceThreshold ?? 0.045;
     this.pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 500);
     this.now = options.now ?? (() => Date.now());
@@ -37,11 +40,39 @@ export class IdleWatchdog {
     this.stop();
     this.lastSoundAt = this.now();
     this.timer = globalThis.setInterval(() => {
-      if (this.now() - this.lastSoundAt >= this.options.timeoutMs) {
+      if (this.busyCount > 0) return;
+      if (this.now() - this.lastSoundAt >= this.timeoutMs) {
         this.stop();
         this.options.onSilence();
       }
     }, this.pollIntervalMs);
+  }
+
+  /** Update the silence timeout dynamically (e.g. if user changes Settings mid-call). */
+  setTimeoutMs(timeoutMs: number): void {
+    this.timeoutMs = timeoutMs;
+  }
+
+  /**
+   * Suspend silence expiration while Eevee is actively doing work (e.g. running
+   * a tool call). Ref-counted so concurrent tool calls don't prematurely resume
+   * the countdown.
+   */
+  beginBusy(): void {
+    this.busyCount += 1;
+    this.lastSoundAt = this.now();
+  }
+
+  /** Resume silence tracking when a unit of work finishes, giving a fresh window. */
+  endBusy(): void {
+    if (this.busyCount > 0) {
+      this.busyCount -= 1;
+    }
+    this.lastSoundAt = this.now();
+  }
+
+  get isBusy(): boolean {
+    return this.busyCount > 0;
   }
 
   /** Call on every audio frame. Anything above the noise floor resets the clock. */
@@ -55,6 +86,7 @@ export class IdleWatchdog {
   }
 
   stop(): void {
+    this.busyCount = 0;
     if (this.timer !== undefined) {
       globalThis.clearInterval(this.timer);
       this.timer = undefined;
@@ -62,10 +94,11 @@ export class IdleWatchdog {
   }
 
   get idleMs(): number {
+    if (this.busyCount > 0) return 0;
     return this.now() - this.lastSoundAt;
   }
 
   get remainingMs(): number {
-    return Math.max(0, this.options.timeoutMs - this.idleMs);
+    return Math.max(0, this.timeoutMs - this.idleMs);
   }
 }

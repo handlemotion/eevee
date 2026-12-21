@@ -1346,6 +1346,9 @@ async function boot(): Promise<void> {
               audioElement: dom.remoteAudio,
               onLevel: (aiLevel) => {
                 bridge.reportAudioLevel(aiLevel);
+                if (phase === 'live' && aiLevel > 0.045) {
+                  watchdog?.noteActivity();
+                }
               },
             });
           }
@@ -1427,6 +1430,8 @@ async function boot(): Promise<void> {
           addLog(`${source === 'user' ? 'You' : 'Granola'}: ${text}`);
         },
         onActivity: () => watchdog?.noteActivity(),
+        onToolStart: () => watchdog?.beginBusy(),
+        onToolEnd: () => watchdog?.endBusy(),
         onLog: (msg) => addLog(msg),
       },
     });
@@ -1939,6 +1944,7 @@ async function boot(): Promise<void> {
 
   bridge.onSettingsChanged((updated) => {
     settings = updated;
+    watchdog?.setTimeoutMs(settings.idleTimeoutMs);
     if (session === undefined && apiKey.configured && phase !== 'error') {
       phase = settings.wakeWordEnabled && wakeState.status === 'ready' ? 'listening' : 'idle';
     }
