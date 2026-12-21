@@ -435,7 +435,7 @@ export function TaskDetailView({ task, onCancel, onOpenExternal, onBack }: TaskD
   const hasLogs = Boolean(task.stderr || (task.output && task.output !== resultText) || toolsUsed.length > 0 || task.usage);
 
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-[720px] flex-1 flex-col overflow-y-auto px-6 pt-9 pb-8">
+    <div className="mx-auto flex min-h-0 w-full max-w-[720px] flex-1 flex-col overflow-y-auto px-3.5 pt-5 pb-8 sm:px-6 sm:pt-9">
       {onBack ? (
         <button
           type="button"
