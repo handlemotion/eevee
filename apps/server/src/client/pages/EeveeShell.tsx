@@ -1411,90 +1411,96 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
             </button>
           </div>
 
-          <nav className="app-no-drag flex items-center gap-1 justify-self-center" aria-label="Primary">
+          <nav
+            className="app-no-drag grid grid-cols-[1fr_auto_1fr] items-center gap-1 justify-self-center"
+            aria-label="Primary"
+          >
+            <div className="flex items-center justify-end gap-1">
+              <button
+                type="button"
+                onClick={() => selectSection('connections')}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors ${
+                  selectedTask === null && activeSection === 'connections'
+                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
+                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <IconPuzzle
+                  size={14}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    selectedTask === null && activeSection === 'connections'
+                      ? 'text-[var(--sidebar-nav-icon-active)]'
+                      : 'text-[var(--sidebar-nav-icon)]'
+                  }`}
+                />
+                <span>Connections</span>
+                {mcpAuthRequired.length > 0 ? (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--warn)]"
+                    title={`${mcpAuthRequired.map((c) => c.name).join(', ')} need${mcpAuthRequired.length === 1 ? 's' : ''} sign-in`}
+                  />
+                ) : null}
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => selectSection('chat')}
-              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal whitespace-nowrap transition-colors ${
+              title="Eevee"
+              aria-label="Eevee"
+              className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-0 p-0 transition-colors ${
                 selectedTask === null && activeSection === 'chat'
-                  ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
-                  : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
+                  ? 'bg-[var(--sidebar-item-active)]'
+                  : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
               }`}
             >
-              <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
-                <MiniOrb size="2xs" live={voiceActive && !chatState.voiceMuted} />
-              </span>
-              <span>Eevee</span>
+              <MiniOrb size="2xs" live={voiceActive && !chatState.voiceMuted} />
             </button>
 
-            <button
-              type="button"
-              onClick={() => selectSection('connections')}
-              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal whitespace-nowrap transition-colors ${
-                selectedTask === null && activeSection === 'connections'
-                  ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
-                  : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
-              }`}
-            >
-              <IconPuzzle
-                size={14}
-                aria-hidden="true"
-                className={`shrink-0 transition-colors ${
-                  selectedTask === null && activeSection === 'connections'
-                    ? 'text-[var(--sidebar-nav-icon-active)]'
-                    : 'text-[var(--sidebar-nav-icon)]'
-                }`}
-              />
-              <span>Connections</span>
-              {mcpAuthRequired.length > 0 ? (
-                <span
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--warn)]"
-                  title={`${mcpAuthRequired.map((c) => c.name).join(', ')} need${mcpAuthRequired.length === 1 ? 's' : ''} sign-in`}
-                />
-              ) : null}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => selectSection('vault')}
-              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal whitespace-nowrap transition-colors ${
-                selectedTask === null && activeSection === 'vault'
-                  ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
-                  : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
-              }`}
-            >
-              <IconKeyhole2
-                size={14}
-                aria-hidden="true"
-                className={`shrink-0 transition-colors ${
+            <div className="flex items-center justify-start gap-1">
+              <button
+                type="button"
+                onClick={() => selectSection('vault')}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors ${
                   selectedTask === null && activeSection === 'vault'
-                    ? 'text-[var(--sidebar-nav-icon-active)]'
-                    : 'text-[var(--sidebar-nav-icon)]'
+                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
+                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
                 }`}
-              />
-              <span>Vault</span>
-            </button>
+              >
+                <IconKeyhole2
+                  size={14}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    selectedTask === null && activeSection === 'vault'
+                      ? 'text-[var(--sidebar-nav-icon-active)]'
+                      : 'text-[var(--sidebar-nav-icon)]'
+                  }`}
+                />
+                <span>Vault</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => selectSection('memory')}
-              className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal whitespace-nowrap transition-colors ${
-                selectedTask === null && activeSection === 'memory'
-                  ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
-                  : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
-              }`}
-            >
-              <IconBrain
-                size={14}
-                aria-hidden="true"
-                className={`shrink-0 transition-colors ${
+              <button
+                type="button"
+                onClick={() => selectSection('memory')}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors ${
                   selectedTask === null && activeSection === 'memory'
-                    ? 'text-[var(--sidebar-nav-icon-active)]'
-                    : 'text-[var(--sidebar-nav-icon)]'
+                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
+                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
                 }`}
-              />
-              <span>Memory</span>
-            </button>
+              >
+                <IconBrain
+                  size={14}
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    selectedTask === null && activeSection === 'memory'
+                      ? 'text-[var(--sidebar-nav-icon-active)]'
+                      : 'text-[var(--sidebar-nav-icon)]'
+                  }`}
+                />
+                <span>Memory</span>
+              </button>
+            </div>
           </nav>
 
           <div className="flex items-center gap-1.5 justify-self-end pr-1.5">
