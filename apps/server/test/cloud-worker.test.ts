@@ -7,6 +7,7 @@ import {
   createWorkerSessionToken,
   resolveCloudTaskRunner,
   resolveCloudWorkerForUser,
+  wakeFlyMachineIfConfigured,
 } from '../src/tasks/cloud-worker.js';
 import type { Env } from '../src/env.js';
 
@@ -132,4 +133,30 @@ test('createWorkerSessionToken inserts a long-lived session token into D1', asyn
   assert.equal(inserts.length, 1);
   assert.equal(inserts[0]!.args[5], 'Hetzner VPS');
   assert.equal(inserts[0]!.args[6], 'user-42');
+});
+
+test('wakeFlyMachineIfConfigured calls Fly Machines start API when env is configured', async () => {
+  const calls: Array<{ url: string; method?: string; auth?: string }> = [];
+  const env = {
+    DB: makeMockDb([]),
+    FLY_API_TOKEN: 'fly-secret-tok',
+    FLY_APP_NAME: 'eevee-worker',
+    FLY_MACHINE_ID: 'mach_123',
+  } as unknown as Env;
+
+  const res = await wakeFlyMachineIfConfigured(env, 'user-1', (async (input, init) => {
+    calls.push({
+      url: String(input),
+      method: init?.method,
+      auth: (init?.headers as Record<string, string>)?.authorization,
+    });
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch);
+
+  assert.equal(res.configured, true);
+  assert.equal(res.woke, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.url, 'https://api.machines.dev/v1/apps/eevee-worker/machines/mach_123/start');
+  assert.equal(calls[0]!.method, 'POST');
+  assert.equal(calls[0]!.auth, 'Bearer fly-secret-tok');
 });

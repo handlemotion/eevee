@@ -43,6 +43,9 @@ export interface Env {
   MEMORY_MODEL?: string;
   OPENAI_OAUTH_CLIENT_ID?: string;
   OPENAI_OAUTH_CLIENT_SECRET?: string;
+  FLY_API_TOKEN?: string;
+  FLY_APP_NAME?: string;
+  FLY_MACHINE_ID?: string;
   TOKEN_TTL_SECONDS?: string;
   SESSION_IDLE_TIMEOUT_SECONDS?: string;
   EMBEDDING_DIMENSIONS?: string;

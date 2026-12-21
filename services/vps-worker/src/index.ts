@@ -4,7 +4,10 @@ import { VpsCloudWorker } from './worker.js';
 
 async function main(): Promise<void> {
   const config = loadVpsWorkerConfig();
-  const worker = new VpsCloudWorker({ config });
+  const worker = new VpsCloudWorker({
+    config,
+    onIdleShutdown: () => process.exit(0),
+  });
 
   const shutdown = (signal: string) => {
     console.log(`[eevee-vps-worker] Received ${signal}, shutting down...`);

@@ -70,6 +70,7 @@ import {
 import {
   resolveCloudTaskRunner,
   resolveCloudWorkerForUser,
+  wakeFlyMachineIfConfigured,
 } from '../tasks/cloud-worker.js';
 import { openVaultForTask } from '../vault/store.js';
 import { buildVaultPromptSection, type TaskVaultEntry } from '../vault/types.js';
@@ -644,6 +645,11 @@ export class TaskCoordinator extends DurableObject<Env> {
         .bind(cloudWorker.id, runner, effectiveModel, Date.now(), taskId)
         .run();
 
+      // If this cloud worker runs on a scale-to-zero Fly.io Machine, wake it immediately.
+      const flyWake = !cloudWorker.online
+        ? await wakeFlyMachineIfConfigured(this.env, input.userId)
+        : { configured: false, woke: false };
+
       const sandboxMcpNames = taskMcp.serverNames.includes('computer')
         ? taskMcp.serverNames
         : ['computer', ...taskMcp.serverNames];
@@ -658,6 +664,7 @@ export class TaskCoordinator extends DurableObject<Env> {
           computerId: cloudWorker.id,
           computerName: cloudWorker.name,
           workerOnline: cloudWorker.online,
+          ...(flyWake.configured ? { flyWoke: flyWake.woke } : {}),
           runner,
           mcpServers: sandboxMcpNames,
           vaultItemCount: vaultItems.length,

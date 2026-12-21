@@ -15,6 +15,8 @@ export interface VpsWorkerConfig {
   pollIntervalMs: number;
   progressIntervalMs: number;
   defaultTimeoutSeconds: number;
+  /** Exit cleanly with code 0 after this many idle seconds (0 = disabled; use ~300 on Fly.io to scale to zero). */
+  idleShutdownSeconds: number;
   claudeBin: string;
   codexBin: string;
   agyBin: string;
@@ -70,6 +72,7 @@ export function loadVpsWorkerConfig(env: NodeJS.ProcessEnv = process.env): VpsWo
     pollIntervalMs: readPositiveInt(env.EEVEE_POLL_MS, 2_500, 500, 30_000),
     progressIntervalMs: readPositiveInt(env.EEVEE_PROGRESS_MS, 2_000, 500, 15_000),
     defaultTimeoutSeconds: readPositiveInt(env.EEVEE_DEFAULT_TIMEOUT_SECONDS, 900, 30, 3600),
+    idleShutdownSeconds: readPositiveInt(env.EEVEE_IDLE_SHUTDOWN_SECONDS, 0, 0, 86_400),
     claudeBin: (env.CLAUDE_BIN || 'claude').trim(),
     codexBin: (env.CODEX_BIN || 'codex').trim(),
     agyBin: (env.AGY_BIN || 'agy').trim(),

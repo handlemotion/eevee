@@ -25,6 +25,7 @@ function makeTestConfig(overrides: Partial<VpsWorkerConfig> = {}): VpsWorkerConf
     pollIntervalMs: 100,
     progressIntervalMs: 80,
     defaultTimeoutSeconds: 30,
+    idleShutdownSeconds: 0,
     claudeBin: 'claude',
     codexBin: 'codex',
     agyBin: 'agy',
@@ -253,6 +254,28 @@ test('VpsCloudWorker registers as cloud-worker, claims task, streams progress, a
     const complete = requests.find((r) => r.url.endsWith('/tasks/task-abc/complete'));
     assert.ok(complete);
     assert.equal((complete.body as { status: string }).status, 'completed');
+  } finally {
+    worker.stop();
+    rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });
+  }
+});
+
+test('VpsCloudWorker triggers onIdleShutdown when idleShutdownSeconds elapses with no tasks', async () => {
+  const config = makeTestConfig({ idleShutdownSeconds: 0.05 as unknown as number });
+  let shutDown = false;
+  const worker = new VpsCloudWorker({
+    config,
+    fetchImpl: (async () => new Response(JSON.stringify({ task: null }), { status: 200 })) as typeof fetch,
+    logger: { info() {}, warn() {}, error() {} },
+    onIdleShutdown: () => {
+      shutDown = true;
+    },
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 70));
+    await worker.pollOnce();
+    assert.equal(shutDown, true);
   } finally {
     worker.stop();
     rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });

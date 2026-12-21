@@ -31,6 +31,7 @@ export interface VpsCloudWorkerOptions {
   fetchImpl?: typeof fetch;
   executeTask?: typeof executeCloudTask;
   logger?: VpsWorkerLogger;
+  onIdleShutdown?: () => void;
 }
 
 export class VpsCloudWorker {
@@ -38,17 +39,20 @@ export class VpsCloudWorker {
   private readonly fetchImpl: typeof fetch;
   private readonly executeTask: typeof executeCloudTask;
   private readonly logger: VpsWorkerLogger;
+  private readonly onIdleShutdown: (() => void) | undefined;
   private readonly activeTasks = new Map<string, AbortController>();
   private running = false;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
   private pollInFlight = false;
   private currentDelayMs: number;
+  private lastActivityAt = Date.now();
 
   constructor(opts: VpsCloudWorkerOptions) {
     this.config = opts.config;
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.executeTask = opts.executeTask ?? executeCloudTask;
     this.logger = opts.logger ?? defaultLogger;
+    this.onIdleShutdown = opts.onIdleShutdown;
     this.currentDelayMs = this.config.pollIntervalMs;
   }
 
@@ -104,6 +108,7 @@ export class VpsCloudWorker {
   async start(): Promise<void> {
     if (this.running) return;
     this.running = true;
+    this.lastActivityAt = Date.now();
     await this.register();
     this.scheduleNextPoll(100);
   }
@@ -136,7 +141,21 @@ export class VpsCloudWorker {
 
         if (!res.task) break;
         claimedCount++;
+        this.lastActivityAt = Date.now();
         this.launchTask(res as ClaimedCloudTask);
+      }
+
+      if (
+        claimedCount === 0 &&
+        this.activeTasks.size === 0 &&
+        this.config.idleShutdownSeconds > 0 &&
+        Date.now() - this.lastActivityAt >= this.config.idleShutdownSeconds * 1000
+      ) {
+        this.logger.info(
+          `No tasks for ${this.config.idleShutdownSeconds}s; shutting down cleanly to scale to zero.`,
+        );
+        this.stop();
+        this.onIdleShutdown?.();
       }
       return claimedCount;
     } catch (err) {
@@ -160,6 +179,7 @@ export class VpsCloudWorker {
 
     void this.runClaimedTask(claimed, ctrl.signal).finally(() => {
       this.activeTasks.delete(taskId);
+      this.lastActivityAt = Date.now();
       if (this.running && !this.pollInFlight) {
         this.scheduleNextPoll(200);
       }

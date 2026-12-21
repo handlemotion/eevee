@@ -267,3 +267,61 @@ export async function createWorkerSessionToken(
 
   return { sessionId, token, expiresAt: expiresIso };
 }
+
+export interface FlyWakeResult {
+  configured: boolean;
+  woke: boolean;
+  status?: number;
+  error?: string;
+}
+
+/**
+ * Wakes a sleeping Fly.io Machine (`POST /v1/apps/:app/machines/:id/start`) so a
+ * scale-to-zero persistent cloud worker boots in ~2-3s and claims the queued task.
+ * Reads per-user secrets (`FLY_API_TOKEN`, `FLY_APP_NAME`, `FLY_MACHINE_ID`) first,
+ * falling back to server-level env bindings.
+ */
+export async function wakeFlyMachineIfConfigured(
+  env: Env,
+  userId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<FlyWakeResult> {
+  const [userToken, userApp, userMachine] = await Promise.all([
+    getSecret(env, userId, 'FLY_API_TOKEN').catch(() => undefined),
+    getSecret(env, userId, 'FLY_APP_NAME').catch(() => undefined),
+    getSecret(env, userId, 'FLY_MACHINE_ID').catch(() => undefined),
+  ]);
+
+  const apiToken = (userToken || env.FLY_API_TOKEN || '').trim();
+  const appName = (userApp || env.FLY_APP_NAME || '').trim();
+  const machineId = (userMachine || env.FLY_MACHINE_ID || '').trim();
+
+  if (!apiToken || !appName || !machineId) {
+    return { configured: false, woke: false };
+  }
+
+  try {
+    const res = await fetchImpl(
+      `https://api.machines.dev/v1/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(machineId)}/start`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${apiToken}`,
+          'content-type': 'application/json',
+        },
+      },
+    );
+    return {
+      configured: true,
+      woke: res.ok,
+      status: res.status,
+      ...(res.ok ? {} : { error: (await res.text().catch(() => '')).slice(0, 200) }),
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      woke: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}

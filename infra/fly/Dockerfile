@@ -1,0 +1,79 @@
+# Persistent scale-to-zero Fly.io Machine for Eevee cloud tasks
+# Runs Claude Code (priority) + cua-driver MCP + Google Chrome + Xvfb (:99)
+# Build context: repository root (see infra/fly/fly.toml)
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV HOME=/root
+ENV DISPLAY=:99
+ENV EEVEE_DISPLAY=:99
+ENV EEVEE_WORKSPACE=/data/workspace
+ENV EEVEE_WORKER_STATE_DIR=/data/worker-state
+ENV EEVEE_IDLE_SHUTDOWN_SECONDS=300
+ENV EEVEE_WORKER_CONCURRENCY=2
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl gnupg git jq unzip python3 sudo \
+    xvfb openbox dbus-x11 at-spi2-core xdotool \
+    x11vnc novnc websockify \
+    fonts-liberation fonts-noto-color-emoji \
+  && rm -rf /var/lib/apt/lists/*
+
+# Node.js 22 + pnpm
+RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+  && apt-get install -y --no-install-recommends nodejs \
+  && corepack enable \
+  && (corepack prepare pnpm@12.29.0 --activate || npm install -g pnpm) \
+  && rm -rf /var/lib/apt/lists/*
+
+# Google Chrome Stable (x86_64)
+RUN curl -fsSL -o /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends /tmp/chrome.deb \
+  && rm -f /tmp/chrome.deb \
+  && rm -rf /var/lib/apt/lists/*
+
+# GitHub CLI (gh)
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+  && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+  && apt-get update && apt-get install -y --no-install-recommends gh \
+  && rm -rf /var/lib/apt/lists/*
+
+# 1Password CLI (op)
+RUN tmp_op="$(mktemp -d)" \
+  && curl -fsSL -o "$tmp_op/op.zip" "https://cache.agilebits.com/dist/1P/op2/pkg/v2.31.1/op_linux_amd64_v2.31.1.zip" \
+  && python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extract('op', sys.argv[2])" "$tmp_op/op.zip" "$tmp_op" \
+  && install -m 0755 "$tmp_op/op" /usr/local/bin/op \
+  && rm -rf "$tmp_op"
+
+# Claude Code CLI (primary task engine)
+RUN npm install -g @anthropic-ai/claude-code
+
+# cua-driver (computer-use MCP server)
+RUN tmp_cua="$(mktemp)" \
+  && curl -fsSL https://cua.ai/driver/install.sh -o "$tmp_cua" \
+  && bash "$tmp_cua" --no-connect --no-test \
+  && rm -f "$tmp_cua" \
+  && if [ -f /root/.local/bin/cua-driver ] && [ ! -f /usr/local/bin/cua-driver ]; then \
+       install -m 0755 /root/.local/bin/cua-driver /usr/local/bin/cua-driver; \
+     fi
+
+# Build @eevee/shared and @eevee/vps-worker from monorepo
+WORKDIR /app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/shared/package.json packages/shared/tsconfig.json ./packages/shared/
+COPY services/vps-worker/package.json services/vps-worker/tsconfig.json ./services/vps-worker/
+RUN pnpm install --filter @eevee/shared... --filter @eevee/vps-worker... --frozen-lockfile || \
+    pnpm install --filter @eevee/shared... --filter @eevee/vps-worker...
+
+COPY packages/shared/src ./packages/shared/src
+COPY services/vps-worker/src ./services/vps-worker/src
+RUN pnpm --filter @eevee/shared run build && pnpm --filter @eevee/vps-worker run build
+
+COPY infra/fly/entrypoint.sh /usr/local/bin/eevee-fly-entrypoint
+RUN chmod 0755 /usr/local/bin/eevee-fly-entrypoint
+
+ENTRYPOINT ["/usr/local/bin/eevee-fly-entrypoint"]
