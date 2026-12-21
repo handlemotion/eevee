@@ -462,6 +462,7 @@ function startCloudSyncPolling(): void {
 
 function handleCloudSignOut(): void {
   computerTaskRunner?.stop();
+  chatService?.stopCloudSync();
   const status = store.clearCloudSession();
   tray?.setAuthState(false, '');
   tray?.setStatus(status.configured ? 'listening' : 'setup');
@@ -504,6 +505,7 @@ function startCloudSignIn(): Promise<{ ok: boolean; status: ReturnType<DesktopSt
         tray?.setStatus('listening');
         sendToRenderer('granola:api-key-changed', status);
         computerTaskRunner?.start();
+        chatService?.startCloudSync();
         void registerAndSyncCloudConfig();
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end('<h3>Signed in to Eevee</h3><p>You can close this tab and return to the app.</p>');
@@ -1769,6 +1771,7 @@ if (!gotSingleInstanceLock) {
 
     if (initialSession !== undefined) {
       computerTaskRunner.start();
+      chatService.startCloudSync();
       void registerAndSyncCloudConfig();
     }
 

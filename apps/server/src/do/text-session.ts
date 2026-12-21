@@ -522,6 +522,19 @@ export class TextSession extends DurableObject<Env> {
         };
         return Response.json(await this.handleTaskCompleted(body));
       }
+      if (request.method === 'GET' && url.pathname === '/chat/ws') {
+        const userId = url.searchParams.get('userId') ?? '';
+        const deviceId = url.searchParams.get('deviceId') ?? '';
+        return this.handleChatClientWebSocket(request, userId, deviceId);
+      }
+      if (request.method === 'POST' && url.pathname === '/chat/broadcast') {
+        const body = (await request.json()) as {
+          event: Record<string, unknown>;
+          excludeDeviceId?: string;
+        };
+        const delivered = this.broadcastToChatClients(body.event, body.excludeDeviceId);
+        return Response.json({ ok: true, delivered });
+      }
       if (request.method === 'GET' && url.pathname === '/status') {
         const st = this.getState();
         const queued =
@@ -536,7 +549,7 @@ export class TextSession extends DurableObject<Env> {
           idleDeadlineAt: st?.idleDeadlineAt ?? null,
           activeTurnId: st?.activeTurnId ?? null,
           queuedTurns: queued,
-          wsConnected: this.ctx.getWebSockets().length > 0,
+          wsConnected: this.getBridgeWebSockets().length > 0,
         });
       }
       if (request.method === 'POST' && url.pathname === '/reaction-sent') {
@@ -1116,6 +1129,75 @@ export class TextSession extends DurableObject<Env> {
     }
   }
 
+  private getBridgeWebSockets(): WebSocket[] {
+    return this.ctx.getWebSockets().filter((ws) => {
+      try {
+        const att = ws.deserializeAttachment() as { kind?: string } | null;
+        return att?.kind !== 'chat-client';
+      } catch {
+        return true;
+      }
+    });
+  }
+
+  private getChatClientWebSockets(): WebSocket[] {
+    return this.ctx.getWebSockets('chat-client');
+  }
+
+  private handleChatClientWebSocket(request: Request, userId: string, deviceId: string): Response {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return Response.json({ error: 'upgrade_required' }, { status: 426 });
+    }
+    if (!userId) {
+      return Response.json({ error: 'unauthorized' }, { status: 401 });
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server, ['chat-client', `user:${userId}`]);
+    server.serializeAttachment({
+      kind: 'chat-client',
+      userId,
+      deviceId: deviceId || undefined,
+    });
+
+    try {
+      server.send(JSON.stringify({ type: 'connected', ts: Date.now() }));
+    } catch {}
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private broadcastToChatClients(
+    event: Record<string, unknown>,
+    excludeDeviceId?: string,
+    excludeSocket?: WebSocket,
+  ): number {
+    const sockets = this.getChatClientWebSockets();
+    if (sockets.length === 0) return 0;
+
+    const payload = JSON.stringify(event);
+    let delivered = 0;
+    for (const ws of sockets) {
+      if (excludeSocket && ws === excludeSocket) continue;
+      if (excludeDeviceId) {
+        try {
+          const att = ws.deserializeAttachment() as { deviceId?: string } | null;
+          if (att?.deviceId && att.deviceId === excludeDeviceId) continue;
+        } catch {}
+      }
+      try {
+        ws.send(payload);
+        delivered += 1;
+      } catch {
+        try {
+          ws.close(1011, 'send_failed');
+        } catch {}
+      }
+    }
+    return delivered;
+  }
+
   private async handleBridgeWebSocket(request: Request, userId: string): Promise<Response> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return Response.json({ error: 'upgrade_required' }, { status: 426 });
@@ -1126,8 +1208,8 @@ export class TextSession extends DurableObject<Env> {
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    this.ctx.acceptWebSocket(server, [`user:${userId}`]);
-    server.serializeAttachment({ userId });
+    this.ctx.acceptWebSocket(server, ['bridge', `user:${userId}`]);
+    server.serializeAttachment({ kind: 'bridge', userId });
 
     const now = Date.now();
     const st = this.getState();
@@ -1154,7 +1236,7 @@ export class TextSession extends DurableObject<Env> {
     if (!st || st.userId !== userId) return st ?? this.upsertState(userId, {});
     if (st.state === 'draining' || st.state === 'sleeping') return st;
 
-    const sockets = this.ctx.getWebSockets();
+    const sockets = this.getBridgeWebSockets();
     if (sockets.length === 0) return st;
 
     // Only dispatch one turn at a time; if a turn is already claimed, wait for its reply.
@@ -1234,7 +1316,34 @@ export class TextSession extends DurableObject<Env> {
       return;
     }
 
-    const attachment = ws.deserializeAttachment() as { userId?: string } | null;
+    const attachment = ws.deserializeAttachment() as {
+      kind?: 'bridge' | 'chat-client';
+      userId?: string;
+      deviceId?: string;
+    } | null;
+
+    if (attachment?.kind === 'chat-client') {
+      if (data.type === 'ping') {
+        try {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        } catch {}
+        return;
+      }
+      if (data.type === 'chat.typing') {
+        this.broadcastToChatClients(
+          {
+            type: 'chat.typing',
+            active: Boolean(data.active),
+            ...(typeof data.entryId === 'string' ? { entryId: data.entryId } : {}),
+            ts: Date.now(),
+          },
+          undefined,
+          ws,
+        );
+      }
+      return;
+    }
+
     const st = this.getState();
     const userId = attachment?.userId || st?.userId || '';
     if (st && userId && st.userId === userId) {

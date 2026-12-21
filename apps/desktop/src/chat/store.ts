@@ -17,6 +17,17 @@ interface PersistedChatHistory {
  * Uses atomic write (temp file + rename) and caps history at 500 entries so the
  * continuous iMessage-style thread stays snappy across restarts.
  */
+function entryTimestamp(entry: ChatEntry): number {
+  switch (entry.kind) {
+    case 'call':
+      return entry.startedAt;
+    case 'task':
+      return entry.createdAt;
+    default:
+      return entry.at;
+  }
+}
+
 export class ChatStore {
   private readonly filePath: string;
   private entries: ChatEntry[];
@@ -84,6 +95,43 @@ export class ChatStore {
     this.entries[index] = next;
     this.persist();
     return { ...next };
+  }
+
+  upsertMany(incoming: ChatEntry[]): boolean {
+    if (incoming.length === 0) return false;
+    let changed = false;
+    const byId = new Map<string, number>();
+    for (let i = 0; i < this.entries.length; i++) {
+      byId.set(this.entries[i]!.id, i);
+    }
+
+    for (const item of incoming) {
+      const idx = byId.get(item.id);
+      if (idx === undefined) {
+        this.entries.push(item);
+        byId.set(item.id, this.entries.length - 1);
+        changed = true;
+      } else {
+        const existing = this.entries[idx]!;
+        if (JSON.stringify(existing) !== JSON.stringify(item)) {
+          // Preserve local attachments on user entries if remote didn't include them.
+          const merged =
+            existing.kind === 'user' && item.kind === 'user' && existing.attachments && !item.attachments
+              ? { ...item, attachments: existing.attachments }
+              : item;
+          this.entries[idx] = merged;
+          changed = true;
+        }
+      }
+    }
+
+    if (!changed) return false;
+    this.entries.sort((a, b) => entryTimestamp(a) - entryTimestamp(b));
+    if (this.entries.length > MAX_ENTRIES) {
+      this.entries.splice(0, this.entries.length - MAX_ENTRIES);
+    }
+    this.persist();
+    return true;
   }
 
   remove(id: string): boolean {

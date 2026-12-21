@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { LIVE_INTERACTIONS_API_BASE, formatCurrentTimeContext } from '@eevee/shared';
-import type { BackendClient, CloudTaskRecord } from '../backend-client.js';
+import type { BackendClient, CloudTaskRecord, SyncedChatMessage } from '../backend-client.js';
 import type { ComputerTaskRunner } from '../cua/task-runner.js';
 import type { DesktopStore } from '../secrets.js';
 import type { ChatStore } from './store.js';
@@ -145,6 +145,68 @@ export interface ChatServiceDeps {
   taskPollIntervalMs?: number;
 }
 
+function parseSyncedChatEntry(m: SyncedChatMessage): UserChatEntry | AssistantChatEntry | CallChatEntry {
+  if (m.role === 'call') {
+    try {
+      const parsed = JSON.parse(m.text) as {
+        startedAt?: number;
+        endedAt?: number;
+        status?: 'active' | 'ended';
+        summary?: string;
+        turns?: Array<{ source?: string; text?: string; at?: number }>;
+      };
+      const turns = Array.isArray(parsed.turns)
+        ? parsed.turns
+            .filter((t): t is { source: 'user' | 'model'; text: string; at: number } =>
+              (t?.source === 'user' || t?.source === 'model') && typeof t.text === 'string',
+            )
+            .map((t) => ({
+              source: t.source,
+              text: t.text,
+              at: typeof t.at === 'number' ? t.at : m.at,
+            }))
+        : [];
+      return {
+        id: m.id,
+        kind: 'call',
+        startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : m.at,
+        endedAt: typeof parsed.endedAt === 'number' ? parsed.endedAt : m.at,
+        status: parsed.status === 'active' ? 'active' : 'ended',
+        ...(typeof parsed.summary === 'string' ? { summary: parsed.summary } : {}),
+        turns,
+      };
+    } catch {
+      return {
+        id: m.id,
+        kind: 'call',
+        startedAt: m.at,
+        endedAt: m.at,
+        status: 'ended',
+        summary: m.text.slice(0, 90) || 'Voice call',
+        turns: [],
+      };
+    }
+  }
+  if (m.role === 'assistant') {
+    return {
+      id: m.id,
+      kind: 'assistant',
+      text: m.text,
+      at: m.at,
+      source: m.source === 'voice' ? 'voice' : 'text',
+      ...(m.error ? { error: m.error } : {}),
+    };
+  }
+  return {
+    id: m.id,
+    kind: 'user',
+    text: m.text,
+    at: m.at,
+    source: m.source === 'voice' ? 'voice' : 'text',
+    mode: 'chat',
+  };
+}
+
 export class ChatService {
   private streamingEntryId: string | null = null;
   private streamAbort: AbortController | null = null;
@@ -153,6 +215,12 @@ export class ChatService {
   private voicePhase: VoicePhase = 'idle';
   private voiceMuted = false;
   private disposed = false;
+  private syncWs: WebSocket | null = null;
+  private syncPingTimer: ReturnType<typeof setInterval> | null = null;
+  private syncReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncReconnectAttempt = 0;
+  private syncStarted = false;
+  private syncHasConnectedOnce = false;
 
   constructor(private readonly deps: ChatServiceDeps) {}
 
@@ -240,23 +308,27 @@ export class ChatService {
 
     // Sync finalized call card to D1 so web & other devices show the same call bubble.
     if (finalized && finalized.kind === 'call' && this.deps.desktopStore.getCloudSession() !== undefined) {
+      const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
       void this.deps
         .getBackend()
-        .saveChatMessages([
-          {
-            id: finalized.id,
-            role: 'call',
-            source: 'voice',
-            text: JSON.stringify({
-              startedAt: finalized.startedAt,
-              endedAt: finalized.endedAt,
-              status: finalized.status,
-              summary: finalized.summary,
-              turns: finalized.turns.slice(-60),
-            }),
-            at: finalized.startedAt,
-          },
-        ])
+        .saveChatMessages(
+          [
+            {
+              id: finalized.id,
+              role: 'call',
+              source: 'voice',
+              text: JSON.stringify({
+                startedAt: finalized.startedAt,
+                endedAt: finalized.endedAt,
+                status: finalized.status,
+                summary: finalized.summary,
+                turns: finalized.turns.slice(-60),
+              }),
+              at: finalized.startedAt,
+            },
+          ],
+          deviceId,
+        )
         .catch(() => undefined);
     }
   }
@@ -267,7 +339,8 @@ export class ChatService {
     }
     if (!this.deps.chatStore.remove(entryId)) return;
     if (this.deps.desktopStore.getCloudSession() !== undefined) {
-      void this.deps.getBackend().deleteChatMessage(entryId).catch(() => undefined);
+      const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
+      void this.deps.getBackend().deleteChatMessage(entryId, deviceId).catch(() => undefined);
     }
     this.emit();
   }
@@ -283,7 +356,213 @@ export class ChatService {
     for (const timer of this.taskTimers.values()) clearTimeout(timer);
     this.taskTimers.clear();
     this.deps.chatStore.clearHistory();
+    if (this.deps.desktopStore.getCloudSession() !== undefined) {
+      const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
+      void this.deps.getBackend().clearChatMessages(deviceId).catch(() => undefined);
+    }
     this.emit();
+  }
+
+  async syncFromCloud(options?: { backfillLocal?: boolean }): Promise<void> {
+    if (this.disposed || this.deps.desktopStore.getCloudSession() === undefined) return;
+    try {
+      const backend = this.deps.getBackend();
+      const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
+      const { messages } = await backend.listChatMessages(200);
+      const remoteList = Array.isArray(messages) ? messages : [];
+      const remoteIds = new Set(remoteList.map((m) => m.id));
+      const remoteEntries = remoteList.map(parseSyncedChatEntry);
+      const changed = this.deps.chatStore.upsertMany(remoteEntries);
+      if (changed) {
+        this.emit();
+      }
+
+      if (options?.backfillLocal) {
+        const toPush: Array<{
+          id: string;
+          role: 'user' | 'assistant' | 'call';
+          text: string;
+          source: 'text' | 'voice';
+          at: number;
+        }> = [];
+        for (const entry of this.deps.chatStore.list()) {
+          if (remoteIds.has(entry.id)) continue;
+          if (entry.kind === 'user' && entry.text.trim()) {
+            toPush.push({
+              id: entry.id,
+              role: 'user',
+              text: entry.text,
+              source: entry.source ?? 'text',
+              at: entry.at,
+            });
+          } else if (entry.kind === 'assistant' && !entry.streaming && !entry.error && entry.text.trim()) {
+            toPush.push({
+              id: entry.id,
+              role: 'assistant',
+              text: entry.text,
+              source: entry.source ?? 'text',
+              at: entry.at,
+            });
+          } else if (entry.kind === 'call' && entry.status === 'ended' && entry.turns.length > 0) {
+            toPush.push({
+              id: entry.id,
+              role: 'call',
+              source: 'voice',
+              text: JSON.stringify({
+                startedAt: entry.startedAt,
+                endedAt: entry.endedAt,
+                status: entry.status,
+                summary: entry.summary,
+                turns: entry.turns.slice(-60),
+              }),
+              at: entry.startedAt,
+            });
+          }
+        }
+        for (let i = 0; i < toPush.length; i += 50) {
+          await backend.saveChatMessages(toPush.slice(i, i + 50), deviceId).catch(() => undefined);
+        }
+      }
+    } catch {
+      // Best-effort sync; reconnect/next poll will retry.
+    }
+  }
+
+  startCloudSync(): void {
+    if (this.disposed || this.deps.desktopStore.getCloudSession() === undefined) return;
+    if (this.syncStarted) {
+      void this.syncFromCloud();
+      return;
+    }
+    this.syncStarted = true;
+    this.syncReconnectAttempt = 0;
+    void this.syncFromCloud({ backfillLocal: true });
+    this.connectSyncWebSocket();
+  }
+
+  stopCloudSync(): void {
+    this.syncStarted = false;
+    this.syncHasConnectedOnce = false;
+    this.syncReconnectAttempt = 0;
+    if (this.syncReconnectTimer) {
+      clearTimeout(this.syncReconnectTimer);
+      this.syncReconnectTimer = null;
+    }
+    if (this.syncPingTimer) {
+      clearInterval(this.syncPingTimer);
+      this.syncPingTimer = null;
+    }
+    if (this.syncWs) {
+      try {
+        this.syncWs.close(1000, 'sign_out');
+      } catch {}
+      this.syncWs = null;
+    }
+  }
+
+  private connectSyncWebSocket(): void {
+    if (this.disposed || !this.syncStarted) return;
+    if (this.deps.desktopStore.getCloudSession() === undefined) {
+      this.stopCloudSync();
+      return;
+    }
+    if (typeof WebSocket !== 'function') return;
+
+    const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
+    const { url, token } = this.deps.getBackend().getChatWebSocketConfig(deviceId);
+    if (!token) return;
+
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(url, {
+        headers: { authorization: `Bearer ${token}` },
+      } as unknown as string[]);
+    } catch {
+      this.scheduleSyncReconnect();
+      return;
+    }
+
+    this.syncWs = ws;
+
+    ws.addEventListener('open', () => {
+      if (this.syncWs !== ws) return;
+      const isReconnect = this.syncHasConnectedOnce;
+      this.syncHasConnectedOnce = true;
+      this.syncReconnectAttempt = 0;
+      if (isReconnect) {
+        void this.syncFromCloud();
+      }
+      if (this.syncPingTimer) clearInterval(this.syncPingTimer);
+      this.syncPingTimer = setInterval(() => {
+        if (this.syncWs === ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          } catch {}
+        }
+      }, 25_000);
+      this.syncPingTimer.unref?.();
+    });
+
+    ws.addEventListener('message', (event) => {
+      if (this.syncWs !== ws) return;
+      const raw = typeof event.data === 'string' ? event.data : '';
+      if (!raw) return;
+      let parsed: Record<string, unknown>;
+      try {
+        const obj = JSON.parse(raw);
+        if (typeof obj !== 'object' || obj === null) return;
+        parsed = obj as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      this.handleSyncEvent(parsed);
+    });
+
+    const onDisconnect = () => {
+      if (this.syncWs !== ws) return;
+      this.syncWs = null;
+      if (this.syncPingTimer) {
+        clearInterval(this.syncPingTimer);
+        this.syncPingTimer = null;
+      }
+      this.scheduleSyncReconnect();
+    };
+
+    ws.addEventListener('close', onDisconnect);
+    ws.addEventListener('error', onDisconnect);
+  }
+
+  private scheduleSyncReconnect(): void {
+    if (this.disposed || !this.syncStarted || this.syncReconnectTimer) return;
+    const delayMs = Math.min(2_000 * 2 ** this.syncReconnectAttempt, 30_000);
+    this.syncReconnectAttempt += 1;
+    this.syncReconnectTimer = setTimeout(() => {
+      this.syncReconnectTimer = null;
+      this.connectSyncWebSocket();
+    }, delayMs);
+    this.syncReconnectTimer.unref?.();
+  }
+
+  private handleSyncEvent(event: Record<string, unknown>): void {
+    if (event.type === 'chat.upsert' && Array.isArray(event.messages)) {
+      const entries = (event.messages as SyncedChatMessage[])
+        .filter((m) => m && typeof m.id === 'string' && typeof m.at === 'number')
+        .map(parseSyncedChatEntry);
+      if (entries.length > 0 && this.deps.chatStore.upsertMany(entries)) {
+        this.emit();
+      }
+      return;
+    }
+    if (event.type === 'chat.delete' && typeof event.id === 'string') {
+      if (this.deps.chatStore.remove(event.id)) {
+        this.emit();
+      }
+      return;
+    }
+    if (event.type === 'chat.clear') {
+      this.deps.chatStore.clearHistory();
+      this.emit();
+    }
   }
 
   appendVoiceTurn(source: 'user' | 'model', text: string): void {
@@ -359,6 +638,17 @@ export class ChatService {
     this.emit();
 
     const cloudSession = this.deps.desktopStore.getCloudSession();
+    const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
+    if (cloudSession !== undefined) {
+      // Push the user prompt immediately so web and other devices see it live.
+      void this.deps
+        .getBackend()
+        .saveChatMessages(
+          [{ id: userEntry.id, role: 'user', text: trimmed || '[attachment]', source: 'text', at: now }],
+          deviceId,
+        )
+        .catch(() => undefined);
+    }
     const localKey = this.deps.desktopStore.getApiKey().key;
     const settings = this.deps.desktopStore.getSettings();
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -484,10 +774,13 @@ export class ChatService {
           })
           .catch(() => undefined);
         void backend
-          .saveChatMessages([
-            { id: userEntry.id, role: 'user', text: trimmed || '[attachment]', source: 'text', at: now },
-            { id: assistantId, role: 'assistant', text: accumulatedText, source: 'text', at: replyAt },
-          ])
+          .saveChatMessages(
+            [
+              { id: userEntry.id, role: 'user', text: trimmed || '[attachment]', source: 'text', at: now },
+              { id: assistantId, role: 'assistant', text: accumulatedText, source: 'text', at: replyAt },
+            ],
+            deviceId,
+          )
           .catch(() => undefined);
       }
     } catch (error) {
@@ -845,6 +1138,7 @@ export class ChatService {
 
   dispose(): void {
     this.disposed = true;
+    this.stopCloudSync();
     if (this.streamAbort) {
       this.streamAbort.abort();
       this.streamAbort = null;

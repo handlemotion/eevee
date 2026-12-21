@@ -542,10 +542,64 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     };
   }, [bridge, selectSection]);
 
-  // Web mode: load synced chat history + cloud tasks from D1
+  // Web mode: load synced chat history + cloud tasks from D1 and subscribe to live updates
+  const webDeviceIdRef = useRef<string>('');
+  if (!webDeviceIdRef.current) {
+    webDeviceIdRef.current = `web-${crypto.randomUUID()}`;
+  }
+
   useEffect(() => {
     if (bridge || !externalUser) return;
     let cancelled = false;
+    let ws: WebSocket | null = null;
+    let pingTimer: number | null = null;
+    let reconnectTimer: number | null = null;
+    let reconnectAttempt = 0;
+    let connectedOnce = false;
+
+    const entryTime = (entry: AnyChatEntry): number => {
+      if (entry.kind === 'call') return entry.startedAt;
+      if (entry.kind === 'task') return entry.createdAt;
+      return entry.at;
+    };
+
+    const toEntry = (m: SyncedChatMessage): AnyChatEntry =>
+      m.role === 'call'
+        ? parseSyncedCallEntry(m)
+        : m.role === 'assistant'
+          ? {
+              id: m.id,
+              kind: 'assistant' as const,
+              text: m.text,
+              at: m.at,
+              source: m.source ?? 'text',
+              ...(m.error ? { error: m.error } : {}),
+            }
+          : {
+              id: m.id,
+              kind: 'user' as const,
+              text: m.text,
+              at: m.at,
+              source: m.source ?? 'text',
+            };
+
+    const mergeEntries = (prev: AnyChatEntry[], incoming: AnyChatEntry[]): AnyChatEntry[] => {
+      if (incoming.length === 0) return prev;
+      const byId = new Map<string, AnyChatEntry>();
+      for (const e of prev) byId.set(e.id, e);
+      for (const item of incoming) {
+        const existing = byId.get(item.id);
+        if (existing && existing.kind === 'assistant' && existing.streaming) {
+          continue;
+        }
+        if (existing && existing.kind === 'user' && item.kind === 'user' && existing.attachments && !item.attachments) {
+          byId.set(item.id, { ...item, attachments: existing.attachments });
+        } else {
+          byId.set(item.id, item);
+        }
+      }
+      return Array.from(byId.values()).sort((a, b) => entryTime(a) - entryTime(b));
+    };
 
     const loadWebState = async () => {
       const [msgRes, taskRes] = await Promise.all([
@@ -554,27 +608,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       ]);
       if (cancelled) return;
 
-      const msgEntries: AnyChatEntry[] = (msgRes.messages ?? []).map((m) =>
-        m.role === 'call'
-          ? parseSyncedCallEntry(m)
-          : m.role === 'assistant'
-            ? {
-                id: m.id,
-                kind: 'assistant' as const,
-                text: m.text,
-                at: m.at,
-                source: m.source ?? 'text',
-                ...(m.error ? { error: m.error } : {}),
-              }
-            : {
-                id: m.id,
-                kind: 'user' as const,
-                text: m.text,
-                at: m.at,
-                source: m.source ?? 'text',
-              },
-      );
-
+      const msgEntries: AnyChatEntry[] = (msgRes.messages ?? []).map(toEntry);
       const taskEntries: TaskChatEntry[] = (taskRes.tasks ?? []).map((t) => ({
         id: `task-${t.id}`,
         kind: 'task',
@@ -592,13 +626,127 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
       setChatState((prev) => ({
         ...prev,
-        entries: [...msgEntries, ...taskEntries],
+        entries: mergeEntries(
+          prev.entries.filter((e) => e.kind === 'assistant' && e.streaming),
+          [...msgEntries, ...taskEntries],
+        ),
       }));
     };
 
+    const connectWs = () => {
+      if (cancelled) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${proto}//${window.location.host}/v1/chat/ws?deviceId=${encodeURIComponent(webDeviceIdRef.current)}`;
+      let socket: WebSocket;
+      try {
+        socket = new WebSocket(url);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+      ws = socket;
+
+      socket.addEventListener('open', () => {
+        if (ws !== socket || cancelled) return;
+        const isReconnect = connectedOnce;
+        connectedOnce = true;
+        reconnectAttempt = 0;
+        if (isReconnect) {
+          void loadWebState();
+        }
+        if (pingTimer !== null) window.clearInterval(pingTimer);
+        pingTimer = window.setInterval(() => {
+          if (ws === socket && socket.readyState === WebSocket.OPEN) {
+            try {
+              socket.send(JSON.stringify({ type: 'ping' }));
+            } catch {}
+          }
+        }, 25_000);
+      });
+
+      socket.addEventListener('message', (evt) => {
+        if (ws !== socket || cancelled) return;
+        if (typeof evt.data !== 'string') return;
+        let data: Record<string, unknown>;
+        try {
+          const parsed = JSON.parse(evt.data);
+          if (typeof parsed !== 'object' || parsed === null) return;
+          data = parsed as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (data.type === 'chat.upsert' && Array.isArray(data.messages)) {
+          const incoming = (data.messages as SyncedChatMessage[])
+            .filter((m) => m && typeof m.id === 'string' && typeof m.at === 'number')
+            .map(toEntry);
+          if (incoming.length > 0) {
+            setChatState((prev) => ({
+              ...prev,
+              entries: mergeEntries(prev.entries, incoming),
+            }));
+          }
+          return;
+        }
+        if (data.type === 'chat.delete' && typeof data.id === 'string') {
+          const deletedId = data.id;
+          setChatState((prev) => ({
+            ...prev,
+            entries: prev.entries.filter((e) => e.id !== deletedId),
+          }));
+          return;
+        }
+        if (data.type === 'chat.clear') {
+          setChatState((prev) => ({
+            ...prev,
+            entries: prev.entries.filter((e) => e.kind === 'task'),
+          }));
+        }
+      });
+
+      const onDisconnect = () => {
+        if (ws !== socket) return;
+        ws = null;
+        if (pingTimer !== null) {
+          window.clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        scheduleReconnect();
+      };
+
+      socket.addEventListener('close', onDisconnect);
+      socket.addEventListener('error', onDisconnect);
+    };
+
+    const scheduleReconnect = () => {
+      if (cancelled || reconnectTimer !== null) return;
+      const delay = Math.min(2_000 * 2 ** reconnectAttempt, 30_000);
+      reconnectAttempt += 1;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        connectWs();
+      }, delay);
+    };
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadWebState();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
     void loadWebState();
+    connectWs();
+
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (pingTimer !== null) window.clearInterval(pingTimer);
+      if (ws) {
+        try {
+          ws.close(1000, 'unmount');
+        } catch {}
+      }
     };
   }, [bridge, externalUser]);
 
@@ -728,6 +876,15 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       streamingEntryId: assistantId,
     }));
 
+    // Persist & broadcast the user prompt immediately so desktop sees it live.
+    void api('/v1/chat/messages', {
+      method: 'POST',
+      headers: { 'x-eevee-device-id': webDeviceIdRef.current },
+      body: JSON.stringify({
+        messages: [{ id: userId, role: 'user', text: text || '[attachment]', source: 'text', at: now }],
+      }),
+    }).catch(() => undefined);
+
     let accumulated = '';
     try {
       await streamWebChat(
@@ -779,6 +936,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
       void api('/v1/chat/messages', {
         method: 'POST',
+        headers: { 'x-eevee-device-id': webDeviceIdRef.current },
         body: JSON.stringify({
           messages: [
             { id: userId, role: 'user', text: text || '[attachment]', source: 'text', at: now },
@@ -883,7 +1041,10 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       entries: prev.entries.filter((item) => !idSet.has(item.id)),
     }));
     for (const id of idsToDelete) {
-      void api(`/v1/chat/messages/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
+      void api(`/v1/chat/messages/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'x-eevee-device-id': webDeviceIdRef.current },
+      }).catch(() => undefined);
     }
   };
 

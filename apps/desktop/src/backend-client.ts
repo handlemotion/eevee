@@ -37,6 +37,15 @@ export interface CloudTaskRecord {
   updatedAt: number;
 }
 
+export interface SyncedChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'call';
+  text: string;
+  source?: 'text' | 'voice';
+  error?: string | null;
+  at: number;
+}
+
 export interface CloudAccountSettings {
   model: LiveModelId;
   voice: string;
@@ -207,6 +216,10 @@ export class BackendClient {
     });
   }
 
+  listChatMessages(limit = 200): Promise<{ messages: SyncedChatMessage[] }> {
+    return this.request(`/v1/chat/messages?limit=${encodeURIComponent(String(limit))}`);
+  }
+
   saveChatMessages(
     messages: Array<{
       id: string;
@@ -216,17 +229,37 @@ export class BackendClient {
       error?: string | null;
       at?: number;
     }>,
+    deviceId?: string,
   ): Promise<{ ok: boolean; count: number }> {
     return this.request('/v1/chat/messages', {
       method: 'POST',
+      headers: deviceId ? { 'x-eevee-device-id': deviceId } : undefined,
       body: JSON.stringify({ messages }),
     });
   }
 
-  deleteChatMessage(id: string): Promise<{ ok: boolean }> {
+  deleteChatMessage(id: string, deviceId?: string): Promise<{ ok: boolean }> {
     return this.request(`/v1/chat/messages/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers: deviceId ? { 'x-eevee-device-id': deviceId } : undefined,
     });
+  }
+
+  clearChatMessages(deviceId?: string): Promise<{ ok: boolean }> {
+    return this.request('/v1/chat/messages', {
+      method: 'DELETE',
+      headers: deviceId ? { 'x-eevee-device-id': deviceId } : undefined,
+    });
+  }
+
+  getChatWebSocketConfig(deviceId?: string): { url: string; token?: string } {
+    const base = this.baseUrl.replace(/\/+$/, '').replace(/^http/i, 'ws');
+    const qs = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : '';
+    const token = this.getBearerToken?.();
+    return {
+      url: `${base}/v1/chat/ws${qs}`,
+      ...(token ? { token } : {}),
+    };
   }
 
   callTool(input: {

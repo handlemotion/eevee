@@ -307,3 +307,68 @@ test('renderChatMarkdown escapes XSS and renders code blocks, inline code, links
   assert.ok(html.includes('const x = 1 &lt; 2;'));
   assert.ok(html.includes('class="md-code-copy"'));
 });
+
+test('ChatService.syncFromCloud merges remote web messages chronologically and backfills valid local messages', async () => {
+  const dir = makeTempDir();
+  try {
+    const chatStore = new ChatStore(dir);
+    chatStore.append({
+      id: 'local-u1',
+      kind: 'user',
+      text: 'from desktop',
+      at: 1000,
+      source: 'text',
+      mode: 'chat',
+    });
+    chatStore.append({
+      id: 'local-err',
+      kind: 'assistant',
+      text: '',
+      at: 1001,
+      source: 'text',
+      error: '500 boom',
+    });
+
+    const desktopStore = new DesktopStore({
+      userDataDir: dir,
+      cipher: makeCipher(),
+      defaults: loadDesktopConfig(),
+      env: {},
+    });
+    desktopStore.saveCloudSession({ token: 'tok-sync', email: 'a@b.com', name: 'Test' });
+
+    const pushed: Array<{ id: string; role: string; text: string }> = [];
+    const mockBackend = {
+      listChatMessages: async () => ({
+        messages: [
+          { id: 'web-u1', role: 'user' as const, text: 'from web', source: 'text' as const, at: 2000 },
+          { id: 'web-a1', role: 'assistant' as const, text: 'reply on web', source: 'text' as const, at: 2005 },
+        ],
+      }),
+      saveChatMessages: async (msgs: Array<{ id: string; role: string; text: string }>) => {
+        pushed.push(...msgs);
+        return { ok: true, count: msgs.length };
+      },
+    } as unknown as BackendClient;
+
+    const service = new ChatService({
+      chatStore,
+      desktopStore,
+      getBackend: () => mockBackend,
+      onStateChange: () => undefined,
+    });
+
+    await service.syncFromCloud({ backfillLocal: true });
+
+    const ids = chatStore.list().map((e) => e.id);
+    assert.deepEqual(ids, ['local-u1', 'local-err', 'web-u1', 'web-a1']);
+    // Only valid non-error local messages should be backfilled to D1.
+    assert.deepEqual(
+      pushed.map((m) => m.id),
+      ['local-u1'],
+    );
+    service.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

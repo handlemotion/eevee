@@ -1428,6 +1428,45 @@ async function ensureChatMessagesTable(db: D1Database): Promise<void> {
   chatMessagesTableReady = true;
 }
 
+function broadcastChatEvent(
+  c: { env: Env; executionCtx: { waitUntil(promise: Promise<unknown>): void } },
+  userId: string,
+  event: Record<string, unknown>,
+  excludeDeviceId?: string,
+): void {
+  if (!c.env.TEXT_SESSIONS) return;
+  const stub = c.env.TEXT_SESSIONS.get(c.env.TEXT_SESSIONS.idFromName(`user:${userId}`));
+  scheduleWaitUntil(
+    c,
+    stub
+      .fetch('https://text-session/chat/broadcast', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          event,
+          ...(excludeDeviceId ? { excludeDeviceId } : {}),
+        }),
+      })
+      .catch(() => undefined),
+  );
+}
+
+app.get('/v1/chat/ws', async (c) => {
+  const user = c.get('user');
+  if (!c.env.TEXT_SESSIONS) {
+    return c.json({ error: 'realtime_unavailable' }, 503);
+  }
+  if (c.req.header('upgrade')?.toLowerCase() !== 'websocket') {
+    return c.json({ error: 'upgrade_required' }, 426);
+  }
+  const deviceId = c.req.query('deviceId') ?? c.req.header('x-eevee-device-id') ?? '';
+  const stub = c.env.TEXT_SESSIONS.get(c.env.TEXT_SESSIONS.idFromName(`user:${user.id}`));
+  const doUrl = new URL('https://text-session/chat/ws');
+  doUrl.searchParams.set('userId', user.id);
+  if (deviceId) doUrl.searchParams.set('deviceId', deviceId);
+  return stub.fetch(new Request(doUrl.toString(), c.req.raw));
+});
+
 app.get('/v1/chat/messages', async (c) => {
   const user = c.get('user');
   const rawLimit = Number(c.req.query('limit') ?? 200);
@@ -1490,6 +1529,14 @@ app.post('/v1/chat/messages', async (c) => {
   }
 
   const now = Date.now();
+  const savedMessages: Array<{
+    id: string;
+    role: 'user' | 'assistant' | 'call';
+    text: string;
+    source: 'text' | 'voice';
+    error?: string;
+    at: number;
+  }> = [];
   const stmts = items
     .map((item, idx) => {
       const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 128) : crypto.randomUUID();
@@ -1499,6 +1546,14 @@ app.post('/v1/chat/messages', async (c) => {
       const error = typeof item.error === 'string' && item.error.trim() ? item.error.trim().slice(0, 2000) : null;
       const createdAt = typeof item.at === 'number' && Number.isFinite(item.at) ? Math.trunc(item.at) : now + idx;
       if (!text && !error) return null;
+      savedMessages.push({
+        id,
+        role,
+        text,
+        source,
+        ...(error ? { error } : {}),
+        at: createdAt,
+      });
       return c.env.DB.prepare(
         `insert into chat_messages (id, user_id, role, text, source, error, created_at)
          values (?, ?, ?, ?, ?, ?, ?)
@@ -1513,6 +1568,12 @@ app.post('/v1/chat/messages', async (c) => {
   if (stmts.length > 0) {
     await ensureChatMessagesTable(c.env.DB);
     await c.env.DB.batch(stmts);
+    broadcastChatEvent(
+      c,
+      user.id,
+      { type: 'chat.upsert', messages: savedMessages },
+      c.req.header('x-eevee-device-id') ?? undefined,
+    );
   }
   return c.json({ ok: true, count: stmts.length });
 });
@@ -1521,6 +1582,7 @@ app.delete('/v1/chat/messages', async (c) => {
   const user = c.get('user');
   await ensureChatMessagesTable(c.env.DB);
   await c.env.DB.prepare('delete from chat_messages where user_id = ?').bind(user.id).run();
+  broadcastChatEvent(c, user.id, { type: 'chat.clear' }, c.req.header('x-eevee-device-id') ?? undefined);
   return c.json({ ok: true });
 });
 
@@ -1530,6 +1592,7 @@ app.delete('/v1/chat/messages/:id', async (c) => {
   if (!id) return c.json({ error: 'invalid_request' }, 400);
   await ensureChatMessagesTable(c.env.DB);
   await c.env.DB.prepare('delete from chat_messages where user_id = ? and id = ?').bind(user.id, id).run();
+  broadcastChatEvent(c, user.id, { type: 'chat.delete', id }, c.req.header('x-eevee-device-id') ?? undefined);
   return c.json({ ok: true });
 });
 
