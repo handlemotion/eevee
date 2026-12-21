@@ -188,3 +188,28 @@ test('runUnifiedChatTurn falls back cleanly to gemini-3.5-flash-lite if helium r
   assert.match(urls[0]!, /gemini-helium:generateContent/);
   assert.match(urls[1]!, /gemini-3\.5-flash-lite:generateContent/);
 });
+
+test('runUnifiedChatTurn invokes fetch without binding `this` to an options object (Workers Illegal invocation guard)', async () => {
+  const env = makeStubEnv();
+  // Mimic Cloudflare Workers workerd native fetch, which throws TypeError: Illegal invocation
+  // if invoked as `opts.fetchImpl(...)` with `this === opts`.
+  const strictFetch = async function (this: unknown) {
+    if (this !== undefined && this !== globalThis) {
+      throw new TypeError("Illegal invocation: function called with incorrect `this` reference.");
+    }
+    return Response.json({
+      candidates: [{ content: { role: 'model', parts: [{ text: 'Workers-safe fetch!' }] } }],
+    });
+  } as unknown as typeof fetch;
+
+  const result = await runUnifiedChatTurn({
+    env,
+    userId: 'user-1',
+    apiKey: 'test-key',
+    messages: [{ role: 'user', text: 'hi eevee whats new?' }],
+    fetchImpl: strictFetch,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.reply, 'Workers-safe fetch!');
+});

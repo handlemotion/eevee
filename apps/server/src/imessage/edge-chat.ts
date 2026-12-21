@@ -328,8 +328,18 @@ interface GenerateContentResponse {
   error?: { message?: string; status?: string; code?: number };
 }
 
+function invokeFetch(
+  fetchImpl: typeof fetch | undefined,
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  return fetchImpl && fetchImpl !== globalThis.fetch
+    ? fetchImpl(input, init)
+    : globalThis.fetch(input, init);
+}
+
 async function callGenerateContent(opts: {
-  fetchImpl: typeof fetch;
+  fetchImpl?: typeof fetch;
   apiKey: string;
   model: string;
   thinkingLevel?: ThinkingLevel;
@@ -356,7 +366,8 @@ async function callGenerateContent(opts: {
     ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
   };
 
-  const res = await opts.fetchImpl(
+  const res = await invokeFetch(
+    opts.fetchImpl,
     `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(opts.model)}:generateContent`,
     {
       method: 'POST',
@@ -392,7 +403,7 @@ async function callGenerateContent(opts: {
  * Automatically falls back from the primary model to `fallbackModel` on HTTP 400/404.
  */
 export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeChatTurnResult> {
-  const fetchImpl = input.fetchImpl ?? fetch;
+  const fetchImpl = input.fetchImpl;
   const maxRounds = Math.max(1, Math.min(input.maxRounds ?? DEFAULT_MAX_ROUNDS, 12));
   const timeoutMs = Math.max(3_000, input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const fallbackModel = input.fallbackModel ?? FALLBACK_EDGE_CHAT_MODEL;
@@ -614,7 +625,7 @@ export async function runEdgeWebSearch(
   const cleaned = query.trim();
   if (!cleaned) return { error: 'query is required' };
 
-  const fetchImpl = opts?.fetchImpl ?? fetch;
+  const fetchImpl = opts?.fetchImpl;
   const fallbackModel = opts?.fallbackModel ?? FALLBACK_EDGE_CHAT_MODEL;
   let activeModel = opts?.model?.trim() || DEFAULT_EDGE_CHAT_MODEL;
   let activeThinkingLevel: ThinkingLevel | undefined = opts?.thinkingLevel;
@@ -694,7 +705,7 @@ export async function synthesizeTaskCompletionReply(input: {
   const apiKey = input.apiKey?.trim();
   if (!apiKey) return fallback;
 
-  const fetchImpl = input.fetchImpl ?? fetch;
+  const fetchImpl = input.fetchImpl;
   const fallbackModel = input.fallbackModel ?? FALLBACK_EDGE_CHAT_MODEL;
   let activeModel = input.model?.trim() || DEFAULT_EDGE_CHAT_MODEL;
   let activeThinkingLevel: ThinkingLevel | undefined = input.thinkingLevel;
