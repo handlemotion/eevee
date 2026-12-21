@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.12.0](https://github.com/handlemotion/eevee/compare/desktop-v0.11.0...desktop-v0.12.0) (2026-12-21)
+
+
+### Features
+
+* **voice:** add Cleo voice option ([c749485](https://github.com/handlemotion/eevee/commit/c749485c7dd08079bb44e9c4a2d63811e8ccb633))
+
+
+### Fixes
+
+* **desktop:** pause silence timeout during tool calls and speed up LG TV control ([4cf1ce0](https://github.com/handlemotion/eevee/commit/4cf1ce0d28e6c748575e9010eee510a316866d87))
+* **desktop:** sync cloud tasks from /v1/tasks into desktop chat store ([e7da7df](https://github.com/handlemotion/eevee/commit/e7da7df94b4e5d1e4eb50e9258d3d7c0a192fa97))
+
 ## [0.11.0](https://github.com/handlemotion/eevee/compare/desktop-v0.10.2...desktop-v0.11.0) (2026-12-21)
 
 
