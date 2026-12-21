@@ -101,6 +101,7 @@ export interface GranolaBridge {
   onWakeDetected(handler: (keyword: string) => void): () => void;
   onWakeStatus(handler: (status: WakeWordEngineState) => void): () => void;
   onToggleTalk(handler: () => void): () => void;
+  onEndCall(handler: () => void): () => void;
   onToggleMute(handler: () => void): () => void;
   onOpenSettings(handler: (tab?: SettingsTab) => void): () => void;
   onSettingsChanged(handler: (settings: UserSettings) => void): () => void;
@@ -134,6 +135,7 @@ export interface GranolaBridge {
   setOverlayMousePassthrough(ignore: boolean): void;
   appendVoiceTurn(source: 'user' | 'model', text: string): void;
   toggleTalk(): void;
+  endCall(): void;
   toggleMute(): void;
   openSettings(tab?: SettingsTab): void;
   apiFetch(

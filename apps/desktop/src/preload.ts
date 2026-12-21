@@ -58,6 +58,11 @@ const bridge: GranolaBridge = {
     ipcRenderer.on('granola:toggle-talk', listener);
     return () => ipcRenderer.removeListener('granola:toggle-talk', listener);
   },
+  onEndCall: (handler) => {
+    const listener = () => handler();
+    ipcRenderer.on('granola:end-call', listener);
+    return () => ipcRenderer.removeListener('granola:end-call', listener);
+  },
   onToggleMute: (handler) => {
     const listener = () => handler();
     ipcRenderer.on('granola:toggle-mute', listener);
@@ -118,6 +123,7 @@ const bridge: GranolaBridge = {
     ipcRenderer.send('granola:set-overlay-mouse-passthrough', ignore),
   appendVoiceTurn: (source, text) => ipcRenderer.send('granola:append-voice-turn', { source, text }),
   toggleTalk: () => ipcRenderer.send('granola:toggle-talk-req'),
+  endCall: () => ipcRenderer.send('granola:end-call-req'),
   toggleMute: () => ipcRenderer.send('granola:toggle-mute-req'),
   openSettings: (tab) => ipcRenderer.send('granola:open-settings-req', tab),
   apiFetch: (path, init) => ipcRenderer.invoke('granola:api-fetch', { path, init }),

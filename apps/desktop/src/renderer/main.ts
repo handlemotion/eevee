@@ -421,6 +421,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
     onWakeDetected: () => () => undefined,
     onWakeStatus: () => () => undefined,
     onToggleTalk: () => () => undefined,
+    onEndCall: () => () => undefined,
     onToggleMute: () => () => undefined,
     onOpenSettings: () => () => undefined,
     onSettingsChanged: () => () => undefined,
@@ -453,6 +454,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
     setOverlayMousePassthrough: () => undefined,
     appendVoiceTurn: () => undefined,
     toggleTalk: () => undefined,
+    endCall: () => undefined,
     toggleMute: () => undefined,
     openSettings: () => undefined,
     apiFetch: async () => ({ ok: false, status: 503, bodyText: '{}' }),
@@ -1854,6 +1856,12 @@ async function boot(): Promise<void> {
       void stopLiveSession();
     } else {
       void startLiveSession('shortcut');
+    }
+  });
+
+  bridge.onEndCall(() => {
+    if (session !== undefined) {
+      void stopLiveSession();
     }
   });
 

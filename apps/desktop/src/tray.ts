@@ -53,7 +53,7 @@ export class TrayController {
   private mcpSummary: TrayMcpSummary = { serverCount: 0, connectedCount: 0, enabledToolCount: 0 };
   private pending: ConfirmationRequest[] = [];
   private cuaStatus: CuaDriverStatus | undefined;
-  private composerShortcut = 'Alt+Space';
+  private callShortcut = 'CommandOrControl+Shift+G';
   private updateStatus: UpdateStatus = { phase: 'idle', currentVersion: '' };
   private waveTimer: NodeJS.Timeout | undefined;
   private waveFrameIndex = 0;
@@ -155,8 +155,8 @@ export class TrayController {
     this.renderMenu();
   }
 
-  setComposerShortcut(accelerator: string): void {
-    this.composerShortcut = accelerator;
+  setCallShortcut(accelerator: string): void {
+    this.callShortcut = accelerator;
     this.renderMenu();
   }
 
@@ -372,7 +372,6 @@ export class TrayController {
 
     items.push({
       label: 'Ask Eevee…',
-      accelerator: this.composerShortcut,
       click: () => this.handlers.onOpenComposer(),
     });
     items.push({
@@ -389,8 +388,8 @@ export class TrayController {
       });
     } else {
       items.push({
-        label: isLive ? 'End Conversation' : 'Start Listening',
-        accelerator: 'CommandOrControl+Shift+G',
+        label: isLive ? 'End Call Mode' : 'Start Call Mode',
+        accelerator: this.callShortcut,
         click: () => this.handlers.onToggleTalk(),
       });
 

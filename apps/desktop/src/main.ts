@@ -87,37 +87,20 @@ const desktopConfig = loadDesktopConfig();
 const SETTINGS_WIDTH = 448;
 const SETTINGS_HEIGHT = 610;
 const ORB_SIZE = 116;
+const CALL_OVERLAY_WIDTH = 244;
+const CALL_OVERLAY_HEIGHT = ORB_SIZE;
 const ORB_BOTTOM_MARGIN = 22;
 const CHAT_APP_WIDTH = 1200;
 const CHAT_APP_HEIGHT = 800;
 const CHAT_APP_MIN_WIDTH = 900;
 const CHAT_APP_MIN_HEIGHT = 600;
-const GLOBAL_SHORTCUT = 'CommandOrControl+Shift+G';
-const COMPOSER_SHORTCUT = 'Alt+Space';
-const SHORTCUT_LABEL = process.platform === 'darwin' ? '⌘⇧G' : 'Ctrl+Shift+G';
-
-function resolveComposerShortcutCandidates(
-  env: NodeJS.ProcessEnv,
-  isPackaged: boolean,
-): string[] {
-  const custom = env.EEVEE_COMPOSER_SHORTCUT?.trim();
-  if (custom) {
-    const parsed = custom
-      .split(',')
-      .map((item) => item.trim())
-      .filter((item) => item !== '');
-    return [...parsed, 'CommandOrControl+Shift+Space', 'Alt+Shift+Space'];
-  }
-  if (!isPackaged) {
-    return [
-      'CommandOrControl+Space',
-      'CommandOrControl+Shift+Space',
-      'Alt+Shift+Space',
-      'Alt+Space',
-    ];
-  }
-  return [COMPOSER_SHORTCUT];
-}
+const GLOBAL_SHORTCUT = process.env.EEVEE_CALL_SHORTCUT?.trim() || 'CommandOrControl+Shift+G';
+const SHORTCUT_LABEL =
+  GLOBAL_SHORTCUT === 'CommandOrControl+Shift+G'
+    ? process.platform === 'darwin'
+      ? '⌘⇧G'
+      : 'Ctrl+Shift+G'
+    : GLOBAL_SHORTCUT;
 
 const CLOUD_SYNC_INTERVAL_MS = 30_000;
 const TV_DISCOVERY_INITIAL_DELAY_MS = 5_000;
@@ -230,15 +213,6 @@ function showComposerWindow(): void {
   chatWindow.focus();
   chatWindow.webContents.focus();
   chatWindow.webContents.send('granola:composer-focus', { expandHistory: false });
-}
-
-function toggleComposerWindow(): void {
-  if (chatWindow === undefined || chatWindow.isDestroyed()) return;
-  if (chatWindow.isVisible() && chatWindow.isFocused()) {
-    chatWindow.hide();
-    return;
-  }
-  showComposerWindow();
 }
 
 function showChatWindow(draft?: ComposerDraftTransfer): void {
@@ -551,8 +525,8 @@ function positionOrbWindow(win: BrowserWindow): void {
   const cursor = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(cursor);
   const workArea = display.workArea;
-  const x = Math.round(workArea.x + (workArea.width - ORB_SIZE) / 2);
-  const y = Math.round(workArea.y + workArea.height - ORB_SIZE - ORB_BOTTOM_MARGIN);
+  const x = Math.round(workArea.x + (workArea.width - CALL_OVERLAY_WIDTH) / 2);
+  const y = Math.round(workArea.y + workArea.height - CALL_OVERLAY_HEIGHT - ORB_BOTTOM_MARGIN);
   win.setPosition(x, y, false);
 }
 
@@ -580,6 +554,7 @@ function syncOrbForState(state: RendererStateReport): void {
   } else if (orbVisible) {
     orbVisible = false;
     orbPhase = 'hidden';
+    orbWindow.setIgnoreMouseEvents(true, { forward: true });
     sendToOrb({ visible: false, phase: 'hidden', level: 0 });
     if (orbHideTimer !== undefined) {
       clearTimeout(orbHideTimer);
@@ -798,8 +773,8 @@ async function createSettingsWindow(): Promise<BrowserWindow> {
 
 async function createOrbWindow(): Promise<BrowserWindow> {
   const win = new BrowserWindow({
-    width: ORB_SIZE,
-    height: ORB_SIZE,
+    width: CALL_OVERLAY_WIDTH,
+    height: CALL_OVERLAY_HEIGHT,
     show: false,
     frame: false,
     transparent: true,
@@ -1414,8 +1389,13 @@ function registerIpcHandlers(): void {
     // Desktop app window is user-resizable; no-op for legacy composer resize calls.
   });
 
-  ipcMain.on('granola:set-overlay-mouse-passthrough', () => {
-    // Desktop app window is a standard window; no-op.
+  ipcMain.on('granola:set-overlay-mouse-passthrough', (_event, ignore: boolean) => {
+    if (orbWindow === undefined || orbWindow.isDestroyed()) return;
+    if (ignore) {
+      orbWindow.setIgnoreMouseEvents(true, { forward: true });
+    } else {
+      orbWindow.setIgnoreMouseEvents(false);
+    }
   });
 
   ipcMain.on('granola:append-voice-turn', (_event, payload: { source: 'user' | 'model'; text: string }) => {
@@ -1430,6 +1410,10 @@ function registerIpcHandlers(): void {
       return;
     }
     sendToRenderer('granola:toggle-talk');
+  });
+
+  ipcMain.on('granola:end-call-req', () => {
+    sendToRenderer('granola:end-call');
   });
 
   ipcMain.on('granola:toggle-mute-req', () => {
@@ -1787,31 +1771,18 @@ if (!gotSingleInstanceLock) {
       .catch(() => undefined);
 
     // Global shortcut for instant hands-free trigger or stop.
-    globalShortcut.register(GLOBAL_SHORTCUT, () => {
+    tray.setCallShortcut(GLOBAL_SHORTCUT);
+    const callShortcutRegistered = globalShortcut.register(GLOBAL_SHORTCUT, () => {
       if (!store.getApiKeyStatus().configured) {
         void startCloudSignIn();
         return;
       }
       sendToRenderer('granola:toggle-talk');
     });
-
-    // Global shortcut for the floating bottom-right overlay.
-    const candidates = resolveComposerShortcutCandidates(process.env, app.isPackaged);
-    let registered = false;
-    for (const accelerator of candidates) {
-      try {
-        if (globalShortcut.register(accelerator, () => toggleComposerWindow())) {
-          tray.setComposerShortcut(accelerator);
-          console.log(`[eevee] composer shortcut registered: ${accelerator}`);
-          registered = true;
-          break;
-        }
-      } catch {
-        // Ignore invalid/unavailable accelerator and try the next candidate.
-      }
-    }
-    if (!registered) {
-      console.warn(`[eevee] failed to register composer shortcut from candidates: ${candidates.join(', ')}`);
+    if (callShortcutRegistered) {
+      console.log(`[eevee] call mode shortcut registered: ${GLOBAL_SHORTCUT}`);
+    } else {
+      console.warn(`[eevee] failed to register call mode shortcut: ${GLOBAL_SHORTCUT}`);
     }
 
     // Boot offline wake-word engine in the background (downloads once if missing).

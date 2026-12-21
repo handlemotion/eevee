@@ -495,7 +495,10 @@ function createCanvas2DRenderer(canvas: HTMLCanvasElement): OrbRenderer {
 
 function bootOrb(): void {
   const stage = document.getElementById('orb-stage');
+  const orbWrap = document.getElementById('orb-wrap');
   const canvas = document.getElementById('orb-canvas') as HTMLCanvasElement | null;
+  const btnMute = document.getElementById('btn-mute') as HTMLButtonElement | null;
+  const btnEnd = document.getElementById('btn-end') as HTMLButtonElement | null;
   if (stage === null || canvas === null) return;
 
   const renderer = createWebGLRenderer(canvas) ?? createCanvas2DRenderer(canvas);
@@ -531,12 +534,70 @@ function bootOrb(): void {
   let rafId: number | undefined;
 
   const resize = (): void => {
-    const rect = stage.getBoundingClientRect();
+    const rect = (orbWrap ?? canvas).getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.resize(rect.width || 116, rect.height || 116, dpr);
   };
   resize();
   window.addEventListener('resize', resize);
+
+  // Dynamic mouse passthrough: only capture pointer events while hovering a Call Mode control.
+  let passthroughIgnored = true;
+  const setMousePassthrough = (ignore: boolean): void => {
+    if (passthroughIgnored === ignore) return;
+    passthroughIgnored = ignore;
+    window.granola?.setOverlayMousePassthrough(ignore);
+  };
+
+  const syncControls = (): void => {
+    if (btnMute !== null) {
+      const isMuted = phase === 'muted';
+      const canMute = phase === 'live' || phase === 'muted';
+      btnMute.disabled = !canMute;
+      btnMute.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
+      const label = isMuted ? 'Unmute microphone' : 'Mute microphone';
+      btnMute.setAttribute('aria-label', label);
+      btnMute.title = label;
+    }
+    if (btnEnd !== null) {
+      btnEnd.disabled = !visible;
+    }
+  };
+
+  if (window.granola !== undefined) {
+    const updatePassthroughAt = (clientX: number, clientY: number): void => {
+      if (!visible) {
+        setMousePassthrough(true);
+        return;
+      }
+      const el = document.elementFromPoint(clientX, clientY);
+      const overButton = el !== null && el.closest('.call-btn:not(:disabled)') !== null;
+      setMousePassthrough(!overButton);
+    };
+    window.addEventListener('mousemove', (event) => {
+      updatePassthroughAt(event.clientX, event.clientY);
+    });
+    document.documentElement.addEventListener('mouseleave', () => setMousePassthrough(true));
+    window.addEventListener('blur', () => setMousePassthrough(true));
+  }
+
+  btnMute?.addEventListener('click', () => {
+    if (window.granola !== undefined) {
+      window.granola.toggleMute();
+      return;
+    }
+    // Interactive preview fallback
+    if (phase === 'live' || phase === 'muted') {
+      applyState({ visible: true, phase: phase === 'muted' ? 'live' : 'muted' });
+    }
+  });
+
+  btnEnd?.addEventListener('click', () => {
+    if (window.granola !== undefined) {
+      setMousePassthrough(true);
+      window.granola.endCall();
+    }
+  });
 
   const tick = (now: number): void => {
     rafId = undefined;
@@ -588,6 +649,10 @@ function bootOrb(): void {
 
     stage.dataset.visible = visible ? 'true' : 'false';
     stage.dataset.phase = phase;
+    syncControls();
+    if (!visible) {
+      setMousePassthrough(true);
+    }
 
     if (visible && rafId === undefined) {
       if (fixedHour === undefined) {
