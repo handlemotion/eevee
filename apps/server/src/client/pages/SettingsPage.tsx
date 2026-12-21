@@ -11,6 +11,8 @@ import {
   type Computer,
   type DeviceSettings,
   type OnePasswordStatus,
+  type ProactiveSettings,
+  type ProactiveStatus,
   type SecretItem,
   type SessionUser,
 } from '../api.js';
@@ -97,6 +99,15 @@ const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNo
   { id: 'vault', label: 'Vault', icon: <VaultIcon /> },
 ];
 
+const DEFAULT_PROACTIVE_UI_SETTINGS: ProactiveSettings = {
+  enabled: true,
+  maxDailyAlerts: 3,
+  quietHoursStart: 22,
+  quietHoursEnd: 7,
+  pollIntervalMinutes: 15,
+  disabledConnectionIds: [],
+};
+
 const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
   model: 'gemini-live-duplex-1',
   voice: 'Fola',
@@ -104,6 +115,7 @@ const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
   idleTimeoutMs: 25_000,
   chatEngine: 'auto',
   taskEngine: 'auto',
+  proactive: DEFAULT_PROACTIVE_UI_SETTINGS,
 };
 
 const CHAT_ENGINE_OPTIONS: Array<{ value: NonNullable<AccountSettings['chatEngine']>; label: string }> = [
@@ -117,6 +129,27 @@ const TASK_ENGINE_OPTIONS: Array<{ value: NonNullable<AccountSettings['taskEngin
   { value: 'claude', label: 'Claude Code' },
   { value: 'codex', label: 'OpenAI Codex' },
   { value: 'agy', label: 'Google Antigravity' },
+];
+
+const PROACTIVE_INTERVAL_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '5', label: '5 minutes' },
+  { value: '15', label: '15 minutes' },
+  { value: '30', label: '30 minutes' },
+  { value: '60', label: '1 hour' },
+];
+
+const PROACTIVE_DAILY_LIMIT_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '1', label: '1 per day' },
+  { value: '3', label: '3 per day' },
+  { value: '5', label: '5 per day' },
+  { value: '10', label: '10 per day' },
+];
+
+const PROACTIVE_QUIET_HOURS_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '22-7', label: '10 PM – 7 AM' },
+  { value: '23-7', label: '11 PM – 7 AM' },
+  { value: '21-8', label: '9 PM – 8 AM' },
+  { value: '-1--1', label: 'Off' },
 ];
 
 const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
@@ -340,6 +373,8 @@ export function SettingsPage({
   // Account-level voice & assistant settings
   const [accountSettings, setAccountSettings] = useState<AccountSettings>(DEFAULT_ACCOUNT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [proactiveStatus, setProactiveStatus] = useState<ProactiveStatus | null>(null);
+  const [proactiveChecking, setProactiveChecking] = useState(false);
 
   // Google Antigravity state
   const [agy, setAgy] = useState<AntigravityStatus | null>(null);
@@ -579,8 +614,18 @@ export function SettingsPage({
     }
   }, []);
 
+  const loadProactiveStatus = useCallback(async () => {
+    try {
+      const st = await api<ProactiveStatus>('/v1/proactive/status');
+      setProactiveStatus(st);
+    } catch {
+      // Ignore transient errors
+    }
+  }, []);
+
   useEffect(() => {
     void loadAccountSettings();
+    void loadProactiveStatus();
     void loadAgy();
     void loadChatGpt();
     void loadCodex();
@@ -589,7 +634,7 @@ export function SettingsPage({
     void loadOnePassword();
     void loadGeminiKey();
     void loadComputers();
-  }, [loadAccountSettings, loadAgy, loadBoat, loadOnePassword, loadGeminiKey, loadComputers]);
+  }, [loadAccountSettings, loadProactiveStatus, loadAgy, loadBoat, loadOnePassword, loadGeminiKey, loadComputers]);
 
   // If opened via `/?device=<id>` from the desktop menu bar, open that device's edit dialog automatically.
   useEffect(() => {
@@ -2019,6 +2064,171 @@ export function SettingsPage({
                   onChange={(val) => void updateAccountSetting({ idleTimeoutMs: Number(val) })}
                 />
               </div>
+            </SettingsCard>
+          </SettingsSection>
+
+          {/* Proactive Alerts (Any Connected MCP -> Web Chat) */}
+          <SettingsSection title="Proactive Alerts">
+            <SettingsCard>
+              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                  <span className="text-[13.5px] font-normal text-[var(--text)]">Watch connected apps</span>
+                  <span className="text-[12px] text-[var(--muted)] truncate">
+                    {proactiveStatus
+                      ? `${proactiveStatus.watchedSources} ${proactiveStatus.watchedSources === 1 ? 'source' : 'sources'} · ${proactiveStatus.sentToday}/${proactiveStatus.maxDailyAlerts} sent today`
+                      : 'Sends short warnings in web chat when something matters'}
+                  </span>
+                </div>
+                <ToggleSwitch
+                  ariaLabel="Watch connected apps"
+                  checked={(accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS).enabled}
+                  disabled={!settingsLoaded}
+                  onChange={(enabled) =>
+                    void updateAccountSetting({
+                      proactive: {
+                        ...(accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS),
+                        enabled,
+                      },
+                    })
+                  }
+                />
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Check every</span>
+                <InlineSelect
+                  ariaLabel="Check interval"
+                  value={String((accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS).pollIntervalMinutes)}
+                  options={PROACTIVE_INTERVAL_OPTIONS}
+                  disabled={!settingsLoaded || !(accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS).enabled}
+                  onChange={(val) =>
+                    void updateAccountSetting({
+                      proactive: {
+                        ...(accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS),
+                        pollIntervalMinutes: Number(val),
+                      },
+                    })
+                  }
+                />
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Daily limit</span>
+                <InlineSelect
+                  ariaLabel="Daily alert limit"
+                  value={String((accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS).maxDailyAlerts)}
+                  options={PROACTIVE_DAILY_LIMIT_OPTIONS}
+                  disabled={!settingsLoaded || !(accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS).enabled}
+                  onChange={(val) =>
+                    void updateAccountSetting({
+                      proactive: {
+                        ...(accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS),
+                        maxDailyAlerts: Number(val),
+                      },
+                    })
+                  }
+                />
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Quiet hours</span>
+                <InlineSelect
+                  ariaLabel="Quiet hours"
+                  value={`${(accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS).quietHoursStart}-${(accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS).quietHoursEnd}`}
+                  options={PROACTIVE_QUIET_HOURS_OPTIONS}
+                  disabled={!settingsLoaded || !(accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS).enabled}
+                  onChange={(val) => {
+                    const [s, e] = val.split('-').map((n) => Number(n));
+                    void updateAccountSetting({
+                      proactive: {
+                        ...(accountSettings.proactive ?? DEFAULT_PROACTIVE_UI_SETTINGS),
+                        quietHoursStart: Number.isFinite(s) ? s : 22,
+                        quietHoursEnd: Number.isFinite(e) ? e : 7,
+                      },
+                    });
+                  }}
+                />
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[12px] text-[var(--muted)] truncate">
+                  {proactiveStatus?.lastCheckAt
+                    ? `Last checked ${formatLastSeen(proactiveStatus.lastCheckAt)}`
+                    : 'Not checked yet'}
+                </span>
+                <Button
+                  disabled={proactiveChecking}
+                  onClick={() => {
+                    setProactiveChecking(true);
+                    void api<{ sent?: number; newDeltas?: number; skippedReason?: string }>('/v1/proactive/check', {
+                      method: 'POST',
+                      body: JSON.stringify({ force: true }),
+                    })
+                      .then((res) => {
+                        void loadProactiveStatus();
+                        if ((res.sent ?? 0) > 0) {
+                          notify.success(`Sent ${res.sent} heads up to chat`);
+                        } else if (res.skippedReason === 'no_sources') {
+                          notify.success('Connect an app in Connections first');
+                        } else {
+                          notify.success('Nothing urgent right now');
+                        }
+                      })
+                      .catch((err) => {
+                        notify.error('Could not check right now', {
+                          description: err instanceof Error ? err.message : 'Try again in a moment.',
+                        });
+                      })
+                      .finally(() => setProactiveChecking(false));
+                  }}
+                >
+                  {proactiveChecking ? 'Checking…' : 'Check now'}
+                </Button>
+              </div>
+              {proactiveStatus?.activeWatches && proactiveStatus.activeWatches.length > 0 ? (
+                <>
+                  <RowDivider />
+                  {proactiveStatus.activeWatches.map((w, idx) => (
+                    <div key={w.id}>
+                      {idx > 0 ? <RowDivider /> : null}
+                      <div className="flex items-center justify-between gap-3 py-2.5 px-3">
+                        <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                          <span className="text-[13px] font-normal text-[var(--text)] truncate">
+                            {w.title}
+                          </span>
+                          <span className="text-[11.5px] text-[var(--muted)] truncate">
+                            {new Intl.DateTimeFormat(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            }).format(new Date(w.dueAt))}
+                            {w.repeatEveryHours ? ` · Every ${w.repeatEveryHours}h` : ''}
+                          </span>
+                        </div>
+                        <Button
+                          onClick={() => {
+                            void api(`/v1/proactive/watches/${encodeURIComponent(w.id)}`, {
+                              method: 'DELETE',
+                            })
+                              .then(() => {
+                                void loadProactiveStatus();
+                                notify.success('Check-in cancelled');
+                              })
+                              .catch((err) => {
+                                notify.error('Could not cancel check-in', {
+                                  description: err instanceof Error ? err.message : 'Try again in a moment.',
+                                });
+                              });
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              ) : null}
             </SettingsCard>
           </SettingsSection>
 

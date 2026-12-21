@@ -81,6 +81,35 @@ export interface DeviceSettings {
   localBridgePort?: number;
 }
 
+export interface ProactiveSettings {
+  enabled: boolean;
+  maxDailyAlerts: number;
+  quietHoursStart: number;
+  quietHoursEnd: number;
+  pollIntervalMinutes: number;
+  disabledConnectionIds: string[];
+}
+
+export interface ProactiveWatchSummary {
+  id: string;
+  kind: string;
+  title: string;
+  details: string;
+  dueAt: number;
+  repeatEveryHours: number | null;
+  expiresAt: number | null;
+}
+
+export interface ProactiveStatus {
+  enabled: boolean;
+  nextCheckAt: number | null;
+  lastCheckAt: number | null;
+  sentToday: number;
+  maxDailyAlerts: number;
+  watchedSources: number;
+  activeWatches?: ProactiveWatchSummary[];
+}
+
 export interface AccountSettings {
   model: 'gemini-live-duplex-1' | 'gemini-live-1' | 'gpt-live-1.2' | 'gpt-live-1' | 'gpt-realtime';
   voice: string;
@@ -91,6 +120,7 @@ export interface AccountSettings {
   chatgptModel?: string;
   codexModel?: string;
   claudeModel?: string;
+  proactive?: ProactiveSettings;
 }
 
 export interface Computer {
@@ -195,8 +225,15 @@ export interface SyncedChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'call';
   text: string;
-  source?: 'text' | 'voice';
+  source?: 'text' | 'voice' | 'proactive';
   error?: string;
+  meta?: {
+    alertId?: string;
+    urgency?: 'critical' | 'timely' | 'fyi';
+    category?: string;
+    title?: string;
+    dismissed?: boolean;
+  };
   at: number;
 }
 

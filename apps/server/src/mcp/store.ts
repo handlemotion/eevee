@@ -1184,6 +1184,42 @@ export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<
   };
 }
 
+export interface ConnectedMcpSourceInfo {
+  id: string;
+  name: string;
+  enabledTools: CloudMcpDiscoveredTool[];
+  readOnlyTools: CloudMcpDiscoveredTool[];
+}
+
+/**
+ * Returns connected, enabled Cloud MCP servers grouped per connection so the
+ * proactive watcher can plan & cache read-only polling for any MCP server.
+ */
+export async function listConnectedMcpSources(
+  env: Env,
+  userId: string,
+  isReadOnly: (tool: CloudMcpDiscoveredTool) => boolean,
+): Promise<ConnectedMcpSourceInfo[]> {
+  const rows = await loadUserRows(env, userId);
+  const usedNames = new Set<string>(RESERVED_LIVE_TOOL_NAMES);
+  const sources: ConnectedMcpSourceInfo[] = [];
+
+  for (const row of rows) {
+    const discovered = buildDiscoveredTools(row, usedNames);
+    if (row.enabled !== 1 || row.state !== 'connected') continue;
+    const enabledTools = discovered.filter((t) => t.enabled);
+    if (enabledTools.length === 0) continue;
+    sources.push({
+      id: row.id,
+      name: row.name,
+      enabledTools,
+      readOnlyTools: enabledTools.filter(isReadOnly),
+    });
+  }
+
+  return sources;
+}
+
 /**
  * Executes a single qualified MCP tool call (`mcp_<server>_<tool>`) on behalf of Eevee.
  */

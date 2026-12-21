@@ -301,6 +301,39 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         required: ['summary', 'idempotencyKey'],
       }),
     },
+    {
+      name: 'schedule_check_in',
+      description:
+        'Schedule a proactive future check-in or recurring watch (for example: rechecking train/flight/hotel prices on a date, following up on a refund, checking if a deadline is approaching, or watching availability). When due, Eevee checks live web search and connected read-only apps and messages the user in web chat.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short human-readable label (e.g. "Recheck Amtrak BOS-NYC prices").' },
+          details: { type: 'string', description: 'Clear instruction for what to check when the check-in fires.' },
+          dueAtIso: { type: 'string', description: 'ISO-8601 timestamp for when to check first (e.g. 2026-12-28T15:00:00Z).' },
+          repeatEveryHours: { type: 'integer', description: 'Optional repeat cadence in hours (1..720) for ongoing watches.' },
+          expiresAtIso: { type: 'string', description: 'Optional ISO-8601 end date for recurring watches.' },
+          sourceRef: { type: 'string', description: 'Optional URL or reference.' },
+        },
+        required: ['title', 'details', 'dueAtIso'],
+      }),
+    },
+    {
+      name: 'list_check_ins',
+      description: 'List active scheduled proactive check-ins and deadline watches for the user.',
+      parameters: toGeminiRestSchema({ type: 'object', properties: {} }),
+    },
+    {
+      name: 'cancel_check_in',
+      description: 'Cancel a scheduled proactive check-in or watch by id.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          checkInId: { type: 'string', description: 'Check-in ID from list_check_ins.' },
+        },
+        required: ['checkInId'],
+      }),
+    },
   ];
 
   const seenNames = new Set(declarations.map((d) => d.name));
@@ -437,6 +470,47 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ op: 'prompt', input: { summary, idempotencyKey } }),
         });
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        return { ok: res.ok, ...data };
+      }
+
+      if (name === 'schedule_check_in') {
+        if (!env.TEXT_SESSIONS) return { error: 'Scheduled check-ins are unavailable.' };
+        const tsStub = env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
+        const res = await tsStub.fetch('https://text-session/proactive/watches', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            userId,
+            title: args.title,
+            details: args.details,
+            dueAtIso: args.dueAtIso,
+            kind: 'check_in',
+            ...(args.repeatEveryHours !== undefined ? { repeatEveryHours: args.repeatEveryHours } : {}),
+            ...(args.expiresAtIso !== undefined ? { expiresAtIso: args.expiresAtIso } : {}),
+            ...(args.sourceRef !== undefined ? { sourceRef: args.sourceRef } : {}),
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        return { ok: res.ok, ...data };
+      }
+
+      if (name === 'list_check_ins') {
+        if (!env.TEXT_SESSIONS) return { watches: [] };
+        const tsStub = env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
+        const res = await tsStub.fetch('https://text-session/proactive/watches');
+        const data = (await res.json().catch(() => ({ watches: [] }))) as Record<string, unknown>;
+        return data;
+      }
+
+      if (name === 'cancel_check_in') {
+        const checkInId = typeof args.checkInId === 'string' ? args.checkInId.trim() : '';
+        if (!checkInId) return { error: 'checkInId is required' };
+        if (!env.TEXT_SESSIONS) return { error: 'Scheduled check-ins are unavailable.' };
+        const tsStub = env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
+        const url = new URL(`https://text-session/proactive/watches/${encodeURIComponent(checkInId)}`);
+        url.searchParams.set('userId', userId);
+        const res = await tsStub.fetch(url.toString(), { method: 'DELETE' });
         const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
         return { ok: res.ok, ...data };
       }

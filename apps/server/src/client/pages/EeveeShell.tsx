@@ -51,7 +51,8 @@ interface AssistantChatEntry {
   kind: 'assistant';
   text: string;
   at: number;
-  source?: 'text' | 'voice';
+  source?: 'text' | 'voice' | 'proactive';
+  meta?: SyncedChatMessage['meta'];
   streaming?: boolean;
   error?: string;
 }
@@ -838,6 +839,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
               text: m.text,
               at: m.at,
               source: m.source ?? 'text',
+              ...(m.meta ? { meta: m.meta } : {}),
               ...(m.error ? { error: m.error } : {}),
             }
           : {
@@ -845,7 +847,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
               kind: 'user' as const,
               text: m.text,
               at: m.at,
-              source: m.source ?? 'text',
+              source: m.source === 'voice' ? 'voice' : 'text',
             };
 
     const mergeEntries = (prev: AnyChatEntry[], incoming: AnyChatEntry[]): AnyChatEntry[] => {
@@ -1355,68 +1357,109 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     </div>
   );
 
+  const handleDismissProactive = useCallback(async (alertId: string) => {
+    setChatState((prev) => ({
+      ...prev,
+      entries: prev.entries.map((e) =>
+        e.id === alertId && e.kind === 'assistant'
+          ? { ...e, meta: { ...(e.meta ?? {}), dismissed: true } }
+          : e,
+      ),
+    }));
+    await api(`/v1/proactive/alerts/${encodeURIComponent(alertId)}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify({ status: 'dismissed' }),
+    }).catch(() => undefined);
+  }, []);
+
   const renderAssistantBubble = (
     entry: AssistantChatEntry,
     isRun: boolean,
     showAvatar: boolean,
     afterCall: boolean,
-  ) => (
+  ) => {
+    const isProactive = entry.source === 'proactive';
+    const isUrgent = isProactive && entry.meta?.urgency === 'critical';
+    const isDismissed = isProactive && entry.meta?.dismissed === true;
+    const alertId = entry.meta?.alertId ?? entry.id;
+    return (
     <div
       key={entry.id}
-      className={`animate-rise-in flex items-end gap-2 ${afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'}`}
+      className={`animate-rise-in flex items-end gap-2 ${isProactive ? 'mt-4' : afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'} ${isDismissed ? 'opacity-55' : ''}`}
     >
       <div className="flex h-7 w-7 shrink-0 items-center justify-center">
         {showAvatar ? <MiniOrb size="xs" live={entry.streaming} /> : null}
       </div>
 
-      <div
-        data-selectable
-        title={formatTimestamp(entry.at)}
-        className={`max-w-[86%] break-words rounded-[20px] px-4 py-2 text-[14px] leading-[1.4286] sm:max-w-[80%] ${
-          entry.error
-            ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
-            : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
-        }`}
-      >
-        {entry.error ? (
-          entry.error
-        ) : entry.streaming && !entry.text ? (
-          <div className="inline-flex items-center gap-1 py-1" aria-label="Thinking">
-            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)]" />
-            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:160ms]" />
-            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:320ms]" />
+      <div className="flex min-w-0 max-w-[86%] flex-col items-start gap-1 sm:max-w-[80%]">
+        {isProactive ? (
+          <div className="flex items-center gap-2 px-1 text-[11px] leading-none text-[var(--muted)]">
+            <span className={isUrgent ? 'text-[var(--err)]' : ''}>
+              {isUrgent ? 'Urgent heads up' : 'Heads up'}
+            </span>
+            {!isDismissed ? (
+              <button
+                type="button"
+                onClick={() => void handleDismissProactive(alertId)}
+                className="cursor-pointer border-0 bg-transparent p-0 text-[11px] text-[var(--muted)] transition-colors hover:text-[var(--text)]"
+              >
+                Dismiss
+              </button>
+            ) : (
+              <span>Dismissed</span>
+            )}
           </div>
-        ) : (
-          <div
-            className="eevee-md"
-            onClick={(event) => {
-              const a = (event.target as HTMLElement).closest('a[data-external-href]') as HTMLAnchorElement | null;
-              if (a?.dataset.externalHref) {
-                event.preventDefault();
-                if (bridge) {
-                  void bridge.openExternal(a.dataset.externalHref);
-                } else {
-                  window.open(a.dataset.externalHref, '_blank', 'noopener,noreferrer');
+        ) : null}
+        <div
+          data-selectable
+          title={formatTimestamp(entry.at)}
+          className={`w-fit max-w-full break-words rounded-[20px] px-4 py-2 text-[14px] leading-[1.4286] ${
+            entry.error
+              ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
+              : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
+          }`}
+        >
+          {entry.error ? (
+            entry.error
+          ) : entry.streaming && !entry.text ? (
+            <div className="inline-flex items-center gap-1 py-1" aria-label="Thinking">
+              <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)]" />
+              <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:160ms]" />
+              <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:320ms]" />
+            </div>
+          ) : (
+            <div
+              className="eevee-md"
+              onClick={(event) => {
+                const a = (event.target as HTMLElement).closest('a[data-external-href]') as HTMLAnchorElement | null;
+                if (a?.dataset.externalHref) {
+                  event.preventDefault();
+                  if (bridge) {
+                    void bridge.openExternal(a.dataset.externalHref);
+                  } else {
+                    window.open(a.dataset.externalHref, '_blank', 'noopener,noreferrer');
+                  }
+                  return;
                 }
-                return;
-              }
-              const btn = (event.target as HTMLElement).closest('button[data-copy-code]') as HTMLButtonElement | null;
-              if (btn) {
-                const code = btn.closest('.md-code-block')?.querySelector('code')?.textContent ?? '';
-                void navigator.clipboard?.writeText(code);
-                const prev = btn.textContent;
-                btn.textContent = 'Copied';
-                setTimeout(() => {
-                  btn.textContent = prev;
-                }, 1200);
-              }
-            }}
-            dangerouslySetInnerHTML={{ __html: renderChatText(entry.text) }}
-          />
-        )}
+                const btn = (event.target as HTMLElement).closest('button[data-copy-code]') as HTMLButtonElement | null;
+                if (btn) {
+                  const code = btn.closest('.md-code-block')?.querySelector('code')?.textContent ?? '';
+                  void navigator.clipboard?.writeText(code);
+                  const prev = btn.textContent;
+                  btn.textContent = 'Copied';
+                  setTimeout(() => {
+                    btn.textContent = prev;
+                  }, 1200);
+                }
+              }}
+              dangerouslySetInnerHTML={{ __html: renderChatText(entry.text) }}
+            />
+          )}
+        </div>
       </div>
     </div>
-  );
+    );
+  };
 
   const isSettingsView = !selectedTask && activeSection !== 'chat' && activeSection !== 'tasks';
   const showTopRail = isDesktop ? !sidebarOpen : isMobileWeb;

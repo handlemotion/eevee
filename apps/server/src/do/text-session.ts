@@ -42,13 +42,18 @@ import {
 import { InkboxClient, normalizeInkboxReaction } from '../imessage/inkbox.js';
 import { buildChatTurnPrompt, resolveBridgeReply } from '../imessage/persona.js';
 import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
-import { buildTaskMcpConfig, callCloudMcpTool, getCloudMcpLiveToolset } from '../mcp/store.js';
+import { buildTaskMcpConfig, callCloudMcpTool, getCloudMcpLiveToolset, listConnectedMcpSources } from '../mcp/store.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
-import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS } from '../memory/tools.js';
+import { computeNextCheckDelayMs, runProactiveCheck } from '../proactive/engine.js';
+import { isReadOnlyCandidate } from '../proactive/mcp-generic.js';
+import { resolveProactiveModelAdapter } from '../proactive/model.js';
+import { DurableObjectProactiveStorage } from '../proactive/sql-storage.js';
+import type { ProactiveAlertStatus, ProactiveDeliveryPayload, ProactiveRunSummary } from '../proactive/types.js';
 import { getSecret } from '../secrets.js';
+import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 
 export { COALESCE_MS, DEFAULT_CHAT_MODEL };
 export const IDLE_STOP_MS = 10 * 60_000; // 10 minutes
@@ -74,6 +79,8 @@ type SessionRow = {
   turnDeadlineAt: number | null;
   lastBridgePollAt: number | null;
   reactedTurnId: string | null;
+  proactiveNextCheckAt: number | null;
+  lastProactiveCheckAt: number | null;
 };
 
 interface SessionStatePatch {
@@ -89,6 +96,8 @@ interface SessionStatePatch {
   turnDeadlineAt?: number | null;
   lastBridgePollAt?: number | null;
   reactedTurnId?: string | null;
+  proactiveNextCheckAt?: number | null;
+  lastProactiveCheckAt?: number | null;
 }
 
 type BufferedMsg = {
@@ -124,6 +133,16 @@ interface ChannelRow {
 export class TextSession extends DurableObject<Env> {
   private initialized = false;
   private edgeTurnInFlight = false;
+  private proactiveCheckInFlight = false;
+  private proactiveStorage: DurableObjectProactiveStorage | null = null;
+
+  private getProactiveStorage(): DurableObjectProactiveStorage {
+    if (!this.proactiveStorage) {
+      this.proactiveStorage = new DurableObjectProactiveStorage(this.ctx.storage.sql);
+    }
+    this.proactiveStorage.ensureSchema();
+    return this.proactiveStorage;
+  }
 
   private ensureSchema(): void {
     if (this.initialized) return;
@@ -142,7 +161,9 @@ export class TextSession extends DurableObject<Env> {
         active_turn_id text,
         turn_deadline_at integer,
         last_bridge_poll_at integer,
-        reacted_turn_id text
+        reacted_turn_id text,
+        proactive_next_check_at integer,
+        last_proactive_check_at integer
       );
       create table if not exists inbound_buffer (
         id text primary key,
@@ -177,6 +198,17 @@ export class TextSession extends DurableObject<Env> {
     } catch {
       // Column already exists on fresh or migrated DOs.
     }
+    try {
+      this.ctx.storage.sql.exec('alter table session_state add column proactive_next_check_at integer');
+    } catch {
+      // Column already exists on fresh or migrated DOs.
+    }
+    try {
+      this.ctx.storage.sql.exec('alter table session_state add column last_proactive_check_at integer');
+    } catch {
+      // Column already exists on fresh or migrated DOs.
+    }
+    this.getProactiveStorage();
     this.initialized = true;
   }
 
@@ -370,6 +402,42 @@ export class TextSession extends DurableObject<Env> {
       }),
     });
 
+    add({
+      name: 'schedule_check_in',
+      description:
+        'Schedule a proactive future check-in or recurring watch (e.g. recheck train/flight/hotel prices on a date, follow up on a refund, or check availability). When due, Eevee checks live web search and connected read-only apps and messages the user in web chat.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short label for the check-in.' },
+          details: { type: 'string', description: 'What to check when due.' },
+          dueAtIso: { type: 'string', description: 'ISO-8601 timestamp for when to check first.' },
+          repeatEveryHours: { type: 'integer', description: 'Optional repeat interval in hours (1..720).' },
+          expiresAtIso: { type: 'string', description: 'Optional ISO-8601 end date for recurring watches.' },
+          sourceRef: { type: 'string', description: 'Optional URL or reference.' },
+        },
+        required: ['title', 'details', 'dueAtIso'],
+      }),
+    });
+
+    add({
+      name: 'list_check_ins',
+      description: 'List active scheduled proactive check-ins and deadline watches.',
+      parameters: toGeminiRestSchema({ type: 'object', properties: {} }),
+    });
+
+    add({
+      name: 'cancel_check_in',
+      description: 'Cancel a scheduled proactive check-in by id.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          checkInId: { type: 'string' },
+        },
+        required: ['checkInId'],
+      }),
+    });
+
     return declarations;
   }
 
@@ -382,7 +450,9 @@ export class TextSession extends DurableObject<Env> {
                   idle_deadline_at as idleDeadlineAt, retention_refresh_at as retentionRefreshAt,
                   last_typing_at as lastTypingAt, active_turn_id as activeTurnId,
                   turn_deadline_at as turnDeadlineAt, last_bridge_poll_at as lastBridgePollAt,
-                  reacted_turn_id as reactedTurnId
+                  reacted_turn_id as reactedTurnId,
+                  proactive_next_check_at as proactiveNextCheckAt,
+                  last_proactive_check_at as lastProactiveCheckAt
            from session_state where id = 1`,
         )
         .toArray()[0] ?? null
@@ -406,11 +476,19 @@ export class TextSession extends DurableObject<Env> {
       turnDeadlineAt: patch.turnDeadlineAt !== undefined ? patch.turnDeadlineAt : (existing?.turnDeadlineAt ?? null),
       lastBridgePollAt: patch.lastBridgePollAt !== undefined ? patch.lastBridgePollAt : (existing?.lastBridgePollAt ?? null),
       reactedTurnId: patch.reactedTurnId !== undefined ? patch.reactedTurnId : (existing?.reactedTurnId ?? null),
+      proactiveNextCheckAt:
+        patch.proactiveNextCheckAt !== undefined
+          ? patch.proactiveNextCheckAt
+          : (existing?.proactiveNextCheckAt ?? null),
+      lastProactiveCheckAt:
+        patch.lastProactiveCheckAt !== undefined
+          ? patch.lastProactiveCheckAt
+          : (existing?.lastProactiveCheckAt ?? null),
     };
     this.ctx.storage.sql.exec(
       `insert into session_state
-        (id, user_id, sandbox_id, conversation_id, state, last_activity_at, coalesce_at, idle_deadline_at, retention_refresh_at, last_typing_at, active_turn_id, turn_deadline_at, last_bridge_poll_at, reacted_turn_id)
-       values (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, user_id, sandbox_id, conversation_id, state, last_activity_at, coalesce_at, idle_deadline_at, retention_refresh_at, last_typing_at, active_turn_id, turn_deadline_at, last_bridge_poll_at, reacted_turn_id, proactive_next_check_at, last_proactive_check_at)
+       values (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict(id) do update set
          user_id = excluded.user_id,
          sandbox_id = excluded.sandbox_id,
@@ -424,7 +502,9 @@ export class TextSession extends DurableObject<Env> {
          active_turn_id = excluded.active_turn_id,
          turn_deadline_at = excluded.turn_deadline_at,
          last_bridge_poll_at = excluded.last_bridge_poll_at,
-         reacted_turn_id = excluded.reacted_turn_id`,
+         reacted_turn_id = excluded.reacted_turn_id,
+         proactive_next_check_at = excluded.proactive_next_check_at,
+         last_proactive_check_at = excluded.last_proactive_check_at`,
       next.userId,
       next.sandboxId,
       next.conversationId,
@@ -438,6 +518,8 @@ export class TextSession extends DurableObject<Env> {
       next.turnDeadlineAt,
       next.lastBridgePollAt,
       next.reactedTurnId,
+      next.proactiveNextCheckAt,
+      next.lastProactiveCheckAt,
     );
     return next;
   }
@@ -475,6 +557,9 @@ export class TextSession extends DurableObject<Env> {
     }
     if (st.state === 'sleeping' && st.sandboxId && st.retentionRefreshAt !== null) {
       candidates.push(st.retentionRefreshAt);
+    }
+    if (st.proactiveNextCheckAt !== null) {
+      candidates.push(st.proactiveNextCheckAt);
     }
     if (candidates.length === 0) return;
     const earliest = Math.max(now + 250, Math.min(...candidates));
@@ -537,6 +622,48 @@ export class TextSession extends DurableObject<Env> {
         };
         const delivered = this.broadcastToChatClients(body.event, body.excludeDeviceId);
         return Response.json({ ok: true, delivered });
+      }
+      if (request.method === 'POST' && url.pathname === '/proactive/schedule') {
+        const body = (await request.json()) as { userId: string };
+        return Response.json(await this.handleProactiveSchedule(body.userId));
+      }
+      if (request.method === 'GET' && url.pathname === '/proactive/status') {
+        const userId = url.searchParams.get('userId') ?? '';
+        return Response.json(await this.handleProactiveStatus(userId));
+      }
+      if (request.method === 'POST' && url.pathname === '/proactive/check') {
+        const body = (await request.json()) as { userId: string; force?: boolean };
+        return Response.json(await this.handleProactiveCheck(body.userId, Boolean(body.force)));
+      }
+      if (request.method === 'POST' && url.pathname === '/proactive/feedback') {
+        const body = (await request.json()) as {
+          userId: string;
+          alertId: string;
+          status: ProactiveAlertStatus;
+        };
+        return Response.json(await this.handleProactiveFeedback(body));
+      }
+      if (request.method === 'GET' && url.pathname === '/proactive/watches') {
+        const storage = this.getProactiveStorage();
+        return Response.json({ watches: storage.listActiveWatches(Date.now()) });
+      }
+      if (request.method === 'POST' && url.pathname === '/proactive/watches') {
+        const body = (await request.json()) as {
+          userId: string;
+          title: string;
+          details: string;
+          dueAtIso: string;
+          kind?: string;
+          repeatEveryHours?: number | null;
+          expiresAtIso?: string | null;
+          sourceRef?: string | null;
+        };
+        return Response.json(await this.handleProactiveCreateWatch(body));
+      }
+      if (request.method === 'DELETE' && url.pathname.startsWith('/proactive/watches/')) {
+        const userId = url.searchParams.get('userId') ?? '';
+        const watchId = decodeURIComponent(url.pathname.slice('/proactive/watches/'.length));
+        return Response.json(await this.handleProactiveDeleteWatch(userId, watchId));
       }
       if (request.method === 'GET' && url.pathname === '/status') {
         const st = this.getState();
@@ -980,6 +1107,29 @@ export class TextSession extends DurableObject<Env> {
             return { ok: res.ok, ...data };
           }
 
+          if (name === 'schedule_check_in') {
+            return await this.handleProactiveCreateWatch({
+              userId,
+              title: typeof args.title === 'string' ? args.title : '',
+              details: typeof args.details === 'string' ? args.details : '',
+              dueAtIso: typeof args.dueAtIso === 'string' ? args.dueAtIso : '',
+              kind: 'check_in',
+              repeatEveryHours: typeof args.repeatEveryHours === 'number' ? args.repeatEveryHours : null,
+              expiresAtIso: typeof args.expiresAtIso === 'string' ? args.expiresAtIso : null,
+              sourceRef: typeof args.sourceRef === 'string' ? args.sourceRef : null,
+            });
+          }
+
+          if (name === 'list_check_ins') {
+            return { watches: this.getProactiveStorage().listActiveWatches(Date.now()) };
+          }
+
+          if (name === 'cancel_check_in') {
+            const checkInId = typeof args.checkInId === 'string' ? args.checkInId.trim() : '';
+            if (!checkInId) return { error: 'checkInId is required' };
+            return await this.handleProactiveDeleteWatch(userId, checkInId);
+          }
+
           if (isMemoryToolName(name)) {
             const outcome = await executeMemoryTool(memoryEngine, name, args, 'imessage');
             const resObj =
@@ -1202,6 +1352,12 @@ export class TextSession extends DurableObject<Env> {
     try {
       server.send(JSON.stringify({ type: 'connected', ts: Date.now() }));
     } catch {}
+
+    // Gently ensure the proactive watcher alarm is armed when a web/desktop client connects.
+    const existing = this.getState();
+    if (!existing || existing.proactiveNextCheckAt === null) {
+      this.ctx.waitUntil(this.handleProactiveSchedule(userId).catch(() => {}));
+    }
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -1669,6 +1825,366 @@ export class TextSession extends DurableObject<Env> {
     await this.scheduleNextAlarm(updated);
   }
 
+  private async loadProactiveAccountSettings(userId: string) {
+    const row = await this.env.DB.prepare('select settings_json as settingsJson from user_settings where user_id = ?')
+      .bind(userId)
+      .first<{ settingsJson: string }>()
+      .catch(() => null);
+    return normalizeAccountSettings(parseSettingsJson(row?.settingsJson));
+  }
+
+  private async ensureChatMessagesColumns(): Promise<void> {
+    await this.env.DB.prepare(
+      `create table if not exists chat_messages (
+        id text primary key,
+        user_id text not null,
+        role text not null,
+        text text not null default '',
+        source text not null default 'text',
+        error text,
+        meta_json text,
+        created_at integer not null
+      )`,
+    )
+      .run()
+      .catch(() => {});
+    await this.env.DB.prepare('alter table chat_messages add column meta_json text')
+      .run()
+      .catch(() => {});
+  }
+
+  private async deliverProactiveWebMessage(
+    userId: string,
+    payload: ProactiveDeliveryPayload,
+  ): Promise<void> {
+    await this.ensureChatMessagesColumns();
+    const meta = {
+      alertId: payload.alertId,
+      urgency: payload.urgency,
+      category: payload.category,
+      title: payload.title,
+    };
+    const metaJson = JSON.stringify(meta);
+
+    await this.env.DB.prepare(
+      `insert into chat_messages (id, user_id, role, text, source, error, meta_json, created_at)
+       values (?, ?, 'assistant', ?, 'proactive', null, ?, ?)`,
+    )
+      .bind(payload.alertId, userId, payload.text, metaJson, payload.createdAt)
+      .run();
+
+    this.broadcastToChatClients({
+      type: 'chat.upsert',
+      messages: [
+        {
+          id: payload.alertId,
+          role: 'assistant',
+          text: payload.text,
+          source: 'proactive',
+          meta,
+          at: payload.createdAt,
+        },
+      ],
+    });
+  }
+
+  private async handleProactiveSchedule(userId: string): Promise<{ ok: true; nextCheckAt: number | null }> {
+    if (!userId) return { ok: true, nextCheckAt: null };
+    const [accountSettings, location] = await Promise.all([
+      this.loadProactiveAccountSettings(userId),
+      loadUserLocation(this.env.DB, userId).catch(() => null),
+    ]);
+    const storage = this.getProactiveStorage();
+    const now = Date.now();
+    const activeWatches = storage.listActiveWatches(now);
+    const delayMs = computeNextCheckDelayMs(
+      accountSettings.proactive,
+      activeWatches,
+      now,
+      location?.timezone,
+    );
+    if (delayMs <= 0) {
+      const updated = this.upsertState(userId, { proactiveNextCheckAt: null });
+      await this.scheduleNextAlarm(updated);
+      return { ok: true, nextCheckAt: null };
+    }
+    const nextCheckAt = now + Math.max(30_000, delayMs);
+    const updated = this.upsertState(userId, { proactiveNextCheckAt: nextCheckAt });
+    await this.scheduleNextAlarm(updated);
+    return { ok: true, nextCheckAt };
+  }
+
+  private async handleProactiveCreateWatch(input: {
+    userId: string;
+    title: string;
+    details: string;
+    dueAtIso: string;
+    kind?: string;
+    repeatEveryHours?: number | null;
+    expiresAtIso?: string | null;
+    sourceRef?: string | null;
+  }): Promise<{ ok: boolean; watch?: Record<string, unknown>; error?: string }> {
+    const title = typeof input.title === 'string' ? input.title.trim().slice(0, 140) : '';
+    const details = typeof input.details === 'string' ? input.details.trim().slice(0, 400) : '';
+    const dueAt = typeof input.dueAtIso === 'string' ? Date.parse(input.dueAtIso.trim()) : NaN;
+    if (!title || !details || !Number.isFinite(dueAt)) {
+      return { ok: false, error: 'title, details, and a valid ISO-8601 dueAtIso are required.' };
+    }
+    const now = Date.now();
+    const repeatRaw =
+      typeof input.repeatEveryHours === 'number' ? input.repeatEveryHours : Number(input.repeatEveryHours);
+    const repeatEveryHours =
+      Number.isFinite(repeatRaw) && repeatRaw >= 1 ? Math.min(720, Math.round(repeatRaw)) : null;
+    const expiresParsed =
+      typeof input.expiresAtIso === 'string' && input.expiresAtIso.trim()
+        ? Date.parse(input.expiresAtIso.trim())
+        : NaN;
+    const expiresAt = Number.isFinite(expiresParsed) && expiresParsed > dueAt ? expiresParsed : null;
+
+    const watch = {
+      id: `checkin-${crypto.randomUUID()}`,
+      kind: typeof input.kind === 'string' && input.kind.trim() ? input.kind.trim().slice(0, 40) : 'check_in',
+      title,
+      details,
+      dueAt: Math.max(now + 30_000, Math.trunc(dueAt)),
+      sourceRef: typeof input.sourceRef === 'string' && input.sourceRef.trim() ? input.sourceRef.trim().slice(0, 300) : null,
+      repeatEveryHours,
+      expiresAt,
+      state: 'active' as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.getProactiveStorage().upsertWatch(watch);
+    await this.handleProactiveSchedule(input.userId);
+    return {
+      ok: true,
+      watch: {
+        id: watch.id,
+        kind: watch.kind,
+        title: watch.title,
+        details: watch.details,
+        dueAt: watch.dueAt,
+        repeatEveryHours: watch.repeatEveryHours,
+        expiresAt: watch.expiresAt,
+      },
+    };
+  }
+
+  private async handleProactiveDeleteWatch(userId: string, watchId: string): Promise<{ ok: boolean }> {
+    if (!watchId) return { ok: false };
+    const deleted = this.getProactiveStorage().deleteWatch(watchId);
+    if (userId) await this.handleProactiveSchedule(userId);
+    return { ok: deleted };
+  }
+
+  private async handleProactiveStatus(userId: string): Promise<Record<string, unknown>> {
+    const st = this.getState();
+    const storage = this.getProactiveStorage();
+    const accountSettings = userId ? await this.loadProactiveAccountSettings(userId) : null;
+    const now = Date.now();
+    const dayAgo = now - 24 * 60 * 60_000;
+    const plans = storage.listSourcePlans();
+    const recentAlerts = storage.listRecentAlerts(now - 7 * 24 * 60 * 60_000, 12);
+    const activeWatches = storage.listActiveWatches(now);
+
+    return {
+      enabled: accountSettings?.proactive.enabled ?? true,
+      nextCheckAt: st?.proactiveNextCheckAt ?? null,
+      lastCheckAt: st?.lastProactiveCheckAt ?? null,
+      sentToday: storage.countSentAlertsSince(dayAgo, true),
+      maxDailyAlerts: accountSettings?.proactive.maxDailyAlerts ?? 3,
+      watchedSources: plans.filter((p) => p.enabled).length,
+      sources: plans.map((p) => ({
+        connectionId: p.connectionId,
+        serverName: p.serverName,
+        enabled: p.enabled,
+        calls: p.calls.length,
+        failureCount: p.failureCount,
+        backoffUntil: p.backoffUntil,
+      })),
+      activeWatches: activeWatches.map((w) => ({
+        id: w.id,
+        kind: w.kind,
+        title: w.title,
+        details: w.details,
+        dueAt: w.dueAt,
+        repeatEveryHours: w.repeatEveryHours ?? null,
+        expiresAt: w.expiresAt ?? null,
+      })),
+      recentAlerts,
+    };
+  }
+
+  private async handleProactiveCheck(userId: string, force = false): Promise<ProactiveRunSummary> {
+    if (!userId) {
+      return {
+        ok: false,
+        skippedReason: 'missing_user',
+        checkedSources: 0,
+        plannedSources: 0,
+        newDeltas: 0,
+        dueWatches: 0,
+        triaged: false,
+        candidates: 0,
+        sent: 0,
+        alerts: [],
+        errors: [],
+      };
+    }
+    if (this.proactiveCheckInFlight) {
+      return {
+        ok: true,
+        skippedReason: 'already_running',
+        checkedSources: 0,
+        plannedSources: 0,
+        newDeltas: 0,
+        dueWatches: 0,
+        triaged: false,
+        candidates: 0,
+        sent: 0,
+        alerts: [],
+        errors: [],
+      };
+    }
+
+    this.proactiveCheckInFlight = true;
+    const now = Date.now();
+    const storage = this.getProactiveStorage();
+    try {
+      const accountSettings = await this.loadProactiveAccountSettings(userId);
+      const [adapter, sources, location, memoryContext, recentChatRows] = await Promise.all([
+        resolveProactiveModelAdapter(this.env, userId, { settings: accountSettings }),
+        listConnectedMcpSources(this.env, userId, isReadOnlyCandidate).catch(() => []),
+        loadUserLocation(this.env.DB, userId).catch(() => null),
+        new MemoryEngine(this.env.DB, userId).buildSessionMemoryContext({ maxRecentItems: 8 }).catch(() => ''),
+        this.env.DB.prepare(
+          'select role, text, created_at as createdAt from chat_messages where user_id = ? order by created_at desc limit 8',
+        )
+          .bind(userId)
+          .all<{ role: string; text: string; createdAt: number }>()
+          .then((r) => (r.results ?? []).reverse())
+          .catch(() => []),
+      ]);
+
+      if (!adapter) {
+        const updated = this.upsertState(userId, {
+          lastProactiveCheckAt: now,
+          proactiveNextCheckAt: accountSettings.proactive.enabled ? now + 30 * 60_000 : null,
+        });
+        await this.scheduleNextAlarm(updated);
+        return {
+          ok: true,
+          skippedReason: 'no_model_key',
+          checkedSources: 0,
+          plannedSources: 0,
+          newDeltas: 0,
+          dueWatches: 0,
+          triaged: false,
+          candidates: 0,
+          sent: 0,
+          alerts: [],
+          errors: [],
+        };
+      }
+
+      const { timeContext } = buildAmbientContextStrings({ location });
+      const memoryEngine = new MemoryEngine(this.env.DB, userId);
+      const readMemoryTools = MEMORY_LIVE_TOOLS.filter((t) => t.name === 'recall_memory').map((t) => ({
+        name: String(t.name),
+        description: String(t.description ?? ''),
+        parameters: (t.parameters as Record<string, unknown>) ?? { type: 'object', properties: {} },
+      }));
+
+      const summary = await runProactiveCheck({
+        adapter,
+        storage,
+        settings: accountSettings.proactive,
+        sources,
+        callMcpTool: (qualifiedName, args) => callCloudMcpTool(this.env, userId, qualifiedName, args),
+        memoryTools: readMemoryTools,
+        executeMemoryTool: async (name, args) => {
+          if (!isMemoryToolName(name)) return { error: `Unknown memory tool: ${name}` };
+          const outcome = await executeMemoryTool(memoryEngine, name, args, 'proactive');
+          return typeof outcome.result === 'object' && outcome.result !== null && !Array.isArray(outcome.result)
+            ? (outcome.result as Record<string, unknown>)
+            : { result: outcome.result };
+        },
+        memoryContext,
+        timeContext,
+        ...(location?.timezone ? { timeZone: location.timezone } : {}),
+        recentChatMessages: recentChatRows,
+        onDeliver: (payload) => this.deliverProactiveWebMessage(userId, payload),
+        force,
+        now,
+      });
+
+      const activeWatches = storage.listActiveWatches(Date.now());
+      const delayMs = computeNextCheckDelayMs(
+        accountSettings.proactive,
+        activeWatches,
+        Date.now(),
+        location?.timezone,
+      );
+      const updated = this.upsertState(userId, {
+        lastProactiveCheckAt: now,
+        proactiveNextCheckAt: delayMs > 0 ? Date.now() + delayMs : null,
+      });
+      await this.scheduleNextAlarm(updated);
+      return summary;
+    } finally {
+      this.proactiveCheckInFlight = false;
+    }
+  }
+
+  private async handleProactiveFeedback(input: {
+    userId: string;
+    alertId: string;
+    status: ProactiveAlertStatus;
+  }): Promise<{ ok: boolean }> {
+    const allowed: ProactiveAlertStatus[] = ['dismissed', 'snoozed', 'resolved'];
+    if (!input.alertId || !allowed.includes(input.status)) {
+      return { ok: false };
+    }
+    const updated = this.getProactiveStorage().updateAlertStatus(input.alertId, input.status);
+
+    // Reflect dismissal in D1 chat_messages.meta_json and sync across open web/desktop tabs.
+    if (input.userId && input.status === 'dismissed') {
+      await this.ensureChatMessagesColumns();
+      const row = await this.env.DB.prepare(
+        'select id, role, text, source, meta_json as metaJson, created_at as at from chat_messages where user_id = ? and id = ?',
+      )
+        .bind(input.userId, input.alertId)
+        .first<{ id: string; role: string; text: string; source: string; metaJson: string | null; at: number }>()
+        .catch(() => null);
+      if (row) {
+        let meta: Record<string, unknown> = {};
+        try {
+          if (row.metaJson) meta = JSON.parse(row.metaJson) as Record<string, unknown>;
+        } catch {}
+        meta.dismissed = true;
+        await this.env.DB.prepare('update chat_messages set meta_json = ? where user_id = ? and id = ?')
+          .bind(JSON.stringify(meta), input.userId, input.alertId)
+          .run()
+          .catch(() => {});
+        this.broadcastToChatClients({
+          type: 'chat.upsert',
+          messages: [
+            {
+              id: row.id,
+              role: 'assistant',
+              text: row.text,
+              source: 'proactive',
+              meta,
+              at: row.at,
+            },
+          ],
+        });
+      }
+    }
+
+    return { ok: updated };
+  }
+
   async alarm(): Promise<void> {
     this.ensureSchema();
     let st = this.getState();
@@ -1736,6 +2252,20 @@ export class TextSession extends DurableObject<Env> {
       st = this.upsertState(st.userId, {
         retentionRefreshAt: st.sandboxId ? Date.now() + RETENTION_REFRESH_MS : null,
       });
+    }
+
+    // 5. Proactive web-chat check when due (skipped while an inbound iMessage turn is active).
+    if (
+      st.proactiveNextCheckAt !== null &&
+      Date.now() >= st.proactiveNextCheckAt &&
+      st.activeTurnId === null &&
+      !this.edgeTurnInFlight &&
+      !this.proactiveCheckInFlight
+    ) {
+      await this.handleProactiveCheck(st.userId, false).catch((err) => {
+        console.error('proactive_check_failed', err instanceof Error ? err.message : String(err));
+      });
+      st = this.getState() ?? st;
     }
 
     await this.scheduleNextAlarm(st);

@@ -370,6 +370,8 @@ app.use('/v1/idempotency/*', requireUser);
 app.use('/v1/live/*', requireUser);
 app.use('/v1/dictation/*', requireUser);
 app.use('/v1/chat/*', requireUser);
+app.use('/v1/proactive/*', requireUser);
+app.use('/v1/proactive', requireUser);
 app.use('/v1/mcp/connections/*', requireUser);
 app.use('/v1/mcp/connections', requireUser);
 app.use('/v1/tools/*', requireUser);
@@ -621,6 +623,18 @@ app.patch('/v1/settings', async (c) => {
   )
     .bind(user.id, mergedJson, now)
     .run();
+  if (c.env.TEXT_SESSIONS) {
+    scheduleWaitUntil(
+      c,
+      textSessionStub(c.env, user.id)
+        .fetch('https://text-session/proactive/schedule', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ userId: user.id }),
+        })
+        .catch(() => undefined),
+    );
+  }
   return c.json({ settings: next });
 });
 
@@ -1734,10 +1748,15 @@ async function ensureChatMessagesTable(db: D1Database): Promise<void> {
         text text not null default '',
         source text not null default 'text',
         error text,
+        meta_json text,
         created_at integer not null
       )`,
     )
     .run();
+  await db
+    .prepare('alter table chat_messages add column meta_json text')
+    .run()
+    .catch(() => {});
   await db
     .prepare(
       `create index if not exists idx_chat_messages_user_created
@@ -1745,6 +1764,24 @@ async function ensureChatMessagesTable(db: D1Database): Promise<void> {
     )
     .run();
   chatMessagesTableReady = true;
+}
+
+function parseChatMetaJson(raw: string | null | undefined): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeChatSource(raw: string | undefined, role?: string): 'text' | 'voice' | 'proactive' {
+  if (raw === 'proactive') return 'proactive';
+  if (raw === 'voice' || role === 'call') return 'voice';
+  return 'text';
 }
 
 function broadcastChatEvent(
@@ -1794,9 +1831,9 @@ app.get('/v1/chat/messages', async (c) => {
   try {
     await ensureChatMessagesTable(c.env.DB);
     const { results } = await c.env.DB.prepare(
-      `select id, role, text, source, error, created_at as at
+      `select id, role, text, source, error, meta_json as metaJson, created_at as at
        from (
-         select id, role, text, source, error, created_at
+         select id, role, text, source, error, meta_json, created_at
          from chat_messages
          where user_id = ?
          order by created_at desc
@@ -1809,20 +1846,25 @@ app.get('/v1/chat/messages', async (c) => {
         id: string;
         role: 'user' | 'assistant' | 'call';
         text: string;
-        source: 'text' | 'voice';
+        source: 'text' | 'voice' | 'proactive';
         error: string | null;
+        metaJson: string | null;
         at: number;
       }>();
 
     return c.json({
-      messages: (results ?? []).map((row) => ({
-        id: row.id,
-        role: row.role === 'assistant' ? 'assistant' : row.role === 'call' ? 'call' : 'user',
-        text: row.text ?? '',
-        source: row.source === 'voice' ? 'voice' : 'text',
-        ...(row.error ? { error: row.error } : {}),
-        at: row.at,
-      })),
+      messages: (results ?? []).map((row) => {
+        const meta = parseChatMetaJson(row.metaJson);
+        return {
+          id: row.id,
+          role: row.role === 'assistant' ? 'assistant' : row.role === 'call' ? 'call' : 'user',
+          text: row.text ?? '',
+          source: normalizeChatSource(row.source, row.role),
+          ...(row.error ? { error: row.error } : {}),
+          ...(meta ? { meta } : {}),
+          at: row.at,
+        };
+      }),
     });
   } catch {
     return c.json({ messages: [] });
@@ -1852,7 +1894,7 @@ app.post('/v1/chat/messages', async (c) => {
     id: string;
     role: 'user' | 'assistant' | 'call';
     text: string;
-    source: 'text' | 'voice';
+    source: 'text' | 'voice' | 'proactive';
     error?: string;
     at: number;
   }> = [];
@@ -1861,7 +1903,7 @@ app.post('/v1/chat/messages', async (c) => {
       const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 128) : crypto.randomUUID();
       const role = item.role === 'assistant' ? 'assistant' : item.role === 'call' ? 'call' : 'user';
       const text = typeof item.text === 'string' ? item.text.slice(0, 64_000) : '';
-      const source = item.source === 'voice' || role === 'call' ? 'voice' : 'text';
+      const source = normalizeChatSource(item.source, role);
       const error = typeof item.error === 'string' && item.error.trim() ? item.error.trim().slice(0, 2000) : null;
       const createdAt = typeof item.at === 'number' && Number.isFinite(item.at) ? Math.trunc(item.at) : now + idx;
       if (!text && !error) return null;
@@ -1913,6 +1955,93 @@ app.delete('/v1/chat/messages/:id', async (c) => {
   await c.env.DB.prepare('delete from chat_messages where user_id = ? and id = ?').bind(user.id, id).run();
   broadcastChatEvent(c, user.id, { type: 'chat.delete', id }, c.req.header('x-eevee-device-id') ?? undefined);
   return c.json({ ok: true });
+});
+
+// --- Proactive Assistant Watcher (Provider- & MCP-Agnostic, Web Chat Only) ---
+
+app.get('/v1/proactive/status', async (c) => {
+  const user = c.get('user');
+  if (!c.env.TEXT_SESSIONS) {
+    return c.json({ error: 'proactive_unavailable' }, 503);
+  }
+  const url = new URL('https://text-session/proactive/status');
+  url.searchParams.set('userId', user.id);
+  return textSessionStub(c.env, user.id).fetch(url.toString());
+});
+
+app.post('/v1/proactive/check', async (c) => {
+  const user = c.get('user');
+  if (!c.env.TEXT_SESSIONS) {
+    return c.json({ error: 'proactive_unavailable' }, 503);
+  }
+  const body = await readBody<{ force?: boolean }>(c).catch(() => ({} as { force?: boolean }));
+  return textSessionStub(c.env, user.id).fetch('https://text-session/proactive/check', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ userId: user.id, force: body.force === true }),
+  });
+});
+
+app.post('/v1/proactive/alerts/:id/feedback', async (c) => {
+  const user = c.get('user');
+  if (!c.env.TEXT_SESSIONS) {
+    return c.json({ error: 'proactive_unavailable' }, 503);
+  }
+  const alertId = c.req.param('id')?.trim();
+  const body = await readBody<{ status?: string }>(c).catch(() => ({} as { status?: string }));
+  const status =
+    body.status === 'dismissed' || body.status === 'snoozed' || body.status === 'resolved'
+      ? body.status
+      : null;
+  if (!alertId || !status) {
+    return c.json({ error: 'invalid_request', message: 'alertId and valid status are required' }, 400);
+  }
+  return textSessionStub(c.env, user.id).fetch('https://text-session/proactive/feedback', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ userId: user.id, alertId, status }),
+  });
+});
+
+app.get('/v1/proactive/watches', async (c) => {
+  const user = c.get('user');
+  if (!c.env.TEXT_SESSIONS) {
+    return c.json({ error: 'proactive_unavailable' }, 503);
+  }
+  return textSessionStub(c.env, user.id).fetch('https://text-session/proactive/watches');
+});
+
+app.post('/v1/proactive/watches', async (c) => {
+  const user = c.get('user');
+  if (!c.env.TEXT_SESSIONS) {
+    return c.json({ error: 'proactive_unavailable' }, 503);
+  }
+  const body = await readBody<{
+    title?: string;
+    details?: string;
+    dueAtIso?: string;
+    kind?: string;
+    repeatEveryHours?: number | null;
+    expiresAtIso?: string | null;
+    sourceRef?: string | null;
+  }>(c).catch(() => ({} as Record<string, unknown>));
+  return textSessionStub(c.env, user.id).fetch('https://text-session/proactive/watches', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...body, userId: user.id }),
+  });
+});
+
+app.delete('/v1/proactive/watches/:id', async (c) => {
+  const user = c.get('user');
+  if (!c.env.TEXT_SESSIONS) {
+    return c.json({ error: 'proactive_unavailable' }, 503);
+  }
+  const watchId = c.req.param('id')?.trim();
+  if (!watchId) return c.json({ error: 'invalid_request' }, 400);
+  const url = new URL(`https://text-session/proactive/watches/${encodeURIComponent(watchId)}`);
+  url.searchParams.set('userId', user.id);
+  return textSessionStub(c.env, user.id).fetch(url.toString(), { method: 'DELETE' });
 });
 
 // --- Per-User Cross-Device Memory Engine (D1 + FTS5 + Async Reflection) ---

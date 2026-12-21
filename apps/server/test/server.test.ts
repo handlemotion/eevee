@@ -99,6 +99,7 @@ test('normalizeAccountSettings validates and clamps values', () => {
       idleTimeoutMs: 45_000,
       chatEngine: 'auto',
       taskEngine: 'auto',
+      proactive: DEFAULT_ACCOUNT_SETTINGS.proactive,
     },
   );
   assert.deepEqual(
@@ -107,6 +108,13 @@ test('normalizeAccountSettings validates and clamps values', () => {
       voice: 'UnknownVoice',
       thinkingLevel: 'extreme',
       idleTimeoutMs: 500,
+      proactive: {
+        enabled: false,
+        maxDailyAlerts: 99,
+        pollIntervalMinutes: 1,
+        quietHoursStart: 25,
+        quietHoursEnd: -2,
+      },
     }),
     {
       model: 'gemini-live-duplex-1',
@@ -115,6 +123,14 @@ test('normalizeAccountSettings validates and clamps values', () => {
       idleTimeoutMs: 10_000,
       chatEngine: 'auto',
       taskEngine: 'auto',
+      proactive: {
+        enabled: false,
+        maxDailyAlerts: 20,
+        pollIntervalMinutes: 5,
+        quietHoursStart: 22,
+        quietHoursEnd: 7,
+        disabledConnectionIds: [],
+      },
     },
   );
 });
