@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.0](https://github.com/handlemotion/eevee/compare/desktop-v0.12.0...desktop-v0.13.0) (2026-12-21)
+
+
+### Features
+
+* **tasks:** structured steps, artifacts, and redesigned task UI ([#23](https://github.com/handlemotion/eevee/issues/23)) ([6cea33f](https://github.com/handlemotion/eevee/commit/6cea33f32020800a21dcfe84d4f12d2ec80fd460))
+* **ui:** progressive top chat blur/fade and center macOS traffic lights ([#27](https://github.com/handlemotion/eevee/issues/27)) ([118fa9d](https://github.com/handlemotion/eevee/commit/118fa9d9d07a301f0a2c1dc6cce4f7e18442411c))
+
+
+### Fixes
+
+* **mcp:** prevent OAuth sign-outs on token expiry and concurrent refresh ([#26](https://github.com/handlemotion/eevee/issues/26)) ([702c9be](https://github.com/handlemotion/eevee/commit/702c9be48e8495b1f1f7d3d02eecf521e73a5e9a))
+
 ## [0.12.0](https://github.com/handlemotion/eevee/compare/desktop-v0.11.0...desktop-v0.12.0) (2026-12-21)
 
 
