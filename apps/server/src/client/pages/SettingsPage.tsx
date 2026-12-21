@@ -949,9 +949,10 @@ export function SettingsPage({
         ) : null}
 
         <div className={activeTab === 'connections' ? 'flex flex-col gap-5' : 'hidden'}>
-          {/* 1Password Integration */}
-          <SettingsSection title="Password manager">
-            <SettingsCard>
+          {/* Remote MCP Connections (1Password grouped inside Productivity) */}
+          <ConnectionsSection
+            productivityExtraConnected={Boolean(onePassword?.connected)}
+            productivityExtraRow={
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <IconBadge>
@@ -1005,11 +1006,8 @@ export function SettingsPage({
                   )}
                 </div>
               </div>
-            </SettingsCard>
-          </SettingsSection>
-
-          {/* Remote MCP Connections */}
-          <ConnectionsSection />
+            }
+          />
         </div>
 
         <div className={activeTab === 'general' ? 'flex flex-col gap-5' : 'hidden'}>

@@ -20,8 +20,24 @@ export interface GitHubReleaseAsset {
   digest?: string | null;
 }
 
+export interface StagedMacUpdate {
+  version: string;
+  stagingDir: string;
+  newAppPath: string;
+  targetAppPath: string;
+}
+
 export interface MacZipInstaller {
   canInstallInPlace(): boolean;
+  /** Downloads, verifies, extracts, and signs the update in the background so install is instant (1 click). */
+  stageUpdate?(params: {
+    asset: GitHubReleaseAsset;
+    version: string;
+    onProgress: (percent: number) => void;
+    onExtracting: () => void;
+  }): Promise<StagedMacUpdate>;
+  /** Spawns the detached swapper for a pre-staged update (and optionally relaunches). */
+  applyStagedUpdate?(staged: StagedMacUpdate, options?: { relaunch?: boolean }): void;
   downloadAndInstall(params: {
     asset: GitHubReleaseAsset;
     version: string;
@@ -175,9 +191,101 @@ function isWritableDir(dirPath: string): boolean {
 }
 
 /**
+ * Resolves a stable local macOS code-signing identity so TCC preserves Microphone,
+ * Accessibility, and Screen Recording permissions across updates (ad-hoc signatures
+ * bind TCC to the binary's CDHash, which changes on every release).
+ */
+async function resolveStableMacSigningIdentity(targetAppPath: string): Promise<{ identity: string; hardenedRuntime: boolean }> {
+  try {
+    const { stdout } = await execFileAsync('security', ['find-identity', '-v', '-p', 'codesigning']);
+    const identities: Array<{ sha1: string; name: string }> = [];
+    for (const line of stdout.split('\n')) {
+      const m = /^\s*\d+\)\s+([0-9A-F]{40})\s+"([^"]+)"/i.exec(line);
+      if (m) identities.push({ sha1: m[1]!, name: m[2]! });
+    }
+    if (identities.length === 0) {
+      return { identity: '-', hardenedRuntime: false };
+    }
+
+    // 1. Prefer the exact Authority currently signing the installed app bundle.
+    const currentInfo = await execFileAsync('codesign', ['-dvv', targetAppPath])
+      .then((res) => `${res.stdout}\n${res.stderr}`)
+      .catch(() => '');
+    const authorityMatch = /^Authority=(.+)$/m.exec(currentInfo);
+    if (authorityMatch) {
+      const currentAuth = authorityMatch[1]!.trim();
+      const matching = identities.find((id) => id.name === currentAuth);
+      if (matching) {
+        return {
+          identity: matching.sha1,
+          hardenedRuntime: matching.name.startsWith('Developer ID Application:'),
+        };
+      }
+    }
+
+    // 2. Next prefer any Developer ID Application cert, then Apple Development cert.
+    const devId = identities.find((id) => id.name.startsWith('Developer ID Application:'));
+    if (devId) return { identity: devId.sha1, hardenedRuntime: true };
+
+    const appleDev = identities.find((id) => id.name.startsWith('Apple Development:'));
+    if (appleDev) return { identity: appleDev.sha1, hardenedRuntime: false };
+
+    return { identity: identities[0]!.sha1, hardenedRuntime: false };
+  } catch {
+    return { identity: '-', hardenedRuntime: false };
+  }
+}
+
+async function hasNonAdhocMacSignature(appPath: string): Promise<boolean> {
+  try {
+    const res = await execFileAsync('codesign', ['-dvv', appPath]);
+    const info = `${res.stdout}\n${res.stderr}`;
+    if (info.includes('Signature=adhoc')) return false;
+    return /^Authority=Developer ID Application:/m.test(info);
+  } catch {
+    return false;
+  }
+}
+
+function spawnMacSwapper(staged: StagedMacUpdate, relaunch: boolean): void {
+  const backupAppPath = `${staged.targetAppPath}.backup-${process.pid}`;
+  const swapScript = [
+    'set -eu',
+    'i=0',
+    'while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done',
+    'rm -rf "$BACKUP_APP"',
+    'mv "$TARGET_APP" "$BACKUP_APP"',
+    'if mv "$NEW_APP" "$TARGET_APP"; then',
+    '  rm -rf "$BACKUP_APP"',
+    'else',
+    '  mv "$BACKUP_APP" "$TARGET_APP" || true',
+    '  rm -rf "$STAGING_DIR"',
+    '  exit 1',
+    'fi',
+    'xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true',
+    ...(relaunch ? ['sleep 0.3', 'open "$TARGET_APP"'] : []),
+    'rm -rf "$STAGING_DIR"',
+  ].join('\n');
+
+  const child = spawn('/bin/sh', ['-c', swapScript], {
+    detached: true,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      OLD_PID: String(process.pid),
+      TARGET_APP: staged.targetAppPath,
+      NEW_APP: staged.newAppPath,
+      BACKUP_APP: backupAppPath,
+      STAGING_DIR: staged.stagingDir,
+    },
+  });
+  child.unref();
+}
+
+/**
  * Default in-place macOS `.zip` updater used when Squirrel.Mac refuses an unsigned build.
- * Downloads the release `.zip`, verifies its SHA-256 digest, extracts via `ditto`,
- * and spawns a detached helper that swaps the `.app` bundle after quit and relaunches.
+ * Pre-downloads, verifies SHA-256, extracts via `ditto`, preserves a stable code-signing
+ * identity so macOS keeps Microphone permissions, and swaps in <1s on 1-click restart (or quit).
  */
 export function createMacZipInstaller(options: {
   execPath: string;
@@ -185,6 +293,124 @@ export function createMacZipInstaller(options: {
   fetchImpl: typeof fetch;
   currentVersion: string;
 }): MacZipInstaller {
+  const stageUpdate: NonNullable<MacZipInstaller['stageUpdate']> = async ({
+    asset,
+    version,
+    onProgress,
+    onExtracting,
+  }) => {
+    const targetAppPath = resolveMacAppBundlePath(options.execPath);
+    if (targetAppPath === null || !isWritableDir(dirname(targetAppPath))) {
+      throw new Error('Cannot replace app bundle in place from this location.');
+    }
+
+    const stagingDir = mkdtempSync(join(tmpdir(), 'eevee-update-'));
+    const zipPath = join(stagingDir, 'update.zip');
+    const extractDir = join(stagingDir, 'extracted');
+
+    try {
+      const response = await options.fetchImpl(asset.browser_download_url, {
+        headers: {
+          'User-Agent': `Eevee/${options.currentVersion} (darwin)`,
+        },
+        redirect: 'follow',
+      });
+      if (!response.ok) {
+        throw new Error(`Download failed with HTTP ${response.status}`);
+      }
+
+      const totalBytes =
+        Number.parseInt(response.headers.get('content-length') ?? '', 10) || asset.size || 0;
+      const hash = createHash('sha256');
+      const out = createWriteStream(zipPath);
+
+      let downloaded = 0;
+      let lastPercent = -1;
+
+      try {
+        if (response.body) {
+          const reader = response.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              hash.update(value);
+              if (!out.write(value)) {
+                await new Promise<void>((resolve) => out.once('drain', resolve));
+              }
+              downloaded += value.byteLength;
+              if (totalBytes > 0) {
+                const percent = Math.max(0, Math.min(100, Math.round((downloaded / totalBytes) * 100)));
+                if (percent !== lastPercent) {
+                  lastPercent = percent;
+                  onProgress(percent);
+                }
+              }
+            }
+          }
+        } else {
+          const buf = Buffer.from(await response.arrayBuffer());
+          hash.update(buf);
+          out.write(buf);
+          onProgress(100);
+        }
+        await new Promise<void>((resolve, reject) => {
+          out.end(() => resolve());
+          out.on('error', reject);
+        });
+      } catch (err) {
+        out.destroy();
+        throw err;
+      }
+
+      const actualHex = hash.digest('hex');
+      if (!verifySha256Digest(actualHex, asset.digest)) {
+        throw new Error('Downloaded update failed SHA-256 checksum verification.');
+      }
+
+      onExtracting();
+      await execFileAsync('ditto', ['-xk', zipPath, extractDir]);
+
+      const entries = readdirSync(extractDir);
+      const appName = entries.find((entry) => entry.endsWith('.app'));
+      if (!appName) {
+        throw new Error('Downloaded archive did not contain a macOS .app bundle.');
+      }
+      const newAppPath = join(extractDir, appName);
+
+      // Strip quarantine attribute if present.
+      await execFileAsync('xattr', ['-dr', 'com.apple.quarantine', newAppPath]).catch(() => undefined);
+
+      // Keep official Developer ID signatures untouched; otherwise re-sign with a stable local
+      // keychain identity so macOS TCC preserves Microphone & Accessibility permissions across updates.
+      const alreadySigned = await hasNonAdhocMacSignature(newAppPath);
+      if (!alreadySigned) {
+        const { identity, hardenedRuntime } = await resolveStableMacSigningIdentity(targetAppPath);
+        const args = [
+          '--force',
+          '--deep',
+          ...(hardenedRuntime ? ['--options', 'runtime'] : []),
+          '--sign',
+          identity,
+          newAppPath,
+        ];
+        const signed = await execFileAsync('codesign', args)
+          .then(() => true)
+          .catch(() => false);
+        if (!signed && identity !== '-') {
+          await execFileAsync('codesign', ['--force', '--deep', '--sign', '-', newAppPath]).catch(
+            () => undefined,
+          );
+        }
+      }
+
+      return { version, stagingDir, newAppPath, targetAppPath };
+    } catch (err) {
+      rmSync(stagingDir, { recursive: true, force: true });
+      throw err;
+    }
+  };
+
   return {
     canInstallInPlace(): boolean {
       if (!options.isPackaged) return false;
@@ -193,135 +419,15 @@ export function createMacZipInstaller(options: {
       return isWritableDir(dirname(appPath));
     },
 
-    async downloadAndInstall({ asset, onProgress, onExtracting }): Promise<void> {
-      const targetAppPath = resolveMacAppBundlePath(options.execPath);
-      if (targetAppPath === null || !isWritableDir(dirname(targetAppPath))) {
-        throw new Error('Cannot replace app bundle in place from this location.');
-      }
+    stageUpdate,
 
-      const stagingDir = mkdtempSync(join(tmpdir(), 'eevee-update-'));
-      const zipPath = join(stagingDir, 'update.zip');
-      const extractDir = join(stagingDir, 'extracted');
+    applyStagedUpdate(staged, opts) {
+      spawnMacSwapper(staged, opts?.relaunch !== false);
+    },
 
-      try {
-        const response = await options.fetchImpl(asset.browser_download_url, {
-          headers: {
-            'User-Agent': `Eevee/${options.currentVersion} (darwin)`,
-          },
-          redirect: 'follow',
-        });
-        if (!response.ok) {
-          throw new Error(`Download failed with HTTP ${response.status}`);
-        }
-
-        const totalBytes =
-          Number.parseInt(response.headers.get('content-length') ?? '', 10) || asset.size || 0;
-        const hash = createHash('sha256');
-        const out = createWriteStream(zipPath);
-
-        let downloaded = 0;
-        let lastPercent = -1;
-
-        try {
-          if (response.body) {
-            const reader = response.body.getReader();
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              if (value && value.byteLength > 0) {
-                hash.update(value);
-                if (!out.write(value)) {
-                  await new Promise<void>((resolve) => out.once('drain', resolve));
-                }
-                downloaded += value.byteLength;
-                if (totalBytes > 0) {
-                  const percent = Math.max(0, Math.min(100, Math.round((downloaded / totalBytes) * 100)));
-                  if (percent !== lastPercent) {
-                    lastPercent = percent;
-                    onProgress(percent);
-                  }
-                }
-              }
-            }
-          } else {
-            const buf = Buffer.from(await response.arrayBuffer());
-            hash.update(buf);
-            out.write(buf);
-            onProgress(100);
-          }
-          await new Promise<void>((resolve, reject) => {
-            out.end(() => resolve());
-            out.on('error', reject);
-          });
-        } catch (err) {
-          out.destroy();
-          throw err;
-        }
-
-        const actualHex = hash.digest('hex');
-        if (!verifySha256Digest(actualHex, asset.digest)) {
-          throw new Error('Downloaded update failed SHA-256 checksum verification.');
-        }
-
-        onExtracting();
-        await execFileAsync('ditto', ['-xk', zipPath, extractDir]);
-
-        const entries = readdirSync(extractDir);
-        const appName = entries.find((entry) => entry.endsWith('.app'));
-        if (!appName) {
-          throw new Error('Downloaded archive did not contain a macOS .app bundle.');
-        }
-        const newAppPath = join(extractDir, appName);
-
-        // Strip quarantine attribute if present.
-        await execFileAsync('xattr', ['-dr', 'com.apple.quarantine', newAppPath]).catch(() => undefined);
-
-        // Ensure the extracted bundle has at least an ad-hoc signature so Apple Silicon can launch it.
-        const sigOk = await execFileAsync('codesign', ['--verify', '--deep', newAppPath])
-          .then(() => true)
-          .catch(() => false);
-        if (!sigOk) {
-          await execFileAsync('codesign', ['--force', '--deep', '--sign', '-', newAppPath]).catch(
-            () => undefined,
-          );
-        }
-
-        const backupAppPath = `${targetAppPath}.backup-${process.pid}`;
-        const swapScript = [
-          'set -eu',
-          'i=0',
-          'while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done',
-          'rm -rf "$BACKUP_APP"',
-          'mv "$TARGET_APP" "$BACKUP_APP"',
-          'if mv "$NEW_APP" "$TARGET_APP"; then',
-          '  rm -rf "$BACKUP_APP"',
-          'else',
-          '  mv "$BACKUP_APP" "$TARGET_APP" || true',
-          '  rm -rf "$STAGING_DIR"',
-          '  exit 1',
-          'fi',
-          'xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true',
-          'open -n "$TARGET_APP"',
-          'rm -rf "$STAGING_DIR"',
-        ].join('\n');
-
-        const child = spawn('/bin/sh', ['-c', swapScript], {
-          detached: true,
-          stdio: 'ignore',
-          env: {
-            ...process.env,
-            OLD_PID: String(process.pid),
-            TARGET_APP: targetAppPath,
-            NEW_APP: newAppPath,
-            BACKUP_APP: backupAppPath,
-            STAGING_DIR: stagingDir,
-          },
-        });
-        child.unref();
-      } catch (err) {
-        rmSync(stagingDir, { recursive: true, force: true });
-        throw err;
-      }
+    async downloadAndInstall(params): Promise<void> {
+      const staged = await stageUpdate(params);
+      spawnMacSwapper(staged, true);
     },
   };
 }
@@ -372,6 +478,8 @@ export class UpdateController {
   private autoUpdater: AutoUpdaterLike | undefined;
   private readonly macZipInstaller: MacZipInstaller | undefined;
   private pendingMacAsset: { version: string; releaseUrl: string; asset: GitHubReleaseAsset } | undefined;
+  private stagedMacUpdate: StagedMacUpdate | undefined;
+  private stagedMacApplied = false;
   private initialTimer: NodeJS.Timeout | undefined;
   private pollTimer: NodeJS.Timeout | undefined;
   private checking = false;
@@ -472,10 +580,19 @@ export class UpdateController {
   }
 
   async installOrOpenUpdate(): Promise<void> {
-    if (this.status.phase === 'downloaded' && this.autoUpdater !== undefined) {
-      this.options.onBeforeQuitAndInstall?.();
-      this.autoUpdater.quitAndInstall(false, true);
-      return;
+    if (this.status.phase === 'downloaded') {
+      if (this.stagedMacUpdate !== undefined && this.macZipInstaller?.applyStagedUpdate) {
+        this.stagedMacApplied = true;
+        this.macZipInstaller.applyStagedUpdate(this.stagedMacUpdate, { relaunch: true });
+        this.options.onBeforeQuitAndInstall?.();
+        this.options.onQuitForInstall?.();
+        return;
+      }
+      if (this.autoUpdater !== undefined) {
+        this.options.onBeforeQuitAndInstall?.();
+        this.autoUpdater.quitAndInstall(true, true);
+        return;
+      }
     }
     if (this.status.phase === 'available') {
       if (this.pendingMacAsset !== undefined && this.macZipInstaller !== undefined) {
@@ -495,6 +612,91 @@ export class UpdateController {
     }
     if (this.status.phase === 'error') {
       await this.options.onOpenExternal(this.status.releaseUrl);
+    }
+  }
+
+  /** Applies any pre-downloaded macOS update silently when the user quits Eevee. */
+  applyPendingUpdateOnQuit(): void {
+    if (
+      !this.stagedMacApplied &&
+      this.stagedMacUpdate !== undefined &&
+      this.macZipInstaller?.applyStagedUpdate
+    ) {
+      this.stagedMacApplied = true;
+      this.macZipInstaller.applyStagedUpdate(this.stagedMacUpdate, { relaunch: false });
+    }
+  }
+
+  private async stageMacUpdateInBackground(target: {
+    version: string;
+    releaseUrl: string;
+    asset: GitHubReleaseAsset;
+  }): Promise<void> {
+    if (this.installingMac || !this.macZipInstaller?.stageUpdate) return;
+    this.installingMac = true;
+    this.setStatus({
+      phase: 'downloading',
+      currentVersion: this.options.currentVersion,
+      version: target.version,
+      percent: 0,
+      releaseUrl: target.releaseUrl,
+    });
+
+    try {
+      const staged = await this.macZipInstaller.stageUpdate({
+        asset: target.asset,
+        version: target.version,
+        onProgress: (percent) => {
+          if (this.disposed) return;
+          this.setStatus({
+            phase: 'downloading',
+            currentVersion: this.options.currentVersion,
+            version: target.version,
+            percent,
+            releaseUrl: target.releaseUrl,
+          });
+        },
+        onExtracting: () => {
+          if (this.disposed) return;
+          this.setStatus({
+            phase: 'installing',
+            currentVersion: this.options.currentVersion,
+            version: target.version,
+            releaseUrl: target.releaseUrl,
+          });
+        },
+      });
+      if (this.disposed) return;
+      this.stagedMacUpdate = staged;
+      this.stagedMacApplied = false;
+      this.setStatus({
+        phase: 'downloaded',
+        currentVersion: this.options.currentVersion,
+        version: target.version,
+        releaseUrl: target.releaseUrl,
+      });
+      if (this.notifiedVersion !== target.version) {
+        this.notifiedVersion = target.version;
+        this.options.onNotify?.(
+          `Eevee v${target.version} is ready`,
+          'Click to restart & update now (or it installs automatically on quit).',
+          () => {
+            void this.installOrOpenUpdate();
+          },
+        );
+      }
+    } catch {
+      if (this.disposed) return;
+      // Fall back cleanly to manual 1-click retry if background staging fails.
+      this.setStatus({
+        phase: 'available',
+        currentVersion: this.options.currentVersion,
+        version: target.version,
+        releaseUrl: target.releaseUrl,
+        canAutoInstall: true,
+      });
+    } finally {
+      this.installingMac = false;
     }
   }
 
@@ -724,6 +926,12 @@ export class UpdateController {
         const canAutoInstall = macZipAsset !== null;
         this.pendingMacAsset =
           macZipAsset !== null ? { version: latestVersion, releaseUrl, asset: macZipAsset } : undefined;
+
+        if (canAutoInstall && this.macZipInstaller?.stageUpdate && this.pendingMacAsset) {
+          // Pre-download & stage in the background so updating is 1 click (or 0 clicks on quit).
+          void this.stageMacUpdateInBackground(this.pendingMacAsset);
+          return this.status;
+        }
 
         this.setStatus({
           phase: 'available',

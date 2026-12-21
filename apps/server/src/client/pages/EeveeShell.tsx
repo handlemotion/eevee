@@ -88,10 +88,21 @@ interface DesktopChatSnapshot {
   voiceMuted: boolean;
 }
 
+type DesktopUpdateStatus =
+  | { phase: 'idle'; currentVersion: string }
+  | { phase: 'checking'; currentVersion: string }
+  | { phase: 'up-to-date'; currentVersion: string; checkedAt: number }
+  | { phase: 'available'; currentVersion: string; version: string; releaseUrl: string; canAutoInstall: boolean }
+  | { phase: 'downloading'; currentVersion: string; version: string; percent: number; releaseUrl: string }
+  | { phase: 'installing'; currentVersion: string; version: string; releaseUrl: string }
+  | { phase: 'downloaded'; currentVersion: string; version: string; releaseUrl: string }
+  | { phase: 'error'; currentVersion: string; message: string; releaseUrl: string };
+
 interface DesktopBridge {
   bootstrap(): Promise<{
     user?: { name: string; email: string } | null;
     platform?: string;
+    updateStatus?: DesktopUpdateStatus;
   }>;
   getChatState(): Promise<DesktopChatSnapshot>;
   sendChatPrompt(input: {
@@ -108,6 +119,7 @@ interface DesktopBridge {
   toggleTalk(): void;
   toggleMute(): void;
   decide(confirmationId: string, decision: 'approved' | 'denied'): Promise<{ executed: boolean }>;
+  installOrOpenUpdate?(): Promise<void>;
   signInCloud?(): Promise<{ ok: boolean; error?: string }>;
   signOutCloud?(): Promise<void>;
   onChatUpdated(handler: (state: DesktopChatSnapshot) => void): () => void;
@@ -115,6 +127,7 @@ interface DesktopBridge {
   onChatDraft(handler: (draft: { text: string; attachments: ChatAttachment[] }) => void): () => void;
   onConfirmation(handler: (request: ConfirmationRequest) => void): () => void;
   onApiKeyChanged(handler: () => void): () => void;
+  onUpdateStatus?(handler: (status: DesktopUpdateStatus) => void): () => void;
   onOpenSettings?(handler: (tab?: SettingsTab) => void): () => void;
 }
 
@@ -350,6 +363,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
   const [desktopUser, setDesktopUser] = useState<SessionUser | null>(null);
   const [desktopPlatform, setDesktopPlatform] = useState<string>('');
+  const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
   const [signingInCloud, setSigningInCloud] = useState(false);
 
   const activeUser = isDesktop ? desktopUser : externalUser;
@@ -472,6 +486,9 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     const refreshBootstrap = () => {
       void bridge.bootstrap().then((boot) => {
         setDesktopPlatform(boot.platform ?? '');
+        if (boot.updateStatus) {
+          setUpdateStatus(boot.updateStatus);
+        }
         if (boot.user?.email) {
           setDesktopUser({ name: boot.user.name, email: boot.user.email });
         } else {
@@ -502,6 +519,9 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     const offAuth = bridge.onApiKeyChanged(() => {
       refreshBootstrap();
     });
+    const offUpdate = bridge.onUpdateStatus?.((status) => {
+      setUpdateStatus(status);
+    });
     const offOpenSettings = bridge.onOpenSettings?.((tab) => {
       selectSection(tab ?? 'general');
     });
@@ -514,6 +534,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       offDraft();
       offConfirm();
       offAuth();
+      offUpdate?.();
       offOpenSettings?.();
     };
   }, [bridge, selectSection]);
@@ -1185,8 +1206,8 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
               </div>
             </div>
 
-            {/* Bottom-left user avatar -> General Settings */}
-            <div className="flex shrink-0 items-center px-2 pt-1">
+            {/* Bottom sidebar footer: user avatar left, desktop update pill right */}
+            <div className="flex shrink-0 items-center justify-between gap-2 px-2 pt-1">
               <button
                 type="button"
                 onClick={() => selectSection('general')}
@@ -1200,6 +1221,30 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
               >
                 <span>{userLetter}</span>
               </button>
+
+              {isDesktop && updateStatus && (updateStatus.phase === 'downloading' || updateStatus.phase === 'installing') ? (
+                <span
+                  title={`Downloading Eevee v${updateStatus.version}`}
+                  className="inline-flex h-6 items-center rounded-full border-0 bg-[var(--sidebar-item-active)] px-2.5 text-[11.5px] font-medium text-[var(--muted)] tabular-nums"
+                >
+                  {updateStatus.phase === 'downloading' && updateStatus.percent > 0
+                    ? `Updating ${updateStatus.percent}%`
+                    : 'Updating…'}
+                </span>
+              ) : isDesktop && updateStatus && (updateStatus.phase === 'downloaded' || updateStatus.phase === 'available') ? (
+                <button
+                  type="button"
+                  onClick={() => void bridge?.installOrOpenUpdate?.()}
+                  title={
+                    updateStatus.phase === 'downloaded'
+                      ? `Restart to update to v${updateStatus.version}`
+                      : `Update to v${updateStatus.version}`
+                  }
+                  className="inline-flex h-6 cursor-pointer items-center rounded-full border-0 bg-[#007AFF] px-2.5 text-[11.5px] font-medium text-white transition-colors hover:bg-[#0066E5] active:scale-[0.97]"
+                >
+                  Update
+                </button>
+              ) : null}
             </div>
           </div>
         </aside>

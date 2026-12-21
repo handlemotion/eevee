@@ -104,7 +104,7 @@ test('UpdateController auto-downloads updates and installs on restart', async ()
 
   await controller.installOrOpenUpdate();
   assert.equal(beforeQuitCalled, true);
-  assert.deepEqual(fake.quitAndInstallCalls, [{ isSilent: false, isForceRunAfter: true }]);
+  assert.deepEqual(fake.quitAndInstallCalls, [{ isSilent: true, isForceRunAfter: true }]);
 
   controller.dispose();
 });

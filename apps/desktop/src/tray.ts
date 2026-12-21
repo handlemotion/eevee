@@ -295,7 +295,7 @@ export class TrayController {
       case 'downloaded':
         return [
           {
-            label: `Install Update v${u.version} & Restart`,
+            label: `Update to v${u.version} & Restart`,
             click: () => this.handlers.onInstallOrOpenUpdate(),
           },
         ];

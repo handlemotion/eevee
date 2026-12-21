@@ -224,7 +224,13 @@ function connectionSubtitle(conn: McpConnection): { text: string; isError: boole
   return { text: host, isError: false };
 }
 
-export function ConnectionsSection() {
+export function ConnectionsSection({
+  productivityExtraRow,
+  productivityExtraConnected = false,
+}: {
+  productivityExtraRow?: React.ReactNode;
+  productivityExtraConnected?: boolean;
+} = {}) {
   const [connections, setConnections] = useState<McpConnection[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -780,10 +786,12 @@ export function ConnectionsSection() {
           {/* Built-in recommended MCP sections grouped by kind */}
           {RECOMMENDED_SECTIONS.map((section) => {
             const presets = RECOMMENDED_MCPS.filter((p) => p.category === section.id);
-            const connectedCount = presets.filter((p) => {
-              const conn = connectionByPresetId.get(p.id);
-              return conn?.enabled && conn.state === 'connected';
-            }).length;
+            const hasExtra = section.id === 'productivity' && Boolean(productivityExtraRow);
+            const connectedCount =
+              presets.filter((p) => {
+                const conn = connectionByPresetId.get(p.id);
+                return conn?.enabled && conn.state === 'connected';
+              }).length + (hasExtra && productivityExtraConnected ? 1 : 0);
 
             return (
               <SettingsSection
@@ -838,6 +846,12 @@ export function ConnectionsSection() {
                       </div>
                     );
                   })}
+                  {hasExtra ? (
+                    <div>
+                      {presets.length > 0 ? <RowDivider /> : null}
+                      {productivityExtraRow}
+                    </div>
+                  ) : null}
                 </SettingsCard>
               </SettingsSection>
             );
