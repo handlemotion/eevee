@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { WakeAudioNormalizer, WakeSpeechGate } from '../src/audio/wakeword.js';
+import { WakeAudioNormalizer, WakeSpeechGate, shouldReopenWakeMic } from '../src/audio/wakeword.js';
 import { formatKeywordLine, loadSentencePieceModel } from '../src/wakeword/bpe.js';
 import { HeyGranolaWakeWordEngine, buildKeywordLines, sensitivityToKwsTuning } from '../src/wakeword/kws-engine.js';
 import { isValidKwsModelDir, toModelPaths } from '../src/wakeword/model-manager.js';
@@ -118,6 +118,62 @@ test('WakeSpeechGate stays silent on room noise, flushes pre-roll on onset, and 
   const afterClose = gate.process(quiet(0.0004));
   assert.equal(afterClose.frames.length, 0);
   assert.equal(afterClose.resetNeeded, false);
+});
+
+test('shouldReopenWakeMic detects ended tracks, default input device switches, and silent CoreAudio stalls', () => {
+  // Healthy active stream on same default device -> no reopen
+  assert.equal(
+    shouldReopenWakeMic({
+      isAlive: true,
+      lastPcmAt: 9_800,
+      startedAt: 1_000,
+      now: 10_000,
+      openedLabel: 'Default - AirPods (Bluetooth)',
+      defaultDeviceLabel: 'Default - AirPods (Bluetooth)',
+      openedGroupId: 'grp-airpods',
+      defaultDeviceGroupId: 'grp-airpods',
+    }),
+    null,
+  );
+
+  // Track ended -> reopen
+  assert.equal(
+    shouldReopenWakeMic({
+      isAlive: false,
+      lastPcmAt: 9_800,
+      startedAt: 1_000,
+      now: 10_000,
+    }),
+    'ended',
+  );
+
+  // AirPods taken out of ear -> macOS switches default input to MacBook Pro Microphone
+  assert.equal(
+    shouldReopenWakeMic({
+      isAlive: true,
+      lastPcmAt: 9_900,
+      startedAt: 1_000,
+      now: 10_000,
+      openedLabel: 'Default - AirPods (Bluetooth)',
+      defaultDeviceLabel: 'Default - MacBook Pro Microphone (Built-in)',
+      openedGroupId: 'grp-airpods',
+      defaultDeviceGroupId: 'grp-builtin',
+    }),
+    'device_changed',
+  );
+
+  // CoreAudio stops delivering frames without firing ended -> stall detected after 5s
+  assert.equal(
+    shouldReopenWakeMic({
+      isAlive: true,
+      lastPcmAt: 4_000,
+      startedAt: 1_000,
+      now: 10_000,
+      openedLabel: 'Default - AirPods (Bluetooth)',
+      defaultDeviceLabel: 'Default - AirPods (Bluetooth)',
+    }),
+    'stalled',
+  );
 });
 
 test('SentencePiece Viterbi tokenizer matches GigaSpeech BPE tokens and formats Hey Eevee', (t) => {

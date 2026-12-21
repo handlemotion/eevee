@@ -2,7 +2,7 @@ import { playCloseChime, playTickChime, playWakeChime, preloadListeningChimes } 
 import { openMicrophone, type MicStream } from '../audio/mic.js';
 import { RemoteAudioMonitor } from '../audio/remote-level.js';
 import { createStartupAudioBuffer, type StartupAudioBuffer } from '../audio/startup-buffer.js';
-import { WakeWordBridge } from '../audio/wakeword.js';
+import { WakeWordBridge, shouldReopenWakeMic } from '../audio/wakeword.js';
 import type { DesktopBootstrap, GranolaBridge, SettingsTab, WakeWordEngineState } from '../bridge.js';
 import type { McpAuthMode, McpServerStatus, McpTransportType } from '../mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from '../secrets.js';
@@ -497,6 +497,12 @@ async function boot(): Promise<void> {
   let liveStartedAt = 0;
   let liveTimer: number | undefined;
   let mic: MicStream | undefined;
+  let micOpenInFlight: Promise<MicStream | undefined> | undefined;
+  let unsubscribeMicEnded: (() => void) | undefined;
+  let wakeMicStartedAt = 0;
+  let lastMicRecoveryAt = 0;
+  let deviceChangeTimer: number | undefined;
+  let wakeMicHealthTimer: number | undefined;
   let wakeBridge: WakeWordBridge | undefined;
   let session: LiveSession | undefined;
   let startupBuffer: StartupAudioBuffer | undefined;
@@ -1199,39 +1205,116 @@ async function boot(): Promise<void> {
   });
 
   async function ensureMicrophone(): Promise<MicStream | undefined> {
-    if (mic !== undefined) return mic;
-    try {
-      const opened = await openMicrophone({
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      });
-      mic = opened;
-      syncMicLevelMeter();
-      addLog('Microphone ready (WebRTC AEC enabled).');
-      return opened;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      phase = 'error';
-      showMainError(`Microphone access denied: ${msg}. Enable Granola in System Settings → Privacy & Security → Microphone.`);
-      updateStageUi();
-      addLog(`Microphone error: ${msg}`);
-      return undefined;
+    if (mic !== undefined && mic.isAlive()) return mic;
+    if (mic !== undefined && !mic.isAlive()) {
+      releaseMicrophone();
     }
+    if (micOpenInFlight !== undefined) return micOpenInFlight;
+
+    micOpenInFlight = (async (): Promise<MicStream | undefined> => {
+      try {
+        const opened = await openMicrophone({
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        });
+        mic = opened;
+        unsubscribeMicEnded?.();
+        unsubscribeMicEnded = opened.onEnded(() => {
+          addLog('Microphone track ended — recovering default audio input…');
+          void recoverWakeMicrophone('track_ended');
+        });
+        syncMicLevelMeter();
+        addLog(`Microphone ready (${opened.inputLabel || 'default input'}, WebRTC AEC enabled).`);
+        return opened;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        phase = 'error';
+        showMainError(`Microphone access denied: ${msg}. Enable Granola in System Settings → Privacy & Security → Microphone.`);
+        updateStageUi();
+        addLog(`Microphone error: ${msg}`);
+        return undefined;
+      } finally {
+        micOpenInFlight = undefined;
+      }
+    })();
+
+    return micOpenInFlight;
   }
 
   function releaseMicrophone(): void {
+    unsubscribeMicEnded?.();
+    unsubscribeMicEnded = undefined;
     unsubscribeMicLevel?.();
     unsubscribeMicLevel = undefined;
     mic?.stop();
     mic = undefined;
+    wakeMicStartedAt = 0;
     renderVisualizer(0, phase, false);
+  }
+
+  async function getDefaultAudioInputInfo(): Promise<{ label?: string; groupId?: string }> {
+    if (!navigator.mediaDevices?.enumerateDevices) return {};
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const def = devices.find((d) => d.kind === 'audioinput' && d.deviceId === 'default');
+      if (!def) return {};
+      return {
+        ...(def.label ? { label: def.label } : {}),
+        ...(def.groupId ? { groupId: def.groupId } : {}),
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  async function recoverWakeMicrophone(reason: string): Promise<void> {
+    if (isPreview) return;
+    if (!apiKey.configured || !settings.wakeWordEnabled || session !== undefined || startingSession) return;
+    const now = Date.now();
+    // Cooldown prevents thrashing during Bluetooth HFP/A2DP profile switches.
+    if (now - lastMicRecoveryAt < 2_500) return;
+
+    if (mic !== undefined) {
+      const defaultInput = await getDefaultAudioInputInfo();
+      const check = shouldReopenWakeMic({
+        isAlive: mic.isAlive(),
+        lastPcmAt: mic.lastPcmAt(),
+        startedAt: wakeMicStartedAt,
+        now,
+        openedLabel: mic.inputLabel,
+        openedGroupId: mic.inputGroupId,
+        defaultDeviceLabel: defaultInput.label,
+        defaultDeviceGroupId: defaultInput.groupId,
+      });
+      if (check === null && reason !== 'track_ended') return;
+      addLog(`Reopening wake-word microphone (${check ?? reason})…`);
+    }
+
+    lastMicRecoveryAt = now;
+    wakeBridge?.pauseStreaming();
+    releaseMicrophone();
+    await syncWakeWordStreaming();
+  }
+
+  function syncWakeMicHealthWatchdog(): void {
+    const shouldWatch =
+      !isPreview && apiKey.configured && settings.wakeWordEnabled && session === undefined && !startingSession;
+    if (shouldWatch && wakeMicHealthTimer === undefined) {
+      wakeMicHealthTimer = window.setInterval(() => {
+        void recoverWakeMicrophone('health_check');
+      }, 8_000);
+    } else if (!shouldWatch && wakeMicHealthTimer !== undefined) {
+      window.clearInterval(wakeMicHealthTimer);
+      wakeMicHealthTimer = undefined;
+    }
   }
 
   async function syncWakeWordStreaming(): Promise<void> {
     if (isPreview) return;
     if (!apiKey.configured || !settings.wakeWordEnabled || session !== undefined) {
       wakeBridge?.pauseStreaming();
+      syncWakeMicHealthWatchdog();
       // Release the mic when wake word is disabled and no call is active so
       // macOS clears the orange microphone indicator.
       if ((!apiKey.configured || !settings.wakeWordEnabled) && session === undefined && !startingSession) {
@@ -1256,7 +1339,9 @@ async function boot(): Promise<void> {
       });
       wakeBridge.attach();
     }
+    wakeMicStartedAt = Date.now();
     wakeBridge.startStreaming(opened);
+    syncWakeMicHealthWatchdog();
   }
 
   function stopLiveTimer(): void {
@@ -1972,6 +2057,9 @@ async function boot(): Promise<void> {
   });
 
   window.addEventListener('beforeunload', () => {
+    if (deviceChangeTimer !== undefined) window.clearTimeout(deviceChangeTimer);
+    if (wakeMicHealthTimer !== undefined) window.clearInterval(wakeMicHealthTimer);
+    unsubscribeMicEnded?.();
     unsubscribeMicLevel?.();
     remoteAudioMonitor?.stop();
     wakeBridge?.dispose();
@@ -2031,6 +2119,11 @@ async function boot(): Promise<void> {
   void syncAvailableAudioOutputs();
   navigator.mediaDevices?.addEventListener?.('devicechange', () => {
     void syncAvailableAudioOutputs();
+    if (deviceChangeTimer !== undefined) window.clearTimeout(deviceChangeTimer);
+    deviceChangeTimer = window.setTimeout(() => {
+      deviceChangeTimer = undefined;
+      void recoverWakeMicrophone('devicechange');
+    }, 500);
   });
 
   if (apiKey.configured) {

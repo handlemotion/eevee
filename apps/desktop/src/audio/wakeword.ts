@@ -193,6 +193,63 @@ export class WakeSpeechGate {
   }
 }
 
+export interface WakeMicHealthInput {
+  isAlive: boolean;
+  /** Timestamp (ms) of the last PCM frame from the AudioWorklet, or 0 if none yet. */
+  lastPcmAt: number;
+  /** Timestamp (ms) when wake-word streaming started on the current MicStream. */
+  startedAt: number;
+  /** Current timestamp (ms). */
+  now: number;
+  /** Maximum milliseconds without PCM frames before considering the capture stalled. Default 5000. */
+  stallMs?: number;
+  /** Opened track label (e.g. "Default - AirPods (Bluetooth)"). */
+  openedLabel?: string;
+  /** Current OS default input device label reported by enumerateDevices(). */
+  defaultDeviceLabel?: string;
+  /** Opened track groupId, if available. */
+  openedGroupId?: string;
+  /** Current OS default input device groupId, if available. */
+  defaultDeviceGroupId?: string;
+}
+
+/**
+ * Decides whether the idle wake-word microphone stream needs to be reopened
+ * (e.g. after macOS tears down a Bluetooth HFP AirPods stream when taken out
+ * of ear, switches default input device, or silently stalls CoreAudio IO).
+ */
+export function shouldReopenWakeMic(input: WakeMicHealthInput): 'ended' | 'device_changed' | 'stalled' | null {
+  if (!input.isAlive) return 'ended';
+
+  if (
+    input.defaultDeviceGroupId !== undefined &&
+    input.openedGroupId !== undefined &&
+    input.defaultDeviceGroupId !== '' &&
+    input.openedGroupId !== '' &&
+    input.defaultDeviceGroupId !== input.openedGroupId
+  ) {
+    return 'device_changed';
+  }
+
+  if (
+    input.defaultDeviceLabel !== undefined &&
+    input.openedLabel !== undefined &&
+    input.defaultDeviceLabel !== '' &&
+    input.openedLabel !== '' &&
+    input.defaultDeviceLabel !== input.openedLabel
+  ) {
+    return 'device_changed';
+  }
+
+  const stallMs = input.stallMs ?? 5_000;
+  const baseline = input.lastPcmAt > 0 ? input.lastPcmAt : input.startedAt;
+  if (baseline > 0 && input.now - baseline >= stallMs) {
+    return 'stalled';
+  }
+
+  return null;
+}
+
 export class WakeWordBridge {
   private unsubscribePcm: (() => void) | undefined;
   private unsubscribeDetected: (() => void) | undefined;

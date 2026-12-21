@@ -21,10 +21,20 @@ export const DEFAULT_MIC_OPTIONS: MicOptions = {
 
 export interface MicStream {
   stream: MediaStream;
+  /** Label of the active audio input track when opened (e.g. "Default - AirPods (Bluetooth)"). */
+  readonly inputLabel: string;
+  /** Group ID of the active audio input track when opened, if available. */
+  readonly inputGroupId: string | undefined;
+  /** True while the underlying MediaStream still has a live audio track and stop() has not been called. */
+  isAlive(): boolean;
+  /** Timestamp (Date.now()) of the most recent 16 kHz PCM frame emitted by the worklet, or 0 if none yet. */
+  lastPcmAt(): number;
+  /** Subscribe to unexpected track termination (e.g. Bluetooth disconnect or audio route teardown). */
+  onEnded(handler: () => void): () => void;
   /** RMS level between 0 and 1, sampled at ~15 Hz. */
   onLevel(handler: (level: number) => void): () => void;
   /**
-   * Streams 16 kHz mono Float32 PCM chunks (~80 ms / 1280 samples) for local
+   * Streams 16 kHz mono Float32 PCM chunks (~160 ms / 2560 samples) for local
    * wake-word spotting. Automatically tears down the capture graph when all
    * subscribers unsubscribe.
    */
@@ -157,11 +167,36 @@ export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS):
   let levelTimer: number | undefined;
 
   const pcmHandlers = new Set<(samples: Float32Array) => void>();
+  const endedHandlers = new Set<() => void>();
   let pcmCleanup: (() => void) | undefined;
   let pcmStarting = false;
   let workletModuleLoaded = false;
+  let stopped = false;
+  let lastPcmTimestamp = 0;
+
+  const primaryTrack = stream.getAudioTracks()[0];
+  const inputLabel = primaryTrack?.label ?? '';
+  const inputGroupId = primaryTrack?.getSettings?.().groupId;
+
+  const handleTrackEnded = (): void => {
+    if (stopped) return;
+    for (const handler of endedHandlers) {
+      handler();
+    }
+  };
+  primaryTrack?.addEventListener('ended', handleTrackEnded);
+
+  const handleContextStateChange = (): void => {
+    if (stopped || pcmHandlers.size === 0) return;
+    const state = context.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      void context.resume().catch(() => undefined);
+    }
+  };
+  context.addEventListener('statechange', handleContextStateChange);
 
   const emitPcm = (samples: Float32Array): void => {
+    lastPcmTimestamp = Date.now();
     for (const handler of pcmHandlers) {
       handler(samples);
     }
@@ -247,6 +282,22 @@ export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS):
 
   return {
     stream,
+    inputLabel,
+    inputGroupId,
+    isAlive() {
+      if (stopped) return false;
+      const tracks = stream.getAudioTracks();
+      return tracks.length > 0 && tracks.some((t) => t.readyState === 'live');
+    },
+    lastPcmAt() {
+      return lastPcmTimestamp;
+    },
+    onEnded(handler) {
+      endedHandlers.add(handler);
+      return () => {
+        endedHandlers.delete(handler);
+      };
+    },
     onLevel(handler) {
       levelHandlers.add(handler);
       if (!analyserConnected) {
@@ -285,9 +336,13 @@ export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS):
       };
     },
     stop() {
+      stopped = true;
+      primaryTrack?.removeEventListener('ended', handleTrackEnded);
+      context.removeEventListener('statechange', handleContextStateChange);
       if (levelTimer !== undefined) window.clearInterval(levelTimer);
       levelHandlers.clear();
       pcmHandlers.clear();
+      endedHandlers.clear();
       stopPcmPipeline();
       for (const track of stream.getTracks()) track.stop();
       void context.close();
