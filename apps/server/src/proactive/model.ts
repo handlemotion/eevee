@@ -13,10 +13,11 @@ import { DEFAULT_EDGE_CHAT_MODEL } from '../imessage/constants.js';
 import {
   resolveEdgeGeminiModel,
   runEdgeChatTurn,
+  runEdgeWebSearch,
   toGeminiRestSchema,
   type ThinkingLevel,
 } from '../imessage/edge-chat.js';
-import { resolveVoiceKey } from '../live/interactions.js';
+import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
 import type { AccountSettings } from '../settings.js';
@@ -111,6 +112,15 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     }
   }
 
+  async webSearch(query: string): Promise<Record<string, unknown>> {
+    return runEdgeWebSearch(this.apiKey, query, {
+      model: this.model,
+      thinkingLevel: 'low',
+      fallbackModel: this.model,
+      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+    });
+  }
+
   async runWithTools(input: {
     systemInstruction: string;
     prompt: string;
@@ -161,9 +171,14 @@ export class ChatGptProactiveAdapter implements ProactiveModelAdapter {
   private readonly accessToken: string;
   private readonly fetchImpl?: typeof fetch;
 
-  constructor(opts: { accessToken: string; model?: string; fetchImpl?: typeof fetch }) {
+  constructor(opts: {
+    accessToken: string;
+    authKind?: 'sub' | 'api';
+    model?: string;
+    fetchImpl?: typeof fetch;
+  }) {
     this.model = opts.model?.trim() || DEFAULT_CHATGPT_MODEL;
-    this.id = `openai:${this.model}`;
+    this.id = `openai-${opts.authKind ?? 'sub'}:${this.model}`;
     this.accessToken = opts.accessToken;
     this.fetchImpl = opts.fetchImpl;
   }
@@ -189,6 +204,34 @@ export class ChatGptProactiveAdapter implements ProactiveModelAdapter {
     });
     if (!res.ok) return null;
     return parseJsonLoose<T>(res.reply);
+  }
+
+  async webSearch(query: string): Promise<Record<string, unknown>> {
+    const res = await runChatGptResponsesTurn({
+      accessToken: this.accessToken,
+      model: this.model,
+      thinkingLevel: 'low',
+      systemInstruction:
+        'Search the live web and return a concise factual summary with any exact prices, dates, statuses, and source URLs you found.',
+      contents: [{ role: 'user', parts: [{ text: query }] }],
+      functionDeclarations: [
+        {
+          name: 'web_search',
+          description: 'Search the live web.',
+          parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+        },
+      ],
+      executeTool: async () => ({}),
+      maxRounds: 2,
+      timeoutMs: 25_000,
+      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+    });
+    if (!res.ok) return { error: res.error ?? 'Web search failed.' };
+    return {
+      query,
+      summary: res.reply,
+      ...(res.searchQueries.length > 0 ? { searchQueries: res.searchQueries } : {}),
+    };
   }
 
   async runWithTools(input: {
@@ -233,10 +276,13 @@ export class ChatGptProactiveAdapter implements ProactiveModelAdapter {
   }
 }
 
+export { ChatGptProactiveAdapter as OpenAiResponsesProactiveAdapter };
+
 /**
  * Resolves the active proactive model adapter for a user based on `chatEngine`:
- * supports ChatGPT subscription (`openai:*`) and Gemini (`google:gemini-helium`)
- * behind one uniform `ProactiveModelAdapter` contract.
+ * supports ChatGPT subscription (`openai-sub:*`), Gemini (`google:gemini-helium`),
+ * and OpenAI API key (`openai-api:*`) behind one `ProactiveModelAdapter` contract.
+ * (Claude Code OAuth stays strictly for unmodified `claude -p` sandbox tasks.)
  */
 export async function resolveProactiveModelAdapter(
   env: Env,
@@ -254,19 +300,44 @@ export async function resolveProactiveModelAdapter(
     if (accessToken) {
       return new ChatGptProactiveAdapter({
         accessToken,
+        authKind: 'sub',
         ...(opts?.settings?.chatgptModel ? { model: opts.settings.chatgptModel } : {}),
         ...fetchOpt,
       });
     }
-    if (engine === 'chatgpt') return null;
+    if (engine === 'chatgpt') {
+      const openAiKey = await resolveOpenAiApiKey(env, userId).catch(() => undefined);
+      if (openAiKey) {
+        return new ChatGptProactiveAdapter({
+          accessToken: openAiKey,
+          authKind: 'api',
+          ...(opts?.settings?.chatgptModel ? { model: opts.settings.chatgptModel } : {}),
+          ...fetchOpt,
+        });
+      }
+      return null;
+    }
   }
 
-  const apiKey = await resolveVoiceKey(env, userId).catch(() => undefined);
-  if (!apiKey) return null;
-  const preferredModel = env.CHAT_MODEL?.trim() || DEFAULT_EDGE_CHAT_MODEL;
-  return new GeminiProactiveAdapter({
-    apiKey,
-    model: preferredModel,
-    ...fetchOpt,
-  });
+  const geminiKey = await resolveVoiceKey(env, userId).catch(() => undefined);
+  if (geminiKey) {
+    const preferredModel = env.CHAT_MODEL?.trim() || DEFAULT_EDGE_CHAT_MODEL;
+    return new GeminiProactiveAdapter({
+      apiKey: geminiKey,
+      model: preferredModel,
+      ...fetchOpt,
+    });
+  }
+
+  const openAiKey = await resolveOpenAiApiKey(env, userId).catch(() => undefined);
+  if (openAiKey) {
+    return new ChatGptProactiveAdapter({
+      accessToken: openAiKey,
+      authKind: 'api',
+      ...(opts?.settings?.chatgptModel ? { model: opts.settings.chatgptModel } : {}),
+      ...fetchOpt,
+    });
+  }
+
+  return null;
 }

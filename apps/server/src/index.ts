@@ -2003,6 +2003,47 @@ app.post('/v1/proactive/alerts/:id/feedback', async (c) => {
   });
 });
 
+app.get('/v1/proactive/watches', async (c) => {
+  const user = c.get('user');
+  if (!c.env.TEXT_SESSIONS) {
+    return c.json({ error: 'proactive_unavailable' }, 503);
+  }
+  return textSessionStub(c.env, user.id).fetch('https://text-session/proactive/watches');
+});
+
+app.post('/v1/proactive/watches', async (c) => {
+  const user = c.get('user');
+  if (!c.env.TEXT_SESSIONS) {
+    return c.json({ error: 'proactive_unavailable' }, 503);
+  }
+  const body = await readBody<{
+    title?: string;
+    details?: string;
+    dueAtIso?: string;
+    kind?: string;
+    repeatEveryHours?: number | null;
+    expiresAtIso?: string | null;
+    sourceRef?: string | null;
+  }>(c).catch(() => ({} as Record<string, unknown>));
+  return textSessionStub(c.env, user.id).fetch('https://text-session/proactive/watches', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...body, userId: user.id }),
+  });
+});
+
+app.delete('/v1/proactive/watches/:id', async (c) => {
+  const user = c.get('user');
+  if (!c.env.TEXT_SESSIONS) {
+    return c.json({ error: 'proactive_unavailable' }, 503);
+  }
+  const watchId = c.req.param('id')?.trim();
+  if (!watchId) return c.json({ error: 'invalid_request' }, 400);
+  const url = new URL(`https://text-session/proactive/watches/${encodeURIComponent(watchId)}`);
+  url.searchParams.set('userId', user.id);
+  return textSessionStub(c.env, user.id).fetch(url.toString(), { method: 'DELETE' });
+});
+
 // --- Per-User Cross-Device Memory Engine (D1 + FTS5 + Async Reflection) ---
 
 function memoryFor(env: Env, userId: string): MemoryEngine {

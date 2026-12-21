@@ -402,6 +402,42 @@ export class TextSession extends DurableObject<Env> {
       }),
     });
 
+    add({
+      name: 'schedule_check_in',
+      description:
+        'Schedule a proactive future check-in or recurring watch (e.g. recheck train/flight/hotel prices on a date, follow up on a refund, or check availability). When due, Eevee checks live web search and connected read-only apps and messages the user in web chat.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short label for the check-in.' },
+          details: { type: 'string', description: 'What to check when due.' },
+          dueAtIso: { type: 'string', description: 'ISO-8601 timestamp for when to check first.' },
+          repeatEveryHours: { type: 'integer', description: 'Optional repeat interval in hours (1..720).' },
+          expiresAtIso: { type: 'string', description: 'Optional ISO-8601 end date for recurring watches.' },
+          sourceRef: { type: 'string', description: 'Optional URL or reference.' },
+        },
+        required: ['title', 'details', 'dueAtIso'],
+      }),
+    });
+
+    add({
+      name: 'list_check_ins',
+      description: 'List active scheduled proactive check-ins and deadline watches.',
+      parameters: toGeminiRestSchema({ type: 'object', properties: {} }),
+    });
+
+    add({
+      name: 'cancel_check_in',
+      description: 'Cancel a scheduled proactive check-in by id.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          checkInId: { type: 'string' },
+        },
+        required: ['checkInId'],
+      }),
+    });
+
     return declarations;
   }
 
@@ -606,6 +642,28 @@ export class TextSession extends DurableObject<Env> {
           status: ProactiveAlertStatus;
         };
         return Response.json(await this.handleProactiveFeedback(body));
+      }
+      if (request.method === 'GET' && url.pathname === '/proactive/watches') {
+        const storage = this.getProactiveStorage();
+        return Response.json({ watches: storage.listActiveWatches(Date.now()) });
+      }
+      if (request.method === 'POST' && url.pathname === '/proactive/watches') {
+        const body = (await request.json()) as {
+          userId: string;
+          title: string;
+          details: string;
+          dueAtIso: string;
+          kind?: string;
+          repeatEveryHours?: number | null;
+          expiresAtIso?: string | null;
+          sourceRef?: string | null;
+        };
+        return Response.json(await this.handleProactiveCreateWatch(body));
+      }
+      if (request.method === 'DELETE' && url.pathname.startsWith('/proactive/watches/')) {
+        const userId = url.searchParams.get('userId') ?? '';
+        const watchId = decodeURIComponent(url.pathname.slice('/proactive/watches/'.length));
+        return Response.json(await this.handleProactiveDeleteWatch(userId, watchId));
       }
       if (request.method === 'GET' && url.pathname === '/status') {
         const st = this.getState();
@@ -1047,6 +1105,29 @@ export class TextSession extends DurableObject<Env> {
             });
             const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
             return { ok: res.ok, ...data };
+          }
+
+          if (name === 'schedule_check_in') {
+            return await this.handleProactiveCreateWatch({
+              userId,
+              title: typeof args.title === 'string' ? args.title : '',
+              details: typeof args.details === 'string' ? args.details : '',
+              dueAtIso: typeof args.dueAtIso === 'string' ? args.dueAtIso : '',
+              kind: 'check_in',
+              repeatEveryHours: typeof args.repeatEveryHours === 'number' ? args.repeatEveryHours : null,
+              expiresAtIso: typeof args.expiresAtIso === 'string' ? args.expiresAtIso : null,
+              sourceRef: typeof args.sourceRef === 'string' ? args.sourceRef : null,
+            });
+          }
+
+          if (name === 'list_check_ins') {
+            return { watches: this.getProactiveStorage().listActiveWatches(Date.now()) };
+          }
+
+          if (name === 'cancel_check_in') {
+            const checkInId = typeof args.checkInId === 'string' ? args.checkInId.trim() : '';
+            if (!checkInId) return { error: 'checkInId is required' };
+            return await this.handleProactiveDeleteWatch(userId, checkInId);
           }
 
           if (isMemoryToolName(name)) {
@@ -1815,11 +1896,6 @@ export class TextSession extends DurableObject<Env> {
     ]);
     const storage = this.getProactiveStorage();
     const now = Date.now();
-    if (!accountSettings.proactive.enabled) {
-      const updated = this.upsertState(userId, { proactiveNextCheckAt: null });
-      await this.scheduleNextAlarm(updated);
-      return { ok: true, nextCheckAt: null };
-    }
     const activeWatches = storage.listActiveWatches(now);
     const delayMs = computeNextCheckDelayMs(
       accountSettings.proactive,
@@ -1827,10 +1903,78 @@ export class TextSession extends DurableObject<Env> {
       now,
       location?.timezone,
     );
-    const nextCheckAt = now + Math.max(60_000, delayMs);
+    if (delayMs <= 0) {
+      const updated = this.upsertState(userId, { proactiveNextCheckAt: null });
+      await this.scheduleNextAlarm(updated);
+      return { ok: true, nextCheckAt: null };
+    }
+    const nextCheckAt = now + Math.max(30_000, delayMs);
     const updated = this.upsertState(userId, { proactiveNextCheckAt: nextCheckAt });
     await this.scheduleNextAlarm(updated);
     return { ok: true, nextCheckAt };
+  }
+
+  private async handleProactiveCreateWatch(input: {
+    userId: string;
+    title: string;
+    details: string;
+    dueAtIso: string;
+    kind?: string;
+    repeatEveryHours?: number | null;
+    expiresAtIso?: string | null;
+    sourceRef?: string | null;
+  }): Promise<{ ok: boolean; watch?: Record<string, unknown>; error?: string }> {
+    const title = typeof input.title === 'string' ? input.title.trim().slice(0, 140) : '';
+    const details = typeof input.details === 'string' ? input.details.trim().slice(0, 400) : '';
+    const dueAt = typeof input.dueAtIso === 'string' ? Date.parse(input.dueAtIso.trim()) : NaN;
+    if (!title || !details || !Number.isFinite(dueAt)) {
+      return { ok: false, error: 'title, details, and a valid ISO-8601 dueAtIso are required.' };
+    }
+    const now = Date.now();
+    const repeatRaw =
+      typeof input.repeatEveryHours === 'number' ? input.repeatEveryHours : Number(input.repeatEveryHours);
+    const repeatEveryHours =
+      Number.isFinite(repeatRaw) && repeatRaw >= 1 ? Math.min(720, Math.round(repeatRaw)) : null;
+    const expiresParsed =
+      typeof input.expiresAtIso === 'string' && input.expiresAtIso.trim()
+        ? Date.parse(input.expiresAtIso.trim())
+        : NaN;
+    const expiresAt = Number.isFinite(expiresParsed) && expiresParsed > dueAt ? expiresParsed : null;
+
+    const watch = {
+      id: `checkin-${crypto.randomUUID()}`,
+      kind: typeof input.kind === 'string' && input.kind.trim() ? input.kind.trim().slice(0, 40) : 'check_in',
+      title,
+      details,
+      dueAt: Math.max(now + 30_000, Math.trunc(dueAt)),
+      sourceRef: typeof input.sourceRef === 'string' && input.sourceRef.trim() ? input.sourceRef.trim().slice(0, 300) : null,
+      repeatEveryHours,
+      expiresAt,
+      state: 'active' as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.getProactiveStorage().upsertWatch(watch);
+    await this.handleProactiveSchedule(input.userId);
+    return {
+      ok: true,
+      watch: {
+        id: watch.id,
+        kind: watch.kind,
+        title: watch.title,
+        details: watch.details,
+        dueAt: watch.dueAt,
+        repeatEveryHours: watch.repeatEveryHours,
+        expiresAt: watch.expiresAt,
+      },
+    };
+  }
+
+  private async handleProactiveDeleteWatch(userId: string, watchId: string): Promise<{ ok: boolean }> {
+    if (!watchId) return { ok: false };
+    const deleted = this.getProactiveStorage().deleteWatch(watchId);
+    if (userId) await this.handleProactiveSchedule(userId);
+    return { ok: deleted };
   }
 
   private async handleProactiveStatus(userId: string): Promise<Record<string, unknown>> {
@@ -1862,7 +2006,10 @@ export class TextSession extends DurableObject<Env> {
         id: w.id,
         kind: w.kind,
         title: w.title,
+        details: w.details,
         dueAt: w.dueAt,
+        repeatEveryHours: w.repeatEveryHours ?? null,
+        expiresAt: w.expiresAt ?? null,
       })),
       recentAlerts,
     };

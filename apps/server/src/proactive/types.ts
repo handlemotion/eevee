@@ -45,6 +45,8 @@ export interface ProactiveModelAdapter {
     maxOutputTokens?: number;
     temperature?: number;
   }): Promise<T | null>;
+  /** Optional provider-backed web search used for price/availability/status check-ins. */
+  webSearch?(query: string): Promise<Record<string, unknown>>;
   /** Read-only tool-calling verification & message drafting (Stage 2). */
   runWithTools(input: {
     systemInstruction: string;
@@ -117,6 +119,8 @@ export interface ProactiveWatchRecord {
   details: string;
   dueAt: number;
   sourceRef: string | null;
+  repeatEveryHours?: number | null;
+  expiresAt?: number | null;
   state: 'active' | 'nudged' | 'resolved';
   createdAt: number;
   updatedAt: number;
@@ -144,6 +148,7 @@ export interface ProactiveStorage {
   markItemsSeen(sourceKey: string, fingerprints: string[], now: number): void;
   listActiveWatches(now: number): ProactiveWatchRecord[];
   upsertWatch(watch: ProactiveWatchRecord): void;
+  deleteWatch(id: string): boolean;
   markWatchState(id: string, state: ProactiveWatchRecord['state'], now: number): void;
   listRecentAlerts(sinceMs: number, limit?: number): ProactiveAlertRecord[];
   findAlertByFingerprint(fingerprint: string): ProactiveAlertRecord | null;

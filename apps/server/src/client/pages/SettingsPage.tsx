@@ -2185,6 +2185,50 @@ export function SettingsPage({
                   {proactiveChecking ? 'Checking…' : 'Check now'}
                 </Button>
               </div>
+              {proactiveStatus?.activeWatches && proactiveStatus.activeWatches.length > 0 ? (
+                <>
+                  <RowDivider />
+                  {proactiveStatus.activeWatches.map((w, idx) => (
+                    <div key={w.id}>
+                      {idx > 0 ? <RowDivider /> : null}
+                      <div className="flex items-center justify-between gap-3 py-2.5 px-3">
+                        <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                          <span className="text-[13px] font-normal text-[var(--text)] truncate">
+                            {w.title}
+                          </span>
+                          <span className="text-[11.5px] text-[var(--muted)] truncate">
+                            {new Intl.DateTimeFormat(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            }).format(new Date(w.dueAt))}
+                            {w.repeatEveryHours ? ` · Every ${w.repeatEveryHours}h` : ''}
+                          </span>
+                        </div>
+                        <Button
+                          onClick={() => {
+                            void api(`/v1/proactive/watches/${encodeURIComponent(w.id)}`, {
+                              method: 'DELETE',
+                            })
+                              .then(() => {
+                                void loadProactiveStatus();
+                                notify.success('Check-in cancelled');
+                              })
+                              .catch((err) => {
+                                notify.error('Could not cancel check-in', {
+                                  description: err instanceof Error ? err.message : 'Try again in a moment.',
+                                });
+                              });
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              ) : null}
             </SettingsCard>
           </SettingsSection>
 

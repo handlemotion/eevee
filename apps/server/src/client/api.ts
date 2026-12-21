@@ -90,6 +90,16 @@ export interface ProactiveSettings {
   disabledConnectionIds: string[];
 }
 
+export interface ProactiveWatchSummary {
+  id: string;
+  kind: string;
+  title: string;
+  details: string;
+  dueAt: number;
+  repeatEveryHours: number | null;
+  expiresAt: number | null;
+}
+
 export interface ProactiveStatus {
   enabled: boolean;
   nextCheckAt: number | null;
@@ -97,6 +107,7 @@ export interface ProactiveStatus {
   sentToday: number;
   maxDailyAlerts: number;
   watchedSources: number;
+  activeWatches?: ProactiveWatchSummary[];
 }
 
 export interface AccountSettings {

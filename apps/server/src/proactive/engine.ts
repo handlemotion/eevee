@@ -131,15 +131,29 @@ export function computeNextCheckDelayMs(
   nowMs: number,
   timeZone?: string,
 ): number {
-  if (!settings.enabled) return 0;
+  const upcomingCheckIns = activeWatches
+    .filter((w) => w.kind === 'check_in' && w.dueAt > nowMs)
+    .map((w) => w.dueAt - nowMs);
+  const earliestCheckIn = upcomingCheckIns.length > 0 ? Math.min(...upcomingCheckIns) : null;
+
+  if (!settings.enabled) {
+    return earliestCheckIn !== null ? Math.max(30_000, earliestCheckIn) : 0;
+  }
+
   const hasImminentWatch = activeWatches.some((w) => w.dueAt > nowMs && w.dueAt - nowMs <= WATCH_NUDGE_WINDOW_MS);
+  let baseDelay: number;
   if (isWithinQuietHours(nowMs, settings, timeZone) && !hasImminentWatch) {
-    return 2 * HOUR_MS;
+    baseDelay = 2 * HOUR_MS;
+  } else if (hasImminentWatch) {
+    baseDelay = Math.min(settings.pollIntervalMinutes, 5) * MINUTE_MS;
+  } else {
+    baseDelay = settings.pollIntervalMinutes * MINUTE_MS;
   }
-  if (hasImminentWatch) {
-    return Math.min(settings.pollIntervalMinutes, 5) * MINUTE_MS;
+
+  if (earliestCheckIn !== null) {
+    return Math.max(30_000, Math.min(baseDelay, earliestCheckIn));
   }
-  return settings.pollIntervalMinutes * MINUTE_MS;
+  return baseDelay;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -172,17 +186,31 @@ function parseOptionalDueAt(raw: unknown): number | null {
   return null;
 }
 
-const TRACK_WATCH_TOOL: ProactiveModelToolDecl = {
-  name: 'track_watch',
+const WEB_SEARCH_TOOL: ProactiveModelToolDecl = {
+  name: 'web_search',
   description:
-    'Save a time-sensitive upcoming deadline (such as a 24-hour free cancellation window, payment due date, flight check-in, or reply deadline) so Eevee can check back once before it expires if still unresolved.',
+    'Search the live web for current prices (trains, flights, hotels, tickets), availability, schedules, statuses, or updates needed to verify an alert or run a scheduled check-in.',
   parameters: {
     type: 'object',
     properties: {
-      kind: { type: 'string', description: 'Short category like cancellation, flight, deadline, billing, or reply' },
-      title: { type: 'string', description: 'Concise label for the deadline' },
-      details: { type: 'string', description: 'One short sentence explaining what needs checking' },
-      dueAtIso: { type: 'string', description: 'Deadline timestamp in ISO-8601 format' },
+      query: { type: 'string', description: 'Concise search query' },
+    },
+    required: ['query'],
+  },
+};
+
+const TRACK_WATCH_TOOL: ProactiveModelToolDecl = {
+  name: 'track_watch',
+  description:
+    'Save a time-sensitive upcoming deadline (such as a 24-hour free cancellation window, payment due date, flight check-in, or reply deadline) or recurring check-in (e.g. price watch) so Eevee checks back automatically.',
+  parameters: {
+    type: 'object',
+    properties: {
+      kind: { type: 'string', description: 'Short category like check_in, cancellation, flight, deadline, billing, or reply' },
+      title: { type: 'string', description: 'Concise label for the check-in or deadline' },
+      details: { type: 'string', description: 'One short sentence explaining what to check' },
+      dueAtIso: { type: 'string', description: 'When to check in ISO-8601 format' },
+      repeatEveryHours: { type: 'integer', description: 'Optional recurring interval in hours (1 to 720) for repeated checks like price watches' },
       sourceRef: { type: 'string', description: 'Optional link or identifier from the tool output' },
     },
     required: ['kind', 'title', 'details', 'dueAtIso'],
@@ -222,33 +250,179 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     errors: [],
   };
 
-  if (!input.settings.enabled && !input.force) {
-    return { ...summary, skippedReason: 'disabled' };
-  }
-
   const disabledSet = new Set(input.settings.disabledConnectionIds);
   const eligibleSources = input.sources.filter(
     (s) => !disabledSet.has(s.id) && s.readOnlyTools.length > 0,
   );
 
   const activeWatches = input.storage.listActiveWatches(now);
-  const dueWatches = activeWatches.filter((w) => w.dueAt <= now + WATCH_NUDGE_WINDOW_MS && w.dueAt > now - 2 * HOUR_MS);
-  summary.dueWatches = dueWatches.length;
-
-  const inQuietHours = isWithinQuietHours(now, input.settings, input.timeZone);
-  if (inQuietHours && !input.force && dueWatches.length === 0) {
-    return { ...summary, skippedReason: 'quiet_hours' };
-  }
-
-  if (eligibleSources.length === 0 && dueWatches.length === 0) {
-    return { ...summary, skippedReason: 'no_sources' };
-  }
+  const dueCheckIns = activeWatches.filter((w) => w.kind === 'check_in' && w.dueAt <= now);
+  const dueWatches = activeWatches.filter(
+    (w) => w.kind !== 'check_in' && w.dueAt <= now + WATCH_NUDGE_WINDOW_MS && w.dueAt > now - 2 * HOUR_MS,
+  );
+  summary.dueWatches = dueWatches.length + dueCheckIns.length;
 
   const allReadOnlyTools = new Map<string, CloudMcpDiscoveredTool>();
   for (const s of eligibleSources) {
     for (const t of s.readOnlyTools) {
       allReadOnlyTools.set(t.qualifiedName, t);
     }
+  }
+
+  const readOnlyToolDecls: ProactiveModelToolDecl[] = [
+    ...Array.from(allReadOnlyTools.values()).map((t) => ({
+      name: t.qualifiedName,
+      description: t.description.slice(0, 600),
+      parameters: t.inputSchema,
+    })),
+    ...(input.adapter.webSearch ? [WEB_SEARCH_TOOL] : []),
+    ...(input.memoryTools ?? []),
+    TRACK_WATCH_TOOL,
+  ];
+  const memoryToolNames = new Set((input.memoryTools ?? []).map((t) => t.name));
+
+  const runReadOnlyTool = async (
+    name: string,
+    args: Record<string, unknown>,
+    parentKey: string,
+  ): Promise<Record<string, unknown>> => {
+    if (name === 'web_search' && input.adapter.webSearch) {
+      const query = typeof args.query === 'string' ? args.query.trim() : '';
+      if (!query) return { error: 'query is required' };
+      return input.adapter.webSearch(query).catch((err) => ({
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    }
+
+    if (name === 'track_watch') {
+      const dueAt = parseOptionalDueAt(args.dueAtIso);
+      const title = typeof args.title === 'string' ? args.title.trim().slice(0, 140) : '';
+      const details = typeof args.details === 'string' ? args.details.trim().slice(0, 280) : '';
+      if (!dueAt || !title || !details) return { error: 'title, details, and valid dueAtIso are required' };
+      const repeatRaw =
+        typeof args.repeatEveryHours === 'number' ? args.repeatEveryHours : Number(args.repeatEveryHours);
+      const repeatEveryHours =
+        Number.isFinite(repeatRaw) && repeatRaw >= 1 ? Math.min(720, Math.round(repeatRaw)) : null;
+      const id = `${parentKey}:watch`;
+      input.storage.upsertWatch({
+        id,
+        kind: typeof args.kind === 'string' && args.kind.trim() ? args.kind.trim().slice(0, 40) : 'check_in',
+        title,
+        details,
+        dueAt,
+        sourceRef: typeof args.sourceRef === 'string' ? args.sourceRef.trim().slice(0, 300) : null,
+        repeatEveryHours,
+        state: 'active',
+        createdAt: now,
+        updatedAt: now,
+      });
+      return { ok: true, trackedUntil: new Date(dueAt).toISOString(), ...(repeatEveryHours ? { repeatEveryHours } : {}) };
+    }
+
+    if (memoryToolNames.has(name) && input.executeMemoryTool) {
+      return input.executeMemoryTool(name, args);
+    }
+
+    if (!allReadOnlyTools.has(name)) {
+      return { error: `Tool "${name}" is not allowed during read-only proactive checks.` };
+    }
+
+    const res = await withTimeout(
+      input.callMcpTool(name, args),
+      SOURCE_CALL_TIMEOUT_MS,
+      name,
+    ).catch((err) => ({ isError: true, result: { error: err instanceof Error ? err.message : String(err) } }));
+    if (!res) return { error: 'Tool returned no response.' };
+    const payload =
+      typeof res.result === 'object' && res.result !== null && !Array.isArray(res.result)
+        ? (res.result as Record<string, unknown>)
+        : { result: res.result };
+    return res.isError ? { isError: true, ...payload } : payload;
+  };
+
+  // Run explicitly scheduled agent check-ins immediately (even with 0 MCPs or while passive polling is paused).
+  for (const checkIn of dueCheckIns.slice(0, MAX_VERIFY_CANDIDATES_PER_RUN)) {
+    const verifyRes = await input.adapter.runWithTools({
+      effort: 'medium',
+      maxRounds: 4,
+      timeoutMs: 30_000,
+      tools: readOnlyToolDecls,
+      systemInstruction: [
+        'You are Eevee, running a scheduled check-in that the user asked you to follow up on.',
+        EEVEE_CORE_STYLE_RULES,
+        'Rules (strict):',
+        '- Use web_search and any connected read-only MCP tools to check current facts (prices, availability, status, bookings, replies, etc.).',
+        '- Write 1 short, direct, plain-text message (2 to 4 crisp lines max) with the current finding, exact numbers/prices/dates, and clickable [label](https://...) links ONLY for real URLs returned by tools.',
+        '- No **bold**, *italics*, # headings, or `inline code`.',
+        '- If this is a recurring check and nothing meaningful changed, reply with [NO_REPLY].',
+        '- Finish with one brief offer to act or keep watching if helpful.',
+      ].join('\n'),
+      prompt: [
+        input.timeContext,
+        `Scheduled check-in: ${checkIn.title}`,
+        `What to check: ${checkIn.details}`,
+        checkIn.sourceRef ? `Reference: ${checkIn.sourceRef}` : '',
+        checkIn.repeatEveryHours ? `Recurring: every ${checkIn.repeatEveryHours}h` : 'One-shot check-in',
+        input.memoryContext.trim() ? `User memory:\n${input.memoryContext.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      executeTool: (name, args) => runReadOnlyTool(name, args, checkIn.id),
+    });
+
+    const repeatMs = checkIn.repeatEveryHours ? checkIn.repeatEveryHours * HOUR_MS : null;
+    const nextDueAt = repeatMs ? now + repeatMs : null;
+    if (nextDueAt && (!checkIn.expiresAt || nextDueAt <= checkIn.expiresAt)) {
+      input.storage.upsertWatch({ ...checkIn, dueAt: nextDueAt, state: 'active', updatedAt: now });
+    } else {
+      input.storage.markWatchState(checkIn.id, 'resolved', now);
+    }
+
+    if (!verifyRes.ok) {
+      summary.errors.push(`Check-in failed for ${checkIn.title}: ${verifyRes.error ?? 'unknown'}`);
+      continue;
+    }
+    if (verifyRes.suppressed || isNoReplySentinel(verifyRes.text)) {
+      continue;
+    }
+    const cleanText = stripChatMarkdown(verifyRes.text, { preserveLinks: true }).trim();
+    if (!cleanText) continue;
+
+    const alert: ProactiveAlertRecord = {
+      id: `checkin-${crypto.randomUUID()}`,
+      fingerprint: `check_in:${checkIn.id}:${Math.floor(now / MINUTE_MS)}`,
+      category: 'check_in',
+      urgency: 'timely',
+      title: checkIn.title,
+      text: cleanText,
+      status: 'sent',
+      sentAt: now,
+      expiresAt: checkIn.expiresAt ?? null,
+    };
+    input.storage.saveAlert(alert);
+    await input.onDeliver({
+      alertId: alert.id,
+      text: alert.text,
+      urgency: alert.urgency,
+      category: alert.category,
+      title: alert.title,
+      createdAt: alert.sentAt,
+    });
+    summary.sent += 1;
+    summary.alerts.push(alert);
+  }
+
+  if (!input.settings.enabled && !input.force) {
+    return { ...summary, skippedReason: dueCheckIns.length > 0 ? undefined : 'disabled' };
+  }
+
+  const inQuietHours = isWithinQuietHours(now, input.settings, input.timeZone);
+  if (inQuietHours && !input.force && dueWatches.length === 0) {
+    return { ...summary, skippedReason: dueCheckIns.length > 0 ? undefined : 'quiet_hours' };
+  }
+
+  if (eligibleSources.length === 0 && dueWatches.length === 0) {
+    return { ...summary, skippedReason: dueCheckIns.length > 0 ? undefined : 'no_sources' };
   }
 
   // Stage 0: Generic MCP polling with cached per-server plans + hash diffing ($0 LLM cost when unchanged).
@@ -497,17 +671,6 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
   if (filtered.length === 0) return summary;
 
   // Stage 2: Read-only cross-check & draft short plain-text warning (`effort: 'medium'`).
-  const readOnlyToolDecls: ProactiveModelToolDecl[] = [
-    ...Array.from(allReadOnlyTools.values()).map((t) => ({
-      name: t.qualifiedName,
-      description: t.description.slice(0, 600),
-      parameters: t.inputSchema,
-    })),
-    ...(input.memoryTools ?? []),
-    TRACK_WATCH_TOOL,
-  ];
-  const memoryToolNames = new Set((input.memoryTools ?? []).map((t) => t.name));
-
   for (const candidate of filtered) {
     const verifyRes = await input.adapter.runWithTools({
       effort: 'medium',
@@ -542,47 +705,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
       ]
         .filter(Boolean)
         .join('\n\n'),
-      executeTool: async (name, args) => {
-        if (name === 'track_watch') {
-          const dueAt = parseOptionalDueAt(args.dueAtIso);
-          const title = typeof args.title === 'string' ? args.title.trim().slice(0, 140) : '';
-          const details = typeof args.details === 'string' ? args.details.trim().slice(0, 280) : '';
-          if (!dueAt || !title || !details) return { error: 'title, details, and valid dueAtIso are required' };
-          const id = `${candidate.fingerprint}:watch`;
-          input.storage.upsertWatch({
-            id,
-            kind: typeof args.kind === 'string' && args.kind.trim() ? args.kind.trim().slice(0, 40) : candidate.category,
-            title,
-            details,
-            dueAt,
-            sourceRef: typeof args.sourceRef === 'string' ? args.sourceRef.trim().slice(0, 300) : null,
-            state: 'active',
-            createdAt: now,
-            updatedAt: now,
-          });
-          return { ok: true, trackedUntil: new Date(dueAt).toISOString() };
-        }
-
-        if (memoryToolNames.has(name) && input.executeMemoryTool) {
-          return input.executeMemoryTool(name, args);
-        }
-
-        if (!allReadOnlyTools.has(name)) {
-          return { error: `Tool "${name}" is not allowed during read-only proactive checks.` };
-        }
-
-        const res = await withTimeout(
-          input.callMcpTool(name, args),
-          SOURCE_CALL_TIMEOUT_MS,
-          name,
-        ).catch((err) => ({ isError: true, result: { error: err instanceof Error ? err.message : String(err) } }));
-        if (!res) return { error: 'Tool returned no response.' };
-        const payload =
-          typeof res.result === 'object' && res.result !== null && !Array.isArray(res.result)
-            ? (res.result as Record<string, unknown>)
-            : { result: res.result };
-        return res.isError ? { isError: true, ...payload } : payload;
-      },
+      executeTool: (name, args) => runReadOnlyTool(name, args, candidate.fingerprint),
     });
 
     if (!verifyRes.ok) {

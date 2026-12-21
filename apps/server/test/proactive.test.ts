@@ -45,8 +45,14 @@ function makeInMemoryStorage(): ProactiveStorage {
       seen.set(key, bucket);
     },
     listActiveWatches: (now) =>
-      [...watches.values()].filter((w) => w.state === 'active' && w.dueAt >= now - 24 * 60 * 60_000),
+      [...watches.values()].filter(
+        (w) =>
+          w.state === 'active' &&
+          (!w.expiresAt || w.expiresAt >= now) &&
+          (w.repeatEveryHours ? true : w.dueAt >= now - 24 * 60 * 60_000),
+      ),
     upsertWatch: (watch) => void watches.set(watch.id, watch),
+    deleteWatch: (id) => watches.delete(id),
     markWatchState: (id, state, now) => {
       const existing = watches.get(id);
       if (existing) watches.set(id, { ...existing, state, updatedAt: now });
@@ -385,4 +391,96 @@ test('runProactiveCheck enforces daily non-critical cap while allowing critical 
   assert.equal(verifyCalls, 1);
   assert.equal(res.sent, 0, '[NO_REPLY] should suppress delivery');
   assert.equal(delivered.length, 0);
+});
+
+test('runProactiveCheck runs scheduled one-shot and recurring check-ins with provider-agnostic web_search even without MCP sources', async () => {
+  const storage = makeInMemoryStorage();
+  const now = Date.parse('2026-12-28T15:00:00Z');
+  const delivered: string[] = [];
+  const searchedQueries: string[] = [];
+
+  storage.upsertWatch({
+    id: 'ci-oneshot',
+    kind: 'check_in',
+    title: 'Recheck Amtrak BOS-NYC prices',
+    details: 'Check current Acela round-trip price for Jan 10',
+    dueAt: now - 60_000,
+    sourceRef: null,
+    repeatEveryHours: null,
+    expiresAt: null,
+    state: 'active',
+    createdAt: now - 86_400_000,
+    updatedAt: now - 86_400_000,
+  });
+
+  storage.upsertWatch({
+    id: 'ci-recurring',
+    kind: 'check_in',
+    title: 'Watch Lisbon hotel rate',
+    details: 'Flag if rate drops below $180/night',
+    dueAt: now - 30_000,
+    sourceRef: null,
+    repeatEveryHours: 24,
+    expiresAt: now + 7 * 86_400_000,
+    state: 'active',
+    createdAt: now - 86_400_000,
+    updatedAt: now - 86_400_000,
+  });
+
+  const adapter: ProactiveModelAdapter = {
+    id: 'mock:multi-provider',
+    async generateJson() {
+      throw new Error('Stage 1 triage should not run for explicit due check-ins with zero MCP sources');
+    },
+    async webSearch(query) {
+      searchedQueries.push(query);
+      return { query, summary: 'Amtrak BOS-NYC is $94 (down from $138). Hotel is $195.' };
+    },
+    async runWithTools(input) {
+      await input.executeTool('web_search', { query: 'Amtrak BOS NYC Jan 10 price' });
+      if (input.prompt.includes('Watch Lisbon hotel rate')) {
+        return { ok: true, text: '[NO_REPLY]', suppressed: true, toolCallsUsed: 1 };
+      }
+      return {
+        ok: true,
+        text: 'Amtrak BOS to NYC dropped to $94 for Jan 10 (was $138). Want me to hold or pull up the booking?',
+        suppressed: false,
+        toolCallsUsed: 1,
+      };
+    },
+  };
+
+  const res = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false },
+    sources: [],
+    callMcpTool: async () => null,
+    memoryContext: '',
+    timeContext: 'Mon Dec 28 2026 9:00 AM',
+    timeZone: 'America/Mexico_City',
+    recentChatMessages: [],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now,
+  });
+
+  assert.equal(res.sent, 1);
+  assert.equal(delivered.length, 1);
+  assert.equal(searchedQueries.length, 2);
+  assert.equal(delivered[0]!.includes('$94'), true);
+
+  // One-shot check-in resolved; recurring check-in rescheduled +24h.
+  const remaining = storage.listActiveWatches(now);
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0]!.id, 'ci-recurring');
+  assert.equal(remaining[0]!.dueAt, now + 24 * 3_600_000);
+
+  // Even when passive polling is disabled, computeNextCheckDelayMs wakes right on time for the upcoming check-in.
+  const nextDelay = computeNextCheckDelayMs(
+    { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false },
+    remaining,
+    now,
+    'America/Mexico_City',
+  );
+  assert.equal(nextDelay, 24 * 3_600_000);
 });

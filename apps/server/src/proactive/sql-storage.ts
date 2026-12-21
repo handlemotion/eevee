@@ -43,6 +43,8 @@ export const PROACTIVE_SCHEMA_SQL = `
     details text not null,
     due_at integer not null,
     source_ref text,
+    repeat_every_hours integer,
+    expires_at integer,
     state text not null default 'active',
     created_at integer not null,
     updated_at integer not null
@@ -76,6 +78,12 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
 
   ensureSchema(): void {
     this.sql.exec(PROACTIVE_SCHEMA_SQL);
+    try {
+      this.sql.exec('alter table proactive_watches add column repeat_every_hours integer');
+    } catch {}
+    try {
+      this.sql.exec('alter table proactive_watches add column expires_at integer');
+    } catch {}
   }
 
   getSourcePlan(connectionId: string): ProactiveSourcePlan | null {
@@ -234,9 +242,13 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
   }
 
   listActiveWatches(now: number): ProactiveWatchRecord[] {
-    // Expire very old watches quietly so storage stays bounded.
+    // Expire very old one-shot watches or past-expiry recurring watches quietly so storage stays bounded.
     this.sql.exec(
-      "update proactive_watches set state = 'resolved', updated_at = ? where state in ('active', 'nudged') and due_at < ?",
+      `update proactive_watches
+       set state = 'resolved', updated_at = ?
+       where state in ('active', 'nudged')
+         and ((expires_at is not null and expires_at < ?) or (repeat_every_hours is null and due_at < ?))`,
+      now,
       now,
       now - 24 * 60 * 60_000,
     );
@@ -249,13 +261,16 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
         details: string;
         dueAt: number;
         sourceRef: string | null;
+        repeatEveryHours: number | null;
+        expiresAt: number | null;
         state: string;
         createdAt: number;
         updatedAt: number;
       }>(
         `select id, kind, title, details, due_at as dueAt, source_ref as sourceRef,
+                repeat_every_hours as repeatEveryHours, expires_at as expiresAt,
                 state, created_at as createdAt, updated_at as updatedAt
-         from proactive_watches where state = 'active' order by due_at asc limit 30`,
+         from proactive_watches where state = 'active' order by due_at asc limit 40`,
       )
       .toArray()
       .map((r) => ({
@@ -265,6 +280,8 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
         details: r.details,
         dueAt: r.dueAt,
         sourceRef: r.sourceRef,
+        repeatEveryHours: r.repeatEveryHours,
+        expiresAt: r.expiresAt,
         state: r.state === 'nudged' ? 'nudged' : r.state === 'resolved' ? 'resolved' : 'active',
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
@@ -273,14 +290,16 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
 
   upsertWatch(watch: ProactiveWatchRecord): void {
     this.sql.exec(
-      `insert into proactive_watches (id, kind, title, details, due_at, source_ref, state, created_at, updated_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `insert into proactive_watches (id, kind, title, details, due_at, source_ref, repeat_every_hours, expires_at, state, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict(id) do update set
          kind = excluded.kind,
          title = excluded.title,
          details = excluded.details,
          due_at = excluded.due_at,
          source_ref = excluded.source_ref,
+         repeat_every_hours = excluded.repeat_every_hours,
+         expires_at = excluded.expires_at,
          state = excluded.state,
          updated_at = excluded.updated_at`,
       watch.id,
@@ -289,10 +308,20 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
       watch.details,
       watch.dueAt,
       watch.sourceRef,
+      watch.repeatEveryHours ?? null,
+      watch.expiresAt ?? null,
       watch.state,
       watch.createdAt,
       watch.updatedAt,
     );
+  }
+
+  deleteWatch(id: string): boolean {
+    const before =
+      this.sql.exec<{ c: number }>('select count(*) as c from proactive_watches where id = ?', id).toArray()[0]?.c ?? 0;
+    if (before === 0) return false;
+    this.sql.exec('delete from proactive_watches where id = ?', id);
+    return true;
   }
 
   markWatchState(id: string, state: ProactiveWatchRecord['state'], now: number): void {
