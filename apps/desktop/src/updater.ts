@@ -195,7 +195,7 @@ function isWritableDir(dirPath: string): boolean {
  * Accessibility, and Screen Recording permissions across updates (ad-hoc signatures
  * bind TCC to the binary's CDHash, which changes on every release).
  */
-async function resolveStableMacSigningIdentity(targetAppPath: string): Promise<{ identity: string; hardenedRuntime: boolean }> {
+async function resolveStableMacSigningIdentity(targetAppPath: string): Promise<string> {
   try {
     const { stdout } = await execFileAsync('security', ['find-identity', '-v', '-p', 'codesigning']);
     const identities: Array<{ sha1: string; name: string }> = [];
@@ -204,7 +204,7 @@ async function resolveStableMacSigningIdentity(targetAppPath: string): Promise<{
       if (m) identities.push({ sha1: m[1]!, name: m[2]! });
     }
     if (identities.length === 0) {
-      return { identity: '-', hardenedRuntime: false };
+      return '-';
     }
 
     // 1. Prefer the exact Authority currently signing the installed app bundle.
@@ -216,23 +216,46 @@ async function resolveStableMacSigningIdentity(targetAppPath: string): Promise<{
       const currentAuth = authorityMatch[1]!.trim();
       const matching = identities.find((id) => id.name === currentAuth);
       if (matching) {
-        return {
-          identity: matching.sha1,
-          hardenedRuntime: matching.name.startsWith('Developer ID Application:'),
-        };
+        return matching.sha1;
       }
     }
 
     // 2. Next prefer any Developer ID Application cert, then Apple Development cert.
     const devId = identities.find((id) => id.name.startsWith('Developer ID Application:'));
-    if (devId) return { identity: devId.sha1, hardenedRuntime: true };
+    if (devId) return devId.sha1;
 
     const appleDev = identities.find((id) => id.name.startsWith('Apple Development:'));
-    if (appleDev) return { identity: appleDev.sha1, hardenedRuntime: false };
+    if (appleDev) return appleDev.sha1;
 
-    return { identity: identities[0]!.sha1, hardenedRuntime: false };
+    return identities[0]!.sha1;
   } catch {
-    return { identity: '-', hardenedRuntime: false };
+    return '-';
+  }
+}
+
+/**
+ * Signs an Electron `.app` bundle inside-out (nested `.dylib`/`.so`/`.node` ->
+ * frameworks & helper `.app`s -> main `.app`) so Team IDs match across all loaded
+ * libraries and macOS TCC preserves Microphone/Accessibility permissions across updates.
+ */
+async function signMacAppInsideOut(appPath: string, identity: string): Promise<boolean> {
+  const script = [
+    'set -eu',
+    'find "$APP" -type f \\( -name "*.dylib" -o -name "*.so" -o -name "*.node" \\) -print0 | xargs -0 -I{} codesign --force --sign "$ID" "{}"',
+    'if [ -d "$APP/Contents/Frameworks" ]; then',
+    '  find "$APP/Contents/Frameworks" -maxdepth 2 \\( -name "*.framework" -o -name "*.app" \\) -print0 | xargs -0 -I{} codesign --force --sign "$ID" "{}"',
+    'fi',
+    'codesign --force --sign "$ID" "$APP"',
+    'codesign --verify "$APP"',
+  ].join('\n');
+
+  try {
+    await execFileAsync('/bin/sh', ['-c', script], {
+      env: { ...process.env, APP: appPath, ID: identity },
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -381,26 +404,14 @@ export function createMacZipInstaller(options: {
       // Strip quarantine attribute if present.
       await execFileAsync('xattr', ['-dr', 'com.apple.quarantine', newAppPath]).catch(() => undefined);
 
-      // Keep official Developer ID signatures untouched; otherwise re-sign with a stable local
-      // keychain identity so macOS TCC preserves Microphone & Accessibility permissions across updates.
+      // Keep official Developer ID signatures untouched; otherwise re-sign inside-out with a stable
+      // local keychain identity so Team IDs match across all dylibs and macOS TCC preserves permissions.
       const alreadySigned = await hasNonAdhocMacSignature(newAppPath);
       if (!alreadySigned) {
-        const { identity, hardenedRuntime } = await resolveStableMacSigningIdentity(targetAppPath);
-        const args = [
-          '--force',
-          '--deep',
-          ...(hardenedRuntime ? ['--options', 'runtime'] : []),
-          '--sign',
-          identity,
-          newAppPath,
-        ];
-        const signed = await execFileAsync('codesign', args)
-          .then(() => true)
-          .catch(() => false);
+        const identity = await resolveStableMacSigningIdentity(targetAppPath);
+        const signed = await signMacAppInsideOut(newAppPath, identity);
         if (!signed && identity !== '-') {
-          await execFileAsync('codesign', ['--force', '--deep', '--sign', '-', newAppPath]).catch(
-            () => undefined,
-          );
+          await signMacAppInsideOut(newAppPath, '-');
         }
       }
 
