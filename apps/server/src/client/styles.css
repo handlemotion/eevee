@@ -487,6 +487,61 @@
   -webkit-mask-image: linear-gradient(to bottom, black 0%, black 60%, transparent 100%);
 }
 
+/* Progressive top blur + fade for the chat scroll viewport */
+.chat-top-fade {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 52px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.chat-top-fade::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    var(--canvas-bg) 0%,
+    color-mix(in srgb, var(--canvas-bg) 82%, transparent) 32%,
+    color-mix(in srgb, var(--canvas-bg) 36%, transparent) 68%,
+    transparent 100%
+  );
+}
+
+.chat-top-fade-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.chat-top-fade-layer[data-step="1"] {
+  backdrop-filter: blur(1px);
+  -webkit-backdrop-filter: blur(1px);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+}
+
+.chat-top-fade-layer[data-step="2"] {
+  backdrop-filter: blur(2.5px);
+  -webkit-backdrop-filter: blur(2.5px);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 38%, transparent 78%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 38%, transparent 78%);
+}
+
+.chat-top-fade-layer[data-step="3"] {
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 22%, transparent 56%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 22%, transparent 56%);
+}
+
+.chat-top-fade-layer[data-step="4"] {
+  backdrop-filter: blur(9px);
+  -webkit-backdrop-filter: blur(9px);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 10%, transparent 34%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 10%, transparent 34%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .orb,
   .eevee-typing-dot,

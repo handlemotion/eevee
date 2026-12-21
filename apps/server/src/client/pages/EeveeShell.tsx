@@ -1424,7 +1424,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       {/* Collapsed desktop top rail: traffic lights + chevron down left, nav pills center, update + user icons right */}
       {showTopRail ? (
         <header className="app-drag mb-1 grid h-8 shrink-0 grid-cols-[1fr_auto_1fr] items-center select-none">
-          <div className={`flex items-center justify-self-start ${isMacDesktop ? 'pl-[72px]' : 'pl-1.5'}`}>
+          <div className={`flex items-center justify-self-start ${isMacDesktop ? 'pl-[74px]' : 'pl-1.5'}`}>
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
@@ -2014,6 +2014,13 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           {/* Chat view */}
           {!selectedTask && activeSection === 'chat' ? (
             <div className="relative flex min-h-0 flex-1 flex-col">
+              <div className="chat-top-fade" aria-hidden="true">
+                <div className="chat-top-fade-layer" data-step="1" />
+                <div className="chat-top-fade-layer" data-step="2" />
+                <div className="chat-top-fade-layer" data-step="3" />
+                <div className="chat-top-fade-layer" data-step="4" />
+              </div>
+
               <div
                 ref={viewportRef}
                 onScroll={(e) => {
@@ -2025,7 +2032,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                 <div
                   ref={threadContentRef}
                   style={{ paddingBottom: composerHeight + 16 }}
-                  className="mx-auto flex min-h-full w-full max-w-[680px] shrink-0 flex-col px-6 pt-5"
+                  className="mx-auto flex min-h-full w-full max-w-[680px] shrink-0 flex-col px-6 pt-10"
                 >
                   {conversation.length === 0 && pendingConfirmations.length === 0 ? (
                     <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
