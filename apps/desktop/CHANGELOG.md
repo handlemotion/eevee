@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.2](https://github.com/handlemotion/eevee/compare/desktop-v0.10.1...desktop-v0.10.2) (2026-12-21)
+
+
+### Fixes
+
+* **desktop:** add macOS hardened runtime entitlements for microphone access ([1858fe2](https://github.com/handlemotion/eevee/commit/1858fe2d0dc4969e6d622183b6d4993b3e1575d8))
+* **desktop:** sign macOS updates inside-out so nested dylibs match Team ID ([4fbaf53](https://github.com/handlemotion/eevee/commit/4fbaf53b74b203764c84fbbadc629b2a3a8fbfdc))
+
 ## [0.10.1](https://github.com/handlemotion/eevee/compare/desktop-v0.10.0...desktop-v0.10.1) (2026-12-21)
 
 
