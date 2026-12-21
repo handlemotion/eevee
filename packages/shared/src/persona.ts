@@ -14,6 +14,7 @@ export const AVAILABLE_VOICES = [
   'Fola',
   'Aoede',
   'Charon',
+  'Cleo',
   'Fenrir',
   'Kore',
   'Puck',

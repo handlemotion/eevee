@@ -116,6 +116,7 @@ const VOICE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'Fola', label: 'Fola (Default)' },
   { value: 'Aoede', label: 'Aoede' },
   { value: 'Charon', label: 'Charon' },
+  { value: 'Cleo', label: 'Cleo' },
   { value: 'Fenrir', label: 'Fenrir' },
   { value: 'Kore', label: 'Kore' },
   { value: 'Puck', label: 'Puck' },
