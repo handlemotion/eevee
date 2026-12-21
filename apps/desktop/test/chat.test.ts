@@ -372,3 +372,108 @@ test('ChatService.syncFromCloud merges remote web messages chronologically and b
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('ChatService.syncFromCloud merges cloud tasks without duplicating local tasks and polls active ones', async () => {
+  const dir = makeTempDir();
+  try {
+    const chatStore = new ChatStore(dir);
+    chatStore.append({
+      id: 'local-entry-1',
+      kind: 'task',
+      taskId: 'cloud-t1',
+      description: 'Already local',
+      target: 'cloud',
+      status: 'running',
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+
+    const desktopStore = new DesktopStore({
+      userDataDir: dir,
+      cipher: makeCipher(),
+      defaults: loadDesktopConfig(),
+      env: {},
+    });
+    desktopStore.saveCloudSession({ token: 'tok-tasks', email: 'a@b.com', name: 'Test' });
+
+    let polledTaskId: string | undefined;
+    const mockBackend = {
+      listChatMessages: async () => ({ messages: [] }),
+      listTasks: async () => ({
+        tasks: [
+          {
+            id: 'cloud-t1',
+            sessionId: 'desktop-chat',
+            description: 'Already local',
+            status: 'completed',
+            target: 'cloud' as const,
+            stdout: 'Finished on server',
+            createdAt: 1000,
+            updatedAt: 1500,
+            finishedAt: 1500,
+          },
+          {
+            id: 'web-t2',
+            sessionId: 'web-chat',
+            description: 'Search the user\'s "chow mein" emails',
+            status: 'running',
+            target: 'cloud' as const,
+            createdAt: 2000,
+            updatedAt: 2000,
+          },
+        ],
+      }),
+      getTask: async (id: string) => {
+        polledTaskId = id;
+        return {
+          task: {
+            id,
+            sessionId: 'web-chat',
+            description: 'Search the user\'s "chow mein" emails',
+            status: 'completed',
+            target: 'cloud' as const,
+            stdout: 'Found 3 emails',
+            createdAt: 2000,
+            updatedAt: 2500,
+            finishedAt: 2500,
+          },
+        };
+      },
+    } as unknown as BackendClient;
+
+    const service = new ChatService({
+      chatStore,
+      desktopStore,
+      getBackend: () => mockBackend,
+      onStateChange: () => undefined,
+      taskPollIntervalMs: 15,
+    });
+
+    await service.syncFromCloud();
+
+    const tasks = chatStore.list().filter((e) => e.kind === 'task');
+    assert.equal(tasks.length, 2);
+    const localUpdated = tasks.find((t) => t.taskId === 'cloud-t1');
+    assert.ok(localUpdated);
+    assert.equal(localUpdated.id, 'local-entry-1');
+    assert.equal(localUpdated.status, 'completed');
+    assert.equal(localUpdated.output, 'Finished on server');
+
+    const syncedFromWeb = tasks.find((t) => t.taskId === 'web-t2');
+    assert.ok(syncedFromWeb);
+    assert.equal(syncedFromWeb.id, 'task-web-t2');
+    assert.equal(syncedFromWeb.status, 'running');
+
+    // Active synced task should automatically poll to completion
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(polledTaskId, 'web-t2');
+    const afterPoll = chatStore.getById('task-web-t2');
+    assert.ok(afterPoll && afterPoll.kind === 'task');
+    assert.equal(afterPoll.status, 'completed');
+    assert.equal(afterPoll.output, 'Found 3 emails');
+
+    service.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

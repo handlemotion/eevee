@@ -249,6 +249,7 @@ function showComposerWindow(): void {
   chatWindow.focus();
   chatWindow.webContents.focus();
   chatWindow.webContents.send('granola:composer-focus', { expandHistory: false });
+  void chatService?.syncFromCloud();
 }
 
 function showChatWindow(draft?: ComposerDraftTransfer): void {
@@ -265,6 +266,7 @@ function showChatWindow(draft?: ComposerDraftTransfer): void {
   if (draft !== undefined) {
     chatWindow.webContents.send('granola:chat-draft', draft);
   }
+  void chatService?.syncFromCloud();
 }
 
 async function capturePrimaryScreenAttachment(): Promise<ChatAttachment | null> {
@@ -453,6 +455,7 @@ async function registerAndSyncCloudConfig(): Promise<void> {
 
 async function pollCloudConfig(): Promise<void> {
   if (store.getCloudSession() === undefined) return;
+  void chatService?.syncFromCloud();
   try {
     const config = await backend.getComputerConfig(store.getOrCreateDeviceId());
     applyRemoteConfig(config);
@@ -1568,6 +1571,89 @@ function registerIpcHandlers(): void {
       }
       const baseUrl = store.getSettings().backendUrl.replace(/\/+$/, '');
       const token = store.getCloudSession()?.token;
+      // Local-only desktop fallback: if not signed in to cloud, mint a dictation grant directly using the local Gemini API key.
+      if (rawPath === '/v1/dictation/session' && !token) {
+        const localKey = store.getApiKey().key?.trim();
+        if (!localKey) {
+          return {
+            ok: false,
+            status: 503,
+            bodyText: JSON.stringify({
+              error: 'no_key',
+              message: 'Add a Google Gemini API key in Settings to use dictation.',
+            }),
+          };
+        }
+        try {
+          const parsed = payload.init?.body ? (JSON.parse(payload.init.body) as { languages?: unknown }) : {};
+          const rawLangs = Array.isArray(parsed.languages) ? parsed.languages : [];
+          const {
+            DICTATION_GOOGLE_API_VERSION,
+            DICTATION_MODEL,
+            DICTATION_SESSION_MINUTES,
+            dictationLanguages,
+          } = await import('@eevee/shared');
+          const now = Date.now();
+          const startBy = now + 60_000;
+          const expiresAt = now + (DICTATION_SESSION_MINUTES + 1) * 60_000;
+          const languages = dictationLanguages(rawLangs);
+          const googleRes = await fetch(
+            `https://generativelanguage.googleapis.com/${DICTATION_GOOGLE_API_VERSION}/auth_tokens`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'x-goog-api-key': localKey },
+              body: JSON.stringify({
+                uses: 1,
+                expireTime: new Date(expiresAt).toISOString(),
+                newSessionExpireTime: new Date(startBy).toISOString(),
+                bidiGenerateContentSetup: {
+                  model: `models/${DICTATION_MODEL}`,
+                  generationConfig: { responseModalities: ['TEXT'] },
+                  inputAudioTranscription: languages.length > 0 ? { languageCodes: languages } : {},
+                },
+              }),
+              signal: AbortSignal.timeout(10_000),
+            },
+          );
+          if (!googleRes.ok) {
+            const code = googleRes.status === 429 ? 'limit' : googleRes.status === 401 || googleRes.status === 403 || googleRes.status === 400 ? 'key_refused' : 'provider';
+            const message =
+              code === 'key_refused'
+                ? 'Google did not accept your Gemini API key. Check it in Settings.'
+                : code === 'limit'
+                  ? 'Your Google API key is over its rate limit. Try again in a minute.'
+                  : 'Google could not start dictation. Try again in a moment.';
+            return { ok: false, status: googleRes.status, bodyText: JSON.stringify({ error: code, message }) };
+          }
+          const data = (await googleRes.json().catch(() => null)) as { name?: unknown } | null;
+          if (typeof data?.name !== 'string' || !data.name) {
+            return {
+              ok: false,
+              status: 502,
+              bodyText: JSON.stringify({ error: 'provider', message: 'Google could not start dictation. Try again in a moment.' }),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            bodyText: JSON.stringify({
+              provider: 'google',
+              model: DICTATION_MODEL,
+              token: data.name,
+              apiVersion: DICTATION_GOOGLE_API_VERSION,
+              startBy,
+              expiresAt,
+              languages,
+            }),
+          };
+        } catch {
+          return {
+            ok: false,
+            status: 502,
+            bodyText: JSON.stringify({ error: 'provider', message: 'Google did not answer. Try again in a moment.' }),
+          };
+        }
+      }
       try {
         const res = await fetch(`${baseUrl}${rawPath}`, {
           method: payload.init?.method ?? 'GET',

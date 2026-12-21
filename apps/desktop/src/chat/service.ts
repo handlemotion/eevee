@@ -207,6 +207,23 @@ function parseSyncedChatEntry(m: SyncedChatMessage): UserChatEntry | AssistantCh
   };
 }
 
+function cloudTaskToEntry(t: CloudTaskRecord, existingEntryId?: string): TaskChatEntry {
+  return {
+    id: existingEntryId ?? `task-${t.id}`,
+    kind: 'task',
+    taskId: t.id,
+    description: t.description,
+    target: t.target,
+    status: mapTaskStatus(t.status),
+    ...(t.stdout !== null && t.stdout !== undefined && t.stdout !== '' ? { output: t.stdout } : {}),
+    ...(t.stderr !== null && t.stderr !== undefined && t.stderr !== '' ? { stderr: t.stderr } : {}),
+    ...(t.error !== null && t.error !== undefined && t.error !== '' ? { error: t.error } : {}),
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt ?? t.createdAt,
+    ...(t.finishedAt !== null && t.finishedAt !== undefined ? { finishedAt: t.finishedAt } : {}),
+  };
+}
+
 export class ChatService {
   private streamingEntryId: string | null = null;
   private streamAbort: AbortController | null = null;
@@ -368,16 +385,38 @@ export class ChatService {
     try {
       const backend = this.deps.getBackend();
       const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
-      const { messages } = await backend.listChatMessages(200);
-      const remoteList = Array.isArray(messages) ? messages : [];
+      const [msgRes, taskRes] = await Promise.all([
+        backend.listChatMessages(200).catch(() => null),
+        typeof backend.listTasks === 'function' ? backend.listTasks(30).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (this.disposed) return;
+
+      const remoteList = Array.isArray(msgRes?.messages) ? msgRes.messages : [];
       const remoteIds = new Set(remoteList.map((m) => m.id));
       const remoteEntries = remoteList.map(parseSyncedChatEntry);
-      const changed = this.deps.chatStore.upsertMany(remoteEntries);
+
+      const existingTaskEntryIdByTaskId = new Map<string, string>();
+      for (const entry of this.deps.chatStore.list()) {
+        if (entry.kind === 'task' && entry.taskId) {
+          existingTaskEntryIdByTaskId.set(entry.taskId, entry.id);
+        }
+      }
+      const remoteTasks = Array.isArray(taskRes?.tasks) ? taskRes.tasks : [];
+      const remoteTaskEntries = remoteTasks.map((t) =>
+        cloudTaskToEntry(t, existingTaskEntryIdByTaskId.get(t.id)),
+      );
+
+      const changed = this.deps.chatStore.upsertMany([...remoteEntries, ...remoteTaskEntries]);
+      for (const taskEntry of remoteTaskEntries) {
+        if (!TERMINAL_TASK_STATUSES.has(taskEntry.status) && !this.taskTimers.has(taskEntry.taskId)) {
+          this.scheduleTaskPoll(taskEntry.id, taskEntry.taskId);
+        }
+      }
       if (changed) {
         this.emit();
       }
 
-      if (options?.backfillLocal) {
+      if (options?.backfillLocal && msgRes !== null) {
         const toPush: Array<{
           id: string;
           role: 'user' | 'assistant' | 'call';
@@ -682,7 +721,7 @@ export class ChatService {
             .list()
             .find((e) => e.kind === 'task' && e.taskId === t.taskId);
           if (!existing) {
-            const taskEntryId = randomUUID();
+            const taskEntryId = `task-${t.taskId}`;
             const ts = Date.now();
             this.deps.chatStore.append({
               id: taskEntryId,
