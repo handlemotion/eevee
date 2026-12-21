@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.1](https://github.com/handlemotion/eevee/compare/desktop-v0.13.0...desktop-v0.13.1) (2026-12-21)
+
+
+### Fixes
+
+* **desktop:** update macOS app in place instead of opening GitHub Releases ([#28](https://github.com/handlemotion/eevee/issues/28)) ([5aa45fe](https://github.com/handlemotion/eevee/commit/5aa45fe8d82b24d649baee675f33deee31391894))
+
 ## [0.13.0](https://github.com/handlemotion/eevee/compare/desktop-v0.12.0...desktop-v0.13.0) (2026-12-21)
 
 
