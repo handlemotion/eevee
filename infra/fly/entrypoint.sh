@@ -52,4 +52,4 @@ trap cleanup EXIT
 
 # Run @eevee/vps-worker in foreground. When EEVEE_IDLE_SHUTDOWN_SECONDS elapses with no active
 # tasks, it exits 0 so Fly stops the Machine and compute billing drops to $0/sec.
-exec node /app/services/vps-worker/dist/index.js
+exec node /app/services/vps-worker/dist/src/index.js

@@ -184,7 +184,7 @@ WorkingDirectory=${REPO_DIR}
 Environment=HOME=${WORKER_HOME}
 Environment=NODE_ENV=production
 EnvironmentFile=/etc/eevee-worker.env
-ExecStart=/usr/bin/node ${REPO_DIR}/services/vps-worker/dist/index.js
+ExecStart=/usr/bin/node ${REPO_DIR}/services/vps-worker/dist/src/index.js
 Restart=always
 RestartSec=3
 

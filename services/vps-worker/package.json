@@ -5,12 +5,12 @@
   "type": "module",
   "description": "Persistent headless Linux VPS worker for Eevee cloud tasks (Claude Code + cua-driver MCP).",
   "bin": {
-    "eevee-vps-worker": "./dist/index.js"
+    "eevee-vps-worker": "./dist/src/index.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node dist/index.js",
+    "start": "node dist/src/index.js",
     "test": "pnpm run build && node --test dist/test/*.test.js",
     "clean": "rm -rf dist"
   },
