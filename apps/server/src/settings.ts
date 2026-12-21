@@ -12,7 +12,13 @@ import {
   type ThinkingLevel,
 } from '@eevee/shared';
 
-export { AVAILABLE_VOICES, type DiscoveredTv, type LiveModelId, type ThinkingLevel };
+import {
+  DEFAULT_PROACTIVE_SETTINGS,
+  normalizeProactiveSettings,
+} from './proactive/engine.js';
+import type { ProactiveSettings } from './proactive/types.js';
+
+export { AVAILABLE_VOICES, type DiscoveredTv, type LiveModelId, type ProactiveSettings, type ThinkingLevel };
 
 export type ChatEngine = 'auto' | 'chatgpt' | 'gemini';
 export type TaskEngine = 'auto' | 'claude' | 'codex' | 'agy';
@@ -27,6 +33,7 @@ export interface AccountSettings {
   chatgptModel?: string;
   codexModel?: string;
   claudeModel?: string;
+  proactive: ProactiveSettings;
 }
 
 export interface AudioOutputOption {
@@ -56,6 +63,7 @@ export const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
   idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
   chatEngine: 'auto',
   taskEngine: 'auto',
+  proactive: DEFAULT_PROACTIVE_SETTINGS,
 };
 
 export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
@@ -127,6 +135,11 @@ export function normalizeAccountSettings(
         ? input.claudeModel.trim().slice(0, 80)
         : undefined
       : base.claudeModel;
+  const rawProactive =
+    input.proactive && typeof input.proactive === 'object' && !Array.isArray(input.proactive)
+      ? (input.proactive as Partial<Record<string, unknown>>)
+      : undefined;
+  const proactive = normalizeProactiveSettings(rawProactive, base.proactive ?? DEFAULT_PROACTIVE_SETTINGS);
 
   return {
     model,
@@ -138,6 +151,7 @@ export function normalizeAccountSettings(
     ...(chatgptModel ? { chatgptModel } : {}),
     ...(codexModel ? { codexModel } : {}),
     ...(claudeModel ? { claudeModel } : {}),
+    proactive,
   };
 }
 

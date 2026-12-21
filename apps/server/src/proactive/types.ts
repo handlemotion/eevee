@@ -1,0 +1,177 @@
+/**
+ * Provider-agnostic, MCP-agnostic contracts for Eevee's proactive watcher.
+ *
+ * Nothing in this module assumes a specific LLM provider (Gemini, OpenAI,
+ * Anthropic, etc.) or a specific MCP service (Gmail, Calendar, Linear, GitHub,
+ * custom). Providers plug in via `ProactiveModelAdapter`.
+ */
+
+export type ProactiveUrgency = 'critical' | 'timely' | 'fyi';
+export type ProactiveEffort = 'low' | 'medium';
+export type ProactiveAlertStatus = 'sent' | 'dismissed' | 'snoozed' | 'resolved';
+
+export interface ProactiveSettings {
+  enabled: boolean;
+  maxDailyAlerts: number;
+  quietHoursStart: number; // 0..23 local hour; -1 disables quiet hours
+  quietHoursEnd: number; // 0..23 local hour; -1 disables quiet hours
+  pollIntervalMinutes: number; // 5..120
+  disabledConnectionIds: string[];
+}
+
+export const DEFAULT_PROACTIVE_SETTINGS: ProactiveSettings = {
+  enabled: true,
+  maxDailyAlerts: 3,
+  quietHoursStart: 22,
+  quietHoursEnd: 7,
+  pollIntervalMinutes: 15,
+  disabledConnectionIds: [],
+};
+
+export interface ProactiveModelToolDecl {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface ProactiveModelAdapter {
+  /** Human-readable provider/model identifier for logs and status UI. */
+  readonly id: string;
+  /** Structured JSON call (used for one-time MCP source planning & cheap Stage 1 triage). */
+  generateJson<T>(input: {
+    systemInstruction: string;
+    prompt: string;
+    effort: ProactiveEffort;
+    maxOutputTokens?: number;
+    temperature?: number;
+  }): Promise<T | null>;
+  /** Read-only tool-calling verification & message drafting (Stage 2). */
+  runWithTools(input: {
+    systemInstruction: string;
+    prompt: string;
+    tools: ProactiveModelToolDecl[];
+    executeTool: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    effort: ProactiveEffort;
+    maxRounds?: number;
+    timeoutMs?: number;
+  }): Promise<{
+    ok: boolean;
+    text: string;
+    suppressed: boolean;
+    toolCallsUsed: number;
+    error?: string;
+  }>;
+}
+
+export interface ProactivePlannedCall {
+  toolName: string;
+  args: Record<string, unknown>;
+  description: string;
+}
+
+export interface ProactiveSourcePlan {
+  connectionId: string;
+  serverName: string;
+  toolsHash: string;
+  enabled: boolean;
+  calls: ProactivePlannedCall[];
+  failureCount: number;
+  backoffUntil: number | null;
+  updatedAt: number;
+}
+
+export interface ProactiveSourceCursor {
+  sourceKey: string;
+  lastHash: string | null;
+  lastPolledAt: number;
+}
+
+export interface ProactiveItemDelta {
+  sourceKey: string;
+  connectionId: string;
+  serverName: string;
+  toolName: string;
+  fingerprint: string;
+  snippet: string;
+}
+
+export interface ProactiveCandidate {
+  fingerprint: string;
+  urgency: ProactiveUrgency;
+  category: string;
+  title: string;
+  summary: string;
+  sourceHints: string[];
+  dueAt: number | null;
+}
+
+export interface ProactiveTriageDecision {
+  decision: 'silent' | 'notify';
+  candidates: ProactiveCandidate[];
+}
+
+export interface ProactiveWatchRecord {
+  id: string;
+  kind: string;
+  title: string;
+  details: string;
+  dueAt: number;
+  sourceRef: string | null;
+  state: 'active' | 'nudged' | 'resolved';
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProactiveAlertRecord {
+  id: string;
+  fingerprint: string;
+  category: string;
+  urgency: ProactiveUrgency;
+  title: string;
+  text: string;
+  status: ProactiveAlertStatus;
+  sentAt: number;
+  expiresAt: number | null;
+}
+
+export interface ProactiveStorage {
+  getSourcePlan(connectionId: string): ProactiveSourcePlan | null;
+  saveSourcePlan(plan: ProactiveSourcePlan): void;
+  listSourcePlans(): ProactiveSourcePlan[];
+  getCursor(sourceKey: string): ProactiveSourceCursor | null;
+  saveCursor(cursor: ProactiveSourceCursor): void;
+  hasSeenItem(sourceKey: string, fingerprint: string): boolean;
+  markItemsSeen(sourceKey: string, fingerprints: string[], now: number): void;
+  listActiveWatches(now: number): ProactiveWatchRecord[];
+  upsertWatch(watch: ProactiveWatchRecord): void;
+  markWatchState(id: string, state: ProactiveWatchRecord['state'], now: number): void;
+  listRecentAlerts(sinceMs: number, limit?: number): ProactiveAlertRecord[];
+  findAlertByFingerprint(fingerprint: string): ProactiveAlertRecord | null;
+  saveAlert(alert: ProactiveAlertRecord): void;
+  updateAlertStatus(id: string, status: ProactiveAlertStatus): boolean;
+  countSentAlertsSince(sinceMs: number, excludeCritical?: boolean): number;
+}
+
+export interface ProactiveDeliveryPayload {
+  alertId: string;
+  text: string;
+  urgency: ProactiveUrgency;
+  category: string;
+  title: string;
+  createdAt: number;
+}
+
+export interface ProactiveRunSummary {
+  ok: boolean;
+  skippedReason?: string;
+  modelId?: string;
+  checkedSources: number;
+  plannedSources: number;
+  newDeltas: number;
+  dueWatches: number;
+  triaged: boolean;
+  candidates: number;
+  sent: number;
+  alerts: ProactiveAlertRecord[];
+  errors: string[];
+}

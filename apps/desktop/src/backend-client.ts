@@ -41,8 +41,9 @@ export interface SyncedChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'call';
   text: string;
-  source?: 'text' | 'voice';
+  source?: 'text' | 'voice' | 'proactive';
   error?: string | null;
+  meta?: Record<string, unknown>;
   at: number;
 }
 
