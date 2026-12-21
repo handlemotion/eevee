@@ -1,6 +1,6 @@
 {
   "name": "@eevee/desktop",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "private": true,
   "type": "module",
   "description": "Granola desktop client: macOS & Windows menu-bar companion, offline Hey Granola wake word, and Gemini Live Duplex WebRTC voice.",
