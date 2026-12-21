@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.14.0](https://github.com/handlemotion/eevee/compare/desktop-v0.13.3...desktop-v0.14.0) (2026-12-21)
+
+
+### Features
+
+* add OpenAI API key, GPT-Live voice, and OpenAI chat fallback ([#39](https://github.com/handlemotion/eevee/issues/39)) ([c93d95b](https://github.com/handlemotion/eevee/commit/c93d95bb8fca0b122368bfb98303326f4069278a))
+* **proactive:** add provider- & MCP-agnostic proactive alerts and scheduled check-ins ([#38](https://github.com/handlemotion/eevee/issues/38)) ([a86d9f7](https://github.com/handlemotion/eevee/commit/a86d9f7b688d9d2497c333a2290c3573849d3fb8))
+
+
+### Fixes
+
+* **voice:** use OpenAI /v1/live/sessions SDP flow for GPT-Live 1.2 and guard Gemini voice fallback ([4bc58f4](https://github.com/handlemotion/eevee/commit/4bc58f48e65484ea184d6586b9ada7edf991ac67))
+
 ## [0.13.3](https://github.com/handlemotion/eevee/compare/desktop-v0.13.2...desktop-v0.13.3) (2026-12-21)
 
 
