@@ -36,7 +36,12 @@ export interface Env {
   ALLOWED_ORIGIN?: string;
   LIVE_MODEL?: string;
   CHAT_MODEL?: string;
+  CHATGPT_MODEL?: string;
+  CODEX_MODEL?: string;
+  CLAUDE_MODEL?: string;
   MEMORY_MODEL?: string;
+  OPENAI_OAUTH_CLIENT_ID?: string;
+  OPENAI_OAUTH_CLIENT_SECRET?: string;
   TOKEN_TTL_SECONDS?: string;
   SESSION_IDLE_TIMEOUT_SECONDS?: string;
   EMBEDDING_DIMENSIONS?: string;

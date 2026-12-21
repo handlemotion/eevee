@@ -25,6 +25,29 @@ import {
   getAntigravityStatus,
   startAntigravitySignIn,
 } from './antigravity/sign-in.js';
+import {
+  ClaudeAuthError,
+  connectClaudeToken,
+  disconnectClaude,
+  getClaudeStatus,
+} from './claude/auth.js';
+import {
+  ChatGptAuthError,
+  completeChatGptSignIn,
+  disconnectChatGpt,
+  getChatGptStatus,
+  parseChatGptCallbackInput,
+  startChatGptSignIn,
+  userChatGptAccessToken,
+} from './openai/chatgpt-auth.js';
+import {
+  CodexAuthError,
+  disconnectCodex,
+  getCodexStatus,
+  importCodexAuthJson,
+  pollCodexSignIn,
+  startCodexSignIn,
+} from './openai/codex-sign-in.js';
 import { checkSession, getAuth, validateProfileImage, type AuthedUser } from './auth/auth.js';
 import { createDeviceCode, DeviceFlowError, exchangeDeviceCode } from './auth/device.js';
 import {
@@ -134,6 +157,15 @@ app.onError((err, c) => {
     return c.json({ error: err.code, message: err.message }, 503);
   }
   if (err instanceof AntigravityError) {
+    return c.json({ error: err.code, message: err.message }, err.status);
+  }
+  if (err instanceof ChatGptAuthError) {
+    return c.json({ error: err.code, message: err.message }, err.status);
+  }
+  if (err instanceof CodexAuthError) {
+    return c.json({ error: err.code, message: err.message }, err.status);
+  }
+  if (err instanceof ClaudeAuthError) {
     return c.json({ error: err.code, message: err.message }, err.status);
   }
   if (err instanceof BoatAuthError) {
@@ -309,6 +341,12 @@ app.use('/v1/tasks/*', requireUser);
 app.use('/v1/tasks', requireUser);
 app.use('/v1/antigravity/*', requireUser);
 app.use('/v1/antigravity', requireUser);
+app.use('/v1/chatgpt/*', requireUser);
+app.use('/v1/chatgpt', requireUser);
+app.use('/v1/codex/*', requireUser);
+app.use('/v1/codex', requireUser);
+app.use('/v1/claude/*', requireUser);
+app.use('/v1/claude', requireUser);
 app.use('/v1/boat/status', requireUser);
 app.use('/v1/boat/connect', requireUser);
 app.use('/v1/boat', requireUser);
@@ -944,6 +982,105 @@ app.delete('/v1/antigravity', async (c) => {
   return c.json({ ok: true });
 });
 
+// --- Sign in with ChatGPT (ChatGPT subscription -> Responses API, zero API keys) ---
+
+app.get('/v1/chatgpt/status', async (c) => {
+  const user = c.get('user');
+  return c.json(await getChatGptStatus(c.env, user.id));
+});
+
+app.post('/v1/chatgpt/sign-in', async (c) => {
+  const user = c.get('user');
+  return c.json(await startChatGptSignIn(c.env, user.id, c.req.url));
+});
+
+app.post('/v1/chatgpt/sign-in/finish', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ url?: string; code?: string; state?: string; clientId?: string }>(c);
+  const parsed =
+    typeof body.url === 'string' && body.url.trim()
+      ? parseChatGptCallbackInput(body.url)
+      : {
+          code: typeof body.code === 'string' ? body.code.trim() : '',
+          state: typeof body.state === 'string' ? body.state.trim() : '',
+          ...(typeof body.clientId === 'string' && body.clientId.trim() ? { clientId: body.clientId.trim() } : {}),
+        };
+  if (!parsed.code || !parsed.state) {
+    throw new ChatGptAuthError(400, 'invalid_callback', 'Paste the full callback URL from your browser address bar.');
+  }
+  return c.json(await completeChatGptSignIn(c.env, user.id, parsed));
+});
+
+app.get('/v1/chatgpt/callback', async (c) => {
+  const user = c.get('user');
+  const code = c.req.query('code')?.trim() ?? '';
+  const state = c.req.query('state')?.trim() ?? '';
+  const clientId = c.req.query('client_id')?.trim() || undefined;
+  const err = c.req.query('error');
+  if (err) {
+    return c.redirect(`/settings?tab=connections&chatgpt_error=${encodeURIComponent(err)}`);
+  }
+  if (!code || !state) {
+    return c.redirect('/settings?tab=connections&chatgpt_error=missing_code');
+  }
+  await completeChatGptSignIn(c.env, user.id, { code, state, ...(clientId ? { clientId } : {}) });
+  return c.redirect('/settings?tab=connections');
+});
+
+app.delete('/v1/chatgpt', async (c) => {
+  const user = c.get('user');
+  await disconnectChatGpt(c.env, user.id);
+  return c.json({ ok: true });
+});
+
+// --- OpenAI Codex CLI (ChatGPT subscription -> Boat task sandboxes, zero API keys) ---
+
+app.get('/v1/codex/status', async (c) => {
+  const user = c.get('user');
+  return c.json(await getCodexStatus(c.env, user.id));
+});
+
+app.post('/v1/codex/sign-in', async (c) => {
+  const user = c.get('user');
+  return c.json(await startCodexSignIn(c.env, user.id));
+});
+
+app.post('/v1/codex/sign-in/poll', async (c) => {
+  const user = c.get('user');
+  return c.json(await pollCodexSignIn(c.env, user.id));
+});
+
+app.post('/v1/codex/import', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ authJson?: string }>(c);
+  return c.json(await importCodexAuthJson(c.env, user.id, typeof body.authJson === 'string' ? body.authJson : ''));
+});
+
+app.delete('/v1/codex', async (c) => {
+  const user = c.get('user');
+  await disconnectCodex(c.env, user.id);
+  return c.json({ ok: true });
+});
+
+// --- Claude Code CLI (Claude Pro/Max subscription -> Boat task sandboxes, zero API keys) ---
+
+app.get('/v1/claude/status', async (c) => {
+  const user = c.get('user');
+  return c.json(await getClaudeStatus(c.env, user.id));
+});
+
+app.post('/v1/claude/connect', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ token?: string }>(c);
+  return c.json(await connectClaudeToken(c.env, user.id, typeof body.token === 'string' ? body.token : ''));
+});
+
+app.delete('/v1/claude', async (c) => {
+  const user = c.get('user');
+  await disconnectClaude(c.env, user.id);
+  return c.json({ ok: true });
+});
+
 // --- Boat.dev OAuth (https://docs.boat.dev/oauth-apps) ---
 
 app.get('/v1/boat/status', async (c) => {
@@ -1506,13 +1643,31 @@ app.post('/v1/chat/stream', async (c) => {
     return c.json({ error: 'invalid_request', message: 'messages array is required' }, 400);
   }
 
-  const apiKey = await resolveVoiceKey(c.env, user.id);
+  const [settingsRow, chatgptAccessToken] = await Promise.all([
+    c.env.DB.prepare('select settings_json from user_settings where user_id = ?')
+      .bind(user.id)
+      .first<{ settings_json: string }>()
+      .catch(() => null),
+    userChatGptAccessToken(c.env, user.id).catch(() => undefined),
+  ]);
+  const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
+  const useChatGpt =
+    Boolean(chatgptAccessToken) &&
+    (accountSettings.chatEngine === 'chatgpt' || accountSettings.chatEngine === 'auto');
+
+  const apiKey = useChatGpt
+    ? undefined
+    : accountSettings.chatEngine === 'chatgpt'
+      ? undefined
+      : await resolveVoiceKey(c.env, user.id);
   const mode = body.mode === 'deep' ? 'deep' : body.mode === 'fast' ? 'fast' : 'auto';
 
   const result = await runUnifiedChatTurn({
     env: c.env,
     userId: user.id,
-    apiKey,
+    ...(apiKey ? { apiKey } : {}),
+    ...(useChatGpt && chatgptAccessToken ? { chatgptAccessToken } : {}),
+    ...(accountSettings.chatgptModel ? { chatgptModel: accountSettings.chatgptModel } : {}),
     messages: rawMessages,
     mode,
     ...(typeof body.systemInstruction === 'string' ? { systemInstruction: body.systemInstruction } : {}),
@@ -1807,11 +1962,13 @@ app.post('/v1/memory/ingest', async (c) => {
   const engine = memoryFor(c.env, user.id);
   const run = async () => {
     try {
-      const apiKey = await resolveVoiceKey(c.env, user.id);
+      const chatgptAccessToken = await userChatGptAccessToken(c.env, user.id).catch(() => undefined);
+      const apiKey = chatgptAccessToken ? undefined : await resolveVoiceKey(c.env, user.id).catch(() => undefined);
       await engine.ingestSession({
         turns,
         ...(typeof body.deviceId === 'string' && body.deviceId.trim() ? { deviceId: body.deviceId.trim() } : {}),
-        apiKey,
+        ...(chatgptAccessToken ? { chatgptAccessToken } : {}),
+        ...(apiKey ? { apiKey } : {}),
         ...(c.env.MEMORY_MODEL?.trim() ? { model: c.env.MEMORY_MODEL.trim() } : {}),
       });
     } catch (err) {

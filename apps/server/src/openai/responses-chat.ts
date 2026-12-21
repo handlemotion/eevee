@@ -1,0 +1,416 @@
+/**
+ * ChatGPT subscription inference client using OpenAI's Responses API
+ * (`POST https://api.openai.com/v1/responses` with `stream: true`, `store: false`).
+ *
+ * Designed as a drop-in subscription-backed peer to `runEdgeChatTurn` (Gemini):
+ * - Zero API keys: authenticates with the user's Sign in with ChatGPT OAuth access token.
+ * - Multi-round parallel tool calling (Memory, Cloud MCP, delegate_task, confirmations).
+ * - Native OpenAI `web_search` tool when `web_search` is declared.
+ * - Multimodal image attachments (`inlineData` -> `input_image` data URL).
+ * - Reasoning effort (`low` | `medium` | `high`) mapped from Eevee's chat mode.
+ */
+
+import { stripChatMarkdown } from '@eevee/shared';
+import type {
+  EdgeChatTurnResult,
+  GeminiContent,
+  GeminiFunctionDeclaration,
+  ThinkingLevel,
+} from '../imessage/edge-chat.js';
+import { isNoReplySentinel } from '../imessage/persona.js';
+import { OPENAI_API_BASE } from './chatgpt-auth.js';
+
+export const DEFAULT_CHATGPT_MODEL = 'gpt-5.4';
+const DEFAULT_MAX_ROUNDS = 8;
+const DEFAULT_TIMEOUT_MS = 60_000;
+
+export interface ChatGptResponsesTurnInput {
+  accessToken: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+  systemInstruction: string;
+  contents: GeminiContent[];
+  functionDeclarations: GeminiFunctionDeclaration[];
+  executeTool: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  maxRounds?: number;
+  timeoutMs?: number;
+  onBeforeRound?: () => Promise<void> | void;
+  fetchImpl?: typeof fetch;
+}
+
+export interface ChatGptResponsesTurnResult extends EdgeChatTurnResult {
+  searchQueries: string[];
+}
+
+interface ResponsesFunctionCallItem {
+  type: 'function_call';
+  id?: string;
+  call_id: string;
+  name: string;
+  arguments: string;
+}
+
+interface ParsedSseResponse {
+  text: string;
+  functionCalls: ResponsesFunctionCallItem[];
+  searchQueries: string[];
+  error?: string;
+}
+
+function toResponsesInput(contents: GeminiContent[]): Array<Record<string, unknown>> {
+  const items: Array<Record<string, unknown>> = [];
+  for (const turn of contents) {
+    const role = turn.role === 'model' ? 'assistant' : 'user';
+    const contentParts: Array<Record<string, unknown>> = [];
+    for (const part of turn.parts) {
+      if (typeof part.text === 'string' && part.text.trim()) {
+        contentParts.push({
+          type: role === 'assistant' ? 'output_text' : 'input_text',
+          text: part.text,
+        });
+      } else if (part.inlineData?.mimeType && part.inlineData?.data && role === 'user') {
+        contentParts.push({
+          type: 'input_image',
+          image_url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`,
+        });
+      }
+    }
+    if (contentParts.length === 0) continue;
+    items.push({
+      type: 'message',
+      role,
+      content: contentParts,
+    });
+  }
+  return items;
+}
+
+function toResponsesTools(declarations: GeminiFunctionDeclaration[]): Array<Record<string, unknown>> {
+  const tools: Array<Record<string, unknown>> = [];
+  let addedWebSearch = false;
+  for (const decl of declarations) {
+    if (decl.name === 'web_search') {
+      if (!addedWebSearch) {
+        tools.push({ type: 'web_search' });
+        addedWebSearch = true;
+      }
+      continue;
+    }
+    tools.push({
+      type: 'function',
+      name: decl.name,
+      description: decl.description || decl.name,
+      parameters: decl.parameters ?? { type: 'object', properties: {} },
+    });
+  }
+  return tools;
+}
+
+export function parseResponsesSseStream(rawSse: string): ParsedSseResponse {
+  let deltaText = '';
+  let fallbackText = '';
+  const callsById = new Map<string, ResponsesFunctionCallItem>();
+  const searchQueries: string[] = [];
+  let error: string | undefined;
+
+  const lines = rawSse.split(/\r?\n/);
+  for (const line of lines) {
+    if (!line.startsWith('data:')) continue;
+    const data = line.slice(5).trim();
+    if (!data || data === '[DONE]') continue;
+
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(data) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    const type = typeof event.type === 'string' ? event.type : '';
+
+    if (type === 'response.output_text.delta' && typeof event.delta === 'string') {
+      deltaText += event.delta;
+      continue;
+    }
+
+    if (type === 'response.output_item.done' && event.item && typeof event.item === 'object') {
+      const item = event.item as Record<string, unknown>;
+      if (item.type === 'function_call') {
+        const callId = typeof item.call_id === 'string' ? item.call_id : typeof item.id === 'string' ? item.id : '';
+        const name = typeof item.name === 'string' ? item.name : '';
+        const args = typeof item.arguments === 'string' ? item.arguments : '{}';
+        if (callId && name) {
+          callsById.set(callId, {
+            type: 'function_call',
+            ...(typeof item.id === 'string' ? { id: item.id } : {}),
+            call_id: callId,
+            name,
+            arguments: args,
+          });
+        }
+      } else if (item.type === 'web_search_call' && item.action && typeof item.action === 'object') {
+        const query = (item.action as Record<string, unknown>).query;
+        if (typeof query === 'string' && query.trim() && !searchQueries.includes(query.trim())) {
+          searchQueries.push(query.trim());
+        }
+      }
+      continue;
+    }
+
+    if (type === 'response.completed' && event.response && typeof event.response === 'object') {
+      const resp = event.response as Record<string, unknown>;
+      const output = Array.isArray(resp.output) ? resp.output : [];
+      for (const rawItem of output) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const item = rawItem as Record<string, unknown>;
+        if (item.type === 'message' && Array.isArray(item.content)) {
+          for (const part of item.content) {
+            if (part && typeof part === 'object' && (part as Record<string, unknown>).type === 'output_text') {
+              const t = (part as Record<string, unknown>).text;
+              if (typeof t === 'string') fallbackText += t;
+            }
+          }
+        } else if (item.type === 'function_call') {
+          const callId = typeof item.call_id === 'string' ? item.call_id : typeof item.id === 'string' ? item.id : '';
+          const name = typeof item.name === 'string' ? item.name : '';
+          const args = typeof item.arguments === 'string' ? item.arguments : '{}';
+          if (callId && name && !callsById.has(callId)) {
+            callsById.set(callId, {
+              type: 'function_call',
+              ...(typeof item.id === 'string' ? { id: item.id } : {}),
+              call_id: callId,
+              name,
+              arguments: args,
+            });
+          }
+        } else if (item.type === 'web_search_call' && item.action && typeof item.action === 'object') {
+          const query = (item.action as Record<string, unknown>).query;
+          if (typeof query === 'string' && query.trim() && !searchQueries.includes(query.trim())) {
+            searchQueries.push(query.trim());
+          }
+        }
+      }
+      continue;
+    }
+
+    if (type === 'response.failed' || type === 'error') {
+      const errObj = (event.response as Record<string, unknown> | undefined)?.error ?? event.error;
+      if (errObj && typeof errObj === 'object' && typeof (errObj as Record<string, unknown>).message === 'string') {
+        error = (errObj as Record<string, unknown>).message as string;
+      } else if (typeof event.message === 'string') {
+        error = event.message;
+      } else {
+        error = 'ChatGPT response failed.';
+      }
+    }
+  }
+
+  return {
+    text: deltaText || fallbackText,
+    functionCalls: [...callsById.values()],
+    searchQueries,
+    ...(error ? { error } : {}),
+  };
+}
+
+async function callResponsesEndpoint(
+  accessToken: string,
+  body: Record<string, unknown>,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+): Promise<ParsedSseResponse> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(`${OPENAI_API_BASE}/responses`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const rawErr = await res.text().catch(() => '');
+      let msg = `ChatGPT Responses API returned HTTP ${res.status}`;
+      try {
+        const parsed = JSON.parse(rawErr) as { error?: { message?: string }; message?: string };
+        msg = parsed.error?.message || parsed.message || msg;
+      } catch {
+        if (rawErr.trim()) msg = `${msg}: ${rawErr.slice(0, 240)}`;
+      }
+      return { text: '', functionCalls: [], searchQueries: [], error: msg };
+    }
+
+    const rawSse = await res.text();
+    return parseResponsesSseStream(rawSse);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { text: '', functionCalls: [], searchQueries: [], error: message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function runChatGptResponsesTurn(
+  input: ChatGptResponsesTurnInput,
+): Promise<ChatGptResponsesTurnResult> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const model = input.model?.trim() || DEFAULT_CHATGPT_MODEL;
+  const maxRounds = Math.max(1, Math.min(input.maxRounds ?? DEFAULT_MAX_ROUNDS, 16));
+  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  const conversationInput = toResponsesInput(input.contents);
+  const tools = toResponsesTools(input.functionDeclarations);
+  const allSearchQueries: string[] = [];
+  let roundsUsed = 0;
+  let toolCallsUsed = 0;
+
+  for (let round = 0; round < maxRounds; round += 1) {
+    roundsUsed += 1;
+    if (input.onBeforeRound) await input.onBeforeRound();
+
+    const requestBody: Record<string, unknown> = {
+      model,
+      instructions: input.systemInstruction,
+      input: conversationInput,
+      stream: true,
+      store: false,
+      ...(tools.length > 0 ? { tools } : {}),
+      ...(input.thinkingLevel ? { reasoning: { effort: input.thinkingLevel } } : {}),
+    };
+
+    const parsed = await callResponsesEndpoint(input.accessToken, requestBody, timeoutMs, fetchImpl);
+    for (const q of parsed.searchQueries) {
+      if (!allSearchQueries.includes(q)) allSearchQueries.push(q);
+    }
+
+    if (parsed.error) {
+      return {
+        ok: false,
+        reply: '',
+        suppressed: false,
+        roundsUsed,
+        toolCallsUsed,
+        modelUsed: model,
+        searchQueries: allSearchQueries,
+        error: parsed.error,
+      };
+    }
+
+    if (parsed.functionCalls.length === 0) {
+      const rawReply = parsed.text.trim();
+      if (isNoReplySentinel(rawReply)) {
+        return {
+          ok: true,
+          reply: '',
+          suppressed: true,
+          roundsUsed,
+          toolCallsUsed,
+          modelUsed: model,
+          searchQueries: allSearchQueries,
+        };
+      }
+      return {
+        ok: true,
+        reply: stripChatMarkdown(rawReply, { preserveLinks: true }),
+        suppressed: false,
+        roundsUsed,
+        toolCallsUsed,
+        modelUsed: model,
+        searchQueries: allSearchQueries,
+      };
+    }
+
+    // Append function_call items to conversationInput, then execute tools in parallel.
+    for (const call of parsed.functionCalls) {
+      conversationInput.push({
+        type: 'function_call',
+        call_id: call.call_id,
+        name: call.name,
+        arguments: call.arguments,
+      });
+    }
+
+    const outputs = await Promise.all(
+      parsed.functionCalls.map(async (call) => {
+        toolCallsUsed += 1;
+        let args: Record<string, unknown> = {};
+        try {
+          const parsedArgs = JSON.parse(call.arguments || '{}') as unknown;
+          if (parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs)) {
+            args = parsedArgs as Record<string, unknown>;
+          }
+        } catch {
+          args = {};
+        }
+        try {
+          const result = await input.executeTool(call.name, args);
+          return {
+            type: 'function_call_output',
+            call_id: call.call_id,
+            output: JSON.stringify(result),
+          };
+        } catch (err) {
+          return {
+            type: 'function_call_output',
+            call_id: call.call_id,
+            output: JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+          };
+        }
+      }),
+    );
+
+    conversationInput.push(...outputs);
+  }
+
+  return {
+    ok: false,
+    reply: '',
+    suppressed: false,
+    roundsUsed,
+    toolCallsUsed,
+    modelUsed: model,
+    searchQueries: allSearchQueries,
+    error: 'Reached maximum tool-calling rounds without a final response.',
+  };
+}
+
+/**
+ * Single-turn completion over Sign in with ChatGPT (`POST /v1/responses`, `stream: true`, `store: false`)
+ * used for memory consolidation and task completion synthesis with zero API keys.
+ */
+export async function runChatGptTextCompletion(input: {
+  accessToken: string;
+  model?: string;
+  systemInstruction: string;
+  prompt: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<string> {
+  const parsed = await callResponsesEndpoint(
+    input.accessToken,
+    {
+      model: input.model?.trim() || DEFAULT_CHATGPT_MODEL,
+      instructions: input.systemInstruction,
+      input: [
+        {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: input.prompt }],
+        },
+      ],
+      stream: true,
+      store: false,
+    },
+    input.timeoutMs ?? 25_000,
+    input.fetchImpl ?? fetch,
+  );
+  if (parsed.error) {
+    throw new Error(parsed.error);
+  }
+  return parsed.text.trim();
+}

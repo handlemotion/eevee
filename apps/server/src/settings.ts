@@ -13,11 +13,19 @@ import {
 
 export { AVAILABLE_VOICES, type DiscoveredTv, type LiveModelId, type ThinkingLevel };
 
+export type ChatEngine = 'auto' | 'chatgpt' | 'gemini';
+export type TaskEngine = 'auto' | 'claude' | 'codex' | 'agy';
+
 export interface AccountSettings {
   model: LiveModelId;
   voice: string;
   thinkingLevel: ThinkingLevel;
   idleTimeoutMs: number;
+  chatEngine: ChatEngine;
+  taskEngine: TaskEngine;
+  chatgptModel?: string;
+  codexModel?: string;
+  claudeModel?: string;
 }
 
 export interface AudioOutputOption {
@@ -45,6 +53,8 @@ export const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
   voice: DEFAULT_VOICE,
   thinkingLevel: DEFAULT_THINKING_LEVEL,
   idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+  chatEngine: 'auto',
+  taskEngine: 'auto',
 };
 
 export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
@@ -87,8 +97,47 @@ export function normalizeAccountSettings(
   const idleTimeoutMs = Number.isFinite(idleNum)
     ? Math.max(10_000, Math.min(120_000, Math.round(idleNum)))
     : base.idleTimeoutMs;
+  const chatEngine: ChatEngine =
+    input.chatEngine === 'auto' || input.chatEngine === 'chatgpt' || input.chatEngine === 'gemini'
+      ? input.chatEngine
+      : base.chatEngine;
+  const taskEngine: TaskEngine =
+    input.taskEngine === 'auto' ||
+    input.taskEngine === 'claude' ||
+    input.taskEngine === 'codex' ||
+    input.taskEngine === 'agy'
+      ? input.taskEngine
+      : base.taskEngine;
+  const chatgptModel =
+    'chatgptModel' in input
+      ? typeof input.chatgptModel === 'string' && input.chatgptModel.trim()
+        ? input.chatgptModel.trim().slice(0, 80)
+        : undefined
+      : base.chatgptModel;
+  const codexModel =
+    'codexModel' in input
+      ? typeof input.codexModel === 'string' && input.codexModel.trim()
+        ? input.codexModel.trim().slice(0, 80)
+        : undefined
+      : base.codexModel;
+  const claudeModel =
+    'claudeModel' in input
+      ? typeof input.claudeModel === 'string' && input.claudeModel.trim()
+        ? input.claudeModel.trim().slice(0, 80)
+        : undefined
+      : base.claudeModel;
 
-  return { model, voice, thinkingLevel, idleTimeoutMs };
+  return {
+    model,
+    voice,
+    thinkingLevel,
+    idleTimeoutMs,
+    chatEngine,
+    taskEngine,
+    ...(chatgptModel ? { chatgptModel } : {}),
+    ...(codexModel ? { codexModel } : {}),
+    ...(claudeModel ? { claudeModel } : {}),
+  };
 }
 
 function normalizeOutputs(raw: unknown): AudioOutputOption[] | undefined {

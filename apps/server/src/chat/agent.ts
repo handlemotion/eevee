@@ -36,6 +36,7 @@ import {
 import { callCloudMcpTool, getCloudMcpLiveToolset } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
+import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
 
 export interface UnifiedChatInputMessage {
   role: 'user' | 'model';
@@ -46,7 +47,9 @@ export interface UnifiedChatInputMessage {
 export interface UnifiedChatInput {
   env: Env;
   userId: string;
-  apiKey: string;
+  apiKey?: string;
+  chatgptAccessToken?: string;
+  chatgptModel?: string;
   messages: UnifiedChatInputMessage[];
   mode?: 'auto' | 'fast' | 'deep';
   systemInstruction?: string;
@@ -343,21 +346,16 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const searchQueries: string[] = [];
   const startedTasks: StartedTaskNotice[] = [];
   const sessionId = input.sessionId?.trim() || 'web-chat';
+  const useChatGpt = Boolean(input.chatgptAccessToken);
 
-  const result = await runEdgeChatTurn({
-    apiKey,
-    model,
-    thinkingLevel,
-    fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
-    systemInstruction: systemParts.join('\n\n'),
-    contents,
-    functionDeclarations: declarations,
-    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-    executeTool: async (name, args) => {
+  const executeTool = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
       if (name === 'web_search') {
         const query = typeof args.query === 'string' ? args.query.trim() : '';
         if (!query) return { error: 'query is required' };
         if (!searchQueries.includes(query)) searchQueries.push(query);
+        if (!apiKey) {
+          return { error: 'web_search is handled natively by ChatGPT.' };
+        }
         return runEdgeWebSearch(apiKey, query, {
           model,
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
@@ -462,7 +460,60 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       }
 
       return { error: `Unknown tool: ${name}` };
-    },
+  };
+
+  if (useChatGpt && input.chatgptAccessToken) {
+    const cgModel = input.chatgptModel?.trim() || env.CHATGPT_MODEL?.trim() || DEFAULT_CHATGPT_MODEL;
+    const cgResult = await runChatGptResponsesTurn({
+      accessToken: input.chatgptAccessToken,
+      model: cgModel,
+      thinkingLevel,
+      systemInstruction: systemParts.join('\n\n'),
+      contents,
+      functionDeclarations: declarations,
+      executeTool,
+      ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    });
+    for (const q of cgResult.searchQueries) {
+      if (!searchQueries.includes(q)) searchQueries.push(q);
+    }
+    return {
+      ok: cgResult.ok,
+      reply: stripChatMarkdown(cgResult.reply, { preserveLinks: true }),
+      modelUsed: cgResult.modelUsed,
+      thinkingLevel,
+      searchQueries,
+      startedTasks,
+      roundsUsed: cgResult.roundsUsed,
+      toolCallsUsed: cgResult.toolCallsUsed,
+      ...(cgResult.error ? { error: cgResult.error } : {}),
+    };
+  }
+
+  if (!apiKey) {
+    return {
+      ok: false,
+      reply: '',
+      modelUsed: model,
+      thinkingLevel,
+      searchQueries: [],
+      startedTasks: [],
+      roundsUsed: 0,
+      toolCallsUsed: 0,
+      error: 'Connect Sign in with ChatGPT or configure a Gemini API key in Settings.',
+    };
+  }
+
+  const result = await runEdgeChatTurn({
+    apiKey,
+    model,
+    thinkingLevel,
+    fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
+    systemInstruction: systemParts.join('\n\n'),
+    contents,
+    functionDeclarations: declarations,
+    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    executeTool,
   });
 
   return {

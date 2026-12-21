@@ -366,7 +366,175 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
     }
 
     const eventType = typeof obj.event === 'string' ? obj.event : undefined;
-    if (!eventType) continue;
+    const codexType = typeof obj.type === 'string' ? obj.type : undefined;
+    if (!eventType && !codexType) continue;
+
+    if (!eventType && codexType) {
+      // Claude Code CLI (`claude -p --output-format stream-json --verbose`) JSONL event format
+      if (codexType === 'system' || codexType === 'assistant' || codexType === 'user' || codexType === 'result') {
+        parsedJsonEvents++;
+        if (codexType === 'assistant' && obj.message && typeof obj.message === 'object') {
+          const msg = obj.message as Record<string, unknown>;
+          const blocks = Array.isArray(msg.content) ? msg.content : [];
+          let msgText = '';
+          for (const rawBlock of blocks) {
+            if (!rawBlock || typeof rawBlock !== 'object') continue;
+            const block = rawBlock as Record<string, unknown>;
+            if (block.type === 'text' && typeof block.text === 'string') {
+              msgText += block.text;
+            } else if (block.type === 'tool_use') {
+              const name = typeof block.name === 'string' ? block.name : '';
+              const input =
+                block.input && typeof block.input === 'object' ? (block.input as Record<string, unknown>) : undefined;
+              const label =
+                name === 'Bash'
+                  ? (() => {
+                      const cmd = typeof input?.command === 'string' ? input.command : '';
+                      if (INTERNAL_HELPER_CMD.test(cmd)) return null;
+                      if (/\beevee-vault\b/.test(cmd)) return 'Vault';
+                      if (/\bop\b/.test(cmd)) return '1Password';
+                      return 'Shell';
+                    })()
+                  : friendlyToolLabel(name, input);
+              if (label) toolsUsedSet.add(label);
+              if (name === 'TodoWrite' && input) {
+                foldRef.current = applyTodoList(input.todos);
+              } else if (name === 'TaskCreate' && input) {
+                foldRef.current = applyTaskCreate(foldRef.current, input);
+              } else if (name === 'TaskUpdate' && input) {
+                foldRef.current = applyTaskUpdate(foldRef.current, input);
+              }
+            }
+          }
+          if (msgText.trim()) streamingResponse = msgText;
+        } else if (codexType === 'user' && obj.message && typeof obj.message === 'object') {
+          const msg = obj.message as Record<string, unknown>;
+          const blocks = Array.isArray(msg.content) ? msg.content : [];
+          for (const rawBlock of blocks) {
+            if (!rawBlock || typeof rawBlock !== 'object') continue;
+            const block = rawBlock as Record<string, unknown>;
+            if (block.type === 'tool_result') {
+              const contentStr =
+                typeof block.content === 'string'
+                  ? block.content
+                  : Array.isArray(block.content)
+                    ? block.content
+                        .map((c) => (c && typeof c === 'object' && typeof (c as Record<string, unknown>).text === 'string' ? (c as Record<string, unknown>).text : ''))
+                        .join('\n')
+                    : '';
+              if (contentStr) {
+                extractMarkersFromText(contentStr, parsedJsonEvents, foldRef, artifactsMap, (t) => {
+                  latestTitle = t;
+                });
+              }
+            }
+          }
+        } else if (codexType === 'result') {
+          if (typeof obj.result === 'string' && obj.result.trim()) {
+            finalResponse = obj.result;
+          }
+          if (typeof obj.duration_ms === 'number' && Number.isFinite(obj.duration_ms)) {
+            durationMs = Math.round(obj.duration_ms);
+          }
+          if (obj.is_error === true || obj.subtype === 'error_during_execution') {
+            streamStatus = 'ERROR';
+            if (typeof obj.result === 'string' && obj.result.trim()) streamError = obj.result.trim();
+          } else {
+            streamStatus = 'SUCCESS';
+          }
+          if (obj.usage && typeof obj.usage === 'object') {
+            const u = obj.usage as Record<string, unknown>;
+            const nextUsage: TaskUsage = {};
+            if (typeof u.input_tokens === 'number') nextUsage.inputTokens = u.input_tokens;
+            if (typeof u.output_tokens === 'number') nextUsage.outputTokens = u.output_tokens;
+            if (typeof u.cache_read_input_tokens === 'number') nextUsage.cacheReadTokens = u.cache_read_input_tokens;
+            if (nextUsage.inputTokens !== undefined || nextUsage.outputTokens !== undefined) {
+              nextUsage.totalTokens = (nextUsage.inputTokens ?? 0) + (nextUsage.outputTokens ?? 0);
+            }
+            if (Object.keys(nextUsage).length > 0) usage = nextUsage;
+          }
+        }
+        continue;
+      }
+
+      // OpenAI Codex CLI (`codex exec --json`) JSONL event format
+      if (
+        codexType === 'thread.started' ||
+        codexType === 'turn.started' ||
+        codexType === 'item.started' ||
+        codexType === 'item.updated' ||
+        codexType === 'item.completed' ||
+        codexType === 'turn.completed' ||
+        codexType === 'turn.failed' ||
+        codexType === 'error'
+      ) {
+        parsedJsonEvents++;
+      } else {
+        continue;
+      }
+
+      if ((codexType === 'item.completed' || codexType === 'item.updated') && obj.item && typeof obj.item === 'object') {
+        const item = obj.item as Record<string, unknown>;
+        const itemType = typeof item.type === 'string' ? item.type : '';
+        if (itemType === 'agent_message' && typeof item.text === 'string' && item.text.trim()) {
+          streamingResponse = item.text;
+          if (codexType === 'item.completed') finalResponse = item.text;
+        } else if (itemType === 'command_execution') {
+          const cmd = typeof item.command === 'string' ? item.command : '';
+          if (cmd && !INTERNAL_HELPER_CMD.test(cmd)) {
+            if (/\beevee-vault\b/.test(cmd)) toolsUsedSet.add('Vault');
+            else if (/\bop\b/.test(cmd)) toolsUsedSet.add('1Password');
+            else toolsUsedSet.add('Shell');
+          }
+          const out = typeof item.aggregated_output === 'string' ? item.aggregated_output : '';
+          if (out) {
+            extractMarkersFromText(out, parsedJsonEvents, foldRef, artifactsMap, (t) => {
+              latestTitle = t;
+            });
+          }
+        } else if (itemType === 'mcp_tool_call') {
+          const server = asString(item.server) ?? asString(item.tool) ?? 'MCP';
+          toolsUsedSet.add(server);
+        } else if (itemType === 'file_change') {
+          toolsUsedSet.add('Files');
+        } else if (itemType === 'web_search') {
+          toolsUsedSet.add('Web');
+        } else if (itemType === 'todo_list' && Array.isArray(item.items)) {
+          foldRef.current = applyTodoList(
+            item.items.map((it) => {
+              const rec = it && typeof it === 'object' ? (it as Record<string, unknown>) : {};
+              return {
+                content: rec.text ?? rec.content ?? rec.title,
+                status: rec.completed === true ? 'completed' : rec.status ?? 'pending',
+              };
+            }),
+          );
+        }
+      } else if (codexType === 'turn.completed') {
+        streamStatus = 'SUCCESS';
+        if (obj.usage && typeof obj.usage === 'object') {
+          const u = obj.usage as Record<string, unknown>;
+          const nextUsage: TaskUsage = {};
+          if (typeof u.input_tokens === 'number') nextUsage.inputTokens = u.input_tokens;
+          if (typeof u.output_tokens === 'number') nextUsage.outputTokens = u.output_tokens;
+          if (typeof u.cached_input_tokens === 'number') nextUsage.cacheReadTokens = u.cached_input_tokens;
+          if (nextUsage.inputTokens !== undefined || nextUsage.outputTokens !== undefined) {
+            nextUsage.totalTokens = (nextUsage.inputTokens ?? 0) + (nextUsage.outputTokens ?? 0);
+          }
+          if (Object.keys(nextUsage).length > 0) usage = nextUsage;
+        }
+      } else if (codexType === 'turn.failed' || codexType === 'error') {
+        streamStatus = 'ERROR';
+        const errObj = obj.error && typeof obj.error === 'object' ? (obj.error as Record<string, unknown>) : undefined;
+        const msg =
+          (typeof errObj?.message === 'string' && errObj.message.trim()) ||
+          (typeof obj.message === 'string' && obj.message.trim()) ||
+          undefined;
+        if (msg) streamError = msg;
+      }
+      continue;
+    }
+
     parsedJsonEvents++;
 
     if (eventType === 'step_update' && obj.step_update && typeof obj.step_update === 'object') {
