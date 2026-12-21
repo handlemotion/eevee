@@ -19,6 +19,14 @@ import {
 import { AddTvDialog } from '../components/AddTvDialog.js';
 import { ConnectionsSection } from '../components/ConnectionsSection.js';
 import {
+  ChatEngineDialog,
+  GEMINI_VOICE_OPTIONS,
+  OPENAI_VOICE_OPTIONS,
+  TaskEngineDialog,
+  VOICE_MODEL_LABELS,
+  VoiceEngineDialog,
+} from '../components/EngineDialogs.js';
+import {
   THEME_CHANGED_EVENT,
   applyThemeToDocument,
   getStoredTheme,
@@ -118,19 +126,6 @@ const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
   proactive: DEFAULT_PROACTIVE_UI_SETTINGS,
 };
 
-const CHAT_ENGINE_OPTIONS: Array<{ value: NonNullable<AccountSettings['chatEngine']>; label: string }> = [
-  { value: 'auto', label: 'Auto (prefer OpenAI / ChatGPT)' },
-  { value: 'chatgpt', label: 'OpenAI (ChatGPT sub or API key)' },
-  { value: 'gemini', label: 'Gemini API' },
-];
-
-const TASK_ENGINE_OPTIONS: Array<{ value: NonNullable<AccountSettings['taskEngine']>; label: string }> = [
-  { value: 'auto', label: 'Auto (prefer connected sub)' },
-  { value: 'claude', label: 'Claude Code' },
-  { value: 'codex', label: 'OpenAI Codex' },
-  { value: 'agy', label: 'Google Antigravity' },
-];
-
 const PROACTIVE_INTERVAL_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '5', label: '5 minutes' },
   { value: '15', label: '15 minutes' },
@@ -157,37 +152,6 @@ const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
   wakeSensitivity: 0.55,
   soundEffects: true,
 };
-
-const MODEL_OPTIONS: Array<{ value: AccountSettings['model']; label: string }> = [
-  { value: 'gemini-live-duplex-1', label: 'Gemini Live Duplex 1' },
-  { value: 'gemini-live-1', label: 'Gemini Live 1 (Turn-based)' },
-  { value: 'gpt-live-1.2', label: 'GPT-Live 1.2 (OpenAI Duplex)' },
-  { value: 'gpt-live-1', label: 'GPT-Live 1 (OpenAI Duplex)' },
-  { value: 'gpt-realtime', label: 'GPT-Realtime (OpenAI)' },
-];
-
-const GEMINI_VOICE_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: 'Fola', label: 'Fola (Default)' },
-  { value: 'Aoede', label: 'Aoede' },
-  { value: 'Charon', label: 'Charon' },
-  { value: 'Cleo', label: 'Cleo' },
-  { value: 'Fenrir', label: 'Fenrir' },
-  { value: 'Kore', label: 'Kore' },
-  { value: 'Puck', label: 'Puck' },
-];
-
-const OPENAI_VOICE_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: 'marin', label: 'Marin (Default)' },
-  { value: 'cedar', label: 'Cedar' },
-  { value: 'coral', label: 'Coral' },
-  { value: 'sage', label: 'Sage' },
-  { value: 'alloy', label: 'Alloy' },
-  { value: 'ash', label: 'Ash' },
-  { value: 'ballad', label: 'Ballad' },
-  { value: 'echo', label: 'Echo' },
-  { value: 'shimmer', label: 'Shimmer' },
-  { value: 'verse', label: 'Verse' },
-];
 
 const THINKING_OPTIONS: Array<{ value: AccountSettings['thinkingLevel']; label: string }> = [
   { value: 'low', label: 'Low' },
@@ -376,43 +340,16 @@ export function SettingsPage({
   const [proactiveStatus, setProactiveStatus] = useState<ProactiveStatus | null>(null);
   const [proactiveChecking, setProactiveChecking] = useState(false);
 
-  // Google Antigravity state
+  // Engine configuration dialogs
+  const [chatEngineDialogOpen, setChatEngineDialogOpen] = useState(false);
+  const [voiceEngineDialogOpen, setVoiceEngineDialogOpen] = useState(false);
+  const [taskEngineDialogOpen, setTaskEngineDialogOpen] = useState(false);
+
+  // Connected engine provider statuses
   const [agy, setAgy] = useState<AntigravityStatus | null>(null);
-  const [agyStarting, setAgyStarting] = useState(false);
-  const [agyDisconnecting, setAgyDisconnecting] = useState(false);
-  const [agyDialogOpen, setAgyDialogOpen] = useState(false);
-  const [agyCallback, setAgyCallback] = useState('');
-  const [agyFinishing, setAgyFinishing] = useState(false);
-  const [agyError, setAgyError] = useState('');
-
-  // ChatGPT (Sign in with ChatGPT) state
   const [chatgpt, setChatgpt] = useState<ChatGptStatus | null>(null);
-  const [chatgptStarting, setChatgptStarting] = useState(false);
-  const [chatgptDisconnecting, setChatgptDisconnecting] = useState(false);
-  const [chatgptDialogOpen, setChatgptDialogOpen] = useState(false);
-  const [chatgptAuthUrl, setChatgptAuthUrl] = useState('');
-  const [chatgptCallback, setChatgptCallback] = useState('');
-  const [chatgptFinishing, setChatgptFinishing] = useState(false);
-  const [chatgptError, setChatgptError] = useState(
-    () => new URLSearchParams(window.location.search).get('chatgpt_error') ?? '',
-  );
-
-  // OpenAI Codex CLI state
   const [codex, setCodex] = useState<CodexStatus | null>(null);
-  const [codexStarting, setCodexStarting] = useState(false);
-  const [codexDisconnecting, setCodexDisconnecting] = useState(false);
-  const [codexDialogOpen, setCodexDialogOpen] = useState(false);
-  const [codexPolling, setCodexPolling] = useState(false);
-  const [codexAuthPaste, setCodexAuthPaste] = useState('');
-  const [codexShowPaste, setCodexShowPaste] = useState(false);
-  const [codexError, setCodexError] = useState('');
-
-  // Claude Code CLI state
   const [claude, setClaude] = useState<ClaudeStatus | null>(null);
-  const [claudeDialogOpen, setClaudeDialogOpen] = useState(false);
-  const [claudeTokenVal, setClaudeTokenVal] = useState('');
-  const [claudeBusy, setClaudeBusy] = useState(false);
-  const [claudeError, setClaudeError] = useState('');
 
   // Boat.dev state
   const [boat, setBoat] = useState<BoatStatus | null>(null);
@@ -430,19 +367,9 @@ export function SettingsPage({
     () => new URLSearchParams(window.location.search).get('onepassword_error') ?? '',
   );
 
-  // OpenAI API Key state
+  // Saved API keys
   const [hasOpenAiKey, setHasOpenAiKey] = useState(false);
-  const [openAiDialogOpen, setOpenAiDialogOpen] = useState(false);
-  const [openAiKeyVal, setOpenAiKeyVal] = useState('');
-  const [openAiBusy, setOpenAiBusy] = useState(false);
-  const [openAiError, setOpenAiError] = useState('');
-
-  // Gemini API Key state
   const [hasGeminiKey, setHasGeminiKey] = useState(false);
-  const [geminiDialogOpen, setGeminiDialogOpen] = useState(false);
-  const [geminiKeyVal, setGeminiKeyVal] = useState('');
-  const [geminiBusy, setGeminiBusy] = useState(false);
-  const [geminiError, setGeminiError] = useState('');
 
   // Devices
   const [computers, setComputers] = useState<Computer[] | null>(null);
@@ -504,12 +431,10 @@ export function SettingsPage({
       const st = await api<AntigravityStatus>('/v1/antigravity/status');
       setAgy(st);
       if (st.error) {
-        setAgyError(st.error);
         notify.error('Google Antigravity error', { description: st.error, id: 'agy-error' });
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Failed to load status';
-      setAgyError(msg);
       notify.error('Google Antigravity error', { description: msg, id: 'agy-error' });
     }
   }, []);
@@ -527,9 +452,6 @@ export function SettingsPage({
     try {
       const st = await api<CodexStatus>('/v1/codex/status');
       setCodex(st);
-      if (st.error) {
-        setCodexError(st.error);
-      }
     } catch {
       // Keep previous status on transient error
     }
@@ -583,17 +505,22 @@ export function SettingsPage({
   }, []);
 
   useEffect(() => {
-    const boatErrParam = new URLSearchParams(window.location.search).get('boat_error');
+    const params = new URLSearchParams(window.location.search);
+    const chatgptErrParam = params.get('chatgpt_error');
+    if (chatgptErrParam) {
+      notify.error('ChatGPT sign-in failed', { description: chatgptErrParam, id: 'chatgpt-oauth-err' });
+    }
+    const boatErrParam = params.get('boat_error');
     if (boatErrParam) {
       notify.error('Boat.dev sign-in failed', { description: boatErrParam, id: 'boat-oauth-err' });
     }
-    const opErrParam = new URLSearchParams(window.location.search).get('onepassword_error');
+    const opErrParam = params.get('onepassword_error');
     if (opErrParam) {
       notify.error('1Password sign-in failed', { description: opErrParam, id: 'op-oauth-err' });
     }
   }, []);
 
-  const loadGeminiKey = useCallback(async () => {
+  const loadApiKeys = useCallback(async () => {
     try {
       const { secrets } = await api<{ secrets: SecretItem[] }>('/v1/secrets');
       setHasGeminiKey(secrets.some((s) => s.name === 'GEMINI_API_KEY'));
@@ -632,9 +559,9 @@ export function SettingsPage({
     void loadClaude();
     void loadBoat();
     void loadOnePassword();
-    void loadGeminiKey();
+    void loadApiKeys();
     void loadComputers();
-  }, [loadAccountSettings, loadProactiveStatus, loadAgy, loadBoat, loadOnePassword, loadGeminiKey, loadComputers]);
+  }, [loadAccountSettings, loadProactiveStatus, loadAgy, loadChatGpt, loadCodex, loadClaude, loadBoat, loadOnePassword, loadApiKeys, loadComputers]);
 
   // If opened via `/?device=<id>` from the desktop menu bar, open that device's edit dialog automatically.
   useEffect(() => {
@@ -799,248 +726,6 @@ export function SettingsPage({
     }
   }
 
-  async function handleAgyStart() {
-    setAgyStarting(true);
-    setAgyError('');
-    try {
-      await api('/v1/antigravity/sign-in', { method: 'POST', body: '{}' });
-      await loadAgy();
-      setAgyCallback('');
-      setAgyDialogOpen(true);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not start sign-in';
-      setAgyError(msg);
-      notify.error('Could not start sign-in', { description: msg });
-    } finally {
-      setAgyStarting(false);
-    }
-  }
-
-  async function handleAgyFinish(e: React.FormEvent) {
-    e.preventDefault();
-    setAgyFinishing(true);
-    setAgyError('');
-    try {
-      await api('/v1/antigravity/sign-in/finish', {
-        method: 'POST',
-        body: JSON.stringify({ url: agyCallback.trim() }),
-      });
-      setAgyCallback('');
-      setAgyDialogOpen(false);
-      await loadAgy();
-      notify.success('Google Antigravity connected', {
-        description: 'Your Google AI subscription is ready to use.',
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not complete sign-in';
-      setAgyError(msg);
-      notify.error('Sign-in failed', { description: msg });
-    } finally {
-      setAgyFinishing(false);
-    }
-  }
-
-  async function handleAgyDisconnect() {
-    setAgyDisconnecting(true);
-    setAgyError('');
-    try {
-      await api('/v1/antigravity', { method: 'DELETE' });
-      await loadAgy();
-      notify.success('Google Antigravity disconnected');
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not disconnect';
-      setAgyError(msg);
-      notify.error('Could not disconnect', { description: msg });
-    } finally {
-      setAgyDisconnecting(false);
-    }
-  }
-
-  async function handleChatGptStart() {
-    setChatgptStarting(true);
-    setChatgptError('');
-    try {
-      const started = await api<{ url: string; mode: 'paste' | 'redirect' }>('/v1/chatgpt/sign-in', {
-        method: 'POST',
-        body: '{}',
-      });
-      if (started.mode === 'redirect') {
-        openOAuthUrl(started.url);
-        return;
-      }
-      setChatgptAuthUrl(started.url);
-      setChatgptCallback('');
-      setChatgptDialogOpen(true);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not start ChatGPT sign-in';
-      setChatgptError(msg);
-      notify.error('Could not start ChatGPT sign-in', { description: msg });
-    } finally {
-      setChatgptStarting(false);
-    }
-  }
-
-  async function handleChatGptFinish(e: React.FormEvent) {
-    e.preventDefault();
-    setChatgptFinishing(true);
-    setChatgptError('');
-    try {
-      await api('/v1/chatgpt/sign-in/finish', {
-        method: 'POST',
-        body: JSON.stringify({ url: chatgptCallback.trim() }),
-      });
-      setChatgptCallback('');
-      setChatgptDialogOpen(false);
-      await loadChatGpt();
-      notify.success('ChatGPT connected', {
-        description: 'Chat, iMessage, and memory now run on your ChatGPT subscription.',
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not complete ChatGPT sign-in';
-      setChatgptError(msg);
-      notify.error('ChatGPT sign-in failed', { description: msg });
-    } finally {
-      setChatgptFinishing(false);
-    }
-  }
-
-  async function handleChatGptDisconnect() {
-    setChatgptDisconnecting(true);
-    setChatgptError('');
-    try {
-      await api('/v1/chatgpt', { method: 'DELETE' });
-      await loadChatGpt();
-      notify.success('ChatGPT disconnected');
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not disconnect ChatGPT';
-      setChatgptError(msg);
-      notify.error('Could not disconnect', { description: msg });
-    } finally {
-      setChatgptDisconnecting(false);
-    }
-  }
-
-  async function handleCodexStart() {
-    setCodexStarting(true);
-    setCodexError('');
-    setCodexShowPaste(false);
-    try {
-      const st = await api<CodexStatus>('/v1/codex/sign-in', { method: 'POST', body: '{}' });
-      setCodex(st);
-      setCodexDialogOpen(true);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not start Codex sign-in';
-      setCodexError(msg);
-      setCodexDialogOpen(true);
-      setCodexShowPaste(true);
-      notify.error('Could not start Codex device sign-in', { description: msg });
-    } finally {
-      setCodexStarting(false);
-    }
-  }
-
-  async function handleCodexPoll() {
-    setCodexPolling(true);
-    setCodexError('');
-    try {
-      const st = await api<CodexStatus>('/v1/codex/sign-in/poll', { method: 'POST', body: '{}' });
-      setCodex(st);
-      if (st.connected) {
-        setCodexDialogOpen(false);
-        notify.success('OpenAI Codex connected', {
-          description: 'Background tasks now run on Codex with your ChatGPT subscription.',
-        });
-      } else if (st.error) {
-        setCodexError(st.error);
-      } else {
-        setCodexError('Waiting for approval in your browser. Click Check again once approved.');
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not verify Codex sign-in';
-      setCodexError(msg);
-    } finally {
-      setCodexPolling(false);
-    }
-  }
-
-  async function handleCodexImport(e: React.FormEvent) {
-    e.preventDefault();
-    setCodexPolling(true);
-    setCodexError('');
-    try {
-      const st = await api<CodexStatus>('/v1/codex/import', {
-        method: 'POST',
-        body: JSON.stringify({ authJson: codexAuthPaste.trim() }),
-      });
-      setCodex(st);
-      setCodexAuthPaste('');
-      setCodexDialogOpen(false);
-      notify.success('OpenAI Codex connected', {
-        description: 'Imported ~/.codex/auth.json for background tasks.',
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Invalid Codex auth.json';
-      setCodexError(msg);
-    } finally {
-      setCodexPolling(false);
-    }
-  }
-
-  async function handleCodexDisconnect() {
-    setCodexDisconnecting(true);
-    setCodexError('');
-    try {
-      await api('/v1/codex', { method: 'DELETE' });
-      await loadCodex();
-      notify.success('OpenAI Codex disconnected');
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not disconnect Codex';
-      setCodexError(msg);
-      notify.error('Could not disconnect', { description: msg });
-    } finally {
-      setCodexDisconnecting(false);
-    }
-  }
-
-  async function handleClaudeConnect(e: React.FormEvent) {
-    e.preventDefault();
-    setClaudeBusy(true);
-    setClaudeError('');
-    try {
-      const st = await api<ClaudeStatus>('/v1/claude/connect', {
-        method: 'POST',
-        body: JSON.stringify({ token: claudeTokenVal.trim() }),
-      });
-      setClaude(st);
-      setClaudeTokenVal('');
-      setClaudeDialogOpen(false);
-      notify.success('Claude Code connected', {
-        description: 'Background tasks can now run on Claude Code using your subscription.',
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not connect Claude Code';
-      setClaudeError(msg);
-    } finally {
-      setClaudeBusy(false);
-    }
-  }
-
-  async function handleClaudeDisconnect() {
-    setClaudeBusy(true);
-    setClaudeError('');
-    try {
-      await api('/v1/claude', { method: 'DELETE' });
-      await loadClaude();
-      notify.success('Claude Code disconnected');
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not disconnect Claude Code';
-      setClaudeError(msg);
-      notify.error('Could not disconnect', { description: msg });
-    } finally {
-      setClaudeBusy(false);
-    }
-  }
-
   async function handleBoatConnect() {
     setBoatBusy(true);
     setBoatError('');
@@ -1135,94 +820,6 @@ export function SettingsPage({
       notify.error('Could not disconnect 1Password', { description: msg });
     } finally {
       setOpBusy(false);
-    }
-  }
-
-  async function handleOpenAiSave(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = openAiKeyVal.trim();
-    if (!trimmed) return;
-    setOpenAiBusy(true);
-    setOpenAiError('');
-    try {
-      await api('/v1/secrets', {
-        method: 'PUT',
-        body: JSON.stringify({ name: 'OPENAI_API_KEY', value: trimmed }),
-      });
-      setOpenAiKeyVal('');
-      setOpenAiDialogOpen(false);
-      await loadGeminiKey();
-      notify.success('OpenAI API key saved', {
-        description: 'Encrypted and ready for GPT-Live voice and Eevee chat.',
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not save OpenAI API key';
-      setOpenAiError(msg);
-      notify.error('Could not save OpenAI API key', { description: msg });
-    } finally {
-      setOpenAiBusy(false);
-    }
-  }
-
-  async function handleOpenAiRemove() {
-    setOpenAiBusy(true);
-    setOpenAiError('');
-    try {
-      await api('/v1/secrets/OPENAI_API_KEY', { method: 'DELETE' });
-      setOpenAiKeyVal('');
-      setOpenAiDialogOpen(false);
-      await loadGeminiKey();
-      notify.success('OpenAI API key removed');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not remove OpenAI API key';
-      setOpenAiError(msg);
-      notify.error('Could not remove OpenAI API key', { description: msg });
-    } finally {
-      setOpenAiBusy(false);
-    }
-  }
-
-  async function handleGeminiSave(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = geminiKeyVal.trim();
-    if (!trimmed) return;
-    setGeminiBusy(true);
-    setGeminiError('');
-    try {
-      await api('/v1/secrets', {
-        method: 'PUT',
-        body: JSON.stringify({ name: 'GEMINI_API_KEY', value: trimmed }),
-      });
-      setGeminiKeyVal('');
-      setGeminiDialogOpen(false);
-      await loadGeminiKey();
-      notify.success('Gemini API key saved', {
-        description: 'Encrypted and ready for voice and fallback tasks.',
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not save API key';
-      setGeminiError(msg);
-      notify.error('Could not save API key', { description: msg });
-    } finally {
-      setGeminiBusy(false);
-    }
-  }
-
-  async function handleGeminiRemove() {
-    setGeminiBusy(true);
-    setGeminiError('');
-    try {
-      await api('/v1/secrets/GEMINI_API_KEY', { method: 'DELETE' });
-      setGeminiKeyVal('');
-      setGeminiDialogOpen(false);
-      await loadGeminiKey();
-      notify.success('Gemini API key removed');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not remove API key';
-      setGeminiError(msg);
-      notify.error('Could not remove API key', { description: msg });
-    } finally {
-      setGeminiBusy(false);
     }
   }
 
@@ -1377,14 +974,100 @@ export function SettingsPage({
     }, 1500);
   }
 
+  const chatEngine = accountSettings.chatEngine ?? 'auto';
+  const chatResolvedOpenAi =
+    chatEngine === 'chatgpt' ||
+    (chatEngine === 'auto' && (Boolean(chatgpt?.connected) || hasOpenAiKey || !hasGeminiKey));
+  const chatEngineReady =
+    chatEngine === 'chatgpt'
+      ? Boolean(chatgpt?.connected) || hasOpenAiKey
+      : chatEngine === 'gemini'
+        ? hasGeminiKey
+        : Boolean(chatgpt?.connected) || hasOpenAiKey || hasGeminiKey;
+  const chatEngineSubtitle =
+    chatEngine === 'chatgpt'
+      ? chatgpt?.connected
+        ? 'ChatGPT · Subscription'
+        : hasOpenAiKey
+          ? 'OpenAI · API key'
+          : 'OpenAI · Sign in or add API key'
+      : chatEngine === 'gemini'
+        ? hasGeminiKey
+          ? 'Gemini · API key'
+          : 'Gemini · Add API key'
+        : chatgpt?.connected
+          ? 'Auto · ChatGPT subscription'
+          : hasOpenAiKey
+            ? 'Auto · OpenAI API key'
+            : hasGeminiKey
+              ? 'Auto · Gemini API key'
+              : 'Auto · Add subscription or API key';
+
+  const voiceIsOpenAi = accountSettings.model.startsWith('gpt-');
+  const voiceKeyReady = voiceIsOpenAi ? hasOpenAiKey : hasGeminiKey;
+  const voiceEngineSubtitle = `${VOICE_MODEL_LABELS[accountSettings.model] ?? accountSettings.model} · ${
+    voiceKeyReady ? 'API key saved' : 'API key needed'
+  }`;
+
+  const taskEngine = accountSettings.taskEngine ?? 'auto';
   const agyConnected = Boolean(agy?.connected);
   const agySigningIn = !agyConnected && agy?.state === 'signing_in' && Boolean(agy?.url);
-  const agyTone = agyConnected ? 'connected' : agySigningIn ? 'signing_in' : 'idle';
-  const agySubtitle = agyConnected
-    ? `${agy?.models?.length ?? 0} models · Runs background tasks`
-    : agySigningIn
-      ? 'Complete Google sign-in'
-      : 'Run tasks with your Google AI subscription';
+  const taskResolvedProvider: 'claude' | 'codex' | 'agy' =
+    taskEngine !== 'auto'
+      ? taskEngine
+      : claude?.connected
+        ? 'claude'
+        : codex?.connected
+          ? 'codex'
+          : agyConnected
+            ? 'agy'
+            : 'claude';
+  const taskEngineTone: 'connected' | 'signing_in' | 'idle' =
+    taskEngine === 'claude'
+      ? claude?.connected
+        ? 'connected'
+        : 'idle'
+      : taskEngine === 'codex'
+        ? codex?.connected
+          ? 'connected'
+          : codex?.state === 'signing_in'
+            ? 'signing_in'
+            : 'idle'
+        : taskEngine === 'agy'
+          ? agyConnected
+            ? 'connected'
+            : agySigningIn
+              ? 'signing_in'
+              : 'idle'
+          : claude?.connected || codex?.connected || agyConnected
+            ? 'connected'
+            : codex?.state === 'signing_in' || agySigningIn
+              ? 'signing_in'
+              : 'idle';
+  const taskEngineSubtitle =
+    taskEngine === 'claude'
+      ? claude?.connected
+        ? 'Claude Code · Subscription'
+        : 'Claude Code · Not connected'
+      : taskEngine === 'codex'
+        ? codex?.connected
+          ? 'OpenAI Codex · Subscription'
+          : codex?.state === 'signing_in'
+            ? 'OpenAI Codex · Signing in'
+            : 'OpenAI Codex · Not connected'
+        : taskEngine === 'agy'
+          ? agyConnected
+            ? 'Google Antigravity · Subscription'
+            : agySigningIn
+              ? 'Google Antigravity · Signing in'
+              : 'Google Antigravity · Not connected'
+          : claude?.connected
+            ? 'Auto · Claude Code'
+            : codex?.connected
+              ? 'Auto · OpenAI Codex'
+              : agyConnected
+                ? 'Auto · Google Antigravity'
+                : 'Auto · Connect a subscription';
 
   const editingProvider = editingDevice ? deviceProvider(editingDevice.platform) : null;
   const editingSubtitle = editingDevice
@@ -1534,186 +1217,164 @@ export function SettingsPage({
             </div>
           </SettingsCard>
 
-          {/* Core Setup (ChatGPT, Codex, Google Antigravity, Boat.dev, Gemini API Key) */}
-          <SettingsSection title="Setup">
+          {/* Chat */}
+          <SettingsSection title="Chat">
             <SettingsCard>
-              {/* Sign in with ChatGPT */}
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <IconBadge>
-                    <ServiceFavicon url="https://chatgpt.com" fallback={<span className="text-[12px] font-semibold">AI</span>} />
+                    {chatResolvedOpenAi ? (
+                      <ServiceFavicon
+                        url="https://chatgpt.com"
+                        fallback={<span className="text-[12px] font-semibold">AI</span>}
+                      />
+                    ) : (
+                      <GeminiIcon />
+                    )}
                   </IconBadge>
                   <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                     <div className="flex items-center gap-[7px] min-w-0">
                       <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Sign in with ChatGPT
+                        Engine
                       </span>
                       <StatusDot
-                        tone={chatgpt?.connected ? 'connected' : 'idle'}
-                        title={chatgpt?.connected ? 'Connected' : 'Signed out'}
+                        tone={chatEngineReady ? 'connected' : 'idle'}
+                        title={chatEngineReady ? 'Ready' : 'Not configured'}
                       />
                     </div>
                     <span className="text-[12px] text-[var(--muted)] truncate">
-                      {chatgpt?.connected
-                        ? chatgpt.email
-                          ? `${chatgpt.email} · Chat, iMessage & memory (no API key)`
-                          : 'Chat, iMessage & memory on your ChatGPT subscription'
-                        : 'Powers chat, iMessage & memory on your ChatGPT sub'}
+                      {chatEngineSubtitle}
                     </span>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {chatgpt?.connected ? (
-                    <Button
-                      variant="danger"
-                      disabled={chatgptDisconnecting}
-                      onClick={() => void handleChatGptDisconnect()}
-                    >
-                      {chatgptDisconnecting ? 'Disconnecting…' : 'Disconnect'}
-                    </Button>
-                  ) : (
-                    <Button disabled={chatgptStarting} onClick={() => void handleChatGptStart()}>
-                      {chatgptStarting ? 'Starting…' : 'Sign in'}
-                    </Button>
-                  )}
+                  <Button onClick={() => setChatEngineDialogOpen(true)}>Configure</Button>
                 </div>
               </div>
+            </SettingsCard>
+          </SettingsSection>
 
-              <RowDivider />
-
-              {/* OpenAI Codex CLI */}
+          {/* Voice (All-device account settings) */}
+          <SettingsSection title="Voice">
+            <SettingsCard>
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <IconBadge>
-                    <ServiceFavicon url="https://openai.com" fallback={<span className="text-[12px] font-semibold">CX</span>} />
+                    {voiceIsOpenAi ? (
+                      <ServiceFavicon
+                        url="https://platform.openai.com"
+                        fallback={<span className="text-[12px] font-semibold">OA</span>}
+                      />
+                    ) : (
+                      <GeminiIcon />
+                    )}
                   </IconBadge>
                   <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                     <div className="flex items-center gap-[7px] min-w-0">
                       <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        OpenAI Codex
+                        Engine
                       </span>
                       <StatusDot
-                        tone={codex?.connected ? 'connected' : codex?.state === 'signing_in' ? 'signing_in' : 'idle'}
-                        title={codex?.connected ? 'Connected' : codex?.state === 'signing_in' ? 'Signing in' : 'Signed out'}
+                        tone={voiceKeyReady ? 'connected' : 'idle'}
+                        title={voiceKeyReady ? 'API key saved' : 'API key needed'}
                       />
                     </div>
                     <span className="text-[12px] text-[var(--muted)] truncate">
-                      {codex?.connected
-                        ? 'Cloud tasks run on Codex via your ChatGPT sub'
-                        : codex?.state === 'signing_in' && codex.userCode
-                          ? `Waiting for device code ${codex.userCode}`
-                          : 'Background task engine on your ChatGPT sub'}
+                      {voiceEngineSubtitle}
                     </span>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {codex?.connected ? (
-                    <Button
-                      variant="danger"
-                      disabled={codexDisconnecting}
-                      onClick={() => void handleCodexDisconnect()}
-                    >
-                      {codexDisconnecting ? 'Disconnecting…' : 'Disconnect'}
-                    </Button>
-                  ) : codex?.state === 'signing_in' ? (
-                    <Button variant="primary" onClick={() => setCodexDialogOpen(true)}>
-                      Continue
-                    </Button>
-                  ) : (
-                    <Button disabled={codexStarting} onClick={() => void handleCodexStart()}>
-                      {codexStarting ? 'Starting…' : 'Sign in'}
-                    </Button>
-                  )}
+                  <Button onClick={() => setVoiceEngineDialogOpen(true)}>Configure</Button>
                 </div>
               </div>
-
               <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Voice</span>
+                <InlineSelect
+                  ariaLabel="Voice"
+                  value={
+                    (voiceIsOpenAi ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS).some(
+                      (o) => o.value === accountSettings.voice,
+                    )
+                      ? accountSettings.voice
+                      : voiceIsOpenAi
+                        ? 'marin'
+                        : 'Fola'
+                  }
+                  options={voiceIsOpenAi ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS}
+                  disabled={!settingsLoaded}
+                  onChange={(voice) => void updateAccountSetting({ voice })}
+                />
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Thinking depth</span>
+                <InlineSelect
+                  ariaLabel="Thinking depth"
+                  value={accountSettings.thinkingLevel}
+                  options={THINKING_OPTIONS}
+                  disabled={!settingsLoaded}
+                  onChange={(thinkingLevel) => void updateAccountSetting({ thinkingLevel })}
+                />
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <span className="text-[13.5px] font-normal text-[var(--text)]">Silence timeout</span>
+                <InlineSelect
+                  ariaLabel="Silence timeout"
+                  value={String(accountSettings.idleTimeoutMs)}
+                  options={IDLE_TIMEOUT_OPTIONS}
+                  disabled={!settingsLoaded}
+                  onChange={(val) => void updateAccountSetting({ idleTimeoutMs: Number(val) })}
+                />
+              </div>
+            </SettingsCard>
+          </SettingsSection>
 
-              {/* Claude Code CLI */}
+          {/* Background Tasks */}
+          <SettingsSection title="Tasks">
+            <SettingsCard>
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <IconBadge>
-                    <ServiceFavicon url="https://claude.ai" fallback={<span className="text-[12px] font-semibold">CL</span>} />
+                    {taskResolvedProvider === 'claude' ? (
+                      <ServiceFavicon
+                        url="https://claude.ai"
+                        fallback={<span className="text-[12px] font-semibold">CL</span>}
+                      />
+                    ) : taskResolvedProvider === 'codex' ? (
+                      <ServiceFavicon
+                        url="https://openai.com"
+                        fallback={<span className="text-[12px] font-semibold">CX</span>}
+                      />
+                    ) : (
+                      <GoogleIcon />
+                    )}
                   </IconBadge>
                   <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                     <div className="flex items-center gap-[7px] min-w-0">
                       <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Claude Code
+                        Engine
                       </span>
                       <StatusDot
-                        tone={claude?.connected ? 'connected' : 'idle'}
-                        title={claude?.connected ? 'Connected' : 'Not connected'}
+                        tone={taskEngineTone}
+                        title={
+                          taskEngineTone === 'connected'
+                            ? 'Connected'
+                            : taskEngineTone === 'signing_in'
+                              ? 'Signing in'
+                              : 'Not connected'
+                        }
                       />
                     </div>
                     <span className="text-[12px] text-[var(--muted)] truncate">
-                      {claude?.connected
-                        ? 'Cloud tasks run on Claude Code via your Claude sub'
-                        : 'Background task engine on your Claude Pro/Max sub'}
+                      {taskEngineSubtitle}
                     </span>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {claude?.connected ? (
-                    <Button
-                      variant="danger"
-                      disabled={claudeBusy}
-                      onClick={() => void handleClaudeDisconnect()}
-                    >
-                      {claudeBusy ? 'Disconnecting…' : 'Disconnect'}
-                    </Button>
-                  ) : (
-                    <Button
-                      onClick={() => {
-                        setClaudeError('');
-                        setClaudeTokenVal('');
-                        setClaudeDialogOpen(true);
-                      }}
-                    >
-                      Connect
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              <RowDivider />
-
-              {/* Google Antigravity */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    <GoogleIcon />
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Google Antigravity
-                      </span>
-                      <StatusDot
-                        tone={agyTone}
-                        title={agyConnected ? 'Connected' : agySigningIn ? 'Signing in' : 'Signed out'}
-                      />
-                    </div>
-                    <span className="text-[12px] text-[var(--muted)] truncate">{agySubtitle}</span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {agyConnected ? (
-                    <Button
-                      variant="danger"
-                      disabled={agyDisconnecting}
-                      onClick={() => void handleAgyDisconnect()}
-                    >
-                      {agyDisconnecting ? 'Disconnecting…' : 'Disconnect'}
-                    </Button>
-                  ) : agySigningIn ? (
-                    <Button variant="primary" onClick={() => setAgyDialogOpen(true)}>
-                      Continue
-                    </Button>
-                  ) : (
-                    <Button disabled={agyStarting} onClick={() => void handleAgyStart()}>
-                      {agyStarting ? 'Starting…' : 'Sign in'}
-                    </Button>
-                  )}
+                  <Button onClick={() => setTaskEngineDialogOpen(true)}>Configure</Button>
                 </div>
               </div>
 
@@ -1769,115 +1430,6 @@ export function SettingsPage({
                     </Button>
                   )}
                 </div>
-              </div>
-
-              <RowDivider />
-
-              {/* OpenAI API Key */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    <ServiceFavicon url="https://platform.openai.com" fallback={<span className="text-[12px] font-semibold">OA</span>} />
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        OpenAI API Key
-                      </span>
-                      <StatusDot
-                        tone={hasOpenAiKey ? 'connected' : 'idle'}
-                        title={hasOpenAiKey ? 'Saved' : 'Not set'}
-                      />
-                    </div>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      Powers GPT-Live voice and Eevee chat fallback
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Button
-                    onClick={() => {
-                      setOpenAiError('');
-                      setOpenAiKeyVal('');
-                      setOpenAiDialogOpen(true);
-                    }}
-                  >
-                    Manage
-                  </Button>
-                </div>
-              </div>
-
-              <RowDivider />
-
-              {/* Gemini API Key */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    <GeminiIcon />
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Gemini API Key
-                      </span>
-                      <StatusDot
-                        tone={hasGeminiKey ? 'connected' : 'idle'}
-                        title={hasGeminiKey ? 'Saved' : 'Not set'}
-                      />
-                    </div>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      Optional · only needed for live duplex voice or Gemini chat
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Button
-                    onClick={() => {
-                      setGeminiError('');
-                      setGeminiKeyVal('');
-                      setGeminiDialogOpen(true);
-                    }}
-                  >
-                    Manage
-                  </Button>
-                </div>
-              </div>
-            </SettingsCard>
-          </SettingsSection>
-
-          {/* Engine routing */}
-          <SettingsSection title="Engines">
-            <SettingsCard>
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  <span className="text-[13.5px] font-normal text-[var(--text)]">Chat &amp; memory engine</span>
-                  <span className="text-[12px] text-[var(--muted)] truncate">
-                    Used for web chat, iMessage, and memory consolidation
-                  </span>
-                </div>
-                <InlineSelect
-                  ariaLabel="Chat and memory engine"
-                  value={accountSettings.chatEngine ?? 'auto'}
-                  options={CHAT_ENGINE_OPTIONS}
-                  onChange={(chatEngine) => void updateAccountSetting({ chatEngine })}
-                  disabled={!settingsLoaded}
-                />
-              </div>
-              <RowDivider />
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  <span className="text-[13.5px] font-normal text-[var(--text)]">Background task engine</span>
-                  <span className="text-[12px] text-[var(--muted)] truncate">
-                    Runs delegated work in Boat.dev cloud sandboxes
-                  </span>
-                </div>
-                <InlineSelect
-                  ariaLabel="Background task engine"
-                  value={accountSettings.taskEngine ?? 'auto'}
-                  options={TASK_ENGINE_OPTIONS}
-                  onChange={(taskEngine) => void updateAccountSetting({ taskEngine })}
-                  disabled={!settingsLoaded}
-                />
               </div>
             </SettingsCard>
           </SettingsSection>
@@ -2001,71 +1553,6 @@ export function SettingsPage({
             )}
           </SettingsCard>
         </SettingsSection>
-
-          {/* Voice (All-device account settings) */}
-          <SettingsSection title="Voice">
-            <SettingsCard>
-              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-                <span className="text-[13.5px] font-normal text-[var(--text)]">Model</span>
-                <InlineSelect
-                  ariaLabel="Model"
-                  value={accountSettings.model}
-                  options={MODEL_OPTIONS}
-                  disabled={!settingsLoaded}
-                  onChange={(model) => {
-                    const isOpenAi = model.startsWith('gpt-');
-                    const voiceOptions = isOpenAi ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS;
-                    const voiceValid = voiceOptions.some((o) => o.value === accountSettings.voice);
-                    void updateAccountSetting({
-                      model,
-                      ...(voiceValid ? {} : { voice: isOpenAi ? 'marin' : 'Fola' }),
-                    });
-                  }}
-                />
-              </div>
-              <RowDivider />
-              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-                <span className="text-[13.5px] font-normal text-[var(--text)]">Voice</span>
-                <InlineSelect
-                  ariaLabel="Voice"
-                  value={
-                    (accountSettings.model.startsWith('gpt-') ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS).some(
-                      (o) => o.value === accountSettings.voice,
-                    )
-                      ? accountSettings.voice
-                      : accountSettings.model.startsWith('gpt-')
-                        ? 'marin'
-                        : 'Fola'
-                  }
-                  options={accountSettings.model.startsWith('gpt-') ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS}
-                  disabled={!settingsLoaded}
-                  onChange={(voice) => void updateAccountSetting({ voice })}
-                />
-              </div>
-              <RowDivider />
-              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-                <span className="text-[13.5px] font-normal text-[var(--text)]">Thinking depth</span>
-                <InlineSelect
-                  ariaLabel="Thinking depth"
-                  value={accountSettings.thinkingLevel}
-                  options={THINKING_OPTIONS}
-                  disabled={!settingsLoaded}
-                  onChange={(thinkingLevel) => void updateAccountSetting({ thinkingLevel })}
-                />
-              </div>
-              <RowDivider />
-              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-                <span className="text-[13.5px] font-normal text-[var(--text)]">Silence timeout</span>
-                <InlineSelect
-                  ariaLabel="Silence timeout"
-                  value={String(accountSettings.idleTimeoutMs)}
-                  options={IDLE_TIMEOUT_OPTIONS}
-                  disabled={!settingsLoaded}
-                  onChange={(val) => void updateAccountSetting({ idleTimeoutMs: Number(val) })}
-                />
-              </div>
-            </SettingsCard>
-          </SettingsSection>
 
           {/* Proactive Alerts (Any Connected MCP -> Web Chat) */}
           <SettingsSection title="Proactive Alerts">
@@ -2664,230 +2151,52 @@ export function SettingsPage({
         </form>
       </SettingsDialog>
 
-      {/* Sign in with ChatGPT Dialog */}
-      <SettingsDialog
-        open={chatgptDialogOpen}
-        onOpenChange={setChatgptDialogOpen}
-        title="Sign in with ChatGPT"
-        description="Open OpenAI to authorize your ChatGPT subscription, then paste the redirected callback URL below."
-      >
-        <form onSubmit={handleChatGptFinish} className="flex flex-col gap-3">
-          {chatgptAuthUrl ? (
-            <a
-              href={chatgptAuthUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-[7px] bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
-            >
-              <span>Open ChatGPT</span>
-              <ExternalLinkIcon className="text-[var(--muted)]" />
-            </a>
-          ) : null}
+      {/* Engine Configuration Dialogs */}
+      <ChatEngineDialog
+        open={chatEngineDialogOpen}
+        onOpenChange={setChatEngineDialogOpen}
+        chatEngine={chatEngine}
+        settingsLoaded={settingsLoaded}
+        onChangeEngine={(next) => void updateAccountSetting({ chatEngine: next })}
+        chatgpt={chatgpt}
+        hasOpenAiKey={hasOpenAiKey}
+        hasGeminiKey={hasGeminiKey}
+        onRefreshChatGpt={loadChatGpt}
+        onRefreshKeys={loadApiKeys}
+      />
 
-          <TextInput
-            value={chatgptCallback}
-            onChange={(e) => {
-              setChatgptCallback(e.target.value);
-              setChatgptError('');
-            }}
-            placeholder="Paste http://127.0.0.1:1455/callback?code=… URL"
-            autoFocus
-            disabled={chatgptFinishing}
-            required
-          />
-
-          {chatgptError ? (
-            <div role="alert" className="text-[12.5px] text-[var(--err)]">
-              {chatgptError}
-            </div>
-          ) : null}
-
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <Button onClick={() => setChatgptDialogOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={chatgptFinishing}>
-              {chatgptFinishing ? 'Connecting…' : 'Finish'}
-            </Button>
-          </div>
-        </form>
-      </SettingsDialog>
-
-      {/* OpenAI Codex Sign-in Dialog */}
-      <SettingsDialog
-        open={codexDialogOpen}
-        onOpenChange={setCodexDialogOpen}
-        title="Sign in to OpenAI Codex"
-        description={
-          codex?.verificationUrl && codex?.userCode && !codexShowPaste
-            ? 'Open the OpenAI device link, enter the code below, then click Check status.'
-            : 'Paste your ~/.codex/auth.json from `codex login --device-auth`, or connect Boat.dev for automatic device sign-in.'
+      <VoiceEngineDialog
+        open={voiceEngineDialogOpen}
+        onOpenChange={setVoiceEngineDialogOpen}
+        model={accountSettings.model}
+        voice={accountSettings.voice}
+        settingsLoaded={settingsLoaded}
+        onUpdateVoiceModel={(nextModel, nextVoice) =>
+          void updateAccountSetting({
+            model: nextModel,
+            ...(nextVoice ? { voice: nextVoice } : {}),
+          })
         }
-      >
-        {codex?.verificationUrl && codex?.userCode && !codexShowPaste ? (
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[7px] bg-[var(--surface-2)] border border-[var(--border)]">
-              <span className="font-mono text-[15px] tracking-wider text-[var(--text)]">{codex.userCode}</span>
-              <Button
-                onClick={() => {
-                  void navigator.clipboard.writeText(codex.userCode ?? '');
-                  notify.success('Code copied');
-                }}
-              >
-                Copy
-              </Button>
-            </div>
+        hasOpenAiKey={hasOpenAiKey}
+        hasGeminiKey={hasGeminiKey}
+        onRefreshKeys={loadApiKeys}
+      />
 
-            <a
-              href={codex.verificationUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-[7px] bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
-            >
-              <span>Open OpenAI device login</span>
-              <ExternalLinkIcon className="text-[var(--muted)]" />
-            </a>
-
-            {codexError ? (
-              <div role="alert" className="text-[12.5px] text-[var(--err)]">
-                {codexError}
-              </div>
-            ) : null}
-
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <Button onClick={() => setCodexShowPaste(true)}>Paste auth.json</Button>
-              <div className="flex items-center gap-2">
-                <Button onClick={() => setCodexDialogOpen(false)}>Close</Button>
-                <Button variant="primary" disabled={codexPolling} onClick={() => void handleCodexPoll()}>
-                  {codexPolling ? 'Checking…' : 'Check status'}
-                </Button>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <form onSubmit={handleCodexImport} className="flex flex-col gap-3">
-            <TextInput
-              value={codexAuthPaste}
-              onChange={(e) => {
-                setCodexAuthPaste(e.target.value);
-                setCodexError('');
-              }}
-              placeholder='Paste ~/.codex/auth.json contents…'
-              autoFocus
-              disabled={codexPolling}
-              required
-            />
-
-            {codexError ? (
-              <div role="alert" className="text-[12.5px] text-[var(--err)]">
-                {codexError}
-              </div>
-            ) : null}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <Button onClick={() => setCodexDialogOpen(false)}>Cancel</Button>
-              <Button type="submit" variant="primary" disabled={codexPolling}>
-                {codexPolling ? 'Saving…' : 'Save'}
-              </Button>
-            </div>
-          </form>
-        )}
-      </SettingsDialog>
-
-      {/* Claude Code Connect Dialog */}
-      <SettingsDialog
-        open={claudeDialogOpen}
-        onOpenChange={setClaudeDialogOpen}
-        title="Connect Claude Code"
-        description="Run `claude setup-token` in your terminal and paste the OAuth token below to run tasks on your Claude Pro/Max subscription."
-      >
-        <form onSubmit={handleClaudeConnect} className="flex flex-col gap-3">
-          <TextInput
-            value={claudeTokenVal}
-            onChange={(e) => {
-              setClaudeTokenVal(e.target.value);
-              setClaudeError('');
-            }}
-            placeholder="sk-ant-oat01-…"
-            autoFocus
-            disabled={claudeBusy}
-            required
-          />
-
-          {claudeError ? (
-            <div role="alert" className="text-[12.5px] text-[var(--err)]">
-              {claudeError}
-            </div>
-          ) : null}
-
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <Button onClick={() => setClaudeDialogOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={claudeBusy}>
-              {claudeBusy ? 'Saving…' : 'Connect'}
-            </Button>
-          </div>
-        </form>
-      </SettingsDialog>
-
-      {/* Google Antigravity Sign-in Dialog */}
-      <SettingsDialog
-        open={agyDialogOpen}
-        onOpenChange={setAgyDialogOpen}
-        title="Sign in to Google Antigravity"
-        description={
-          agy?.url
-            ? 'Open Google to authorize, then paste the authorization code or callback URL below.'
-            : 'Unable to start Google Antigravity sign-in.'
-        }
-      >
-        {agy?.url ? (
-          <form onSubmit={handleAgyFinish} className="flex flex-col gap-3">
-            <a
-              href={agy.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-[7px] bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
-            >
-              <span>Open Google</span>
-              <ExternalLinkIcon className="text-[var(--muted)]" />
-            </a>
-
-            <TextInput
-              value={agyCallback}
-              onChange={(e) => {
-                setAgyCallback(e.target.value);
-                setAgyError('');
-              }}
-              placeholder="Paste authorization code or callback URL…"
-              autoFocus
-              disabled={agyFinishing}
-              required
-            />
-
-            {agyError ? (
-              <div role="alert" className="text-[12.5px] text-[var(--err)]">
-                {agyError}
-              </div>
-            ) : null}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <Button onClick={() => setAgyDialogOpen(false)}>Cancel</Button>
-              <Button type="submit" variant="primary" disabled={agyFinishing}>
-                {agyFinishing ? 'Finishing…' : 'Finish'}
-              </Button>
-            </div>
-          </form>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {agyError ? (
-              <div role="alert" className="text-[12.5px] text-[var(--err)]">
-                {agyError}
-              </div>
-            ) : null}
-            <div className="flex items-center justify-end">
-              <Button onClick={() => setAgyDialogOpen(false)}>Close</Button>
-            </div>
-          </div>
-        )}
-      </SettingsDialog>
+      <TaskEngineDialog
+        open={taskEngineDialogOpen}
+        onOpenChange={setTaskEngineDialogOpen}
+        taskEngine={taskEngine}
+        settingsLoaded={settingsLoaded}
+        onChangeEngine={(next) => void updateAccountSetting({ taskEngine: next })}
+        claude={claude}
+        codex={codex}
+        agy={agy}
+        onSetClaude={setClaude}
+        onSetCodex={setCodex}
+        onRefreshClaude={loadClaude}
+        onRefreshCodex={loadCodex}
+        onRefreshAgy={loadAgy}
+      />
 
       {/* 1Password Connection Dialog */}
       <SettingsDialog
@@ -2973,118 +2282,6 @@ export function SettingsPage({
           );
         }}
       />
-
-      {/* OpenAI API Key Dialog */}
-      <SettingsDialog
-        open={openAiDialogOpen}
-        onOpenChange={setOpenAiDialogOpen}
-        title="OpenAI API Key"
-        description={
-          hasOpenAiKey
-            ? 'Replace or remove your saved OpenAI API key.'
-            : 'Add an OpenAI API key for GPT-Live duplex voice and Eevee chat.'
-        }
-      >
-        <form onSubmit={handleOpenAiSave} className="flex flex-col gap-3">
-          <TextInput
-            type="password"
-            value={openAiKeyVal}
-            onChange={(e) => {
-              setOpenAiKeyVal(e.target.value);
-              setOpenAiError('');
-            }}
-            placeholder="sk-…"
-            autoComplete="off"
-            autoFocus
-            disabled={openAiBusy}
-            required
-          />
-
-          {openAiError ? (
-            <div role="alert" className="text-[12.5px] text-[var(--err)]">
-              {openAiError}
-            </div>
-          ) : null}
-
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <div>
-              {hasOpenAiKey ? (
-                <Button
-                  variant="danger"
-                  disabled={openAiBusy}
-                  onClick={() => void handleOpenAiRemove()}
-                >
-                  Remove
-                </Button>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-2">
-              <Button disabled={openAiBusy} onClick={() => setOpenAiDialogOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" variant="primary" disabled={openAiBusy}>
-                {openAiBusy ? 'Saving…' : 'Save'}
-              </Button>
-            </div>
-          </div>
-        </form>
-      </SettingsDialog>
-
-      {/* Gemini API Key Dialog */}
-      <SettingsDialog
-        open={geminiDialogOpen}
-        onOpenChange={setGeminiDialogOpen}
-        title="Gemini API Key"
-        description={
-          hasGeminiKey
-            ? 'Replace or remove your saved Gemini API key.'
-            : 'Add a Gemini API key for voice and fallback tasks.'
-        }
-      >
-        <form onSubmit={handleGeminiSave} className="flex flex-col gap-3">
-          <TextInput
-            type="password"
-            value={geminiKeyVal}
-            onChange={(e) => {
-              setGeminiKeyVal(e.target.value);
-              setGeminiError('');
-            }}
-            placeholder="Paste Gemini API key…"
-            autoComplete="off"
-            autoFocus
-            disabled={geminiBusy}
-            required
-          />
-
-          {geminiError ? (
-            <div role="alert" className="text-[12.5px] text-[var(--err)]">
-              {geminiError}
-            </div>
-          ) : null}
-
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <div>
-              {hasGeminiKey ? (
-                <Button
-                  variant="danger"
-                  disabled={geminiBusy}
-                  onClick={() => void handleGeminiRemove()}
-                >
-                  Remove
-                </Button>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-2">
-              <Button disabled={geminiBusy} onClick={() => setGeminiDialogOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" variant="primary" disabled={geminiBusy}>
-                {geminiBusy ? 'Saving…' : 'Save'}
-              </Button>
-            </div>
-          </div>
-        </form>
-      </SettingsDialog>
     </div>
   );
 }

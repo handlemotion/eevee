@@ -1,0 +1,269 @@
+/**
+ * Persistent VPS cloud-worker helpers.
+ *
+ * Allows a single always-on Linux VPS (registered in `computers` with capability
+ * `cloud-worker`) to replace ephemeral per-task Boat.dev sandboxes for `target: 'cloud'`
+ * tasks—running Claude Code (priority), Codex, or Antigravity CLI with built-in
+ * `cua-driver mcp` computer use, Vault, 1Password, and remote MCP tools.
+ */
+
+import { buildClaudeMcpConfigJson, CLAUDE_CODE_TOKEN_SECRET } from '../claude/auth.js';
+import type { Env } from '../env.js';
+import { buildTaskMcpConfig, withSandboxComputerMcp } from '../mcp/store.js';
+import { buildCodexMcpConfigToml } from '../openai/codex-helpers.js';
+import {
+  buildOnePasswordTaskPrompt,
+  type OnePasswordCredentials,
+} from '../onepassword/helpers.js';
+import { getSecret } from '../secrets.js';
+import { normalizeAccountSettings, parseSettingsJson, type AccountSettings } from '../settings.js';
+import { openVaultForTask } from '../vault/store.js';
+import { buildVaultPromptSection } from '../vault/types.js';
+import type { TaskMcpConfig } from '../mcp/types.js';
+
+const CODEX_AUTH_SECRET = 'CODEX_AUTH_JSON';
+const ANTIGRAVITY_TOKEN = 'ANTIGRAVITY_OAUTH_TOKEN';
+
+type OpenedVaultItems = Awaited<ReturnType<typeof openVaultForTask>>;
+
+export const CLOUD_WORKER_CAPABILITY = 'cloud-worker';
+export const CLOUD_WORKER_ONLINE_WINDOW_MS = 2 * 60_000;
+const WORKER_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+
+export type CloudTaskRunner = 'claude' | 'codex' | 'agy';
+
+export interface CloudWorkerRecord {
+  id: string;
+  name: string;
+  platform: string;
+  capabilities: string[];
+  lastSeenAt: number;
+  online: boolean;
+}
+
+export interface CloudWorkerTaskPayload {
+  runner: CloudTaskRunner;
+  model: string | null;
+  prompt: string;
+  mcpConfig: TaskMcpConfig;
+  claudeMcpConfigJson: string;
+  codexMcpConfigToml: string;
+  mcpServerNames: string[];
+  vaultItems: OpenedVaultItems;
+  env: Record<string, string>;
+  codexAuthJson?: string;
+  agyToken?: string;
+}
+
+export function parseCapabilitiesList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function resolveCloudWorkerForUser(
+  db: D1Database,
+  userId: string,
+  now = Date.now(),
+): Promise<CloudWorkerRecord | null> {
+  const { results } = await db
+    .prepare(
+      'select id, name, platform, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? order by last_seen_at desc limit 20',
+    )
+    .bind(userId)
+    .all<{
+      id: string;
+      name: string;
+      platform: string;
+      capabilities: string | null;
+      lastSeenAt: number;
+    }>();
+
+  const workers = (results ?? [])
+    .map((r) => {
+      const capabilities = parseCapabilitiesList(r.capabilities);
+      return {
+        id: r.id,
+        name: r.name,
+        platform: r.platform,
+        capabilities,
+        lastSeenAt: r.lastSeenAt,
+        online: now - r.lastSeenAt <= CLOUD_WORKER_ONLINE_WINDOW_MS,
+      };
+    })
+    .filter((r) => r.capabilities.includes(CLOUD_WORKER_CAPABILITY));
+
+  if (workers.length === 0) return null;
+  return workers.find((w) => w.online) ?? workers[0] ?? null;
+}
+
+/**
+ * Resolves which task runner to use.
+ *
+ * For a persistent VPS worker (`preferClaude = true`), Claude Code is first priority
+ * when `taskEngine === 'auto'` (since the VPS can be signed into Claude directly via
+ * `claude login` or via `CLAUDE_CODE_OAUTH_TOKEN`).
+ */
+export function resolveCloudTaskRunner(
+  accountSettings: AccountSettings,
+  opts: {
+    claudeToken?: string;
+    codexAuthJson?: string;
+    preferClaude?: boolean;
+  },
+): CloudTaskRunner {
+  if (accountSettings.taskEngine === 'claude') return 'claude';
+  if (accountSettings.taskEngine === 'codex') return 'codex';
+  if (accountSettings.taskEngine === 'agy') return 'agy';
+  if (opts.claudeToken) return 'claude';
+  if (opts.preferClaude) return 'claude';
+  if (opts.codexAuthJson) return 'codex';
+  return 'agy';
+}
+
+export function buildCloudTaskPrompt(opts: {
+  description: string;
+  sessionId?: string | null;
+  opCreds?: OnePasswordCredentials;
+  vaultItems: OpenedVaultItems;
+}): string {
+  const vaultSection = buildVaultPromptSection(opts.vaultItems);
+  const basePrompt = buildOnePasswordTaskPrompt(opts.description, opts.opCreds);
+  const taskProtocolHint =
+    '\n\nTask progress & deliverables:\n' +
+    '- Start by creating a short 2–6 step checklist using `eevee-todo set \'[{"content":"...","status":"in_progress"},{"content":"...","status":"pending"}]\'` (and optionally `eevee-todo title "<4-6 word title>"`). Update each step with `eevee-todo update <1-based-index> completed` (or `in_progress`) as you work.\n' +
+    '- When you produce a reusable deliverable (a report/summary doc, structured Markdown table, screenshot/image, or generated file), save it with `eevee-artifact save --kind doc|table|image|file --title "..." --content "..."` (or `--file /path/to/file`).';
+  const outputHint = opts.sessionId?.startsWith('imessage:')
+    ? '\n- Output rules: Print a brief plain-text final answer directly to stdout (1 to 3 concise sentences, no markdown walls). Never mention tasks, background tasks, sandboxes, or internal execution details.'
+    : '\n- End with a clear, well-structured Markdown final answer summarizing the outcome.';
+  return `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${taskProtocolHint}${outputHint}`;
+}
+
+export async function buildCloudWorkerTaskPayload(
+  env: Env,
+  userId: string,
+  task: {
+    description: string;
+    runner?: string | null;
+    model?: string | null;
+    sessionId?: string | null;
+  },
+): Promise<CloudWorkerTaskPayload> {
+  const [claudeToken, codexAuthJson, agyToken, userGeminiKey, settingsRow, opCreds, taskMcp, vaultItems] =
+    await Promise.all([
+      getSecret(env, userId, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
+      getSecret(env, userId, CODEX_AUTH_SECRET).catch(() => undefined),
+      getSecret(env, userId, ANTIGRAVITY_TOKEN).catch(() => undefined),
+      getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined),
+      env.DB.prepare('select settings_json from user_settings where user_id = ?')
+        .bind(userId)
+        .first<{ settings_json: string }>()
+        .catch(() => null),
+      import('../onepassword/auth.js')
+        .then((m) => m.userOnePasswordCredentials(env, userId))
+        .catch(() => undefined),
+      buildTaskMcpConfig(env, userId).catch(() => ({
+        config: { mcpServers: {} },
+        serverNames: [] as string[],
+      })),
+      openVaultForTask(env, userId).catch(() => [] as OpenedVaultItems),
+    ]);
+
+  const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
+  const explicitRunner: CloudTaskRunner | null =
+    task.runner === 'claude' || task.runner === 'codex' || task.runner === 'agy' ? task.runner : null;
+  const runner =
+    explicitRunner ??
+    resolveCloudTaskRunner(accountSettings, {
+      claudeToken,
+      codexAuthJson,
+      preferClaude: true,
+    });
+
+  const effectiveModel =
+    task.model?.trim() ||
+    (runner === 'claude'
+      ? accountSettings.claudeModel || env.CLAUDE_MODEL?.trim() || null
+      : runner === 'codex'
+        ? accountSettings.codexModel || env.CODEX_MODEL?.trim() || null
+        : null);
+
+  const mcpConfig = withSandboxComputerMcp(taskMcp.config);
+  const mcpServerNames = taskMcp.serverNames.includes('computer')
+    ? taskMcp.serverNames
+    : ['computer', ...taskMcp.serverNames];
+
+  const workerEnv: Record<string, string> = {};
+  if (runner === 'claude' && claudeToken) {
+    workerEnv.CLAUDE_CODE_OAUTH_TOKEN = claudeToken;
+  } else if (runner === 'agy' && !agyToken && userGeminiKey) {
+    workerEnv.GEMINI_API_KEY = userGeminiKey;
+  }
+  if (opCreds?.mode === 'service_account') {
+    workerEnv.OP_SERVICE_ACCOUNT_TOKEN = opCreds.serviceAccountToken;
+  } else if (opCreds?.mode === 'agentic_autofill') {
+    workerEnv.ONEPASSWORD_ACCESS_TOKEN = opCreds.accessToken;
+    workerEnv.ONEPASSWORD_INTEGRATION_KEY = opCreds.integrationKey;
+    workerEnv.ONEPASSWORD_API_ORIGIN = opCreds.apiOrigin;
+    if (env.ONEPASSWORD_EXTENSION_ID?.trim()) {
+      workerEnv.ONEPASSWORD_EXTENSION_ID = env.ONEPASSWORD_EXTENSION_ID.trim();
+    }
+  }
+
+  const prompt = buildCloudTaskPrompt({
+    description: task.description,
+    sessionId: task.sessionId,
+    opCreds,
+    vaultItems,
+  });
+
+  return {
+    runner,
+    model: effectiveModel,
+    prompt,
+    mcpConfig,
+    claudeMcpConfigJson: buildClaudeMcpConfigJson(mcpConfig),
+    codexMcpConfigToml: buildCodexMcpConfigToml(mcpConfig),
+    mcpServerNames,
+    vaultItems,
+    env: workerEnv,
+    ...(runner === 'codex' && codexAuthJson ? { codexAuthJson } : {}),
+    ...(runner === 'agy' && agyToken ? { agyToken } : {}),
+  };
+}
+
+function randomBase64UrlToken(bytes = 32): string {
+  const buf = crypto.getRandomValues(new Uint8Array(bytes));
+  let s = '';
+  for (const byte of buf) s += String.fromCharCode(byte);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Mints a long-lived (1-year) Better Auth bearer session token for a headless VPS worker.
+ * Appears in Settings → Sessions and can be revoked anytime.
+ */
+export async function createWorkerSessionToken(
+  env: Env,
+  userId: string,
+  label = 'Eevee VPS Worker',
+): Promise<{ sessionId: string; token: string; expiresAt: string }> {
+  const now = Date.now();
+  const sessionId = crypto.randomUUID();
+  const token = randomBase64UrlToken(32);
+  const nowIso = new Date(now).toISOString();
+  const expiresIso = new Date(now + WORKER_TOKEN_TTL_MS).toISOString();
+  const userAgent = label.trim().slice(0, 120) || 'Eevee VPS Worker';
+
+  await env.DB.prepare(
+    'insert into "session" ("id", "expiresAt", "token", "createdAt", "updatedAt", "userAgent", "userId") values (?, ?, ?, ?, ?, ?, ?)',
+  )
+    .bind(sessionId, expiresIso, token, nowIso, nowIso, userAgent, userId)
+    .run();
+
+  return { sessionId, token, expiresAt: expiresIso };
+}

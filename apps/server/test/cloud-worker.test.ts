@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DEFAULT_ACCOUNT_SETTINGS } from '../src/settings.js';
+import {
+  buildCloudTaskPrompt,
+  CLOUD_WORKER_CAPABILITY,
+  createWorkerSessionToken,
+  resolveCloudTaskRunner,
+  resolveCloudWorkerForUser,
+} from '../src/tasks/cloud-worker.js';
+import type { Env } from '../src/env.js';
+
+function makeMockDb(rows: Array<Record<string, unknown>>, onInsert?: (sql: string, args: unknown[]) => void): D1Database {
+  return {
+    prepare(sql: string) {
+      let boundArgs: unknown[] = [];
+      return {
+        bind(...args: unknown[]) {
+          boundArgs = args;
+          return this;
+        },
+        async all() {
+          return { results: rows, success: true, meta: {} };
+        },
+        async run() {
+          onInsert?.(sql, boundArgs);
+          return { success: true, meta: { changes: 1 } };
+        },
+        async first() {
+          return rows[0] ?? null;
+        },
+      };
+    },
+  } as unknown as D1Database;
+}
+
+test('resolveCloudWorkerForUser prefers online cloud-worker and ignores regular desktop computers', async () => {
+  const now = 1_700_000_000_000;
+  const db = makeMockDb([
+    {
+      id: 'mac-1',
+      name: 'MacBook Pro',
+      platform: 'darwin',
+      capabilities: JSON.stringify(['voice', 'cua', 'computer-tasks']),
+      lastSeenAt: now - 5_000,
+    },
+    {
+      id: 'vps-offline',
+      name: 'Old VPS',
+      platform: 'linux-vps',
+      capabilities: JSON.stringify([CLOUD_WORKER_CAPABILITY, 'claude', 'cua']),
+      lastSeenAt: now - 10 * 60_000,
+    },
+    {
+      id: 'vps-online',
+      name: 'Hetzner VPS',
+      platform: 'linux-vps',
+      capabilities: JSON.stringify([CLOUD_WORKER_CAPABILITY, 'claude', 'cua']),
+      lastSeenAt: now - 10_000,
+    },
+  ]);
+
+  const worker = await resolveCloudWorkerForUser(db, 'user-1', now);
+  assert.ok(worker);
+  assert.equal(worker.id, 'vps-online');
+  assert.equal(worker.online, true);
+});
+
+test('resolveCloudWorkerForUser returns null when no cloud-worker is registered', async () => {
+  const now = 1_700_000_000_000;
+  const db = makeMockDb([
+    {
+      id: 'mac-1',
+      name: 'MacBook Pro',
+      platform: 'darwin',
+      capabilities: JSON.stringify(['voice', 'cua']),
+      lastSeenAt: now - 1_000,
+    },
+  ]);
+
+  const worker = await resolveCloudWorkerForUser(db, 'user-1', now);
+  assert.equal(worker, null);
+});
+
+test('resolveCloudTaskRunner prioritizes Claude Code on VPS when taskEngine is auto', () => {
+  assert.equal(
+    resolveCloudTaskRunner(DEFAULT_ACCOUNT_SETTINGS, { preferClaude: true }),
+    'claude',
+  );
+  assert.equal(
+    resolveCloudTaskRunner({ ...DEFAULT_ACCOUNT_SETTINGS, taskEngine: 'codex' }, { preferClaude: true }),
+    'codex',
+  );
+  assert.equal(
+    resolveCloudTaskRunner({ ...DEFAULT_ACCOUNT_SETTINGS, taskEngine: 'agy' }, { preferClaude: true }),
+    'agy',
+  );
+  assert.equal(
+    resolveCloudTaskRunner(DEFAULT_ACCOUNT_SETTINGS, { preferClaude: false }),
+    'agy',
+  );
+});
+
+test('buildCloudTaskPrompt includes eevee-todo/artifact protocol and session-appropriate output rules', () => {
+  const webPrompt = buildCloudTaskPrompt({
+    description: 'Check my GitHub notifications',
+    sessionId: 'browser',
+    vaultItems: [],
+  });
+  assert.match(webPrompt, /eevee-todo/);
+  assert.match(webPrompt, /eevee-artifact/);
+  assert.match(webPrompt, /Markdown final answer/);
+
+  const imessagePrompt = buildCloudTaskPrompt({
+    description: 'Check flight status',
+    sessionId: 'imessage:+15551234567',
+    vaultItems: [],
+  });
+  assert.match(imessagePrompt, /brief plain-text final answer/);
+});
+
+test('createWorkerSessionToken inserts a long-lived session token into D1', async () => {
+  const inserts: Array<{ sql: string; args: unknown[] }> = [];
+  const env = {
+    DB: makeMockDb([], (sql, args) => inserts.push({ sql, args })),
+  } as unknown as Env;
+
+  const minted = await createWorkerSessionToken(env, 'user-42', 'Hetzner VPS');
+  assert.ok(minted.sessionId);
+  assert.ok(minted.token.length >= 32);
+  assert.ok(Date.parse(minted.expiresAt) > Date.now() + 300 * 24 * 60 * 60 * 1000);
+  assert.equal(inserts.length, 1);
+  assert.equal(inserts[0]!.args[5], 'Hetzner VPS');
+  assert.equal(inserts[0]!.args[6], 'user-42');
+});

@@ -1,0 +1,223 @@
+import type { VpsWorkerConfig } from './config.js';
+import {
+  executeCloudTask,
+  type ClaimedCloudTask,
+  type TaskExecutionResult,
+} from './executor.js';
+
+export const VPS_WORKER_CAPABILITIES = [
+  'cloud-worker',
+  'claude',
+  'codex',
+  'agy',
+  'cua',
+  'computer-tasks',
+] as const;
+
+export interface VpsWorkerLogger {
+  info(msg: string): void;
+  warn(msg: string): void;
+  error(msg: string): void;
+}
+
+const defaultLogger: VpsWorkerLogger = {
+  info: (msg) => console.log(`[eevee-vps-worker] ${msg}`),
+  warn: (msg) => console.warn(`[eevee-vps-worker] ${msg}`),
+  error: (msg) => console.error(`[eevee-vps-worker] ${msg}`),
+};
+
+export interface VpsCloudWorkerOptions {
+  config: VpsWorkerConfig;
+  fetchImpl?: typeof fetch;
+  executeTask?: typeof executeCloudTask;
+  logger?: VpsWorkerLogger;
+}
+
+export class VpsCloudWorker {
+  private readonly config: VpsWorkerConfig;
+  private readonly fetchImpl: typeof fetch;
+  private readonly executeTask: typeof executeCloudTask;
+  private readonly logger: VpsWorkerLogger;
+  private readonly activeTasks = new Map<string, AbortController>();
+  private running = false;
+  private pollTimer: ReturnType<typeof setTimeout> | undefined;
+  private pollInFlight = false;
+  private currentDelayMs: number;
+
+  constructor(opts: VpsCloudWorkerOptions) {
+    this.config = opts.config;
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.executeTask = opts.executeTask ?? executeCloudTask;
+    this.logger = opts.logger ?? defaultLogger;
+    this.currentDelayMs = this.config.pollIntervalMs;
+  }
+
+  get activeTaskCount(): number {
+    return this.activeTasks.size;
+  }
+
+  private async api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+    const res = await this.fetchImpl(`${this.config.serverUrl}${path}`, {
+      method: init.method ?? 'GET',
+      headers: {
+        authorization: `Bearer ${this.config.token}`,
+        'content-type': 'application/json',
+      },
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+    const text = await res.text();
+    let payload: Record<string, unknown> = {};
+    if (text.trim()) {
+      try {
+        payload = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        payload = { message: text.slice(0, 300) };
+      }
+    }
+    if (!res.ok) {
+      const msg =
+        typeof payload.message === 'string'
+          ? payload.message
+          : typeof payload.error === 'string'
+            ? payload.error
+            : `HTTP ${res.status}`;
+      throw new Error(`${init.method ?? 'GET'} ${path} failed (${res.status}): ${msg}`);
+    }
+    return payload as T;
+  }
+
+  async register(): Promise<void> {
+    await this.api('/v1/computers/register', {
+      method: 'POST',
+      body: {
+        id: this.config.workerId,
+        name: this.config.workerName,
+        platform: 'linux-vps',
+        capabilities: [...VPS_WORKER_CAPABILITIES],
+      },
+    });
+    this.logger.info(
+      `Registered cloud worker "${this.config.workerName}" (${this.config.workerId}) -> ${this.config.serverUrl} (concurrency=${this.config.maxConcurrency}, display=${this.config.display})`,
+    );
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    await this.register();
+    this.scheduleNextPoll(100);
+  }
+
+  stop(): void {
+    this.running = false;
+    if (this.pollTimer !== undefined) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = undefined;
+    }
+    for (const [taskId, ctrl] of this.activeTasks) {
+      this.logger.warn(`Stopping active task ${taskId}...`);
+      ctrl.abort();
+    }
+  }
+
+  /** Claims up to available concurrency slots in a single poll tick. */
+  async pollOnce(): Promise<number> {
+    if (this.pollInFlight) return 0;
+    if (this.activeTasks.size >= this.config.maxConcurrency) return 0;
+    this.pollInFlight = true;
+    let claimedCount = 0;
+
+    try {
+      while (this.activeTasks.size < this.config.maxConcurrency) {
+        const res = await this.api<ClaimedCloudTask | { task: null }>(
+          `/v1/computers/${encodeURIComponent(this.config.workerId)}/poll`,
+        );
+        this.currentDelayMs = this.config.pollIntervalMs;
+
+        if (!res.task) break;
+        claimedCount++;
+        this.launchTask(res as ClaimedCloudTask);
+      }
+      return claimedCount;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Poll error: ${msg}`);
+      this.currentDelayMs = Math.min(30_000, this.currentDelayMs * 2);
+      return claimedCount;
+    } finally {
+      this.pollInFlight = false;
+    }
+  }
+
+  private launchTask(claimed: ClaimedCloudTask): void {
+    const taskId = claimed.task.id;
+    const ctrl = new AbortController();
+    this.activeTasks.set(taskId, ctrl);
+
+    this.logger.info(
+      `Started task ${taskId} (runner=${claimed.task.runner || 'claude'}, model=${claimed.task.model || 'default'})`,
+    );
+
+    void this.runClaimedTask(claimed, ctrl.signal).finally(() => {
+      this.activeTasks.delete(taskId);
+      if (this.running && !this.pollInFlight) {
+        this.scheduleNextPoll(200);
+      }
+    });
+  }
+
+  private async runClaimedTask(claimed: ClaimedCloudTask, signal: AbortSignal): Promise<TaskExecutionResult> {
+    const taskId = claimed.task.id;
+    const workerId = encodeURIComponent(this.config.workerId);
+    const encTaskId = encodeURIComponent(taskId);
+
+    const result = await this.executeTask(this.config, claimed, {
+      signal,
+      onProgress: async (delta) => {
+        const res = await this.api<{ ok?: boolean; cancelled?: boolean }>(
+          `/v1/computers/${workerId}/tasks/${encTaskId}/progress`,
+          {
+            method: 'POST',
+            body: delta,
+          },
+        );
+        return { cancelled: Boolean(res.cancelled) };
+      },
+    });
+
+    try {
+      await this.api(`/v1/computers/${workerId}/tasks/${encTaskId}/complete`, {
+        method: 'POST',
+        body: {
+          status: result.status,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          exitCode: result.exitCode,
+          error: result.error,
+        },
+      });
+      this.logger.info(
+        `Finished task ${taskId}: status=${result.status} exit=${result.exitCode}${result.cancelled ? ' (cancelled)' : ''}${result.timedOut ? ' (timed out)' : ''}`,
+      );
+    } catch (err) {
+      this.logger.error(
+        `Failed to report completion for task ${taskId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    return result;
+  }
+
+  private scheduleNextPoll(delayMs: number): void {
+    if (!this.running) return;
+    if (this.pollTimer !== undefined) clearTimeout(this.pollTimer);
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = undefined;
+      void this.pollOnce().finally(() => {
+        if (this.running) {
+          this.scheduleNextPoll(this.currentDelayMs);
+        }
+      });
+    }, delayMs);
+  }
+}

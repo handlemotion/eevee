@@ -220,19 +220,24 @@ export function SettingsDialog({
   onOpenChange,
   title,
   description,
+  maxWidth = 380,
   children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
   description?: string;
+  maxWidth?: number;
   children: ReactNode;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Backdrop className="ui-backdrop fixed inset-0 z-40" />
-        <Dialog.Popup className="ui-dialog fixed left-1/2 top-1/2 z-50 w-[min(380px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-[14px] p-4 outline-none">
+        <Dialog.Popup
+          style={{ width: `min(${maxWidth}px, calc(100vw - 32px))` }}
+          className="ui-dialog fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-32px)] overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-[14px] p-4 outline-none"
+        >
           <div className="flex flex-col gap-1">
             <Dialog.Title className="m-0 text-[15px] font-medium leading-snug text-[var(--text)] text-balance">
               {title}
@@ -247,6 +252,50 @@ export function SettingsDialog({
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+export function SegmentedControl<T extends string>({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+  disabled = false,
+}: {
+  value: T;
+  options: Array<{ value: T; label: string }>;
+  onChange: (next: T) => void;
+  ariaLabel: string;
+  disabled?: boolean;
+}) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+      className="grid gap-0.5 rounded-[9px] bg-[var(--input-bg)] p-[3px]"
+    >
+      {options.map((opt) => {
+        const selected = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            disabled={disabled}
+            onClick={() => onChange(opt.value)}
+            className={`h-[28px] px-2 rounded-[7px] border-0 text-[12.5px] leading-none truncate cursor-pointer select-none transition-[background-color,color,transform] duration-150 ease-out active:enabled:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed ${
+              selected
+                ? 'bg-[var(--card-bg)] text-[var(--text)] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.12)] ring-[0.75px] ring-[var(--card-border)]'
+                : 'bg-transparent text-[var(--muted)] font-normal hover:enabled:text-[var(--text)]'
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

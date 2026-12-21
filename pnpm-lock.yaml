@@ -398,6 +398,19 @@ importers:
         specifier: ^5.6.3
         version: 5.9.3
 
+  services/vps-worker:
+    dependencies:
+      '@eevee/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+    devDependencies:
+      '@types/node':
+        specifier: ^22.9.0
+        version: 22.20.8
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+
 packages:
 
   7zip-bin@5.2.0:

@@ -67,6 +67,10 @@ import {
   EEVEE_SECRET_CLI,
   EEVEE_TASK_CLI,
 } from '../tasks/sandbox-helpers.js';
+import {
+  resolveCloudTaskRunner,
+  resolveCloudWorkerForUser,
+} from '../tasks/cloud-worker.js';
 import { openVaultForTask } from '../vault/store.js';
 import { buildVaultPromptSection, type TaskVaultEntry } from '../vault/types.js';
 
@@ -494,8 +498,15 @@ export class TaskCoordinator extends DurableObject<Env> {
     this.ctx.storage.sql.exec('delete from start_timestamps where ts < ?', oneHourAgo);
     const startsLastHour =
       this.ctx.storage.sql.exec<{ c: number }>('select count(*) as c from start_timestamps').one().c ?? 0;
-    const liveCount =
+    const boatLiveCount =
       this.ctx.storage.sql.exec<{ c: number }>('select count(*) as c from active_boat_tasks').one().c ?? 0;
+    const vpsLiveRow = await this.env.DB.prepare(
+      "select count(*) as c from tasks where user_id = ? and target = 'cloud' and status in ('queued', 'running') and sandbox_id is null",
+    )
+      .bind(input.userId)
+      .first<{ c: number }>()
+      .catch(() => ({ c: 0 }));
+    const liveCount = boatLiveCount + (vpsLiveRow?.c ?? 0);
 
     const target: 'cloud' | 'computer' = input.target === 'computer' ? 'computer' : 'cloud';
 
@@ -504,7 +515,7 @@ export class TaskCoordinator extends DurableObject<Env> {
         status: 429,
         body: {
           error: 'busy_max_live',
-          message: `Already running ${liveCount} live task sandboxes (max ${MAX_LIVE_TASKS}). Wait for one to finish or cancel it.`,
+          message: `Already running ${liveCount} live cloud tasks (max ${MAX_LIVE_TASKS}). Wait for one to finish or cancel it.`,
         },
       };
     }
@@ -569,8 +580,9 @@ export class TaskCoordinator extends DurableObject<Env> {
       };
     }
 
-    // Target === 'cloud': launch 1 isolated Boat.dev cloud sandbox for this task.
+    // Target === 'cloud': prefer a connected persistent VPS cloud-worker over Boat.dev.
     const [
+      cloudWorker,
       boatKey,
       snapshot,
       claudeToken,
@@ -583,6 +595,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       vaultItems,
       taskToken,
     ] = await Promise.all([
+      resolveCloudWorkerForUser(this.env.DB, input.userId, now).catch(() => null),
       userBoatKey(this.env, input.userId),
       getSecret(this.env, input.userId, 'BOAT_SNAPSHOT'),
       getSecret(this.env, input.userId, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
@@ -603,18 +616,12 @@ export class TaskCoordinator extends DurableObject<Env> {
     ]);
 
     const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
-    const runner: 'claude' | 'codex' | 'agy' =
-      accountSettings.taskEngine === 'claude'
-        ? 'claude'
-        : accountSettings.taskEngine === 'codex'
-          ? 'codex'
-          : accountSettings.taskEngine === 'agy'
-            ? 'agy'
-            : claudeToken
-              ? 'claude'
-              : codexAuthJson
-                ? 'codex'
-                : 'agy';
+    const useVpsWorker = Boolean(cloudWorker && (cloudWorker.online || !boatKey));
+    const runner = resolveCloudTaskRunner(accountSettings, {
+      claudeToken,
+      codexAuthJson,
+      preferClaude: useVpsWorker,
+    });
 
     if (runner !== 'agy') {
       await this.env.DB.prepare('update tasks set runner = ?, updated_at = ? where id = ?')
@@ -622,14 +629,54 @@ export class TaskCoordinator extends DurableObject<Env> {
         .run();
     }
 
+    if (useVpsWorker && cloudWorker) {
+      const effectiveModel =
+        model ||
+        (runner === 'claude'
+          ? accountSettings.claudeModel || this.env.CLAUDE_MODEL?.trim() || null
+          : runner === 'codex'
+            ? accountSettings.codexModel || this.env.CODEX_MODEL?.trim() || null
+            : null);
+
+      await this.env.DB.prepare(
+        "update tasks set status = 'queued', computer_id = ?, runner = ?, model = ?, updated_at = ? where id = ?",
+      )
+        .bind(cloudWorker.id, runner, effectiveModel, Date.now(), taskId)
+        .run();
+
+      const sandboxMcpNames = taskMcp.serverNames.includes('computer')
+        ? taskMcp.serverNames
+        : ['computer', ...taskMcp.serverNames];
+
+      return {
+        status: 202,
+        body: {
+          taskId,
+          status: 'queued',
+          target: 'cloud',
+          workerMode: 'vps',
+          computerId: cloudWorker.id,
+          computerName: cloudWorker.name,
+          workerOnline: cloudWorker.online,
+          runner,
+          mcpServers: sandboxMcpNames,
+          vaultItemCount: vaultItems.length,
+          scheduling: urgency === 'urgent' ? 'INTERRUPT' : 'WHEN_IDLE',
+        },
+      };
+    }
+
     if (!boatKey) {
-      await this.failTask(taskId, 'Boat.dev is not connected. Click Connect Boat first.');
+      await this.failTask(
+        taskId,
+        'No cloud worker is connected. Start your VPS worker (or connect Boat.dev in Settings) first.',
+      );
       return {
         status: 400,
         body: {
-          error: 'boat_not_configured',
+          error: 'cloud_worker_not_configured',
           taskId,
-          message: 'Connect your Boat.dev account via OAuth before delegating cloud tasks.',
+          message: 'Connect your persistent VPS worker (or Boat.dev in Settings) before delegating cloud tasks.',
         },
       };
     }

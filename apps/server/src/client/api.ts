@@ -139,6 +139,7 @@ export interface Computer {
   id: string;
   name: string;
   platform?: string;
+  capabilities?: string[];
   lastSeenAt: number;
   kind?: 'computer' | 'tv';
   settings?: DeviceSettings;

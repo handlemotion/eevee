@@ -42,6 +42,12 @@ import {
   listInputRequests,
   openSecureInputsForTask,
 } from './inputs/store.js';
+import {
+  CLOUD_WORKER_CAPABILITY,
+  buildCloudWorkerTaskPayload,
+  createWorkerSessionToken,
+  parseCapabilitiesList,
+} from './tasks/cloud-worker.js';
 import { AntigravityError } from './antigravity/agy.js';
 import {
   disconnectAntigravity,
@@ -956,6 +962,7 @@ app.get('/v1/computers', async (c) => {
     id: r.id,
     name: r.name,
     platform: r.platform,
+    capabilities: parseCapabilitiesList(r.capabilities),
     lastSeenAt: r.lastSeenAt,
     createdAt: r.createdAt,
     kind: inferDeviceKind(r.platform),
@@ -963,6 +970,20 @@ app.get('/v1/computers', async (c) => {
   }));
 
   return c.json({ computers: devices });
+});
+
+app.post('/v1/computers/token', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ label?: string }>(c);
+  const label = typeof body.label === 'string' && body.label.trim() ? body.label.trim() : 'Eevee VPS Worker';
+  const minted = await createWorkerSessionToken(c.env, user.id, label);
+  const serverUrl = new URL(c.env.BETTER_AUTH_URL || c.req.url).origin;
+  return c.json({
+    sessionId: minted.sessionId,
+    token: minted.token,
+    expiresAt: minted.expiresAt,
+    serverUrl,
+  });
 });
 
 app.post('/v1/computers/register', async (c) => {
@@ -1128,12 +1149,46 @@ app.get('/v1/computers/:id/poll', async (c) => {
     .bind(now, computerId, user.id)
     .run();
 
-  // Claim the oldest queued computer task for this user (matching computerId or any computer).
-  const candidate = await c.env.DB.prepare(
-    "select id, description, model, session_id as sessionId, urgency from tasks where user_id = ? and target = 'computer' and status = 'queued' and (computer_id is null or computer_id = ?) order by created_at asc limit 1",
+  const compRow = await c.env.DB.prepare(
+    'select capabilities from computers where id = ? and user_id = ?',
   )
-    .bind(user.id, computerId)
-    .first<{ id: string; description: string; model: string | null; sessionId: string; urgency: string }>();
+    .bind(computerId, user.id)
+    .first<{ capabilities: string | null }>()
+    .catch(() => null);
+  const capabilities = parseCapabilitiesList(compRow?.capabilities);
+  const isCloudWorker = capabilities.includes(CLOUD_WORKER_CAPABILITY);
+
+  // Cloud workers claim queued `cloud` tasks (and any `computer` tasks pinned directly to them).
+  // Desktop computers claim queued `computer` tasks (matching computerId or unassigned).
+  const candidate = isCloudWorker
+    ? await c.env.DB.prepare(
+        "select id, description, title, runner, model, session_id as sessionId, urgency, target from tasks where user_id = ? and status = 'queued' and ((target = 'cloud' and (computer_id is null or computer_id = ?)) or (target = 'computer' and computer_id = ?)) order by created_at asc limit 1",
+      )
+        .bind(user.id, computerId, computerId)
+        .first<{
+          id: string;
+          description: string;
+          title: string | null;
+          runner: string | null;
+          model: string | null;
+          sessionId: string;
+          urgency: string;
+          target: string;
+        }>()
+    : await c.env.DB.prepare(
+        "select id, description, title, runner, model, session_id as sessionId, urgency, target from tasks where user_id = ? and target = 'computer' and status = 'queued' and (computer_id is null or computer_id = ?) order by created_at asc limit 1",
+      )
+        .bind(user.id, computerId)
+        .first<{
+          id: string;
+          description: string;
+          title: string | null;
+          runner: string | null;
+          model: string | null;
+          sessionId: string;
+          urgency: string;
+          target: string;
+        }>();
 
   if (!candidate) return c.json({ task: null });
 
@@ -1144,6 +1199,37 @@ app.get('/v1/computers/:id/poll', async (c) => {
     .run();
   if ((claim.meta.changes ?? 0) !== 1) return c.json({ task: null });
 
+  if (isCloudWorker) {
+    const payload = await buildCloudWorkerTaskPayload(c.env, user.id, {
+      description: candidate.description,
+      runner: candidate.runner,
+      model: candidate.model,
+      sessionId: candidate.sessionId,
+    });
+    if (payload.runner !== candidate.runner || payload.model !== candidate.model) {
+      await c.env.DB.prepare('update tasks set runner = ?, model = ?, updated_at = ? where id = ?')
+        .bind(payload.runner, payload.model, now, candidate.id)
+        .run()
+        .catch(() => {});
+    }
+    return c.json({
+      task: {
+        ...candidate,
+        runner: payload.runner,
+        model: payload.model,
+      },
+      prompt: payload.prompt,
+      mcpConfig: payload.mcpConfig,
+      claudeMcpConfigJson: payload.claudeMcpConfigJson,
+      codexMcpConfigToml: payload.codexMcpConfigToml,
+      mcpServerNames: payload.mcpServerNames,
+      vaultItems: payload.vaultItems,
+      env: payload.env,
+      ...(payload.codexAuthJson ? { codexAuthJson: payload.codexAuthJson } : {}),
+      ...(payload.agyToken ? { agyToken: payload.agyToken } : {}),
+    });
+  }
+
   const taskMcp = await buildTaskMcpConfig(c.env, user.id).catch(() => ({
     config: { mcpServers: {} },
     serverNames: [],
@@ -1152,15 +1238,87 @@ app.get('/v1/computers/:id/poll', async (c) => {
   return c.json({ task: candidate, mcpConfig: taskMcp.config });
 });
 
-function parseCapabilitiesList(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string') : [];
-  } catch {
-    return [];
+app.post('/v1/computers/:id/tasks/:taskId/progress', async (c) => {
+  const user = c.get('user');
+  const computerId = c.req.param('id');
+  const taskId = c.req.param('taskId');
+  const body = await readBody<{
+    stdoutDelta?: string;
+    stderrDelta?: string;
+    stdout?: string;
+    stderr?: string;
+  }>(c);
+  const now = Date.now();
+
+  await c.env.DB.prepare('update computers set last_seen_at = ? where id = ? and user_id = ?')
+    .bind(now, computerId, user.id)
+    .run()
+    .catch(() => {});
+
+  const existing = await c.env.DB.prepare(
+    'select status, title, stdout, stderr, started_at as startedAt from tasks where id = ? and user_id = ?',
+  )
+    .bind(taskId, user.id)
+    .first<{
+      status: string;
+      title: string | null;
+      stdout: string | null;
+      stderr: string | null;
+      startedAt: number | null;
+    }>();
+
+  if (!existing) {
+    return c.json({ error: 'not_found', cancelled: true }, 404);
   }
-}
+  if (existing.status === 'cancelled') {
+    return c.json({ ok: true, cancelled: true });
+  }
+
+  const MAX_OUTPUT_CHARS = 120_000;
+  const nextStdout =
+    typeof body.stdout === 'string'
+      ? body.stdout.slice(-MAX_OUTPUT_CHARS)
+      : ((existing.stdout ?? '') + (typeof body.stdoutDelta === 'string' ? body.stdoutDelta : '')).slice(
+          -MAX_OUTPUT_CHARS,
+        );
+  const nextStderr =
+    typeof body.stderr === 'string'
+      ? body.stderr.slice(-MAX_OUTPUT_CHARS)
+      : ((existing.stderr ?? '') + (typeof body.stderrDelta === 'string' ? body.stderrDelta : '')).slice(
+          -MAX_OUTPUT_CHARS,
+        );
+
+  if (body.stdout !== undefined || body.stderr !== undefined || body.stdoutDelta || body.stderrDelta) {
+    const parsed = parseTaskStream(nextStdout);
+    const nextTitle = parsed.title ? deriveTaskTitle(parsed.title, parsed.title) : existing.title ?? null;
+    const durationMs =
+      parsed.durationMs ?? (existing.startedAt ? Math.max(0, now - existing.startedAt) : null);
+
+    await c.env.DB.prepare(
+      'update tasks set title = ?, stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = ?, usage_json = ?, updated_at = ? where id = ? and user_id = ?',
+    )
+      .bind(
+        nextTitle,
+        nextStdout,
+        nextStderr,
+        parsed.result,
+        JSON.stringify(parsed.steps),
+        JSON.stringify(parsed.toolsUsed),
+        durationMs,
+        parsed.usage ? JSON.stringify(parsed.usage) : null,
+        now,
+        taskId,
+        user.id,
+      )
+      .run();
+
+    if (parsed.artifacts.length > 0) {
+      await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts);
+    }
+  }
+
+  return c.json({ ok: true, cancelled: false });
+});
 
 async function resolveDesktopComputerForTask(
   db: D1Database,
@@ -1173,12 +1331,14 @@ async function resolveDesktopComputerForTask(
     .bind(userId)
     .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>();
 
-  const rows = (results ?? []).map((r) => ({
-    id: r.id,
-    name: r.name,
-    capabilities: parseCapabilitiesList(r.capabilities),
-    lastSeenAt: r.lastSeenAt,
-  }));
+  const rows = (results ?? [])
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      capabilities: parseCapabilitiesList(r.capabilities),
+      lastSeenAt: r.lastSeenAt,
+    }))
+    .filter((r) => !r.capabilities.includes(CLOUD_WORKER_CAPABILITY));
   if (rows.length === 0) return null;
 
   const onlineThreshold = Date.now() - 5 * 60_000;
@@ -1205,22 +1365,32 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   const user = c.get('user');
   const taskId = c.req.param('taskId');
   const body = await readBody<{ status: 'completed' | 'failed'; stdout: string; stderr: string; exitCode: number; error: string }>(c);
-  const status = body.status === 'failed' ? 'failed' : 'completed';
+  const requestedStatus = body.status === 'failed' ? 'failed' : 'completed';
   const now = Date.now();
   const stdout = body.stdout ?? '';
   const stderr = body.stderr ?? '';
   const parsed = parseTaskStream(stdout);
+  const existing = await c.env.DB.prepare('select status, title, started_at as startedAt from tasks where id = ? and user_id = ?')
+    .bind(taskId, user.id)
+    .first<{ status: string; title: string | null; startedAt: number | null }>()
+    .catch(() => null);
+  const status = existing?.status === 'cancelled' ? 'cancelled' : requestedStatus;
+  const nextTitle = parsed.title ? deriveTaskTitle(parsed.title, parsed.title) : existing?.title ?? null;
+  const durationMs =
+    parsed.durationMs ?? (existing?.startedAt ? Math.max(0, now - existing.startedAt) : null);
+
   await c.env.DB.prepare(
-    'update tasks set status = ?, stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = coalesce(?, duration_ms), usage_json = coalesce(?, usage_json), exit_code = ?, error = ?, finished_at = ?, updated_at = ? where id = ? and user_id = ?',
+    'update tasks set status = ?, title = ?, stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = coalesce(?, duration_ms), usage_json = coalesce(?, usage_json), exit_code = ?, error = ?, finished_at = ?, updated_at = ? where id = ? and user_id = ?',
   )
     .bind(
       status,
+      nextTitle,
       stdout,
       stderr,
       parsed.result,
       JSON.stringify(parsed.steps),
       JSON.stringify(parsed.toolsUsed),
-      parsed.durationMs ?? null,
+      durationMs,
       parsed.usage ? JSON.stringify(parsed.usage) : null,
       body.exitCode ?? (status === 'completed' ? 0 : 1),
       body.error ?? null,
@@ -1235,12 +1405,12 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
     await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts);
   }
 
-  if (c.env.TEXT_SESSIONS) {
+  if (c.env.TEXT_SESSIONS && status !== 'cancelled') {
     const row = await c.env.DB.prepare(
-      'select session_id as sessionId, description, stdout from tasks where id = ? and user_id = ?',
+      'select session_id as sessionId, description, result, stdout from tasks where id = ? and user_id = ?',
     )
       .bind(taskId, user.id)
-      .first<{ sessionId: string; description: string; stdout: string }>()
+      .first<{ sessionId: string; description: string; result: string | null; stdout: string }>()
       .catch(() => null);
     if (row && row.sessionId.startsWith('imessage:')) {
       const stub = c.env.TEXT_SESSIONS.get(c.env.TEXT_SESSIONS.idFromName(`user:${user.id}`));
@@ -1254,7 +1424,7 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
             taskId,
             description: row.description,
             status,
-            stdout: row.stdout,
+            stdout: row.result || row.stdout,
             error: body.error ?? null,
           }),
         }),
