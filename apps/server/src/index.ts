@@ -68,6 +68,7 @@ import { type Env } from './env.js';
 import {
   createCloudLiveInteraction,
   getCloudVoiceStatus,
+  resolveOpenAiApiKey,
   resolveVoiceKey,
   revokeCloudLiveToken,
   type CloudLiveInteractionInput,
@@ -1643,13 +1644,15 @@ app.post('/v1/chat/stream', async (c) => {
     return c.json({ error: 'invalid_request', message: 'messages array is required' }, 400);
   }
 
-  const [settingsRow, chatgptAccessToken] = await Promise.all([
+  const [settingsRow, chatgptOAuthToken, openAiApiKey] = await Promise.all([
     c.env.DB.prepare('select settings_json from user_settings where user_id = ?')
       .bind(user.id)
       .first<{ settings_json: string }>()
       .catch(() => null),
     userChatGptAccessToken(c.env, user.id).catch(() => undefined),
+    resolveOpenAiApiKey(c.env, user.id).catch(() => undefined),
   ]);
+  const chatgptAccessToken = chatgptOAuthToken || openAiApiKey;
   const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
   const useChatGpt =
     Boolean(chatgptAccessToken) &&
@@ -1962,7 +1965,9 @@ app.post('/v1/memory/ingest', async (c) => {
   const engine = memoryFor(c.env, user.id);
   const run = async () => {
     try {
-      const chatgptAccessToken = await userChatGptAccessToken(c.env, user.id).catch(() => undefined);
+      const chatgptAccessToken =
+        (await userChatGptAccessToken(c.env, user.id).catch(() => undefined)) ||
+        (await resolveOpenAiApiKey(c.env, user.id).catch(() => undefined));
       const apiKey = chatgptAccessToken ? undefined : await resolveVoiceKey(c.env, user.id).catch(() => undefined);
       await engine.ingestSession({
         turns,

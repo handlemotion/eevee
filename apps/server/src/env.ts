@@ -19,6 +19,7 @@ export interface Env {
   BETTER_AUTH_URL?: string;
   SECRETS_KEK?: string;
   GEMINI_API_KEY?: string;
+  OPENAI_API_KEY?: string;
   BOAT_OAUTH_CLIENT_ID?: string;
   BOAT_OAUTH_CLIENT_SECRET?: string;
   BOAT_OAUTH_URL?: string;

@@ -1,6 +1,7 @@
 import { GoogleGenAI, InteractionWebRTCTransport, type InteractionWebRTCConnection } from '@google/genai';
-import type { DeferredToolResult, LiveSessionState, LiveTeardownReason } from '@eevee/shared';
+import { isOpenAiLiveModel, type DeferredToolResult, type LiveSessionState, type LiveTeardownReason } from '@eevee/shared';
 import { END_CALL_TOOL_NAME, type LiveInteractionGrant } from '../live/interactions.js';
+import { connectOpenAiRealtime } from './openai-realtime.js';
 import { RollingCaptions, type CaptionRow, type TranscriptWireEvent } from './rolling-captions.js';
 
 /**
@@ -245,6 +246,14 @@ export class LiveSession {
 
     if (this.deps.connectInteraction !== undefined) {
       const result = await this.deps.connectInteraction(grant, mediaStream);
+      connection = result.connection;
+      transport = result.transport;
+    } else if (grant.provider === 'openai' || isOpenAiLiveModel(grant.model)) {
+      const result = await connectOpenAiRealtime({
+        ephemeralKey: grant.authToken,
+        mediaStream,
+        audioElement: this.deps.audioElement,
+      });
       connection = result.connection;
       transport = result.transport;
     } else {

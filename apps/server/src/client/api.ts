@@ -82,7 +82,7 @@ export interface DeviceSettings {
 }
 
 export interface AccountSettings {
-  model: 'gemini-live-duplex-1' | 'gemini-live-1';
+  model: 'gemini-live-duplex-1' | 'gemini-live-1' | 'gpt-live-1.2' | 'gpt-live-1' | 'gpt-realtime';
   voice: string;
   thinkingLevel: 'low' | 'medium' | 'high';
   idleTimeoutMs: number;

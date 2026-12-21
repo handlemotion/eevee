@@ -6,11 +6,14 @@ import {
   DEFAULT_AUTH_TOKEN_TTL_SECONDS,
   DEFAULT_LIVE_MODEL,
   DEFAULT_LIVE_TOOLS,
+  DEFAULT_OPENAI_VOICE,
   DEFAULT_THINKING_LEVEL,
   DEFAULT_VOICE,
   EEVEE_VOICE_SYSTEM_INSTRUCTION,
   LIVE_INTERACTIONS_API_BASE,
+  OPENAI_VOICES,
   buildEffectiveVoiceSystemInstruction,
+  isOpenAiLiveModel,
   type ThinkingLevel,
   type UserLocation,
 } from '@eevee/shared';
@@ -69,6 +72,7 @@ export interface CloudLiveInteractionInput {
 }
 
 export interface CloudLiveInteractionGrant {
+  provider: 'gemini' | 'openai';
   interactionId: string;
   authToken: string;
   expiresAt: string;
@@ -84,11 +88,32 @@ export async function resolveVoiceKey(env: Env, userId: string): Promise<string>
   return key;
 }
 
-export async function getCloudVoiceStatus(env: Env, userId: string): Promise<{ ready: boolean; source: 'cloud' | 'user-cloud' | 'none' }> {
-  const userKey = await getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined);
-  if (userKey?.trim()) return { ready: true, source: 'user-cloud' };
-  if (env.GEMINI_API_KEY?.trim()) return { ready: true, source: 'cloud' };
-  return { ready: false, source: 'none' };
+export async function resolveOpenAiApiKey(env: Env, userId: string): Promise<string | undefined> {
+  const userKey = await getSecret(env, userId, 'OPENAI_API_KEY').catch(() => undefined);
+  const key = (userKey?.trim() || env.OPENAI_API_KEY?.trim() || '');
+  return key || undefined;
+}
+
+export async function getCloudVoiceStatus(env: Env, userId: string): Promise<{
+  ready: boolean;
+  source: 'cloud' | 'user-cloud' | 'none';
+  geminiReady: boolean;
+  openaiReady: boolean;
+}> {
+  const [userGeminiKey, userOpenAiKey] = await Promise.all([
+    getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined),
+    getSecret(env, userId, 'OPENAI_API_KEY').catch(() => undefined),
+  ]);
+  const geminiReady = Boolean(userGeminiKey?.trim() || env.GEMINI_API_KEY?.trim());
+  const openaiReady = Boolean(userOpenAiKey?.trim() || env.OPENAI_API_KEY?.trim());
+  const hasUserKey = Boolean(userGeminiKey?.trim() || userOpenAiKey?.trim());
+  const hasCloudKey = Boolean(env.GEMINI_API_KEY?.trim() || env.OPENAI_API_KEY?.trim());
+  return {
+    ready: geminiReady || openaiReady,
+    source: hasUserKey ? 'user-cloud' : hasCloudKey ? 'cloud' : 'none',
+    geminiReady,
+    openaiReady,
+  };
 }
 
 export async function createCloudLiveInteraction(
@@ -96,9 +121,17 @@ export async function createCloudLiveInteraction(
   userId: string,
   input: CloudLiveInteractionInput,
 ): Promise<CloudLiveInteractionGrant> {
-  const apiKey = await resolveVoiceKey(env, userId);
   const model = input.model?.trim() || env.LIVE_MODEL?.trim() || DEFAULT_LIVE_MODEL;
-  const voice = input.voice?.trim() || DEFAULT_VOICE;
+  const useOpenAi = isOpenAiLiveModel(model);
+  const openAiKey = useOpenAi ? await resolveOpenAiApiKey(env, userId) : undefined;
+  const geminiKey = useOpenAi ? '' : await resolveVoiceKey(env, userId);
+  if (useOpenAi && !openAiKey) {
+    throw new TokenNotConfiguredError(
+      'OPENAI_API_KEY is not configured. Add your OpenAI API key in Settings.',
+      'openai_key_not_configured',
+    );
+  }
+  const voice = input.voice?.trim() || (useOpenAi ? DEFAULT_OPENAI_VOICE : DEFAULT_VOICE);
   const thinkingLevel = input.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
   const ttlSeconds = Math.min(Math.max(input.tokenTtlSeconds ?? DEFAULT_AUTH_TOKEN_TTL_SECONDS, 60), 1800);
   const expireTimeIso = new Date(Date.now() + ttlSeconds * 1000).toISOString();
@@ -216,6 +249,81 @@ export async function createCloudLiveInteraction(
     toolContextHint,
   });
 
+  const combinedMemoryContext = [memorySeed.context.trim(), input.memoryContext?.trim() ?? '']
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (useOpenAi && openAiKey) {
+    const resolvedOpenAiVoice = (OPENAI_VOICES as readonly string[]).includes(voice.toLowerCase())
+      ? voice.toLowerCase()
+      : DEFAULT_OPENAI_VOICE;
+    const openAiTools = mergedTools
+      .filter((t) => t.type === 'function' && typeof t.name === 'string')
+      .map((t) => ({
+        type: 'function',
+        name: t.name,
+        description: typeof t.description === 'string' ? t.description : t.name,
+        parameters:
+          t.parameters && typeof t.parameters === 'object'
+            ? t.parameters
+            : { type: 'object', properties: {} },
+      }));
+    const fullInstructions = [effectiveSystemInstruction, combinedMemoryContext].filter(Boolean).join('\n\n');
+
+    const secretRes = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${openAiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        session: {
+          type: 'realtime',
+          model,
+          ...(fullInstructions ? { instructions: fullInstructions } : {}),
+          audio: {
+            input: {
+              transcription: { model: 'gpt-4o-mini-transcribe' },
+            },
+            output: {
+              voice: resolvedOpenAiVoice,
+            },
+          },
+          ...(openAiTools.length > 0 ? { tools: openAiTools } : {}),
+        },
+      }),
+    });
+
+    if (!secretRes.ok) {
+      const text = await secretRes.text().catch(() => '');
+      throw new Error(`Could not create OpenAI Realtime session (${secretRes.status}): ${text.slice(0, 220)}`);
+    }
+
+    const secretData = (await secretRes.json()) as {
+      value?: string;
+      expires_at?: number;
+      session?: { id?: string };
+    };
+    if (!secretData.value) {
+      throw new Error('OpenAI Realtime client_secrets response missing value');
+    }
+
+    const expiresAtIso =
+      typeof secretData.expires_at === 'number' && Number.isFinite(secretData.expires_at)
+        ? new Date(secretData.expires_at * 1000).toISOString()
+        : expireTimeIso;
+
+    return {
+      provider: 'openai',
+      interactionId: secretData.session?.id ?? `oai_rt_${crypto.randomUUID().slice(0, 12)}`,
+      authToken: secretData.value,
+      expiresAt: expiresAtIso,
+      model,
+      voice: resolvedOpenAiVoice,
+      thinkingLevel,
+    };
+  }
+
   const createBody: Record<string, unknown> = {
     model,
     store: false,
@@ -227,10 +335,6 @@ export async function createCloudLiveInteraction(
     },
   };
 
-  const combinedMemoryContext = [memorySeed.context.trim(), input.memoryContext?.trim() ?? '']
-    .filter(Boolean)
-    .join('\n\n');
-
   if (combinedMemoryContext) {
     createBody.input = combinedMemoryContext;
     createBody.input_mode = 'silent';
@@ -238,7 +342,7 @@ export async function createCloudLiveInteraction(
 
   const createRes = await fetch(`${LIVE_INTERACTIONS_API_BASE}/interactions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
     body: JSON.stringify(createBody),
   });
 
@@ -254,7 +358,7 @@ export async function createCloudLiveInteraction(
     `${LIVE_INTERACTIONS_API_BASE}/interactions/${encodeURIComponent(created.id)}/auth_tokens`,
     {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
       body: JSON.stringify({ expire_time: expireTimeIso }),
     },
   );
@@ -268,6 +372,7 @@ export async function createCloudLiveInteraction(
   if (!tokenData.auth_token) throw new Error('Ephemeral token response missing auth_token');
 
   return {
+    provider: 'gemini',
     interactionId: created.id,
     authToken: tokenData.auth_token,
     expiresAt: tokenData.expires_at ?? expireTimeIso,
@@ -283,6 +388,8 @@ export async function revokeCloudLiveToken(
   interactionId: string,
   authToken: string,
 ): Promise<void> {
+  // OpenAI Realtime client_secrets are short-lived and have no revoke endpoint.
+  if (interactionId.startsWith('oai_rt_') || authToken.startsWith('ek_')) return;
   const apiKey = await resolveVoiceKey(env, userId).catch(() => '');
   if (!apiKey) return;
   await fetch(
