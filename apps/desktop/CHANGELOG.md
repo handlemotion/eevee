@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.3](https://github.com/handlemotion/eevee/compare/desktop-v0.13.2...desktop-v0.13.3) (2026-12-21)
+
+
+### Fixes
+
+* **chat:** restore proactive assistant persona and strip markdown styling ([#33](https://github.com/handlemotion/eevee/issues/33)) ([8b79780](https://github.com/handlemotion/eevee/commit/8b7978081cc1a7faa758b4df50dc68b8b239b84b))
+* **desktop:** prefer MacBook mic over AirPods HFP and improve casual/Spanish wake-word recall ([f09126a](https://github.com/handlemotion/eevee/commit/f09126abc30af8cb19b9504a982be9b13262a562))
+
 ## [0.13.2](https://github.com/handlemotion/eevee/compare/desktop-v0.13.1...desktop-v0.13.2) (2026-12-21)
 
 
