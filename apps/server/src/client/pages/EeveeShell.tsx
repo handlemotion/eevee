@@ -1,4 +1,5 @@
 import { IconBrain } from '@central-icons-react/round-filled-radius-2-stroke-2/IconBrain';
+import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
 import { IconKeyhole2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconKeyhole2';
 import { IconPuzzle } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPuzzle';
 import { IconMagnifyingGlass2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconMagnifyingGlass2';
@@ -240,10 +241,11 @@ const LEGACY_VOICE_CALL_GAP_MS = 3 * 60_000;
 
 function formatCallDuration(startedAt: number, endedAt?: number): string {
   const secs = Math.max(0, Math.round(((endedAt ?? Date.now()) - startedAt) / 1000));
-  if (secs < 60) return `${secs}s`;
+  if (secs < 60) return `${secs} ${secs === 1 ? 'sec' : 'secs'}`;
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
-  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+  const minLabel = `${mins} ${mins === 1 ? 'min' : 'mins'}`;
+  return rem > 0 ? `${minLabel} ${rem}s` : minLabel;
 }
 
 function parseSyncedCallEntry(m: SyncedChatMessage): CallChatEntry {
@@ -380,7 +382,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSection, setActiveSection] = useState<ActiveSection>(getInitialSection);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [stickToBottom, setStickToBottom] = useState(true);
   const [composerHeight, setComposerHeight] = useState(76);
@@ -1125,114 +1126,23 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     }));
   };
 
-  const handleDismissCall = async (entry: CallChatEntry) => {
-    const idsToDelete = entry.legacyIds && entry.legacyIds.length > 0 ? entry.legacyIds : [entry.id];
-    if (bridge?.deleteChatEntry) {
-      for (const id of idsToDelete) {
-        await bridge.deleteChatEntry(id).catch(() => undefined);
-      }
-      return;
-    }
-    const idSet = new Set(idsToDelete);
-    setChatState((prev) => ({
-      ...prev,
-      entries: prev.entries.filter((item) => !idSet.has(item.id)),
-    }));
-    for (const id of idsToDelete) {
-      void api(`/v1/chat/messages/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: { 'x-eevee-device-id': webDeviceIdRef.current },
-      }).catch(() => undefined);
-    }
-  };
-
   const renderCallBubble = (entry: CallChatEntry) => {
-    const isExpanded = Boolean(expandedCallIds[entry.id]);
     const isLive = entry.status === 'active';
-    const turnCount = entry.turns.length;
 
     return (
-      <div key={entry.id} className="animate-rise-in mt-3 flex justify-center">
-        <div className="group w-full max-w-[440px] rounded-[14px] border border-[var(--canvas-border)] bg-[var(--dork-bubble)] px-3.5 py-2.5 text-[13px] text-[var(--text)]">
-          <div className="flex items-center justify-between gap-2.5">
-            <button
-              type="button"
-              onClick={() =>
-                turnCount > 0 &&
-                setExpandedCallIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
-              }
-              className={`flex min-w-0 flex-1 items-center gap-2.5 border-0 bg-transparent p-0 text-left ${
-                turnCount > 0 ? 'cursor-pointer' : 'cursor-default'
-              }`}
-            >
-              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--sidebar-item-active)] text-[var(--ink)]">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
-                </svg>
-              </span>
-
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  {isLive ? <StatusDot tone="connected" /> : null}
-                  <span className="font-medium text-[var(--ink)]">
-                    {isLive ? 'Voice call · Live' : `Voice call · ${formatCallDuration(entry.startedAt, entry.endedAt)}`}
-                  </span>
-                  <span className="text-[11.5px] text-[var(--muted)]">{formatTimestamp(entry.startedAt)}</span>
-                </div>
-                <div className="truncate text-[12px] text-[var(--muted)]">
-                  {isLive
-                    ? turnCount > 0
-                      ? `${turnCount} spoken ${turnCount === 1 ? 'turn' : 'turns'}…`
-                      : 'Listening…'
-                    : entry.summary || `${turnCount} spoken ${turnCount === 1 ? 'turn' : 'turns'}`}
-                </div>
-              </div>
-            </button>
-
-            <div className="flex shrink-0 items-center gap-1">
-              {turnCount > 0 ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedCallIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
-                  }
-                  className="cursor-pointer rounded-[6px] border-0 bg-transparent px-2 py-1 text-[11.5px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]"
-                >
-                  {isExpanded ? 'Hide' : `Transcript (${turnCount})`}
-                </button>
-              ) : null}
-              {!isLive ? (
-                <button
-                  type="button"
-                  onClick={() => void handleDismissCall(entry)}
-                  title="Remove call from chat"
-                  aria-label="Remove call from chat"
-                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--muted)] opacity-0 transition-opacity hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)] group-hover:opacity-100"
-                >
-                  ×
-                </button>
-              ) : null}
-            </div>
-          </div>
-
-          {isExpanded && turnCount > 0 ? (
-            <div
-              data-selectable
-              className="mt-2.5 flex max-h-[240px] flex-col gap-1.5 overflow-y-auto border-t border-[var(--canvas-border)] pt-2.5 text-[12.5px] leading-[1.45]"
-            >
-              {entry.turns.map((turn, i) => (
-                <div key={`${entry.id}-t-${i}`} className="flex gap-2">
-                  <span className="w-11 shrink-0 text-[11.5px] font-medium text-[var(--muted)]">
-                    {turn.source === 'user' ? 'You' : 'Eevee'}
-                  </span>
-                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[var(--text)]">
-                    {turn.text}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
+      <div
+        key={entry.id}
+        title={formatTimestamp(entry.startedAt)}
+        className="animate-rise-in flex items-center justify-center gap-1.5 py-4 text-[12.5px] text-[var(--muted)] select-none"
+      >
+        {isLive ? (
+          <StatusDot tone="connected" />
+        ) : (
+          <IconCall size={13} aria-hidden="true" className="shrink-0 opacity-75" />
+        )}
+        <span>
+          {isLive ? 'In a call' : `Called for ${formatCallDuration(entry.startedAt, entry.endedAt)}`}
+        </span>
       </div>
     );
   };
@@ -1246,7 +1156,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
               key={att.id}
               src={`data:${att.mimeType};base64,${att.dataBase64}`}
               alt={att.name}
-              className="max-h-[180px] max-w-[260px] rounded-[12px] object-cover"
+              className="max-h-[180px] max-w-[260px] rounded-[16px] object-cover"
             />
           ))}
         </div>
@@ -1256,7 +1166,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         <div
           data-selectable
           title={formatTimestamp(entry.at)}
-          className="max-w-[80%] whitespace-pre-wrap break-words rounded-[12px] bg-[var(--user-bubble)] px-3.5 py-2 text-[14px] leading-[1.4286] text-[var(--user-bubble-fg)]"
+          className="max-w-[80%] whitespace-pre-wrap break-words rounded-[20px] bg-[var(--user-bubble)] px-4 py-2 text-[14px] leading-[1.4286] text-[var(--user-bubble-fg)]"
         >
           {entry.text}
         </div>
@@ -1273,7 +1183,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       <div
         data-selectable
         title={formatTimestamp(entry.at)}
-        className={`max-w-[80%] break-words rounded-[12px] px-3.5 py-2 text-[14px] leading-[1.4286] ${
+        className={`max-w-[80%] break-words rounded-[20px] px-4 py-2 text-[14px] leading-[1.4286] ${
           entry.error
             ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
             : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
