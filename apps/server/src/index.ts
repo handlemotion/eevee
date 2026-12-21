@@ -1,11 +1,23 @@
 import {
   LIVE_INTERACTIONS_API_BASE,
+  deriveTaskTitle,
   formatCurrentTimeContext,
+  parseStoredSteps,
+  parseStoredStringList,
+  parseStoredUsage,
+  parseTaskStream,
   type ConfirmationDecision,
   type NewConfirmationRequest,
+  type TaskArtifactSummary,
 } from '@eevee/shared';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import {
+  getTaskArtifact,
+  listArtifactCountsByTask,
+  listTaskArtifacts,
+  upsertTaskArtifacts,
+} from './tasks/artifacts.js';
 import { AntigravityError } from './antigravity/agy.js';
 import {
   disconnectAntigravity,
@@ -334,32 +346,140 @@ function taskStub(env: Env, userId: string): DurableObjectStub {
   return env.TASKS.get(env.TASKS.idFromName(`user:${userId}`));
 }
 
+interface RawTaskRow {
+  id: string;
+  sessionId: string;
+  title: string | null;
+  description: string;
+  status: string;
+  target: string;
+  computerId: string | null;
+  sandboxId: string | null;
+  commandId: string | null;
+  runner: string;
+  model: string | null;
+  urgency: string;
+  result: string | null;
+  stdout: string;
+  stderr: string;
+  stepsJson: string | null;
+  toolsUsedJson: string | null;
+  durationMs: number | null;
+  usageJson: string | null;
+  exitCode: number | null;
+  error: string | null;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  updatedAt: number;
+}
+
+const TASK_SELECT_COLUMNS =
+  'id, session_id as sessionId, title, description, status, target, computer_id as computerId, ' +
+  'sandbox_id as sandboxId, command_id as commandId, runner, model, urgency, result, stdout, stderr, ' +
+  'steps_json as stepsJson, tools_used_json as toolsUsedJson, duration_ms as durationMs, usage_json as usageJson, ' +
+  'exit_code as exitCode, error, created_at as createdAt, started_at as startedAt, finished_at as finishedAt, updated_at as updatedAt';
+
+function serializeTaskRow(row: RawTaskRow, artifacts: TaskArtifactSummary[] = []) {
+  let steps = parseStoredSteps(row.stepsJson);
+  let toolsUsed = parseStoredStringList(row.toolsUsedJson);
+  let result = row.result ?? '';
+  let usage = parseStoredUsage(row.usageJson) ?? null;
+
+  if (!result && row.stdout) {
+    const parsed = parseTaskStream(row.stdout);
+    result = parsed.result;
+    if (steps.length === 0 && parsed.steps.length > 0) steps = parsed.steps;
+    if (toolsUsed.length === 0 && parsed.toolsUsed.length > 0) toolsUsed = parsed.toolsUsed;
+    if (!usage && parsed.usage) usage = parsed.usage;
+  }
+
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    title: deriveTaskTitle(row.description, row.title),
+    description: row.description,
+    status: row.status,
+    target: row.target,
+    computerId: row.computerId,
+    sandboxId: row.sandboxId,
+    commandId: row.commandId,
+    runner: row.runner,
+    model: row.model,
+    urgency: row.urgency,
+    result,
+    stdout: row.stdout,
+    stderr: row.stderr,
+    steps,
+    toolsUsed,
+    artifacts,
+    durationMs:
+      row.durationMs ??
+      (row.startedAt && row.finishedAt ? Math.max(0, row.finishedAt - row.startedAt) : null),
+    usage,
+    exitCode: row.exitCode,
+    error: row.error,
+    createdAt: row.createdAt,
+    startedAt: row.startedAt,
+    finishedAt: row.finishedAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 app.get('/v1/tasks', async (c) => {
   const user = c.get('user');
   const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 30), 1), 100);
   const { results } = await c.env.DB.prepare(
-    'select id, session_id as sessionId, description, status, target, computer_id as computerId, sandbox_id as sandboxId, command_id as commandId, runner, model, urgency, stdout, stderr, exit_code as exitCode, error, created_at as createdAt, started_at as startedAt, finished_at as finishedAt, updated_at as updatedAt from tasks where user_id = ? order by created_at desc limit ?',
+    `select ${TASK_SELECT_COLUMNS} from tasks where user_id = ? order by created_at desc limit ?`,
   )
     .bind(user.id, limit)
-    .all();
-  return c.json({ tasks: results });
+    .all<RawTaskRow>();
+  const artifactsByTask = await listArtifactCountsByTask(
+    c.env,
+    user.id,
+    results.map((r) => r.id),
+  );
+  return c.json({
+    tasks: results.map((row) => serializeTaskRow(row, artifactsByTask.get(row.id) ?? [])),
+  });
 });
 
 app.get('/v1/tasks/:id', async (c) => {
   const user = c.get('user');
+  const taskId = c.req.param('id');
   const row = await c.env.DB.prepare(
-    'select id, session_id as sessionId, description, status, target, computer_id as computerId, sandbox_id as sandboxId, command_id as commandId, runner, model, urgency, stdout, stderr, exit_code as exitCode, error, created_at as createdAt, started_at as startedAt, finished_at as finishedAt, updated_at as updatedAt from tasks where id = ? and user_id = ?',
+    `select ${TASK_SELECT_COLUMNS} from tasks where id = ? and user_id = ?`,
   )
-    .bind(c.req.param('id'), user.id)
-    .first();
+    .bind(taskId, user.id)
+    .first<RawTaskRow>();
   if (!row) return c.json({ error: 'not_found' }, 404);
-  return c.json({ task: row });
+  const artifacts = await listTaskArtifacts(c.env, user.id, taskId);
+  return c.json({ task: serializeTaskRow(row, artifacts) });
+});
+
+app.get('/v1/tasks/:id/artifacts', async (c) => {
+  const user = c.get('user');
+  const taskId = c.req.param('id');
+  const exists = await c.env.DB.prepare('select id from tasks where id = ? and user_id = ?')
+    .bind(taskId, user.id)
+    .first();
+  if (!exists) return c.json({ error: 'not_found' }, 404);
+  const artifacts = await listTaskArtifacts(c.env, user.id, taskId);
+  return c.json({ artifacts });
+});
+
+app.get('/v1/tasks/:id/artifacts/:artifactId', async (c) => {
+  const user = c.get('user');
+  const artifact = await getTaskArtifact(c.env, user.id, c.req.param('id'), c.req.param('artifactId'));
+  if (!artifact) return c.json({ error: 'not_found' }, 404);
+  return c.json({ artifact });
 });
 
 app.post('/v1/tasks', async (c) => {
   const user = c.get('user');
   const body = await readBody<{
     description: string;
+    title: string;
     target: 'cloud' | 'computer' | 'boat';
     computerId: string;
     model: string;
@@ -378,6 +498,7 @@ app.post('/v1/tasks', async (c) => {
     body: JSON.stringify({
       userId: user.id,
       description: body.description.trim(),
+      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : undefined,
       target,
       computerId: body.computerId,
       model: body.model,
@@ -741,13 +862,21 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   const body = await readBody<{ status: 'completed' | 'failed'; stdout: string; stderr: string; exitCode: number; error: string }>(c);
   const status = body.status === 'failed' ? 'failed' : 'completed';
   const now = Date.now();
+  const stdout = body.stdout ?? '';
+  const stderr = body.stderr ?? '';
+  const parsed = parseTaskStream(stdout);
   await c.env.DB.prepare(
-    'update tasks set status = ?, stdout = ?, stderr = ?, exit_code = ?, error = ?, finished_at = ?, updated_at = ? where id = ? and user_id = ?',
+    'update tasks set status = ?, stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = coalesce(?, duration_ms), usage_json = coalesce(?, usage_json), exit_code = ?, error = ?, finished_at = ?, updated_at = ? where id = ? and user_id = ?',
   )
     .bind(
       status,
-      body.stdout ?? '',
-      body.stderr ?? '',
+      stdout,
+      stderr,
+      parsed.result,
+      JSON.stringify(parsed.steps),
+      JSON.stringify(parsed.toolsUsed),
+      parsed.durationMs ?? null,
+      parsed.usage ? JSON.stringify(parsed.usage) : null,
       body.exitCode ?? (status === 'completed' ? 0 : 1),
       body.error ?? null,
       now,
@@ -756,6 +885,10 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
       user.id,
     )
     .run();
+
+  if (parsed.artifacts.length > 0) {
+    await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts);
+  }
 
   if (c.env.TEXT_SESSIONS) {
     const row = await c.env.DB.prepare(

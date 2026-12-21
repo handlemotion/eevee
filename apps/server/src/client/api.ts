@@ -1,6 +1,12 @@
-import type { DiscoveredTv } from '@eevee/shared';
+import type {
+  DiscoveredTv,
+  TaskArtifact,
+  TaskArtifactSummary,
+  TaskStep,
+  TaskUsage,
+} from '@eevee/shared';
 
-export type { DiscoveredTv };
+export type { DiscoveredTv, TaskArtifact, TaskArtifactSummary, TaskStep, TaskUsage };
 
 export interface SessionUser {
   id?: string;
@@ -177,13 +183,23 @@ export interface StartedTaskMeta {
 export interface CloudTaskSummary {
   id: string;
   sessionId?: string;
+  title?: string | null;
   description: string;
   status: string;
   target: 'cloud' | 'computer' | 'boat';
+  model?: string | null;
+  runner?: string | null;
+  result?: string | null;
   stdout?: string | null;
   stderr?: string | null;
   error?: string | null;
+  steps?: TaskStep[];
+  toolsUsed?: string[];
+  artifacts?: TaskArtifactSummary[];
+  durationMs?: number | null;
+  usage?: TaskUsage | null;
   createdAt: number;
+  startedAt?: number | null;
   updatedAt?: number | null;
   finishedAt?: number | null;
 }

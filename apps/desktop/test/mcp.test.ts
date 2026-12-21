@@ -226,10 +226,12 @@ test('McpManager connects HTTP email MCP server, encrypts secrets, toggles tools
     assert.equal(saved.tools.length, 2);
     assert.ok(!JSON.stringify(saved).includes('mail_secret_token_9988'));
 
-    // Verify encrypted secret on disk with 0600 mode and zero plaintext leak.
+    // Verify encrypted secret on disk with 0600 mode (POSIX) and zero plaintext leak.
     const rawSecrets = readFileSync(join(dir, 'mcp-secrets.enc.json'), 'utf8');
     assert.ok(!rawSecrets.includes('mail_secret_token_9988'));
-    assert.equal(statSync(join(dir, 'mcp-secrets.enc.json')).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(dir, 'mcp-secrets.enc.json')).mode & 0o777, 0o600);
+    }
 
     // Bearer header and session ID must be attached on subsequent requests.
     assert.equal(observedHeaders[0]?.Authorization, 'Bearer mail_secret_token_9988');
