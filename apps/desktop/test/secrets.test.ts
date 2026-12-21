@@ -44,7 +44,9 @@ test('DesktopStore encrypts API key via safeStorage (Keychain), enforces 0600, a
 
     const rawFile = readFileSync(join(dir, 'secrets.enc.json'), 'utf8');
     assert.ok(!rawFile.includes(secret), 'plaintext key must never appear on disk');
-    assert.equal(statSync(join(dir, 'secrets.enc.json')).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(dir, 'secrets.enc.json')).mode & 0o777, 0o600);
+    }
 
     // Reload from a fresh store instance.
     const reloaded = new DesktopStore({
