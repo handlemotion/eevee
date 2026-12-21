@@ -952,6 +952,7 @@ async function createChatWindow(): Promise<BrowserWindow> {
     ...(iconPath !== undefined ? { icon: iconPath } : {}),
     autoHideMenuBar: !isMac,
     titleBarStyle: isMac ? 'hiddenInset' : 'default',
+    ...(isMac ? { trafficLightPosition: { x: 14, y: 14 } } : {}),
     hasShadow: true,
     resizable: true,
     movable: true,
