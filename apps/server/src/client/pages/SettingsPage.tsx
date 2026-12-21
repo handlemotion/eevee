@@ -1017,7 +1017,7 @@ export function SettingsPage({
     <div
       className={
         isEmbedded
-          ? 'flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pt-10 pb-12'
+          ? 'flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pt-6 pb-8 sm:px-6 sm:pt-10 sm:pb-12'
           : 'min-h-dvh px-4 pb-[72px] flex justify-center'
       }
     >
