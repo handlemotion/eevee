@@ -15,6 +15,7 @@ import {
   globalShortcut,
   ipcMain,
   nativeTheme,
+  powerMonitor,
   safeStorage,
   screen,
   session as electronSession,
@@ -26,6 +27,13 @@ import {
   isTimerReflexToolName,
   PLACES_REFLEX_TOOLS,
   TIMER_REFLEX_TOOLS,
+  DESKTOP_LOCAL_TOOLS,
+  DESKTOP_LOCAL_TOOLS_HINT,
+  DESKTOP_LOCAL_TOOL_NAMES,
+  LIVE_INTERACTIONS_API_BASE,
+  formatDesktopContextHint,
+  type DesktopClientAction,
+  type DesktopContext,
   type DiscoveredTv,
 } from '@eevee/shared';
 import { BackendClient, BackendHttpError, type CloudComputerConfig } from './backend-client.js';
@@ -47,6 +55,16 @@ import type {
   WakeWordEngineState,
 } from './bridge.js';
 import { loadDesktopConfig } from './config.js';
+import { ActiveWindowTracker, type ActiveWindowInfo } from './context/active-window.js';
+import {
+  buildDesktopContext,
+  buildScreenDescriptionRequest,
+  detectDesktopIntent,
+  executeDesktopLocalTool,
+  extractGeminiText,
+  readClipboardSnapshot,
+  writeClipboardText,
+} from './context/desktop-context.js';
 import {
   CUA_QUICKSTART_URL,
   launchCuaPermissionsGrant,
@@ -135,6 +153,7 @@ let mcpManager: McpManager;
 let backend: BackendClient;
 let tray: TrayController;
 let updater: UpdateController | undefined;
+let activeWindowTracker: ActiveWindowTracker | undefined;
 let localBridge: LocalBridgeServer | undefined;
 let desktopTvController: DesktopLgTvController | undefined;
 let desktopTimerManager: DesktopTimerManager | undefined;
@@ -266,6 +285,7 @@ function positionChatAppWindow(win: BrowserWindow): void {
 
 function showComposerWindow(): void {
   if (chatWindow === undefined || chatWindow.isDestroyed()) return;
+  noteSummon();
   if (chatWindow.isMinimized()) {
     chatWindow.restore();
   }
@@ -280,6 +300,7 @@ function showComposerWindow(): void {
 
 function showChatWindow(draft?: ComposerDraftTransfer): void {
   if (chatWindow === undefined || chatWindow.isDestroyed()) return;
+  noteSummon();
   if (chatWindow.isMinimized()) {
     chatWindow.restore();
   }
@@ -293,6 +314,62 @@ function showChatWindow(draft?: ComposerDraftTransfer): void {
     chatWindow.webContents.send('granola:chat-draft', draft);
   }
   void chatService?.syncFromCloud();
+}
+
+/** Background poll for the frontmost app name: cheap text metadata only, never screenshots. */
+const ACTIVE_WINDOW_POLL_MS: Partial<Record<NodeJS.Platform, number>> = {
+  darwin: 3_000,
+  linux: 3_000,
+  // One-shot PowerShell is heavier, so Windows samples less often (plus on every summon).
+  win32: 8_000,
+};
+const DESKTOP_CONTEXT_WAIT_MS = 500;
+const DESKTOP_CHAT_CAPABILITIES = ['set_clipboard'];
+
+function isEeveeWindowFocused(): boolean {
+  return BrowserWindow.getFocusedWindow() !== null;
+}
+
+function isOwnAppInfo(info: ActiveWindowInfo): boolean {
+  if (info.pid !== undefined && info.pid === process.pid) return true;
+  if (info.bundleId === 'com.handlemotion.eevee' || info.bundleId === 'com.github.Electron') return true;
+  return /^(eevee|electron)(\.exe)?$/i.test(info.app.trim());
+}
+
+/** Remember what the user was looking at right before Eevee takes focus. */
+function noteSummon(): void {
+  if (!isEeveeWindowFocused()) void activeWindowTracker?.sample();
+}
+
+async function currentActiveWindow(): Promise<ActiveWindowInfo | null> {
+  return (await activeWindowTracker?.current(DESKTOP_CONTEXT_WAIT_MS)) ?? null;
+}
+
+/** One-shot vision read of a screenshot the user asked Eevee to look at (voice capture_screen). */
+async function describeScreenshot(image: ChatAttachment, question?: string): Promise<string> {
+  const request = buildScreenDescriptionRequest(image, question);
+  const generationConfig = { thinkingConfig: { thinkingLevel: 'low' } };
+  if (store.getCloudSession() !== undefined) {
+    const response = await backend.generateAgentTurn({ ...request, generationConfig });
+    return extractGeminiText(response);
+  }
+  const { key } = store.getApiKey();
+  if (key === undefined) throw new Error('Sign in to Eevee to let her look at your screen.');
+  const res = await fetch(`${LIVE_INTERACTIONS_API_BASE}/models/gemini-3.5-flash-lite:generateContent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify(request),
+  });
+  if (!res.ok) throw new Error(`Screen read failed (${res.status})`);
+  return extractGeminiText(await res.json());
+}
+
+function applyDesktopClientActions(actions: DesktopClientAction[]): void {
+  for (const action of actions) {
+    if (action.type === 'set_clipboard') {
+      void writeClipboardText(clipboard, action.text);
+    }
+  }
 }
 
 async function capturePrimaryScreenAttachment(): Promise<ChatAttachment | null> {
@@ -1198,6 +1275,7 @@ function registerIpcHandlers(): void {
     const localTvReady = Boolean(desktopTvController?.isConfigured()) && !hasMcpTvTool;
     const localMediaReady = Boolean(desktopMediaController) && !hasMcpMediaTool;
     const localHomeReady = Boolean(desktopHomeController?.isConfigured()) && !hasMcpHomeTool;
+    const mcpToolNames = new Set(mcpToolset.declarations.map((t) => t.name));
     const tools = [
       ...DEFAULT_LIVE_TOOLS,
       ...TIMER_REFLEX_TOOLS,
@@ -1205,6 +1283,7 @@ function registerIpcHandlers(): void {
       ...(localTvReady ? [DESKTOP_TV_CONTROL_TOOL] : []),
       ...(localMediaReady ? [MEDIA_CONTROL_TOOL] : []),
       ...(localHomeReady ? [HOME_CONTROL_TOOL] : []),
+      ...DESKTOP_LOCAL_TOOLS.filter((t) => !mcpToolNames.has(t.name)),
       ...mcpToolset.declarations,
     ];
     const localReflexHints = [
@@ -1219,8 +1298,10 @@ function registerIpcHandlers(): void {
       localHomeReady
         ? 'You have direct local LAN smart-home control via home_control (Hue / Home Assistant lights, switches, brightness, scenes) — call it directly without using delegate_task.'
         : '',
+      DESKTOP_LOCAL_TOOLS_HINT,
     ].filter(Boolean);
     const combinedContextHint = [mcpToolset.contextHint, ...localReflexHints].filter(Boolean).join(' ');
+    const desktopContext = buildDesktopContext({ window: await currentActiveWindow() });
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
     // Primary path: mint the ephemeral voice grant from the cloud server so no Gemini API key is needed locally.
@@ -1238,6 +1319,7 @@ function registerIpcHandlers(): void {
         ),
         tools,
         ...(opts?.sdpOffer ? { sdpOffer: opts.sdpOffer } : {}),
+        ...(desktopContext ? { desktopContext } : {}),
       });
     }
 
@@ -1255,7 +1337,7 @@ function registerIpcHandlers(): void {
       thinkingLevel: settings.thinkingLevel,
       systemInstruction: settings.systemInstruction,
       tools,
-      ...(combinedContextHint !== '' ? { toolContextHint: combinedContextHint } : {}),
+      toolContextHint: [combinedContextHint, formatDesktopContextHint(desktopContext)].filter(Boolean).join('\n\n'),
       ...(memoryContext !== undefined ? { memoryContext } : {}),
     });
   });
@@ -1297,6 +1379,15 @@ function registerIpcHandlers(): void {
       input: { callId: string; name: string; arguments: Record<string, unknown>; sessionId: string },
     ) => {
       try {
+        if (DESKTOP_LOCAL_TOOL_NAMES.has(input.name) && !mcpManager.hasQualifiedTool(input.name)) {
+          const local = await executeDesktopLocalTool(input.name, input.arguments ?? {}, {
+            clipboard,
+            getActiveWindow: currentActiveWindow,
+            captureScreen: capturePrimaryScreenAttachment,
+            describeScreen: describeScreenshot,
+          });
+          if (local) return local;
+        }
         if (isTimerReflexToolName(input.name) && desktopTimerManager) {
           return desktopTimerManager.execute(input.name, input.arguments);
         }
@@ -1515,10 +1606,24 @@ function registerIpcHandlers(): void {
       if (input.mode === 'task') {
         void chatService.sendTask({ description: input.text, attachments });
       } else {
+        // Situational awareness: always the app/window/URL as text; clipboard and a screenshot
+        // only when the message asks for them ("summarize what I copied", "look at this").
+        const intent = detectDesktopIntent(input.text ?? '');
+        if (intent.screen && !attachments.some((att) => att.mimeType.startsWith('image/'))) {
+          const shot = await capturePrimaryScreenAttachment();
+          if (shot) attachments.push(shot);
+        }
+        const desktopContext: Promise<DesktopContext | undefined> = Promise.all([
+          currentActiveWindow().catch(() => null),
+          intent.clipboard ? readClipboardSnapshot(clipboard) : Promise.resolve(null),
+        ]).then(([window, clip]) =>
+          buildDesktopContext({ window, clipboard: clip, capabilities: DESKTOP_CHAT_CAPABILITIES }),
+        );
         void chatService.sendChatMessage({
           text: input.text,
           thinking: input.thinking ?? 'auto',
           attachments,
+          desktopContext,
         });
       }
     },
@@ -1812,7 +1917,18 @@ if (!gotSingleInstanceLock) {
       getComputerTaskRunner: () => computerTaskRunner,
       isCuaInstalled: () => cuaStatus.installed,
       onStateChange: (snapshot) => broadcastChatState(snapshot),
+      onClientActions: applyDesktopClientActions,
     });
+
+    activeWindowTracker = new ActiveWindowTracker({
+      platform: process.platform,
+      pollIntervalMs: ACTIVE_WINDOW_POLL_MS[process.platform] ?? 0,
+      isOwnAppFocused: isEeveeWindowFocused,
+      isOwnApp: isOwnAppInfo,
+      idleSkipMs: 2 * 60_000,
+      getIdleMs: () => powerMonitor.getSystemIdleTime() * 1000,
+    });
+    activeWindowTracker.start();
 
     computerTaskRunner = new ComputerTaskRunner({
       getBackend: () => backend,
@@ -2086,6 +2202,7 @@ if (!gotSingleInstanceLock) {
     // Global shortcut for instant hands-free trigger or stop.
     tray.setCallShortcut(GLOBAL_SHORTCUT);
     const callShortcutRegistered = globalShortcut.register(GLOBAL_SHORTCUT, () => {
+      noteSummon();
       if (!store.getApiKeyStatus().configured) {
         void startCloudSignIn();
         return;
@@ -2130,6 +2247,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', () => {
+    activeWindowTracker?.stop();
     isQuitting = true;
     globalShortcut.unregisterAll();
     if (confirmationPoll !== undefined) clearTimeout(confirmationPoll);

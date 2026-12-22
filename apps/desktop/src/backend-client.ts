@@ -7,6 +7,8 @@
 import type {
   ConfirmationRequest,
   DeferredToolResult,
+  DesktopClientAction,
+  DesktopContext,
   DiscoveredTv,
   EphemeralTokenResponse,
   ToolResult,
@@ -142,6 +144,7 @@ export class BackendClient {
     memoryContext?: string;
     tools?: LiveInteractionTool[];
     sdpOffer?: string;
+    desktopContext?: DesktopContext;
   }): Promise<LiveInteractionGrant> {
     return this.request('/v1/live/interactions', {
       method: 'POST',
@@ -411,11 +414,13 @@ export class BackendClient {
       mode: ChatThinkingMode;
       systemInstruction?: string;
       timeZone?: string;
+      desktopContext?: DesktopContext;
     },
     onDelta: (
       delta: string,
       queries: string[],
       startedTasks?: Array<{ taskId: string; description: string; target: 'cloud' | 'computer'; status: string }>,
+      clientActions?: DesktopClientAction[],
     ) => void,
     signal?: AbortSignal,
     fetchImpl: typeof fetch = fetch,

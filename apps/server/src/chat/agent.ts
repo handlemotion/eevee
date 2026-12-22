@@ -12,10 +12,16 @@
 
 import {
   EEVEE_CHAT_SYSTEM_INSTRUCTION,
+  formatDesktopContextHint,
   isLegacyDefaultChatInstruction,
   isPlacesReflexToolName,
   isTimerReflexToolName,
   PLACES_REFLEX_TOOLS,
+  MAX_SET_CLIPBOARD_CHARS,
+  SET_CLIPBOARD_TOOL,
+  SET_CLIPBOARD_TOOL_NAME,
+  type DesktopClientAction,
+  type DesktopContext,
   secretRef,
   stripChatMarkdown,
   TIMER_REFLEX_TOOLS,
@@ -94,6 +100,8 @@ export interface UnifiedChatInput {
   location?: UserLocation | null;
   sessionId?: string;
   serverOrigin?: string;
+  /** Optional lightweight metadata from the desktop app (frontmost app, window, URL, clipboard when asked). */
+  desktopContext?: DesktopContext;
   /** Optional incremental plain-text delta callback for live SSE streaming. */
   onTextDelta?: (delta: string) => void;
   waitUntil?: (promise: Promise<unknown>) => void;
@@ -115,6 +123,8 @@ export interface UnifiedChatResult {
   searchQueries: string[];
   startedTasks: StartedTaskNotice[];
   inputRequests: InputRequestView[];
+  /** Local actions for the desktop to run (e.g. put text on the clipboard). */
+  clientActions?: DesktopClientAction[];
   roundsUsed: number;
   toolCallsUsed: number;
   error?: string;
@@ -278,6 +288,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     volatileSections: [
       timeContext,
       ambientContext,
+      formatDesktopContextHint(input.desktopContext),
       memorySeed.enabled && memorySeed.context.trim() ? `Relevant user memory:\n${memorySeed.context.trim()}` : '',
       crossChannelContinuity,
       activeWatchesHint,
@@ -462,6 +473,16 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     }
   }
 
+  const desktopCanSetClipboard = input.desktopContext?.capabilities?.includes('set_clipboard') === true;
+  if (desktopCanSetClipboard && !seenNames.has(SET_CLIPBOARD_TOOL_NAME)) {
+    seenNames.add(SET_CLIPBOARD_TOOL_NAME);
+    declarations.push({
+      name: SET_CLIPBOARD_TOOL_NAME,
+      description: SET_CLIPBOARD_TOOL.description ?? SET_CLIPBOARD_TOOL_NAME,
+      parameters: toGeminiRestSchema(SET_CLIPBOARD_TOOL.parameters),
+    });
+  }
+
   for (const decl of mcpToolset.declarations) {
     if (!decl.name || seenNames.has(decl.name)) continue;
     seenNames.add(decl.name);
@@ -491,6 +512,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const searchQueries: string[] = [];
   const startedTasks: StartedTaskNotice[] = [];
   const inputRequests: InputRequestView[] = [];
+  const clientActions: DesktopClientAction[] = [];
   const sessionId = input.sessionId?.trim() || 'web-chat';
   const useChatGpt = Boolean(input.chatgptAccessToken);
   const availableToolNames = declarations.map((d) => d.name);
@@ -503,6 +525,13 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
 
   const executeTool = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
       toolNamesUsed.add(name);
+      if (name === SET_CLIPBOARD_TOOL_NAME && desktopCanSetClipboard) {
+        const text = typeof args.text === 'string' ? args.text : '';
+        if (!text.trim()) return { error: 'text is required' };
+        clientActions.push({ type: 'set_clipboard', text: text.slice(0, MAX_SET_CLIPBOARD_CHARS) });
+        return { ok: true, note: 'Copied to the user\'s clipboard on their computer. Confirm in a few words.' };
+      }
+
       if (name === 'web_search') {
         const query = typeof args.query === 'string' ? args.query.trim() : '';
         if (!query) return { error: 'query is required' };
@@ -803,6 +832,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         searchQueries,
         startedTasks,
         inputRequests,
+        ...(clientActions.length > 0 ? { clientActions } : {}),
         roundsUsed: cgResult.roundsUsed,
         toolCallsUsed: cgResult.toolCallsUsed,
         ...(cgResult.error ? { error: cgResult.error } : {}),
@@ -851,6 +881,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       searchQueries,
       startedTasks,
       inputRequests,
+      ...(clientActions.length > 0 ? { clientActions } : {}),
       roundsUsed: result.roundsUsed,
       toolCallsUsed: result.toolCallsUsed,
       ...(result.error ? { error: result.error } : {}),
