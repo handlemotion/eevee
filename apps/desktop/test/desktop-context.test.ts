@@ -279,11 +279,14 @@ test('screen description request carries the screenshot and response text is ext
   assert.equal(extractGeminiText({}), '');
 });
 
-test('parseGeminiSseChunk reads set_clipboard client actions from eeveeMeta', () => {
+test('parseGeminiSseChunk reads set_clipboard and tv_control client actions from eeveeMeta', () => {
   const parsed = parseGeminiSseChunk(
-    'data: {"eeveeMeta":{"startedTasks":[],"clientActions":[{"type":"set_clipboard","text":"See you at 3"},{"type":"rm_rf","text":"/"}]}}\n',
+    'data: {"eeveeMeta":{"startedTasks":[],"clientActions":[{"type":"set_clipboard","text":"See you at 3"},{"type":"tv_control","action":"launch_app","app":"netflix"},{"type":"rm_rf","text":"/"}]}}\n',
   );
-  assert.deepEqual(parsed.clientActions, [{ type: 'set_clipboard', text: 'See you at 3' }]);
+  assert.deepEqual(parsed.clientActions, [
+    { type: 'set_clipboard', text: 'See you at 3' },
+    { type: 'tv_control', action: 'launch_app', app: 'netflix' },
+  ]);
 });
 
 test('ChatService sends desktop context with cloud chat turns and applies client actions', async () => {

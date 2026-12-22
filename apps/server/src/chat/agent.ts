@@ -20,6 +20,9 @@ import {
   MAX_SET_CLIPBOARD_CHARS,
   SET_CLIPBOARD_TOOL,
   SET_CLIPBOARD_TOOL_NAME,
+  TV_CONTROL_CHAT_TOOL,
+  TV_CONTROL_TOOL_NAME,
+  validateTvControlClientAction,
   type DesktopClientAction,
   type DesktopContext,
   secretRef,
@@ -485,6 +488,20 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     });
   }
 
+  const hasMcpTvTool = mcpToolset.declarations.some(
+    (d) => typeof d.name === 'string' && /(^|_)tv_control$/i.test(d.name),
+  );
+  const desktopCanControlTv =
+    input.desktopContext?.capabilities?.includes('tv_control') === true && !hasMcpTvTool;
+  if (desktopCanControlTv && !seenNames.has(TV_CONTROL_TOOL_NAME)) {
+    seenNames.add(TV_CONTROL_TOOL_NAME);
+    declarations.push({
+      name: TV_CONTROL_TOOL_NAME,
+      description: TV_CONTROL_CHAT_TOOL.description ?? TV_CONTROL_TOOL_NAME,
+      parameters: toGeminiRestSchema(TV_CONTROL_CHAT_TOOL.parameters),
+    });
+  }
+
   for (const decl of mcpToolset.declarations) {
     if (!decl.name || seenNames.has(decl.name)) continue;
     seenNames.add(decl.name);
@@ -532,6 +549,17 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         if (!text.trim()) return { error: 'text is required' };
         clientActions.push({ type: 'set_clipboard', text: text.slice(0, MAX_SET_CLIPBOARD_CHARS) });
         return { ok: true, note: 'Copied to the user\'s clipboard on their computer. Confirm in a few words.' };
+      }
+
+      if (name === TV_CONTROL_TOOL_NAME && desktopCanControlTv) {
+        const validated = validateTvControlClientAction(args);
+        if (!validated.ok) return { error: validated.error };
+        clientActions.push(validated.action);
+        return {
+          ok: true,
+          action: validated.action.action,
+          note: 'Dispatched to the user\'s paired LG TV via their desktop app. Confirm briefly.',
+        };
       }
 
       if (name === 'web_search') {

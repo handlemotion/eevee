@@ -29,7 +29,7 @@ export const DESKTOP_CONTEXT_LIMITS = {
   clipboardText: 6_000,
 } as const;
 
-export const DESKTOP_CAPABILITIES = ['set_clipboard'] as const;
+export const DESKTOP_CAPABILITIES = ['set_clipboard', 'tv_control'] as const;
 export type DesktopCapability = (typeof DESKTOP_CAPABILITIES)[number];
 
 /** Collapses whitespace and control characters, then clips to `max` characters. */
@@ -122,17 +122,97 @@ export function formatDesktopContextHint(ctx: DesktopContext | undefined): strin
       'You can put text on the user\'s clipboard with set_clipboard when they ask you to copy something (a reply, a link, a snippet).',
     );
   }
+  if (ctx.capabilities?.includes('tv_control')) {
+    parts.push(
+      'You have direct local LAN control of the user\'s paired LG webOS TV via tv_control — call it directly for TV power, apps (Netflix, YouTube, Spotify, etc.), HDMI inputs, volume, mute, playback, or toasts without using delegate_task.',
+    );
+  }
   return parts.join('\n\n');
 }
 
-/** A local action the server asks the desktop to perform after a chat turn's tool call. */
-export interface DesktopClientAction {
-  type: 'set_clipboard';
-  text: string;
+export const TV_CONTROL_CLIENT_ACTIONS = [
+  'power_on',
+  'power_off',
+  'launch_app',
+  'switch_input',
+  'set_volume',
+  'volume_up',
+  'volume_down',
+  'mute',
+  'unmute',
+  'play',
+  'pause',
+  'stop',
+  'toast',
+] as const;
+export type TvControlClientActionName = (typeof TV_CONTROL_CLIENT_ACTIONS)[number];
+
+export interface TvControlClientAction {
+  type: 'tv_control';
+  action: TvControlClientActionName;
+  app?: string;
+  content_id?: string;
+  input?: string;
+  volume?: number;
+  message?: string;
+  wake_first?: boolean;
 }
+
+/** A local action the server asks the desktop to perform after a chat turn's tool call. */
+export type DesktopClientAction =
+  | { type: 'set_clipboard'; text: string }
+  | TvControlClientAction;
 
 /** Max characters a single set_clipboard action may carry. */
 export const MAX_SET_CLIPBOARD_CHARS = 100_000;
+
+/** Validates and normalizes a tv_control tool/client-action payload. */
+export function validateTvControlClientAction(
+  raw: unknown,
+): { ok: true; action: TvControlClientAction } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'tv_control arguments must be an object.' };
+  }
+  const input = raw as Record<string, unknown>;
+  const actionName = typeof input.action === 'string' ? input.action.trim() : '';
+  if (!(TV_CONTROL_CLIENT_ACTIONS as readonly string[]).includes(actionName)) {
+    return {
+      ok: false,
+      error: `Unsupported tv_control action "${actionName || '(empty)'}".`,
+    };
+  }
+  const out: TvControlClientAction = {
+    type: 'tv_control',
+    action: actionName as TvControlClientActionName,
+  };
+
+  if (out.action === 'launch_app') {
+    const app = typeof input.app === 'string' ? input.app.trim().slice(0, 120) : '';
+    if (!app) return { ok: false, error: 'Missing required parameter "app" for action="launch_app".' };
+    out.app = app;
+    if (typeof input.content_id === 'string' && input.content_id.trim()) {
+      out.content_id = input.content_id.trim().slice(0, 500);
+    }
+    if (typeof input.wake_first === 'boolean') {
+      out.wake_first = input.wake_first;
+    }
+  } else if (out.action === 'switch_input') {
+    const tvInput = typeof input.input === 'string' ? input.input.trim().slice(0, 60) : '';
+    if (!tvInput) return { ok: false, error: 'Missing required parameter "input" (e.g. "HDMI_1").' };
+    out.input = tvInput;
+  } else if (out.action === 'set_volume') {
+    if (typeof input.volume !== 'number' || !Number.isFinite(input.volume)) {
+      return { ok: false, error: 'Missing numeric "volume" (0-100).' };
+    }
+    out.volume = Math.max(0, Math.min(100, Math.round(input.volume)));
+  } else if (out.action === 'toast') {
+    const message = typeof input.message === 'string' ? input.message.trim().slice(0, 240) : '';
+    if (!message) return { ok: false, error: 'Missing required parameter "message" for action="toast".' };
+    out.message = message;
+  }
+
+  return { ok: true, action: out };
+}
 
 /** Validates client actions read back from a stream payload. */
 export function parseDesktopClientActions(raw: unknown): DesktopClientAction[] {
@@ -143,6 +223,9 @@ export function parseDesktopClientActions(raw: unknown): DesktopClientAction[] {
     const action = item as Record<string, unknown>;
     if (action.type === 'set_clipboard' && typeof action.text === 'string' && action.text.length > 0) {
       out.push({ type: 'set_clipboard', text: action.text.slice(0, MAX_SET_CLIPBOARD_CHARS) });
+    } else if (action.type === 'tv_control') {
+      const validated = validateTvControlClientAction(action);
+      if (validated.ok) out.push(validated.action);
     }
   }
   return out;
@@ -152,6 +235,51 @@ export const GET_CLIPBOARD_TOOL_NAME = 'get_clipboard';
 export const SET_CLIPBOARD_TOOL_NAME = 'set_clipboard';
 export const CAPTURE_SCREEN_TOOL_NAME = 'capture_screen';
 export const GET_ACTIVE_WINDOW_TOOL_NAME = 'get_active_window';
+export const TV_CONTROL_TOOL_NAME = 'tv_control';
+
+export const TV_CONTROL_CHAT_TOOL: LiveInteractionTool = {
+  type: 'function',
+  name: TV_CONTROL_TOOL_NAME,
+  description:
+    'Instant direct LAN control of the user\'s paired LG webOS TV via their desktop app: power on (Wake-on-LAN), power off, launch apps (netflix, youtube, apple_music, spotify, prime, disney, max, plex, twitch, etc.), switch HDMI inputs, set/adjust volume, mute/unmute, play/pause/stop media, or show a toast. Always call directly for TV requests — never use delegate_task.',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: [...TV_CONTROL_CLIENT_ACTIONS],
+        description: 'TV action to perform.',
+      },
+      app: {
+        type: 'string',
+        description: 'App name or webOS app ID when action="launch_app" (e.g. "netflix", "youtube", "spotify").',
+      },
+      content_id: {
+        type: 'string',
+        description: 'Optional deep-link content ID or URL when launching an app.',
+      },
+      input: {
+        type: 'string',
+        description: 'External input ID when action="switch_input" (e.g. "HDMI_1", "HDMI_2").',
+      },
+      volume: {
+        type: 'number',
+        minimum: 0,
+        maximum: 100,
+        description: 'Volume level 0-100 when action="set_volume".',
+      },
+      message: {
+        type: 'string',
+        description: 'Toast text when action="toast".',
+      },
+      wake_first: {
+        type: 'boolean',
+        description: 'When action="launch_app", automatically send Wake-on-LAN if the TV is asleep (default true).',
+      },
+    },
+    required: ['action'],
+  },
+};
 
 export const SET_CLIPBOARD_TOOL: LiveInteractionTool = {
   type: 'function',

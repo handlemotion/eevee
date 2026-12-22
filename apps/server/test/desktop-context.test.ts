@@ -76,8 +76,21 @@ test('desktop local tools and client actions are well-formed', () => {
     assert.ok(tool.description && tool.description.length > 20);
   }
   assert.deepEqual(
-    parseDesktopClientActions([{ type: 'set_clipboard', text: 'hi' }, { type: 'set_clipboard', text: '' }, { type: 'open', url: 'x' }, null]),
-    [{ type: 'set_clipboard', text: 'hi' }],
+    parseDesktopClientActions([
+      { type: 'set_clipboard', text: 'hi' },
+      { type: 'set_clipboard', text: '' },
+      { type: 'tv_control', action: 'launch_app', app: 'netflix' },
+      { type: 'tv_control', action: 'launch_app' },
+      { type: 'tv_control', action: 'set_volume', volume: 25.4 },
+      { type: 'tv_control', action: 'list_apps' },
+      { type: 'open', url: 'x' },
+      null,
+    ]),
+    [
+      { type: 'set_clipboard', text: 'hi' },
+      { type: 'tv_control', action: 'launch_app', app: 'netflix' },
+      { type: 'tv_control', action: 'set_volume', volume: 25 },
+    ],
   );
   assert.deepEqual(parseDesktopClientActions('nope'), []);
 });
@@ -146,7 +159,52 @@ test('runUnifiedChatTurn does not offer set_clipboard without a desktop that can
   assert.equal(result.ok, true);
   assert.ok(declaredNames.length > 0);
   assert.equal(declaredNames.includes('set_clipboard'), false);
+  assert.equal(declaredNames.includes('tv_control'), false);
   assert.equal(result.clientActions, undefined);
+});
+
+test('runUnifiedChatTurn offers tv_control when desktop has a paired TV and returns a tv_control client action', async () => {
+  let capturedSystem = '';
+  let declaredNames: string[] = [];
+  let round = 0;
+  const mockFetch: typeof fetch = async (_url, init) => {
+    round += 1;
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      systemInstruction?: { parts?: Array<{ text?: string }> };
+      tools?: Array<{ functionDeclarations?: Array<{ name: string }> }>;
+    };
+    if (round === 1) {
+      capturedSystem = body.systemInstruction?.parts?.[0]?.text ?? '';
+      declaredNames = (body.tools ?? []).flatMap((t) => (t.functionDeclarations ?? []).map((d) => d.name));
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [{ functionCall: { name: 'tv_control', args: { action: 'launch_app', app: 'netflix' } } }],
+            },
+          },
+        ],
+      });
+    }
+    return Response.json({
+      candidates: [{ content: { role: 'model', parts: [{ text: 'opening netflix on the tv.' }] } }],
+    });
+  };
+
+  const result = await runUnifiedChatTurn({
+    env: makeStubEnv(),
+    userId: 'user-1',
+    apiKey: 'test-key',
+    messages: [{ role: 'user', text: 'please netflix on the tv' }],
+    desktopContext: { capabilities: ['set_clipboard', 'tv_control'] },
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(result.ok, true);
+  assert.match(capturedSystem, /tv_control/);
+  assert.ok(declaredNames.includes('tv_control'));
+  assert.deepEqual(result.clientActions, [{ type: 'tv_control', action: 'launch_app', app: 'netflix' }]);
 });
 
 test('createCloudLiveInteraction folds desktop context and local tool hint into the voice instruction', async () => {

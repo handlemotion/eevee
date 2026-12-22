@@ -324,7 +324,13 @@ const ACTIVE_WINDOW_POLL_MS: Partial<Record<NodeJS.Platform, number>> = {
   win32: 8_000,
 };
 const DESKTOP_CONTEXT_WAIT_MS = 500;
-const DESKTOP_CHAT_CAPABILITIES = ['set_clipboard'];
+
+function currentDesktopChatCapabilities(): string[] {
+  return [
+    'set_clipboard',
+    ...(desktopTvController?.isConfigured() ? ['tv_control'] : []),
+  ];
+}
 
 function isEeveeWindowFocused(): boolean {
   return BrowserWindow.getFocusedWindow() !== null;
@@ -365,11 +371,23 @@ async function describeScreenshot(image: ChatAttachment, question?: string): Pro
 }
 
 function applyDesktopClientActions(actions: DesktopClientAction[]): void {
-  for (const action of actions) {
-    if (action.type === 'set_clipboard') {
-      void writeClipboardText(clipboard, action.text);
+  void (async () => {
+    for (const action of actions) {
+      if (action.type === 'set_clipboard') {
+        await writeClipboardText(clipboard, action.text);
+      } else if (action.type === 'tv_control' && desktopTvController?.isConfigured()) {
+        const { type: _type, ...args } = action;
+        try {
+          const res = await desktopTvController.execute(args);
+          if (res.isError) {
+            console.error('[eevee] desktop tv_control client action failed:', res.result);
+          }
+        } catch (err) {
+          console.error('[eevee] desktop tv_control client action failed:', err);
+        }
+      }
     }
-  }
+  })();
 }
 
 async function capturePrimaryScreenAttachment(): Promise<ChatAttachment | null> {
@@ -1689,7 +1707,7 @@ function registerIpcHandlers(): void {
           currentActiveWindow().catch(() => null),
           intent.clipboard ? readClipboardSnapshot(clipboard) : Promise.resolve(null),
         ]).then(([window, clip]) =>
-          buildDesktopContext({ window, clipboard: clip, capabilities: DESKTOP_CHAT_CAPABILITIES }),
+          buildDesktopContext({ window, clipboard: clip, capabilities: currentDesktopChatCapabilities() }),
         );
         void chatService.sendChatMessage({
           text: input.text,
