@@ -312,3 +312,77 @@ test('parseConsolidationResponse and sanitizeFtsQuery handle noisy inputs safely
     profileSummary: null,
   });
 });
+
+test('MemoryEngine v2: hybrid semantic recall + semantic dedup find paraphrases with zero keyword overlap', async () => {
+  const db = createTestD1();
+  const embedFn = async (text: string) => {
+    const t = text.toLowerCase();
+    // Deterministic 3-dim concept vectors: [dental, travel, coding]
+    if (/dentist|morales|tooth|molar/.test(t)) return { model: 'test-emb', vector: [0.98, 0.1, 0.05] };
+    if (/flight|monterrey|airport/.test(t)) return { model: 'test-emb', vector: [0.05, 0.99, 0.05] };
+    return { model: 'test-emb', vector: [0.05, 0.05, 0.99] };
+  };
+
+  const engine = new MemoryEngine(db, 'user-v2', { embeddings: { embedFn } });
+  const dentist = await engine.saveItem({ kind: 'fact', text: 'Dr. Morales is Rodrigo’s dentist in Polanco', salience: 0.8 });
+  await engine.saveItem({ kind: 'episode', text: 'Booked flight to Monterrey for Friday', salience: 0.7 });
+
+  // Paraphrase save with cosine >= 0.88 should reinforce rather than duplicate.
+  const deduped = await engine.saveItem({ kind: 'fact', text: 'Rodrigo goes to Dr. Morales for dental tooth care' });
+  assert.equal(deduped.id, dentist.id);
+  assert.equal(deduped.mentionCount, 2);
+
+  // Zero-lexical-overlap semantic query ("tooth appointment") must still recall Dr. Morales!
+  const hits = await engine.searchItems({ text: 'tooth appointment', limit: 3 });
+  assert.ok(hits.length >= 1);
+  assert.equal(hits[0]?.item.id, dentist.id);
+  db.close();
+});
+
+test('MemoryEngine v2: query-aware buildSessionMemoryContext surfaces Open loops and Relevant memories', async () => {
+  const db = createTestD1();
+  const engine = new MemoryEngine(db, 'user-ctx');
+  await engine.updateProfile({ summary: '- Lives in Mexico City' });
+  await engine.saveItem({ kind: 'thread', text: 'Waiting on Alex to reply about the design contract', salience: 0.85 });
+  await engine.saveItem({ kind: 'fact', text: 'Favorite late-night ramen spot is Kazu Kitchen in Roma Norte', salience: 0.7 });
+  await engine.saveItem({ kind: 'fact', text: 'Uses a Keychron mechanical keyboard', salience: 0.6 });
+
+  const ctx = await engine.buildSessionMemoryContext({ queryText: 'ramen', maxRecentItems: 2 });
+  assert.match(ctx, /Background awareness:/);
+  assert.match(ctx, /Open loops:\n- \[thread\] Waiting on Alex/);
+  assert.match(ctx, /Relevant to right now:\n- \[fact\] Favorite late-night ramen spot/);
+  db.close();
+});
+
+test('MemoryEngine v2: Spanish accent-folding works in sanitizeFtsQuery and FTS recall', async () => {
+  const db = createTestD1();
+  const engine = new MemoryEngine(db, 'user-es');
+  await engine.saveItem({ kind: 'fact', text: 'Mi mamá vive en Monterrey, México' });
+
+  const q = sanitizeFtsQuery('¿qué dijo mi mama sobre Mexico?');
+  assert.match(q, /"mama"\*/i);
+  assert.match(q, /"Mexico"\*/i);
+
+  const hits = await engine.searchItems({ text: 'mama Mexico' });
+  assert.equal(hits.length, 1);
+  db.close();
+});
+
+test('MemoryEngine v2: ingestTaskOutcome distills completed tasks with deterministic fallback', async () => {
+  const db = createTestD1();
+  const engine = new MemoryEngine(db, 'user-task');
+
+  // Deterministic fallback when no LLM credentials are passed
+  const fallback = await engine.ingestTaskOutcome({
+    taskId: 't-1',
+    description: 'Check flight status for AM 402 to Monterrey',
+    result: 'Aeromexico flight AM 402 to Monterrey is on time, departing at 6:15 PM from Terminal 2.',
+  });
+  assert.equal(fallback.skipped, false);
+  assert.equal(fallback.applied, 1);
+
+  const items = await engine.listActiveItems();
+  assert.equal(items.length, 1);
+  assert.match(items[0]!.text, /Monterrey/);
+  db.close();
+});

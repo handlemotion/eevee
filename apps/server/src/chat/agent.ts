@@ -186,7 +186,18 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const thinkingLevel = resolveChatThinkingLevel(input.mode);
   const resolved = resolveEdgeGeminiModel(env.CHAT_MODEL ?? DEFAULT_EDGE_CHAT_MODEL, DEFAULT_EDGE_CHAT_MODEL);
   const model = resolved.model;
-  const memoryEngine = new MemoryEngine(env.DB, userId);
+  const memoryEngine = new MemoryEngine(env.DB, userId, {
+    ...(apiKey
+      ? {
+          embeddings: {
+            geminiApiKey: apiKey,
+            ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+          },
+        }
+      : {}),
+  });
+  const latestUserQuery =
+    [...input.messages].reverse().find((m) => m.role === 'user' && m.text.trim())?.text.trim() ?? '';
 
   const [mcpToolset, memorySeed, location, desktopComputer, recentTasksRaw, availableInputs, vaultItems] =
     await Promise.all([
@@ -200,7 +211,9 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         (async () => {
           const profile = await memoryEngine.getProfile();
           if (!profile.enabled) return { enabled: false, context: '' };
-          const context = await memoryEngine.buildSessionMemoryContext();
+          const context = await memoryEngine.buildSessionMemoryContext({
+            ...(latestUserQuery ? { queryText: latestUserQuery } : {}),
+          });
           return { enabled: true, context };
         })().catch(() => ({ enabled: false, context: '' })),
         new Promise<{ enabled: boolean; context: string }>((resolve) =>

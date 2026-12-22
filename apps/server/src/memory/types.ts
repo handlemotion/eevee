@@ -96,3 +96,17 @@ export interface IngestSessionResult {
   applied: number;
   profileUpdated: boolean;
 }
+
+export interface IngestTaskOutcomeInput {
+  taskId: string;
+  description: string;
+  result: string;
+  toolsUsed?: string[];
+  deviceId?: string;
+  apiKey?: string;
+  openaiApiKey?: string;
+  chatgptAccessToken?: string;
+  chatgptModel?: string;
+  model?: string;
+  fetchImpl?: typeof fetch;
+}

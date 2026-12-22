@@ -1518,6 +1518,46 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   await deleteTaskInputValues(c.env, user.id, taskId).catch(() => {});
   await broadcastTaskUpdated(c.env, user.id, { taskId, status });
 
+  if (status === 'completed') {
+    const taskOutcomeText = (parsed.result || stdout).trim();
+    if (taskOutcomeText.length >= 20) {
+      scheduleWaitUntil(
+        c,
+        (async () => {
+          const taskRow = await c.env.DB.prepare('select description from tasks where id = ? and user_id = ?')
+            .bind(taskId, user.id)
+            .first<{ description: string }>()
+            .catch(() => null);
+          if (!taskRow?.description) return;
+          const [chatgptAccessToken, geminiKey, openaiKey] = await Promise.all([
+            userChatGptAccessToken(c.env, user.id).catch(() => undefined),
+            resolveVoiceKey(c.env, user.id).catch(() => undefined),
+            resolveOpenAiApiKey(c.env, user.id).catch(() => undefined),
+          ]);
+          const engine = new MemoryEngine(c.env.DB, user.id, {
+            ...(geminiKey || openaiKey
+              ? {
+                  embeddings: {
+                    ...(geminiKey ? { geminiApiKey: geminiKey } : {}),
+                    ...(openaiKey ? { openaiApiKey: openaiKey } : {}),
+                  },
+                }
+              : {}),
+          });
+          await engine.ingestTaskOutcome({
+            taskId,
+            description: taskRow.description,
+            result: taskOutcomeText,
+            toolsUsed: parsed.toolsUsed,
+            ...(chatgptAccessToken ? { chatgptAccessToken } : {}),
+            ...(geminiKey ? { apiKey: geminiKey } : {}),
+            ...(openaiKey ? { openaiApiKey: openaiKey } : {}),
+          });
+        })().catch(() => {}),
+      );
+    }
+  }
+
   if (c.env.TEXT_SESSIONS && status !== 'cancelled') {
     const row = await c.env.DB.prepare(
       'select session_id as sessionId, description, result, stdout from tasks where id = ? and user_id = ?',
@@ -2686,7 +2726,21 @@ app.post('/v1/memory/search', async (c) => {
   if (typeof body.query !== 'string') {
     return c.json({ error: 'invalid_request', message: 'query is required' }, 400);
   }
-  const hits = await memoryFor(c.env, user.id).searchItems({
+  const [geminiKey, openaiKey] = await Promise.all([
+    resolveVoiceKey(c.env, user.id).catch(() => undefined),
+    resolveOpenAiApiKey(c.env, user.id).catch(() => undefined),
+  ]);
+  const engine = new MemoryEngine(c.env.DB, user.id, {
+    ...(geminiKey || openaiKey
+      ? {
+          embeddings: {
+            ...(geminiKey ? { geminiApiKey: geminiKey } : {}),
+            ...(openaiKey ? { openaiApiKey: openaiKey } : {}),
+          },
+        }
+      : {}),
+  });
+  const hits = await engine.searchItems({
     text: body.query,
     ...(typeof body.kind === 'string' ? { kind: normalizeMemoryKind(body.kind) } : {}),
     ...(body.limit !== undefined ? { limit: body.limit } : {}),
@@ -2696,9 +2750,24 @@ app.post('/v1/memory/search', async (c) => {
 
 app.post('/v1/memory/context', async (c) => {
   const user = c.get('user');
-  const body = await readBody<{ limit?: number }>(c);
-  const context = await memoryFor(c.env, user.id).buildSessionMemoryContext({
+  const body = await readBody<{ limit?: number; query?: string }>(c);
+  const [geminiKey, openaiKey] = await Promise.all([
+    resolveVoiceKey(c.env, user.id).catch(() => undefined),
+    resolveOpenAiApiKey(c.env, user.id).catch(() => undefined),
+  ]);
+  const engine = new MemoryEngine(c.env.DB, user.id, {
+    ...(geminiKey || openaiKey
+      ? {
+          embeddings: {
+            ...(geminiKey ? { geminiApiKey: geminiKey } : {}),
+            ...(openaiKey ? { openaiApiKey: openaiKey } : {}),
+          },
+        }
+      : {}),
+  });
+  const context = await engine.buildSessionMemoryContext({
     ...(typeof body.limit === 'number' ? { maxRecentItems: body.limit } : {}),
+    ...(typeof body.query === 'string' && body.query.trim() ? { queryText: body.query.trim() } : {}),
   });
   return c.json({ inputMode: 'silent', context });
 });

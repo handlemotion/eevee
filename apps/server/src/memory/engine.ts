@@ -1,8 +1,18 @@
 import { runChatGptTextCompletion } from '../openai/responses-chat.js';
 import {
+  cosineSimilarity,
+  deleteMemoryEmbedding,
+  embedText,
+  hasEmbeddingProvider,
+  loadActiveMemoryEmbeddings,
+  upsertMemoryEmbedding,
+  type EmbeddingConfig,
+} from './embeddings.js';
+import {
   MEMORY_ITEM_KINDS,
   type ConsolidationPlan,
   type IngestSessionResult,
+  type IngestTaskOutcomeInput,
   type MemoryItem,
   type MemoryItemHit,
   type MemoryItemKind,
@@ -15,7 +25,24 @@ import {
 } from './types.js';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const OPENAI_API_BASE = 'https://api.openai.com/v1';
 const DEFAULT_CONSOLIDATION_MODEL = 'gemini-helium';
+const DEFAULT_OPENAI_CONSOLIDATION_MODEL = 'gpt-4o-mini';
+const SEMANTIC_DEDUP_THRESHOLD = 0.88;
+const SEMANTIC_MATCH_THRESHOLD = 0.38;
+
+const QUERY_STOPWORDS = new Set([
+  // English
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'had', 'her', 'was', 'one', 'our',
+  'out', 'has', 'his', 'how', 'its', 'may', 'now', 'see', 'way', 'who', 'did', 'get', 'got', 'let',
+  'say', 'she', 'too', 'use', 'that', 'with', 'have', 'this', 'will', 'your', 'from', 'they', 'been',
+  'what', 'when', 'where', 'which', 'about', 'would', 'there', 'their', 'could', 'other', 'just',
+  'into', 'also', 'than', 'then', 'some', 'more', 'very', 'please', 'hey', 'eevee',
+  // Spanish
+  'que', 'los', 'las', 'una', 'uno', 'unos', 'unas', 'por', 'para', 'con', 'sin', 'del', 'como',
+  'pero', 'mas', 'muy', 'este', 'esta', 'esto', 'esos', 'esas', 'sobre', 'donde', 'cuando', 'quien',
+  'cual', 'hola', 'oye', 'dime', 'puedes',
+]);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ITEM_TEXT_CHARS = 320;
@@ -97,23 +124,42 @@ export function cleanProfileSummary(raw: string): string {
     .slice(0, MAX_PROFILE_CHARS);
 }
 
+export function foldAccents(text: string): string {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
 export function normalizeForDedup(text: string): string {
-  return text
+  return foldAccents(text)
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 export function sanitizeFtsQuery(raw: string): string {
-  const terms = raw
+  const tokens = raw
     .trim()
     .split(/\s+/)
-    .map((term) => term.replace(/[^a-zA-Z0-9_-]/g, ''))
-    .filter((term) => term.length >= 2)
-    .slice(0, 12);
-  if (terms.length === 0) return '';
-  return terms.map((term) => `"${term}"*`).join(' OR ');
+    .map((term) => term.replace(/[^\p{L}\p{N}_-]/gu, ''))
+    .filter((term) => term.length >= 2);
+  if (tokens.length === 0) return '';
+
+  const filtered = tokens.filter((t) => !QUERY_STOPWORDS.has(foldAccents(t).toLowerCase()));
+  const chosen = (filtered.length > 0 ? filtered : tokens).slice(0, 12);
+
+  // Include both original and accent-folded variants so "México" matches "mexico" and vice versa.
+  const expanded: string[] = [];
+  const seen = new Set<string>();
+  for (const term of chosen) {
+    for (const variant of [term, foldAccents(term)]) {
+      const key = variant.toLowerCase();
+      if (variant.length >= 2 && !seen.has(key)) {
+        seen.add(key);
+        expanded.push(`"${variant}"*`);
+      }
+    }
+  }
+  return expanded.slice(0, 16).join(' OR ');
 }
 
 /**
@@ -275,12 +321,12 @@ STRICT PRINCIPLES:
 1. Default to NOOP (empty "operations": [], "profileSummary": null) for pure small talk, one-off factual questions with no personal info, or info already captured. HOWEVER, even inside a transient lookup (like asking for directions, weather, or nearby places), ALWAYS extract any durable personal fact the user reveals (e.g. where they live, neighborhood, city, workplace, family, preferences) — ignore the transient query itself and save the durable fact.
 2. Maximum ${MAX_MUTATIONS_PER_SESSION} operations per session. Keep every note to ONE short, neutral, descriptive sentence.
 3. Kinds:
-   - "fact": durable personal context (name, location, job, people, pets, tools).
-   - "preference": stated likes/dislikes or communication/workflow preferences.
+   - "fact": durable personal context (name, location, job, people & relationships like family/co-founders/doctors, pets, devices, tools, key accounts).
+   - "preference": stated likes/dislikes, favorite spots ("usual ramen place"), or communication/workflow preferences.
    - "habit": recurring routines or tendencies (ONLY use "habit" if the user explicitly describes a recurring routine or reinforces an existing pattern — never from a one-off event).
-   - "thread": ongoing multi-day project, goal, or open loop (default TTL 30 days).
-   - "episode": notable recent event or something that happened (default TTL 14 days).
-4. Prefer REINFORCE over ADD when an existing memory already captures the same idea. Use UPDATE when a fact/preference clearly changed (superseding the old one). Use ARCHIVE when an old thread/episode is clearly resolved or no longer true.
+   - "thread": ongoing multi-day project, goal, or open loop / waiting-on item ("Waiting on Alex's reply about X", "Working on Fly.io deployment", default TTL 30 days).
+   - "episode": notable recent event, completed action, or outcome worth recalling for the next couple weeks (default TTL 14 days).
+4. Prefer REINFORCE over ADD when an existing memory already captures the same idea. Use UPDATE when a fact/preference clearly changed (superseding the old one). Use ARCHIVE when an old open loop ("thread") or episode is clearly resolved, finished, or no longer true.
 5. Core Profile ("profileSummary"):
    - Return null UNLESS a key durable personal fact is learned/updated (such as home location/neighborhood/city, workplace, name, family) OR a pattern has been reinforced (mentions >= 2 or explicit user preference/fact).
    - When updating, make the SMALLEST light edit to the existing profile. Never rewrite from scratch unless empty.
@@ -310,13 +356,15 @@ Respond ONLY with valid JSON matching this exact shape:
 
 export class MemoryEngine {
   private readonly now: () => number;
+  private readonly embeddings: EmbeddingConfig | undefined;
 
   constructor(
     private readonly db: D1Database,
     private readonly userId: string,
-    opts?: { now?: () => number },
+    opts?: { now?: () => number; embeddings?: EmbeddingConfig },
   ) {
     this.now = opts?.now ?? (() => Date.now());
+    this.embeddings = opts?.embeddings;
   }
 
   async getProfile(): Promise<MemoryProfile> {
@@ -382,12 +430,32 @@ export class MemoryEngine {
     const kind = normalizeMemoryKind(input.kind);
     const now = this.now();
 
-    // Light deduplication: if an active item with the same normalized wording exists, reinforce it.
+    // Light deduplication: exact normalized match OR high semantic similarity (cosine >= 0.88).
     const normalized = normalizeForDedup(text);
     const recentActive = await this.listActiveItems({ kind, limit: 40 });
-    const duplicate = recentActive.find((item) => normalizeForDedup(item.text) === normalized);
-    if (duplicate) {
-      return (await this.reinforceItem(duplicate.id, { salienceDelta: 0.1 })) ?? duplicate;
+    const exactDuplicate = recentActive.find((item) => normalizeForDedup(item.text) === normalized);
+    if (exactDuplicate) {
+      return (await this.reinforceItem(exactDuplicate.id, { salienceDelta: 0.1 })) ?? exactDuplicate;
+    }
+
+    const embedded = hasEmbeddingProvider(this.embeddings)
+      ? await embedText(text, this.embeddings)
+      : null;
+
+    if (embedded && recentActive.length > 0) {
+      const existingVectors = await loadActiveMemoryEmbeddings(this.db, this.userId, 200);
+      let bestMatch: { item: MemoryItem; sim: number } | null = null;
+      for (const item of recentActive) {
+        const vec = existingVectors.get(item.id);
+        if (!vec || vec.model !== embedded.model) continue;
+        const sim = cosineSimilarity(embedded.vector, vec.vector);
+        if (sim >= SEMANTIC_DEDUP_THRESHOLD && (!bestMatch || sim > bestMatch.sim)) {
+          bestMatch = { item, sim };
+        }
+      }
+      if (bestMatch) {
+        return (await this.reinforceItem(bestMatch.item.id, { salienceDelta: 0.08 })) ?? bestMatch.item;
+      }
     }
 
     const id = crypto.randomUUID();
@@ -405,6 +473,10 @@ export class MemoryEngine {
       )
       .bind(id, this.userId, kind, text, salience, 'active', source, sourceDeviceId, now, expiresAt, now, now)
       .run();
+
+    if (embedded) {
+      await upsertMemoryEmbedding(this.db, this.userId, id, embedded.model, embedded.vector, now).catch(() => {});
+    }
 
     return {
       id,
@@ -472,14 +544,48 @@ export class MemoryEngine {
       rows = res.results ?? [];
     }
 
-    // Blend lexical BM25 match with decay-weighted salience so fresher, stronger memories rise naturally.
-    const hits: MemoryItemHit[] = rows.map((row) => {
+    // Blend lexical BM25 + optional semantic cosine similarity + decay-weighted salience.
+    const candidateMap = new Map<string, { item: MemoryItem; bm25Score?: number; semanticScore?: number }>();
+    for (const row of rows) {
       const item = rowToItem(row);
       const bm25Score = row.rank !== undefined ? 1 / (1 + Math.abs(row.rank)) : 0.45;
-      const decayScore = computeDecayScore(item, now);
-      const score = Number((0.6 * bm25Score + 0.4 * Math.min(1, decayScore)).toFixed(4));
-      return { item, score };
-    });
+      candidateMap.set(item.id, { item, bm25Score });
+    }
+
+    if (hasEmbeddingProvider(this.embeddings) && input.text.trim()) {
+      const storedVecs = await loadActiveMemoryEmbeddings(this.db, this.userId, 250);
+      if (storedVecs.size > 0) {
+        const queryVec = await embedText(input.text, this.embeddings);
+        if (queryVec) {
+          const activeItems = await this.listActiveItems({ ...(input.kind ? { kind: input.kind } : {}), limit: 200 });
+          for (const item of activeItems) {
+            const stored = storedVecs.get(item.id);
+            if (!stored || stored.model !== queryVec.model) continue;
+            const sim = cosineSimilarity(queryVec.vector, stored.vector);
+            const existing = candidateMap.get(item.id);
+            if (existing) {
+              existing.semanticScore = Math.max(0, sim);
+            } else if (sim >= SEMANTIC_MATCH_THRESHOLD) {
+              candidateMap.set(item.id, { item, semanticScore: sim });
+            }
+          }
+        }
+      }
+    }
+
+    const hits: MemoryItemHit[] = [];
+    for (const entry of candidateMap.values()) {
+      const decayScore = Math.min(1, computeDecayScore(entry.item, now));
+      let score: number;
+      if (entry.semanticScore !== undefined && entry.bm25Score !== undefined) {
+        score = 0.45 * entry.semanticScore + 0.25 * entry.bm25Score + 0.3 * decayScore;
+      } else if (entry.semanticScore !== undefined) {
+        score = 0.65 * entry.semanticScore + 0.35 * decayScore;
+      } else {
+        score = 0.6 * (entry.bm25Score ?? 0.45) + 0.4 * decayScore;
+      }
+      hits.push({ item: entry.item, score: Number(score.toFixed(4)) });
+    }
 
     hits.sort((a, b) => b.score - a.score);
     return hits.slice(0, limit);
@@ -572,6 +678,14 @@ export class MemoryEngine {
       .bind(newId, now, oldId, this.userId)
       .run();
 
+    await deleteMemoryEmbedding(this.db, this.userId, oldId);
+    if (hasEmbeddingProvider(this.embeddings)) {
+      const embedded = await embedText(text, this.embeddings);
+      if (embedded) {
+        await upsertMemoryEmbedding(this.db, this.userId, newId, embedded.model, embedded.vector, now).catch(() => {});
+      }
+    }
+
     return {
       id: newId,
       userId: this.userId,
@@ -596,7 +710,9 @@ export class MemoryEngine {
       .prepare("update memory_items set status = 'archived', updated_at = ? where id = ? and user_id = ? and status = 'active'")
       .bind(now, id, this.userId)
       .run();
-    return (res.meta.changes ?? 0) > 0;
+    const changed = (res.meta.changes ?? 0) > 0;
+    if (changed) await deleteMemoryEmbedding(this.db, this.userId, id);
+    return changed;
   }
 
   async deleteItem(id: string): Promise<boolean> {
@@ -604,7 +720,9 @@ export class MemoryEngine {
       .prepare('delete from memory_items where id = ? and user_id = ?')
       .bind(id, this.userId)
       .run();
-    return (res.meta.changes ?? 0) > 0;
+    const changed = (res.meta.changes ?? 0) > 0;
+    if (changed) await deleteMemoryEmbedding(this.db, this.userId, id);
+    return changed;
   }
 
   async forgetByQuery(queryText: string, limit = 5): Promise<MemoryItem[]> {
@@ -619,29 +737,70 @@ export class MemoryEngine {
   }
 
   /**
-   * Builds a compact, non-restrictive silent context block for session start.
-   * Combines the Tier 1 Core Profile with top decay-scored active items.
+   * Builds a compact, query-aware silent context block for session start or live turns.
+   * Combines:
+   * - Tier 1 Core Profile (Background awareness)
+   * - Active Open Loops (`thread` items: ongoing projects, waiting-on follow-ups)
+   * - Query-Relevant memories (when `queryText` is provided, via hybrid semantic + FTS5 recall)
+   * - Top decay-scored Recent notes
    */
-  async buildSessionMemoryContext(opts?: { maxRecentItems?: number }): Promise<string> {
+  async buildSessionMemoryContext(opts?: {
+    maxRecentItems?: number;
+    queryText?: string;
+    maxRelevantItems?: number;
+    maxOpenLoops?: number;
+  }): Promise<string> {
     const profile = await this.getProfile();
     if (!profile.enabled) return '';
 
     const now = this.now();
     const maxRecentItems = Math.min(Math.max(opts?.maxRecentItems ?? 5, 0), 12);
-    const active = await this.listActiveItems({ limit: 40 });
+    const maxRelevantItems = Math.min(Math.max(opts?.maxRelevantItems ?? 4, 0), 8);
+    const maxOpenLoops = Math.min(Math.max(opts?.maxOpenLoops ?? 4, 0), 8);
+
+    const [active, relevantHits] = await Promise.all([
+      this.listActiveItems({ limit: 50 }),
+      opts?.queryText?.trim() && maxRelevantItems > 0
+        ? this.searchItems({ text: opts.queryText.trim(), limit: maxRelevantItems }).catch(() => [])
+        : Promise.resolve([] as MemoryItemHit[]),
+    ]);
+
     const profileLower = profile.summary.toLowerCase();
+    const seenIds = new Set<string>();
+
+    const openLoops = active
+      .filter((item) => item.kind === 'thread' && !profileLower.includes(item.text.toLowerCase()))
+      .map((item) => ({ item, score: computeDecayScore(item, now) }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, maxOpenLoops);
+    for (const { item } of openLoops) seenIds.add(item.id);
+
+    const relevant = relevantHits
+      .filter(({ item }) => !seenIds.has(item.id) && !profileLower.includes(item.text.toLowerCase()))
+      .slice(0, maxRelevantItems);
+    for (const { item } of relevant) seenIds.add(item.id);
 
     const ranked = active
-      .filter((item) => !profileLower.includes(item.text.toLowerCase()))
+      .filter((item) => !seenIds.has(item.id) && !profileLower.includes(item.text.toLowerCase()))
       .map((item) => ({ item, score: computeDecayScore(item, now) }))
       .sort((a, b) => b.score - a.score)
       .slice(0, maxRecentItems);
 
-    if (!profile.summary.trim() && ranked.length === 0) return '';
+    if (!profile.summary.trim() && openLoops.length === 0 && relevant.length === 0 && ranked.length === 0) {
+      return '';
+    }
 
     const sections: string[] = [];
     if (profile.summary.trim()) {
       sections.push(`Background awareness:\n${profile.summary.trim()}`);
+    }
+    if (openLoops.length > 0) {
+      sections.push(`Open loops:\n${openLoops.map(({ item }) => `- [thread] ${item.text}`).join('\n')}`);
+    }
+    if (relevant.length > 0) {
+      sections.push(
+        `Relevant to right now:\n${relevant.map(({ item }) => `- [${item.kind}] ${item.text}`).join('\n')}`,
+      );
     }
     if (ranked.length > 0) {
       const lines = ranked.map(({ item }) => `- [${item.kind}] ${item.text}`);
@@ -651,8 +810,94 @@ export class MemoryEngine {
     return `<eevee_memory>\n${sections.join('\n\n')}\n</eevee_memory>`;
   }
 
+  private async runConsolidationModel(input: {
+    prompt: string;
+    chatgptAccessToken?: string;
+    chatgptModel?: string;
+    apiKey?: string;
+    openaiApiKey?: string;
+    model?: string;
+    fetchImpl?: typeof fetch;
+  }): Promise<string | null> {
+    const fetchImpl = input.fetchImpl ?? fetch;
+
+    if (input.chatgptAccessToken) {
+      return runChatGptTextCompletion({
+        accessToken: input.chatgptAccessToken,
+        ...(input.chatgptModel ? { model: input.chatgptModel } : {}),
+        systemInstruction: 'You are a careful memory consolidation engine. Output strict JSON only.',
+        prompt: input.prompt,
+        fetchImpl,
+      });
+    }
+
+    if (input.apiKey) {
+      const model = input.model?.trim() || DEFAULT_CONSOLIDATION_MODEL;
+      const res = await fetchImpl(
+        `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': input.apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: input.prompt }] }],
+            generationConfig: {
+              temperature: 0.2,
+              maxOutputTokens: 900,
+              responseMimeType: 'application/json',
+              thinkingConfig: { thinkingLevel: 'low' },
+            },
+          }),
+        },
+      );
+
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        throw new Error(`Memory consolidation failed (${res.status}): ${detail.slice(0, 200)}`);
+      }
+
+      const payload = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      return payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    }
+
+    if (input.openaiApiKey) {
+      const model = DEFAULT_OPENAI_CONSOLIDATION_MODEL;
+      const res = await fetchImpl(`${OPENAI_API_BASE}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${input.openaiApiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          max_tokens: 900,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: 'You are a careful memory consolidation engine. Output strict JSON only.' },
+            { role: 'user', content: input.prompt },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        throw new Error(`OpenAI memory consolidation failed (${res.status}): ${detail.slice(0, 200)}`);
+      }
+      const payload = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      return payload.choices?.[0]?.message?.content ?? '';
+    }
+
+    return null;
+  }
+
   /**
-   * Runs a lightweight background reflection pass on a completed voice session.
+   * Runs a lightweight background reflection pass on a completed voice/chat session.
    * Applies at most 3 conservative mutations and only refreshes the Core Profile
    * when warranted.
    */
@@ -660,6 +905,7 @@ export class MemoryEngine {
     turns: SessionTranscriptTurn[];
     deviceId?: string;
     apiKey?: string;
+    openaiApiKey?: string;
     chatgptAccessToken?: string;
     chatgptModel?: string;
     model?: string;
@@ -685,54 +931,78 @@ export class MemoryEngine {
 
     const activeItems = await this.listActiveItems({ limit: 25 });
     const prompt = buildConsolidationPrompt(profile, activeItems, cleanedTurns);
-    const fetchImpl = input.fetchImpl ?? fetch;
+    const rawText = await this.runConsolidationModel({
+      prompt,
+      ...(input.chatgptAccessToken ? { chatgptAccessToken: input.chatgptAccessToken } : {}),
+      ...(input.chatgptModel ? { chatgptModel: input.chatgptModel } : {}),
+      ...(input.apiKey ? { apiKey: input.apiKey } : {}),
+      ...(input.openaiApiKey ? { openaiApiKey: input.openaiApiKey } : {}),
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    });
 
-    let rawText = '';
-    if (input.chatgptAccessToken) {
-      rawText = await runChatGptTextCompletion({
-        accessToken: input.chatgptAccessToken,
-        ...(input.chatgptModel ? { model: input.chatgptModel } : {}),
-        systemInstruction: 'You are a careful memory consolidation engine. Output strict JSON only.',
-        prompt,
-        fetchImpl,
-      });
-    } else if (input.apiKey) {
-      const model = input.model?.trim() || DEFAULT_CONSOLIDATION_MODEL;
-      const res = await fetchImpl(
-        `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-goog-api-key': input.apiKey,
-          },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.2,
-              maxOutputTokens: 900,
-              responseMimeType: 'application/json',
-              thinkingConfig: { thinkingLevel: 'low' },
-            },
-          }),
-        },
-      );
-
-      if (!res.ok) {
-        const detail = await res.text().catch(() => '');
-        throw new Error(`Memory consolidation failed (${res.status}): ${detail.slice(0, 200)}`);
-      }
-
-      const payload = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      rawText = payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-    } else {
+    if (rawText === null) {
       return { skipped: true, reason: 'no_model_credentials', applied: 0, profileUpdated: false };
     }
-    const plan = parseConsolidationResponse(rawText);
 
+    const plan = parseConsolidationResponse(rawText);
     return this.applyConsolidationPlan(plan, input.deviceId);
+  }
+
+  /**
+   * Distills a completed cloud/computer task outcome into cross-channel memory so
+   * voice, web chat, and iMessage immediately know what Eevee's Machine accomplished.
+   */
+  async ingestTaskOutcome(input: IngestTaskOutcomeInput): Promise<IngestSessionResult> {
+    const profile = await this.getProfile();
+    if (!profile.enabled) {
+      return { skipped: true, reason: 'memory_disabled', applied: 0, profileUpdated: false };
+    }
+
+    const description = input.description.trim();
+    const result = input.result.trim();
+    if (description.length < 8 || result.length < 20) {
+      return { skipped: true, reason: 'task_outcome_too_short', applied: 0, profileUpdated: false };
+    }
+
+    const turns: SessionTranscriptTurn[] = [
+      { source: 'user', text: `Task requested: ${description.slice(0, 600)}` },
+      {
+        source: 'model',
+        text: `Completed outcome: ${result.slice(0, 2200)}`,
+      },
+    ];
+
+    const activeItems = await this.listActiveItems({ limit: 25 });
+    const prompt = buildConsolidationPrompt(profile, activeItems, turns);
+    const rawText = await this.runConsolidationModel({
+      prompt,
+      ...(input.chatgptAccessToken ? { chatgptAccessToken: input.chatgptAccessToken } : {}),
+      ...(input.chatgptModel ? { chatgptModel: input.chatgptModel } : {}),
+      ...(input.apiKey ? { apiKey: input.apiKey } : {}),
+      ...(input.openaiApiKey ? { openaiApiKey: input.openaiApiKey } : {}),
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    });
+
+    if (rawText === null) {
+      // Deterministic fallback when no LLM credentials are present: save a concise episode note.
+      const summaryLine = cleanMemoryText(
+        `Completed: ${description.slice(0, 120)} — ${result.replace(/\s+/g, ' ').slice(0, 160)}`,
+      );
+      await this.saveItem({
+        kind: 'episode',
+        text: summaryLine,
+        salience: 0.55,
+        ttlDays: 14,
+        source: 'auto',
+        sourceDeviceId: input.deviceId ?? 'cloud-worker',
+      });
+      return { skipped: false, applied: 1, profileUpdated: false };
+    }
+
+    const plan = parseConsolidationResponse(rawText);
+    return this.applyConsolidationPlan(plan, input.deviceId ?? 'cloud-worker');
   }
 
   async applyConsolidationPlan(
