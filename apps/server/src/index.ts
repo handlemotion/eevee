@@ -29,14 +29,18 @@ import {
 import { authenticateTaskRuntimeRequest } from './tasks/runtime-auth.js';
 import {
   appendTaskUpdate,
+  getTaskRuntimeState,
   listTaskRuntimeStatesByTaskIds,
   listTaskUpdates,
   resolveEffectiveTaskStatus,
+  trySetTaskPausedStatus,
+  upsertTaskRuntimeState,
   type TaskRuntimeState,
 } from './tasks/runtime-state.js';
 import {
   answerInputRequest,
   createInputRequest,
+  deleteTaskInputValues,
   InputError,
   listAvailableInputNames,
   listInputRequests,
@@ -47,6 +51,7 @@ import {
   buildCloudWorkerTaskPayload,
   createWorkerSessionToken,
   parseCapabilitiesList,
+  resolveCloudWorkerForUser,
 } from './tasks/cloud-worker.js';
 import { AntigravityError } from './antigravity/agy.js';
 import {
@@ -80,14 +85,6 @@ import {
 } from './openai/codex-sign-in.js';
 import { checkSession, getAuth, validateProfileImage, type AuthedUser } from './auth/auth.js';
 import { createDeviceCode, DeviceFlowError, exchangeDeviceCode } from './auth/device.js';
-import {
-  BoatAuthError,
-  connectBoatWithCode,
-  createBoatAuthorizeUrl,
-  disconnectBoat,
-  getBoatAuthStatus,
-  takeBoatState,
-} from './boat/auth.js';
 import {
   extractLocationFromRequest,
   fetchFastWeather,
@@ -197,9 +194,6 @@ app.onError((err, c) => {
     return c.json({ error: err.code, message: err.message }, err.status);
   }
   if (err instanceof ClaudeAuthError) {
-    return c.json({ error: err.code, message: err.message }, err.status);
-  }
-  if (err instanceof BoatAuthError) {
     return c.json({ error: err.code, message: err.message }, err.status);
   }
   if (err instanceof OnePasswordAuthError) {
@@ -381,9 +375,6 @@ app.use('/v1/codex/*', requireUser);
 app.use('/v1/codex', requireUser);
 app.use('/v1/claude/*', requireUser);
 app.use('/v1/claude', requireUser);
-app.use('/v1/boat/status', requireUser);
-app.use('/v1/boat/connect', requireUser);
-app.use('/v1/boat', requireUser);
 app.use('/v1/onepassword/*', requireUser);
 app.use('/v1/onepassword', requireUser);
 app.use('/v1/vault/*', requireUser);
@@ -1198,11 +1189,14 @@ app.get('/v1/computers/:id/poll', async (c) => {
   if ((claim.meta.changes ?? 0) !== 1) return c.json({ task: null });
 
   if (isCloudWorker) {
+    const serverOrigin = new URL(c.env.BETTER_AUTH_URL || c.req.url).origin;
     const payload = await buildCloudWorkerTaskPayload(c.env, user.id, {
+      id: candidate.id,
       description: candidate.description,
       runner: candidate.runner,
       model: candidate.model,
       sessionId: candidate.sessionId,
+      serverOrigin,
     });
     if (payload.runner !== candidate.runner || payload.model !== candidate.model) {
       await c.env.DB.prepare('update tasks set runner = ?, model = ?, updated_at = ? where id = ?')
@@ -1223,6 +1217,7 @@ app.get('/v1/computers/:id/poll', async (c) => {
       mcpServerNames: payload.mcpServerNames,
       vaultItems: payload.vaultItems,
       env: payload.env,
+      ...(payload.taskRuntime ? { taskRuntime: payload.taskRuntime } : {}),
       ...(payload.codexAuthJson ? { codexAuthJson: payload.codexAuthJson } : {}),
       ...(payload.agyToken ? { agyToken: payload.agyToken } : {}),
     });
@@ -1379,10 +1374,77 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
     .bind(taskId, user.id)
     .first<{ status: string; startedAt: number | null }>()
     .catch(() => null);
-  const status = existing?.status === 'cancelled' ? 'cancelled' : requestedStatus;
+  const currentRuntime = await getTaskRuntimeState(c.env, user.id, taskId).catch(() => null);
+  const isPaused =
+    existing?.status !== 'cancelled' &&
+    (currentRuntime?.state === 'paused' || Boolean(parsed.pauseRequest));
+  const status =
+    existing?.status === 'cancelled'
+      ? 'cancelled'
+      : isPaused
+        ? 'paused'
+        : requestedStatus;
   const nextTitle = parsed.title ? deriveTaskTitle(parsed.title, parsed.title) : null;
   const durationMs =
     parsed.durationMs ?? (existing?.startedAt ? Math.max(0, now - existing.startedAt) : null);
+
+  if (isPaused) {
+    try {
+      await c.env.DB.prepare(
+        'update tasks set title = coalesce(?, title), stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = coalesce(?, duration_ms), usage_json = coalesce(?, usage_json), updated_at = ? where id = ? and user_id = ?',
+      )
+        .bind(
+          nextTitle,
+          stdout,
+          stderr,
+          parsed.result,
+          JSON.stringify(parsed.steps),
+          JSON.stringify(parsed.toolsUsed),
+          durationMs,
+          parsed.usage ? JSON.stringify(parsed.usage) : null,
+          now,
+          taskId,
+          user.id,
+        )
+        .run();
+    } catch {
+      await c.env.DB.prepare(
+        'update tasks set stdout = ?, stderr = ?, updated_at = ? where id = ? and user_id = ?',
+      )
+        .bind(stdout, stderr, now, taskId, user.id)
+        .run();
+    }
+    if (parsed.artifacts.length > 0) {
+      await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts).catch(() => {});
+    }
+    if (currentRuntime?.state !== 'paused' && parsed.pauseRequest) {
+      const pauseKind = parsed.pauseRequest.kind ?? 'action';
+      await upsertTaskRuntimeState(c.env, user.id, taskId, {
+        state: 'paused',
+        pauseKind,
+        pauseMessage: parsed.pauseRequest.message,
+        pauseInputRequestId: parsed.pauseRequest.inputRequestId ?? null,
+        checkpoint: parsed.pauseRequest.checkpoint
+          ? { summary: parsed.pauseRequest.checkpoint, savedAt: now }
+          : currentRuntime?.checkpoint ?? null,
+        runnerSessionId: parsed.sessionId ?? currentRuntime?.runnerSessionId ?? null,
+        pausedAt: now,
+      }).catch(() => {});
+      await trySetTaskPausedStatus(c.env, taskId, now);
+      await broadcastTaskUpdated(c.env, user.id, {
+        taskId,
+        status: 'paused',
+        pauseMessage: parsed.pauseRequest.message,
+        pauseKind,
+        pauseInputRequestId: parsed.pauseRequest.inputRequestId ?? null,
+      });
+    } else if (parsed.sessionId && parsed.sessionId !== currentRuntime?.runnerSessionId) {
+      await upsertTaskRuntimeState(c.env, user.id, taskId, {
+        runnerSessionId: parsed.sessionId,
+      }).catch(() => {});
+    }
+    return c.json({ ok: true, taskId, status: 'paused' });
+  }
 
   try {
     await c.env.DB.prepare(
@@ -1427,6 +1489,15 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   if (parsed.artifacts.length > 0) {
     await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts).catch(() => {});
   }
+
+  await upsertTaskRuntimeState(c.env, user.id, taskId, {
+    state: 'completed',
+    pauseKind: null,
+    pauseMessage: null,
+    pauseInputRequestId: null,
+  }).catch(() => {});
+  await deleteTaskInputValues(c.env, user.id, taskId).catch(() => {});
+  await broadcastTaskUpdated(c.env, user.id, { taskId, status });
 
   if (c.env.TEXT_SESSIONS && status !== 'cancelled') {
     const row = await c.env.DB.prepare(
@@ -1578,40 +1649,6 @@ app.post('/v1/claude/connect', async (c) => {
 app.delete('/v1/claude', async (c) => {
   const user = c.get('user');
   await disconnectClaude(c.env, user.id);
-  return c.json({ ok: true });
-});
-
-// --- Boat.dev OAuth (https://docs.boat.dev/oauth-apps) ---
-
-app.get('/v1/boat/status', async (c) => {
-  const user = c.get('user');
-  return c.json(await getBoatAuthStatus(c.env, user.id));
-});
-
-app.post('/v1/boat/connect', async (c) => {
-  const user = c.get('user');
-  const body = await readBody<{ returnTo: string }>(c);
-  const returnTo = typeof body.returnTo === 'string' && body.returnTo.startsWith('/') ? body.returnTo : '/';
-  return c.json(await createBoatAuthorizeUrl(c.env, user.id, c.req.url, returnTo));
-});
-
-app.get('/v1/boat/callback', async (c) => {
-  const error = c.req.query('error');
-  if (error) {
-    return c.redirect(`/?boat_error=${encodeURIComponent(c.req.query('error_description') || error)}`);
-  }
-  const code = c.req.query('code') ?? '';
-  const state = c.req.query('state') ?? '';
-  if (!code || !state) return c.redirect('/?boat_error=missing_code');
-  const saved = await takeBoatState(c.env, state);
-  if (!saved) return c.redirect('/?boat_error=expired_state');
-  await connectBoatWithCode(c.env, saved.user_id, code, saved.verifier, c.req.url);
-  return c.redirect(saved.return_to || '/');
-});
-
-app.delete('/v1/boat', async (c) => {
-  const user = c.get('user');
-  await disconnectBoat(c.env, user.id);
   return c.json({ ok: true });
 });
 
@@ -1786,8 +1823,8 @@ app.post('/v1/tools/call', async (c) => {
       target = 'computer';
       computerId = comp.id;
     } else if (requestedTarget === 'auto') {
-      const boatStatus = await getBoatAuthStatus(c.env, user.id).catch(() => ({ connected: false }));
-      if (!boatStatus.connected) {
+      const cloudWorker = await resolveCloudWorkerForUser(c.env.DB, user.id).catch(() => null);
+      if (!cloudWorker) {
         const comp = await resolveDesktopComputerForTask(c.env.DB, user.id);
         if (comp) {
           target = 'computer';
@@ -3069,8 +3106,8 @@ app.post('/v1/imessage/bridge/mcp', async (c) => {
       target = 'computer';
       computerId = comp.id;
     } else if (requestedTarget === 'auto') {
-      const boatStatus = await getBoatAuthStatus(c.env, auth.userId).catch(() => ({ connected: false }));
-      if (!boatStatus.connected) {
+      const cloudWorker = await resolveCloudWorkerForUser(c.env.DB, auth.userId).catch(() => null);
+      if (!cloudWorker) {
         const comp = await resolveDesktopComputerForTask(c.env.DB, auth.userId);
         if (comp) {
           target = 'computer';

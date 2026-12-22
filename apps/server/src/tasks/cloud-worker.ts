@@ -9,6 +9,7 @@
 
 import { buildClaudeMcpConfigJson, CLAUDE_CODE_TOKEN_SECRET } from '../claude/auth.js';
 import type { Env } from '../env.js';
+import { listAvailableInputNames } from '../inputs/store.js';
 import { buildTaskMcpConfig, withSandboxComputerMcp } from '../mcp/store.js';
 import { buildCodexMcpConfigToml } from '../openai/codex-helpers.js';
 import {
@@ -17,6 +18,9 @@ import {
 } from '../onepassword/helpers.js';
 import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson, type AccountSettings } from '../settings.js';
+import { mintTaskRuntimeToken } from './runtime-auth.js';
+import { getTaskRuntimeState } from './runtime-state.js';
+import { buildSecureInputsAndPausePromptSection } from './sandbox-helpers.js';
 import { openVaultForTask } from '../vault/store.js';
 import { buildVaultPromptSection } from '../vault/types.js';
 import type { TaskMcpConfig } from '../mcp/types.js';
@@ -51,6 +55,11 @@ export interface CloudWorkerTaskPayload {
   mcpServerNames: string[];
   vaultItems: OpenedVaultItems;
   env: Record<string, string>;
+  taskRuntime?: {
+    serverUrl: string;
+    taskId: string;
+    token: string;
+  };
   codexAuthJson?: string;
   agyToken?: string;
 }
@@ -130,31 +139,59 @@ export function buildCloudTaskPrompt(opts: {
   sessionId?: string | null;
   opCreds?: OnePasswordCredentials;
   vaultItems: OpenedVaultItems;
+  inputNames?: string[];
+  resume?: {
+    pauseMessage?: string | null;
+    checkpoint?: string | null;
+    userMessage?: string | null;
+  };
 }): string {
   const vaultSection = buildVaultPromptSection(opts.vaultItems);
   const basePrompt = buildOnePasswordTaskPrompt(opts.description, opts.opCreds);
+  const interactiveSection = buildSecureInputsAndPausePromptSection(opts.inputNames ?? []);
   const taskProtocolHint =
     '\n\nTask progress & deliverables:\n' +
     '- Start by creating a short 2–6 step checklist using `eevee-todo set \'[{"content":"...","status":"in_progress"},{"content":"...","status":"pending"}]\'` (and optionally `eevee-todo title "<4-6 word title>"`). Update each step with `eevee-todo update <1-based-index> completed` (or `in_progress`) as you work.\n' +
-    '- When you produce a reusable deliverable (a report/summary doc, structured Markdown table, screenshot/image, or generated file), save it with `eevee-artifact save --kind doc|table|image|file --title "..." --content "..."` (or `--file /path/to/file`).';
+    '- When you produce a reusable deliverable (a report/summary doc, structured Markdown table, screenshot/image, or generated file), save it with `eevee-artifact save --kind doc|table|image|file --title "..." --content "..."` (or `--file /path/to/file`).\n\n' +
+    interactiveSection;
+  const resumeSection = opts.resume
+    ? `\n\n[Resuming paused task on your persistent machine]\n` +
+      `Previous pause reason: ${opts.resume.pauseMessage || 'paused'}\n` +
+      (opts.resume.checkpoint ? `Saved checkpoint: ${opts.resume.checkpoint}\n` : '') +
+      `User update: ${opts.resume.userMessage || 'Done — please continue from where you paused.'}\n` +
+      'Continue from where the task paused without repeating already-finished work, and end with a clear final summary.'
+    : '';
   const outputHint = opts.sessionId?.startsWith('imessage:')
     ? '\n- Output rules: Print a brief plain-text final answer directly to stdout (1 to 3 concise sentences, no markdown walls). Never mention tasks, background tasks, sandboxes, or internal execution details.'
     : '\n- End with a clear, well-structured Markdown final answer summarizing the outcome.';
-  return `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${taskProtocolHint}${outputHint}`;
+  return `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${taskProtocolHint}${resumeSection}${outputHint}`;
 }
 
 export async function buildCloudWorkerTaskPayload(
   env: Env,
   userId: string,
   task: {
+    id?: string;
     description: string;
     runner?: string | null;
     model?: string | null;
     sessionId?: string | null;
+    serverOrigin?: string;
   },
 ): Promise<CloudWorkerTaskPayload> {
-  const [claudeToken, codexAuthJson, agyToken, userGeminiKey, settingsRow, opCreds, taskMcp, vaultItems] =
-    await Promise.all([
+  const [
+    claudeToken,
+    codexAuthJson,
+    agyToken,
+    userGeminiKey,
+    settingsRow,
+    opCreds,
+    taskMcp,
+    vaultItems,
+    taskToken,
+    availableInputs,
+    runtimeState,
+  ] = await Promise.all([
       getSecret(env, userId, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
       getSecret(env, userId, CODEX_AUTH_SECRET).catch(() => undefined),
       getSecret(env, userId, ANTIGRAVITY_TOKEN).catch(() => undefined),
@@ -171,6 +208,9 @@ export async function buildCloudWorkerTaskPayload(
         serverNames: [] as string[],
       })),
       openVaultForTask(env, userId).catch(() => [] as OpenedVaultItems),
+      task.id ? mintTaskRuntimeToken(env, userId, task.id).catch(() => null) : Promise.resolve(null),
+      task.id ? listAvailableInputNames(env, userId, task.id).catch(() => []) : Promise.resolve([]),
+      task.id ? getTaskRuntimeState(env, userId, task.id).catch(() => null) : Promise.resolve(null),
     ]);
 
   const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
@@ -214,12 +254,25 @@ export async function buildCloudWorkerTaskPayload(
     }
   }
 
+  const inputNames = availableInputs.map((i) => i.name).sort();
   const prompt = buildCloudTaskPrompt({
     description: task.description,
     sessionId: task.sessionId,
     opCreds,
     vaultItems,
+    inputNames,
+    ...(runtimeState && runtimeState.resumeCount > 0
+      ? {
+          resume: {
+            pauseMessage: runtimeState.pauseMessage,
+            checkpoint: runtimeState.checkpoint?.summary ?? null,
+            userMessage: runtimeState.lastResumeMessage,
+          },
+        }
+      : {}),
   });
+
+  const serverUrl = (task.serverOrigin || env.BETTER_AUTH_URL || 'https://eevee.work').replace(/\/+$/, '');
 
   return {
     runner,
@@ -231,6 +284,15 @@ export async function buildCloudWorkerTaskPayload(
     mcpServerNames,
     vaultItems,
     env: workerEnv,
+    ...(task.id && taskToken
+      ? {
+          taskRuntime: {
+            serverUrl,
+            taskId: task.id,
+            token: taskToken,
+          },
+        }
+      : {}),
     ...(runner === 'codex' && codexAuthJson ? { codexAuthJson } : {}),
     ...(runner === 'agy' && agyToken ? { agyToken } : {}),
   };

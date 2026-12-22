@@ -1,7 +1,7 @@
 /**
  * Inline Paused Task card shown in Chat and TaskDetailView when a task halts waiting on
  * an external user action (e.g. "I need you to click Yes on Gmail") or user-initiated pause.
- * Clicking Continue wakes the preserved Boat.dev sandbox and resumes without losing progress.
+ * Clicking Continue wakes the persistent cloud worker and resumes without losing progress.
  */
 
 import { useState } from 'react';

@@ -87,6 +87,8 @@ process.stdout.write(JSON.stringify({
   leakedEeveeToken: Boolean(process.env.EEVEE_TOKEN),
   leakedAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY),
   hasClaudeOauth: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN),
+  hasSettingsFlag: args.includes('--settings'),
+  hasRuntimeJson: fs.existsSync(require('node:path').join(process.env.EEVEE_TASK_DIR, 'runtime.json')),
   hasComputerMcp: Boolean(mcpJson.mcpServers?.computer),
   computerCmd: mcpJson.mcpServers?.computer?.command,
   vaultVal,
@@ -113,6 +115,11 @@ process.stdout.write(JSON.stringify({
       },
       prompt: 'Do the thing',
       env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-test-token' },
+      taskRuntime: {
+        serverUrl: 'https://eevee.test',
+        taskId: 'task-12345678',
+        token: 'task-scoped-token',
+      },
       vaultItems: [
         { name: 'demo', title: 'Demo', kind: 'api_key', values: { api_key: 'secret-xyz' } },
       ],
@@ -128,6 +135,8 @@ process.stdout.write(JSON.stringify({
       leakedEeveeToken: boolean;
       leakedAnthropicKey: boolean;
       hasClaudeOauth: boolean;
+      hasSettingsFlag: boolean;
+      hasRuntimeJson: boolean;
       hasComputerMcp: boolean;
       computerCmd: string;
       vaultVal: string;
@@ -137,6 +146,8 @@ process.stdout.write(JSON.stringify({
     assert.equal(info.leakedEeveeToken, false);
     assert.equal(info.leakedAnthropicKey, false);
     assert.equal(info.hasClaudeOauth, true);
+    assert.equal(info.hasSettingsFlag, true);
+    assert.equal(info.hasRuntimeJson, true);
     assert.ok(info.claudeConfigDir.startsWith(info.taskDir));
     assert.equal(info.hasComputerMcp, true);
     assert.equal(info.computerCmd, '/usr/local/bin/cua-driver');

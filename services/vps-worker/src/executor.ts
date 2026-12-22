@@ -11,7 +11,16 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { VpsWorkerConfig } from './config.js';
-import { EEVEE_ARTIFACT_CLI, EEVEE_TODO_CLI, EEVEE_VAULT_CLI } from './helpers.js';
+import {
+  buildClaudeHookSettingsJson,
+  CLAUDE_SECRET_HOOK_SCRIPT,
+  EEVEE_ARTIFACT_CLI,
+  EEVEE_INPUT_CLI,
+  EEVEE_SECRET_CLI,
+  EEVEE_TASK_CLI,
+  EEVEE_TODO_CLI,
+  EEVEE_VAULT_CLI,
+} from './helpers.js';
 
 export type WorkerRunner = 'claude' | 'codex' | 'agy';
 
@@ -44,6 +53,11 @@ export interface ClaimedCloudTask {
   codexMcpConfigToml?: string;
   vaultItems?: unknown[];
   env?: Record<string, string>;
+  taskRuntime?: {
+    serverUrl: string;
+    taskId: string;
+    token: string;
+  };
   codexAuthJson?: string;
   agyToken?: string;
 }
@@ -158,6 +172,15 @@ export async function executeCloudTask(
     writeFileSync(todoPath, EEVEE_TODO_CLI, { mode: 0o700 });
     writeFileSync(artifactPath, EEVEE_ARTIFACT_CLI, { mode: 0o700 });
 
+    if (claimed.taskRuntime?.serverUrl && claimed.taskRuntime?.token) {
+      writeFileSync(join(taskDir, 'runtime.json'), JSON.stringify(claimed.taskRuntime), {
+        mode: 0o600,
+      });
+      writeFileSync(join(binDir, 'eevee-task'), EEVEE_TASK_CLI, { mode: 0o700 });
+      writeFileSync(join(binDir, 'eevee-input'), EEVEE_INPUT_CLI, { mode: 0o700 });
+      writeFileSync(join(binDir, 'eevee-secret'), EEVEE_SECRET_CLI, { mode: 0o700 });
+    }
+
     if (Array.isArray(claimed.vaultItems) && claimed.vaultItems.length > 0) {
       writeFileSync(join(taskDir, 'vault.json'), JSON.stringify({ items: claimed.vaultItems }), {
         mode: 0o600,
@@ -226,6 +249,13 @@ export async function executeCloudTask(
         '--mcp-config',
         mcpPath,
       ];
+      if (claimed.taskRuntime?.serverUrl && claimed.taskRuntime?.token) {
+        const hookPath = join(taskDir, 'claude-secret-hook.js');
+        const settingsPath = join(taskDir, 'claude-settings.json');
+        writeFileSync(hookPath, CLAUDE_SECRET_HOOK_SCRIPT, { mode: 0o700 });
+        writeFileSync(settingsPath, buildClaudeHookSettingsJson(hookPath), { mode: 0o600 });
+        args.push('--settings', settingsPath);
+      }
       if (claimed.task.model?.trim()) {
         args.push('--model', claimed.task.model.trim());
       }
