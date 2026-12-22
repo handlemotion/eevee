@@ -31,7 +31,14 @@ export interface DelegationGuardInput {
 
 export interface DelegationGuardDecision {
   shouldRedirectInline: boolean;
-  category?: 'home_media' | 'timer_reminder' | 'ambient_fact' | 'web_lookup' | 'connected_mcp' | 'memory';
+  category?:
+    | 'home_media'
+    | 'timer_reminder'
+    | 'places_traffic'
+    | 'ambient_fact'
+    | 'web_lookup'
+    | 'connected_mcp'
+    | 'memory';
   suggestedTools: string[];
   hint?: string;
 }
@@ -61,8 +68,9 @@ const COMPLEX_CHAT_PATTERNS: readonly RegExp[] = [
 const INSTANT_REFLEX_PATTERNS: readonly RegExp[] = [
   /^(hi|hey|hello|yo|hola|sup|gm|good\s+(morning|afternoon|evening|night)|thanks|thank\s+you|gracias|ok|okay|got\s+it|cool|nice|sounds\s+good|yep|yes|no|nope|bye|adios|adiós)[!?. ]*$/i,
   /\b(what\s+time|what's\s+the\s+time|what\s+day|what's\s+the\s+date|today's\s+date|weather|temperature|rain\s+today|forecast|clima|temperatura|qu[eé]\s+hora)\b/i,
-  /\b(turn\s+(on|off)|power\s+(on|off)|mute|unmute|volume\s+(up|down|to)|set\s+volume|pause|resume|play\s+|next\s+(song|track)|previous\s+(song|track)|skip\s+(song|track)|switch\s+(to\s+)?hdmi|open\s+(netflix|youtube|spotify|apple\s+music|prime|disney|max|plex|twitch))\b/i,
-  /\b(set\s+(a\s+)?(\d+(?:\.\d+)?\s*(?:sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\s+)?(timer|alarm|reminder)|remind\s+me\s+(in|at|to)|recu[eé]rdame|pon\s+un\s+(timer|temporizador)|check\s+back\s+in|cancel\s+(my\s+)?(timer|reminder|check-?in)|list\s+(my\s+)?(timers|reminders|check-?ins))\b/i,
+  /\b(turn\s+(on|off)|power\s+(on|off)|dim\s+(the\s+)?(lights?|lamp)|lights?\s+(on|off)|mute|unmute|volume\s+(up|down|to)|set\s+volume|pause|resume|play\s+|next\s+(song|track)|previous\s+(song|track)|skip\s+(song|track)|what'?s\s+playing|now\s+playing|switch\s+(to\s+)?hdmi|open\s+(netflix|youtube|spotify|apple\s+music|prime|disney|max|plex|twitch))\b/i,
+  /\b(set\s+(a\s+)?(\d+(?:\.\d+)?\s*(?:sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\s+)?(timer|alarm|reminder)|remind\s+me\s+(in|at|to)|recu[eé]rdame|pon\s+un\s+(timer|temporizador)|check\s+back\s+in|cancel\s+(my\s+|the\s+)?(timer|timers|reminder|check-?in)|list\s+(my\s+)?(timers|reminders|check-?ins)|how\s+much\s+time\s+(is\s+)?left\s+on)\b/i,
+  /\b(how\s+long\s+(to|does\s+it\s+take\s+to\s+(get|drive|walk)\s+to)|eta\s+to|traffic\s+to|(driving|walking|transit)\s+time\s+to|open\s+near\s+me|near\s+me\b|nearby\s+(ramen|coffee|food|restaurant|pharmacy|tacos|sushi|bar|cafe|gym))\b/i,
   /\b(who\s+(is|was|won)|when\s+(is|was|does)|where\s+is|how\s+(old|tall|far|much\s+is|many|long\s+does|do\s+you\s+say)|what\s+(is|are|was|were)\s+the\s+(score|price|stock|capital|population|hours|address|phone)|define\s+|translate\s+)\b/i,
   /\b(check\s+my\s+(email|inbox|gmail|calendar|schedule|meetings|messages|notes|reminders|tasks)|any\s+(new\s+)?(emails|messages|meetings)|what'?s\s+on\s+my\s+calendar|what\s+meetings\s+do\s+i\s+have|remember\s+that|what\s+did\s+i\s+say\s+about)\b/i,
 ];
@@ -157,18 +165,19 @@ export function evaluateInlineDelegationRedirect(input: DelegationGuardInput): D
   const tools = [...input.availableToolNames];
   const toolSet = new Set(tools);
 
-  // 1. Home / TV / music / speaker control when an inline TV/media tool is connected.
+  // 1. Home / TV / music / speaker / smart-home lights control when an inline tool is connected.
   const isHomeMediaTask =
-    /\b(tv|television|lg\s+tv|webos|hdmi|netflix|youtube\s+on\s+(the\s+)?tv|apple\s+music|spotify|speaker|music|song|album|volume|mute|unmute|pause\s+(the\s+)?(tv|music|playback)|play\s+music|turn\s+(on|off)\s+(the\s+)?tv)\b/i.test(
+    /\b(tv|television|lg\s+tv|webos|hdmi|netflix|youtube\s+on\s+(the\s+)?tv|apple\s+music|spotify|speaker|music|song|track|album|playlist|volume|mute|unmute|pause\s+(the\s+)?(tv|music|playback)|play\s+(music|spotify|apple\s+music)|next\s+(song|track)|previous\s+(song|track)|skip\s+(song|track)|now\s+playing|turn\s+(on|off)\s+(the\s+)?(tv|lights?|lamp|bedroom|living\s+room|office|kitchen)|dim\s+(the\s+)?(lights?|lamp)|hue|home\s+assistant)\b/i.test(
       task,
     );
   if (isHomeMediaTask) {
     const mediaTools = findMatchingTools(tools, [
       /(^|_)tv_control$/i,
       /(^|_)media_control$/i,
+      /(^|_)home_control$/i,
       /(^|_)play_music$/i,
       /(^|_)home_status$/i,
-      /lgtv|webos|sonos|home_assistant|music/i,
+      /lgtv|webos|sonos|home_assistant|hue|music/i,
     ]);
     if (mediaTools.length > 0) {
       return {
@@ -181,18 +190,51 @@ export function evaluateInlineDelegationRedirect(input: DelegationGuardInput): D
   }
 
   // 2. Quick timers, reminders, or follow-up check-ins.
-  const isTimerOrReminderTask =
-    /\b(set\s+(a\s+)?(\d+(?:\.\d+)?\s*(?:sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\s+)?(timer|alarm|reminder)|remind\s+me|check\s+back\s+(in|on|at|tomorrow)|schedule\s+a?\s*(check-?in|reminder|watch)|cancel\s+(my\s+)?(timer|reminder|check-?in)|list\s+(my\s+)?(timers|reminders|check-?ins))\b/i.test(
+  const isTimerTask =
+    /\b(set\s+(a\s+)?(\d+(?:\.\d+)?\s*(?:sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\s+)?timer|countdown|cancel\s+(my\s+|the\s+)?timers?|list\s+(my\s+)?timers?|how\s+much\s+time\s+(is\s+)?left\s+on\s+(my\s+|the\s+)?timer)\b/i.test(
       task,
     );
-  if (isTimerOrReminderTask && toolSet.has('schedule_check_in')) {
+  const isTimerOrReminderTask =
+    isTimerTask ||
+    /\b(set\s+(a\s+)?(\d+(?:\.\d+)?\s*(?:sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\s+)?(alarm|reminder)|remind\s+me|check\s+back\s+(in|on|at|tomorrow)|schedule\s+a?\s*(check-?in|reminder|watch)|cancel\s+(my\s+)?(reminder|check-?in)|list\s+(my\s+)?(reminders|check-?ins))\b/i.test(
+      task,
+    );
+  if (isTimerOrReminderTask) {
+    const timerTools = ['set_timer', 'list_timers', 'cancel_timer'].filter((t) => toolSet.has(t));
     const reminderTools = ['schedule_check_in', 'list_check_ins', 'cancel_check_in'].filter((t) => toolSet.has(t));
-    return {
-      shouldRedirectInline: true,
-      category: 'timer_reminder',
-      suggestedTools: reminderTools,
-      hint: `Handle this timer/reminder inline right now using ${reminderTools.join(', ')} instead of delegate_task.`,
-    };
+    const suggested = isTimerTask && timerTools.length > 0 ? timerTools : reminderTools.length > 0 ? reminderTools : timerTools;
+    if (suggested.length > 0) {
+      return {
+        shouldRedirectInline: true,
+        category: 'timer_reminder',
+        suggestedTools: suggested,
+        hint: `Handle this timer/reminder inline right now using ${suggested.join(', ')} instead of delegate_task.`,
+      };
+    }
+  }
+
+  // 2b. Fast places & live travel time / ETA with traffic.
+  const isTravelTimeTask =
+    /\b(how\s+long\s+(to|does\s+it\s+take\s+to\s+(get|drive|walk)\s+to)|eta\s+to|traffic\s+to|travel\s+time\s+to|(driving|walking|transit|commute)\s+time\s+to|directions\s+to)\b/i.test(
+      task,
+    );
+  const isPlacesTask =
+    /\b(open\s+near\s+me|near\s+me\b|nearby\s+(places?|spots?|restaurants?|ramen|coffee|cafes?|food|pharmacy|pharmacies|tacos|sushi|bars?|gyms?)|find\s+(a\s+)?(good\s+)?(nearby|open)\s+)\b/i.test(
+      task,
+    );
+  if ((isTravelTimeTask || isPlacesTask) && task.length < 180) {
+    const placesTools = [
+      ...(isTravelTimeTask && toolSet.has('get_travel_time') ? ['get_travel_time'] : []),
+      ...(isPlacesTask && toolSet.has('find_places') ? ['find_places'] : []),
+    ];
+    if (placesTools.length > 0) {
+      return {
+        shouldRedirectInline: true,
+        category: 'places_traffic',
+        suggestedTools: placesTools,
+        hint: `Handle this places/travel-time lookup inline right now using ${placesTools.join(', ')} instead of delegate_task.`,
+      };
+    }
   }
 
   // 3. Memory save / recall.

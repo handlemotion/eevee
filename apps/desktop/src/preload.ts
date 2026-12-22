@@ -98,6 +98,12 @@ const bridge: GranolaBridge = {
     ipcRenderer.on('granola:confirmation', listener);
     return () => ipcRenderer.removeListener('granola:confirmation', listener);
   },
+  onTimerDone: (handler) => {
+    const listener = (_event: unknown, payload: { id: string; label: string; durationSeconds: number }) =>
+      handler(payload);
+    ipcRenderer.on('granola:timer-done', listener);
+    return () => ipcRenderer.removeListener('granola:timer-done', listener);
+  },
   decide: (confirmationId, decision) => ipcRenderer.invoke('granola:decide', { confirmationId, decision }),
   checkForUpdates: () => ipcRenderer.invoke('granola:check-for-updates'),
   installOrOpenUpdate: () => ipcRenderer.invoke('granola:install-or-open-update'),

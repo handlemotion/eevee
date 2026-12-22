@@ -2,6 +2,8 @@ import {
   LIVE_INTERACTIONS_API_BASE,
   deriveTaskTitle,
   formatCurrentTimeContext,
+  isPlacesReflexToolName,
+  isTimerReflexToolName,
   parseStoredSteps,
   parseStoredStringList,
   parseStoredUsage,
@@ -92,6 +94,8 @@ import {
   parseStoredLocation,
   saveUserLocation,
 } from './context/ambient.js';
+import { executePlacesTool } from './reflex/places.js';
+import { executeServerTimerTool } from './reflex/timers.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
 import { type Env } from './env.js';
 import {
@@ -1925,6 +1929,35 @@ app.post('/v1/tools/call', async (c) => {
       status: 'ok',
       output: data,
       scheduling: urgency === 'urgent' ? 'INTERRUPT' : 'WHEN_IDLE',
+    });
+  }
+
+  if (isTimerReflexToolName(toolName)) {
+    const output = await executeServerTimerTool(c.env, user.id, toolName, toolInput);
+    const errMsg = typeof output.error === 'string' ? output.error : undefined;
+    return c.json({
+      callId,
+      toolName,
+      status: errMsg && output.ok !== false ? 'error' : 'ok',
+      ...(errMsg && output.ok !== false ? { error: { code: 'invalid_request', message: errMsg } } : {}),
+      output,
+      scheduling: 'WHEN_IDLE',
+    });
+  }
+
+  if (isPlacesReflexToolName(toolName)) {
+    const reqLocation = extractLocationFromRequest(c.req.raw);
+    const output = await executePlacesTool(c.env, user.id, toolName, toolInput, {
+      ...(reqLocation ? { location: reqLocation } : {}),
+    });
+    const errMsg = typeof output.error === 'string' ? output.error : undefined;
+    return c.json({
+      callId,
+      toolName,
+      status: errMsg ? 'error' : 'ok',
+      ...(errMsg ? { error: { code: 'places_lookup_failed', message: errMsg } } : {}),
+      output,
+      scheduling: 'WHEN_IDLE',
     });
   }
 

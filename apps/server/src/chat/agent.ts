@@ -13,8 +13,12 @@
 import {
   EEVEE_CHAT_SYSTEM_INSTRUCTION,
   isLegacyDefaultChatInstruction,
+  isPlacesReflexToolName,
+  isTimerReflexToolName,
+  PLACES_REFLEX_TOOLS,
   secretRef,
   stripChatMarkdown,
+  TIMER_REFLEX_TOOLS,
   type InputRequestView,
   type UserLocation,
 } from '@eevee/shared';
@@ -49,6 +53,8 @@ import {
 } from '../proactive/tools.js';
 import { executeCheckInTool, isCheckInToolName } from '../proactive/check-in-tools.js';
 import type { ProactiveAlertRecord, ProactiveWatchRecord } from '../proactive/types.js';
+import { executePlacesTool } from '../reflex/places.js';
+import { executeServerTimerTool } from '../reflex/timers.js';
 import { broadcastInputRequestUpdated } from '../tasks/notify.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
 import { listVault } from '../vault/store.js';
@@ -443,7 +449,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'delegate_task',
       description:
-        'Hidden backend worker STRICTLY for genuinely heavy, long-running, or multi-step autonomous work: coding, shell workflows, deploys, complex multi-site browser automation (opening support tickets, requesting refunds, cancelling subscriptions, filling forms, bookings, checkouts, deep research), Vault/1Password credentialed web flows, or desktop GUI control via target="computer". NEVER use for quick lookups, web_search, weather/time, memory, timers/reminders (schedule_check_in), home/TV/music control, or connected MCP reads/simple writes (email, calendar, docs, notes) — even across multiple sequential or parallel tool calls.',
+        'Hidden backend worker STRICTLY for genuinely heavy, long-running, or multi-step autonomous work: coding, shell workflows, deploys, complex multi-site browser automation (opening support tickets, requesting refunds, cancelling subscriptions, filling forms, bookings, checkouts, deep research), Vault/1Password credentialed web flows, or desktop GUI control via target="computer". NEVER use for quick lookups, web_search, weather/time, memory, countdown timers (set_timer/list_timers/cancel_timer), nearby places or live traffic ETA (find_places/get_travel_time), reminders (schedule_check_in), home/TV/music/lights control, or connected MCP reads/simple writes (email, calendar, docs, notes) — even across multiple sequential or parallel tool calls.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
@@ -529,6 +535,16 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         required: ['summary', 'idempotencyKey'],
       }),
     },
+    ...TIMER_REFLEX_TOOLS.map((tool) => ({
+      name: tool.name!,
+      description: tool.description ?? tool.name!,
+      parameters: toGeminiRestSchema(tool.parameters),
+    })),
+    ...PLACES_REFLEX_TOOLS.map((tool) => ({
+      name: tool.name!,
+      description: tool.description ?? tool.name!,
+      parameters: toGeminiRestSchema(tool.parameters),
+    })),
     ...PROACTIVE_LIVE_TOOLS.map((tool) => ({
       name: tool.name,
       description: tool.description,
@@ -804,6 +820,19 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         });
         const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
         return { ok: res.ok, ...data };
+      }
+
+      if (isTimerReflexToolName(name)) {
+        return executeServerTimerTool(env, userId, name, args);
+      }
+
+      if (isPlacesReflexToolName(name)) {
+        return executePlacesTool(env, userId, name, args, {
+          location,
+          ...(apiKey ? { geminiApiKey: apiKey } : {}),
+          model,
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        });
       }
 
       if (isCheckInToolName(name)) {

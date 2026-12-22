@@ -21,7 +21,13 @@ import {
   shell,
   systemPreferences,
 } from 'electron';
-import type { DiscoveredTv } from '@eevee/shared';
+import {
+  formatTimerDuration,
+  isTimerReflexToolName,
+  PLACES_REFLEX_TOOLS,
+  TIMER_REFLEX_TOOLS,
+  type DiscoveredTv,
+} from '@eevee/shared';
 import { BackendClient, BackendHttpError, type CloudComputerConfig } from './backend-client.js';
 import { ChatService } from './chat/service.js';
 import { ChatStore } from './chat/store.js';
@@ -55,6 +61,17 @@ import {
 } from './lgtv/control.js';
 import { discoverLgTvs } from './lgtv/discover.js';
 import { LocalBridgeServer } from './local-bridge.js';
+import {
+  DesktopHomeController,
+  HOME_CONTROL_TOOL,
+  HOME_CONTROL_TOOL_NAME,
+} from './reflex/home.js';
+import {
+  DesktopMediaController,
+  MEDIA_CONTROL_TOOL,
+  MEDIA_CONTROL_TOOL_NAME,
+} from './reflex/media.js';
+import { DesktopTimerManager } from './reflex/timers.js';
 import {
   DEFAULT_LIVE_TOOLS,
   buildEffectiveSystemInstruction,
@@ -120,6 +137,9 @@ let tray: TrayController;
 let updater: UpdateController | undefined;
 let localBridge: LocalBridgeServer | undefined;
 let desktopTvController: DesktopLgTvController | undefined;
+let desktopTimerManager: DesktopTimerManager | undefined;
+let desktopMediaController: DesktopMediaController | undefined;
+let desktopHomeController: DesktopHomeController | undefined;
 let computerTaskRunner: ComputerTaskRunner | undefined;
 let cuaStatus: CuaDriverStatus = {
   installed: false,
@@ -1169,16 +1189,38 @@ function registerIpcHandlers(): void {
     const hasMcpTvTool = mcpToolset.declarations.some(
       (t) => typeof t.name === 'string' && /(^|_)tv_control$/i.test(t.name),
     );
+    const hasMcpMediaTool = mcpToolset.declarations.some(
+      (t) => typeof t.name === 'string' && /(^|_)media_control$/i.test(t.name),
+    );
+    const hasMcpHomeTool = mcpToolset.declarations.some(
+      (t) => typeof t.name === 'string' && /(^|_)home_control$/i.test(t.name),
+    );
     const localTvReady = Boolean(desktopTvController?.isConfigured()) && !hasMcpTvTool;
+    const localMediaReady = Boolean(desktopMediaController) && !hasMcpMediaTool;
+    const localHomeReady = Boolean(desktopHomeController?.isConfigured()) && !hasMcpHomeTool;
     const tools = [
       ...DEFAULT_LIVE_TOOLS,
+      ...TIMER_REFLEX_TOOLS,
+      ...PLACES_REFLEX_TOOLS,
       ...(localTvReady ? [DESKTOP_TV_CONTROL_TOOL] : []),
+      ...(localMediaReady ? [MEDIA_CONTROL_TOOL] : []),
+      ...(localHomeReady ? [HOME_CONTROL_TOOL] : []),
       ...mcpToolset.declarations,
     ];
-    const localTvHint = localTvReady
-      ? 'You have direct local LAN LG TV control via tv_control — call it directly for TV power, apps, HDMI inputs, volume, mute, and playback without using delegate_task.'
-      : '';
-    const combinedContextHint = [mcpToolset.contextHint, localTvHint].filter(Boolean).join(' ');
+    const localReflexHints = [
+      'You have instant local desktop countdown timers via set_timer/list_timers/cancel_timer — always call them directly for timers without using delegate_task.',
+      'You have fast inline nearby places and live traffic travel time via find_places and get_travel_time — always call them directly without using delegate_task.',
+      localTvReady
+        ? 'You have direct local LAN LG TV control via tv_control — call it directly for TV power, apps, HDMI inputs, volume, mute, and playback without using delegate_task.'
+        : '',
+      localMediaReady
+        ? 'You have direct local media and audio control via media_control (Spotify, Apple Music, play/pause/skip, now_playing, volume/mute) — call it directly without using delegate_task.'
+        : '',
+      localHomeReady
+        ? 'You have direct local LAN smart-home control via home_control (Hue / Home Assistant lights, switches, brightness, scenes) — call it directly without using delegate_task.'
+        : '',
+    ].filter(Boolean);
+    const combinedContextHint = [mcpToolset.contextHint, ...localReflexHints].filter(Boolean).join(' ');
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
     // Primary path: mint the ephemeral voice grant from the cloud server so no Gemini API key is needed locally.
@@ -1255,8 +1297,17 @@ function registerIpcHandlers(): void {
       input: { callId: string; name: string; arguments: Record<string, unknown>; sessionId: string },
     ) => {
       try {
+        if (isTimerReflexToolName(input.name) && desktopTimerManager) {
+          return desktopTimerManager.execute(input.name, input.arguments);
+        }
         if (input.name === DESKTOP_TV_CONTROL_TOOL_NAME && desktopTvController?.isConfigured()) {
           return await desktopTvController.execute(input.arguments);
+        }
+        if (input.name === MEDIA_CONTROL_TOOL_NAME && desktopMediaController) {
+          return await desktopMediaController.execute(input.arguments);
+        }
+        if (input.name === HOME_CONTROL_TOOL_NAME && desktopHomeController?.isConfigured()) {
+          return await desktopHomeController.execute(input.arguments);
         }
         if (mcpManager.hasQualifiedTool(input.name)) {
           return await mcpManager.callQualifiedTool(input.name, input.arguments);
@@ -1971,6 +2022,27 @@ if (!gotSingleInstanceLock) {
     updater.start();
 
     desktopTvController = new DesktopLgTvController();
+    desktopMediaController = new DesktopMediaController();
+    desktopHomeController = new DesktopHomeController();
+    desktopTimerManager = new DesktopTimerManager({
+      stateDir: app.getPath('userData'),
+      onTimerDone: (timer) => {
+        const durationLabel = formatTimerDuration(timer.durationSeconds);
+        const body = timer.label
+          ? `${timer.label} (${durationLabel}) is done.`
+          : `${durationLabel} timer is done.`;
+        new Notification({
+          title: timer.label ? `${timer.label} timer done` : 'Timer done',
+          body,
+          silent: false,
+        }).show();
+        sendToRenderer('granola:timer-done', {
+          id: timer.id,
+          label: timer.label,
+          durationSeconds: timer.durationSeconds,
+        });
+      },
+    });
     localBridge = new LocalBridgeServer({
       getAllowedOrigins: () => buildAllowedBridgeOrigins(),
       getDeviceId: () => store.getOrCreateDeviceId(),
@@ -2066,6 +2138,7 @@ if (!gotSingleInstanceLock) {
     if (tvDiscoveryTimer !== undefined) clearInterval(tvDiscoveryTimer);
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
     desktopTvController?.close();
+    desktopTimerManager?.dispose();
     void localBridge?.close();
     computerTaskRunner?.dispose();
     chatService?.dispose();

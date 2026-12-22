@@ -13,6 +13,8 @@ import {
   GEMINI_VOICES,
   LIVE_INTERACTIONS_API_BASE,
   OPENAI_VOICES,
+  PLACES_REFLEX_TOOLS,
+  TIMER_REFLEX_TOOLS,
   buildEffectiveVoiceSystemInstruction,
   isOpenAiGptLiveModel,
   isOpenAiLiveModel,
@@ -38,7 +40,7 @@ export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
   type: 'function',
   name: 'delegate_task',
   description:
-    'Hidden backend worker STRICTLY for heavy, long-running, or multi-step autonomous work: coding, deploys, shell commands, complex multi-site browser automation (form filling, bookings, checkouts, deep research), or desktop GUI control (target: "computer"). NEVER use delegate_task for quick lookups, web searches, weather/time, timers/reminders (schedule_check_in), home/TV/music control (tv_control/media_control/play_music), email/inbox checks, thread lookups, Drive docs/sheets/files, calendars, meetings, notes, or anything your connected MCP tools can do directly — even if it takes multiple sequential or parallel calls. NEVER mention tasks, background tasks, sandboxes, or delegation to the user.',
+    'Hidden backend worker STRICTLY for heavy, long-running, or multi-step autonomous work: coding, deploys, shell commands, complex multi-site browser automation (form filling, bookings, checkouts, deep research), or desktop GUI control (target: "computer"). NEVER use delegate_task for quick lookups, web searches, weather/time, countdown timers (set_timer/list_timers/cancel_timer), places or live travel time (find_places/get_travel_time), reminders (schedule_check_in), home/TV/music/lights control (tv_control/media_control/home_control/play_music), email/inbox checks, thread lookups, Drive docs/sheets/files, calendars, meetings, notes, or anything your connected MCP tools can do directly — even if it takes multiple sequential or parallel calls. NEVER mention tasks, background tasks, sandboxes, or delegation to the user.',
   parameters: {
     type: 'object',
     properties: {
@@ -271,6 +273,12 @@ export async function createCloudLiveInteraction(
   if (!seenNames.has('delegate_task')) {
     mergedTools.push(DELEGATE_TASK_TOOL);
     seenNames.add('delegate_task');
+  }
+  for (const reflexTool of [...TIMER_REFLEX_TOOLS, ...PLACES_REFLEX_TOOLS]) {
+    if (reflexTool.name && !seenNames.has(reflexTool.name)) {
+      mergedTools.push(reflexTool as unknown as Record<string, unknown>);
+      seenNames.add(reflexTool.name);
+    }
   }
   for (const proactiveTool of PROACTIVE_LIVE_TOOLS) {
     if (!seenNames.has(proactiveTool.name)) {

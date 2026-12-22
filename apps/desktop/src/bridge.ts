@@ -110,6 +110,7 @@ export interface GranolaBridge {
   onMcpChanged(handler: (servers: McpServerStatus[]) => void): () => void;
   onOrbUpdate(handler: (payload: OrbUpdatePayload) => void): () => void;
   onConfirmation(handler: (request: ConfirmationRequest) => void): () => void;
+  onTimerDone?(handler: (payload: { id: string; label: string; durationSeconds: number }) => void): () => void;
   decide(confirmationId: string, decision: 'approved' | 'denied'): Promise<{ executed: boolean }>;
   checkForUpdates(): Promise<UpdateStatus>;
   installOrOpenUpdate(): Promise<void>;

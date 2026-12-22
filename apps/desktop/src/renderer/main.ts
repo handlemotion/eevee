@@ -1,4 +1,10 @@
-import { playCloseChime, playTickChime, playWakeChime, preloadListeningChimes } from '../audio/chimes.js';
+import {
+  playCloseChime,
+  playTickChime,
+  playTimerDoneChime,
+  playWakeChime,
+  preloadListeningChimes,
+} from '../audio/chimes.js';
 import { openMicrophone, selectPreferredMicDeviceId, type MicStream } from '../audio/mic.js';
 import { RemoteAudioMonitor } from '../audio/remote-level.js';
 import { createStartupAudioBuffer, type StartupAudioBuffer } from '../audio/startup-buffer.js';
@@ -2047,6 +2053,11 @@ async function boot(): Promise<void> {
 
   bridge.onConfirmation((request) => {
     addLog(`Waiting for confirmation: ${request.summary}`);
+  });
+
+  bridge.onTimerDone?.((timer) => {
+    if (settings.soundEffects) playTimerDoneChime();
+    addLog(`Timer done: ${timer.label || `${timer.durationSeconds}s`}`);
   });
 
   window.addEventListener('keydown', (event) => {

@@ -176,3 +176,12 @@ export function playTickChime(muted: boolean): void {
   if (ctx === undefined) return;
   playTone(ctx, muted ? 330 : 440, 0, 0.07, 0.045);
 }
+
+/** Pleasant three-note chime when a local countdown timer finishes. */
+export function playTimerDoneChime(): void {
+  const ctx = getContext();
+  if (ctx === undefined) return;
+  playTone(ctx, 587.33, 0, 0.16, 0.11); // D5
+  playTone(ctx, 739.99, 0.14, 0.16, 0.11); // F#5
+  playTone(ctx, 880.0, 0.28, 0.34, 0.12); // A5
+}
