@@ -123,8 +123,9 @@ export function SectionTabs({
   windowChrome?: boolean;
 }) {
   return (
-    <header className="flex h-[68px] shrink-0 items-center pr-16 pl-3 select-none sm:px-16">
-      {/* Phones keep the row left of the avatar; wider screens center it. */}
+    <header className="relative z-20 flex h-[68px] shrink-0 items-center pr-16 pl-3 select-none sm:px-16">
+      {/* z-20 keeps the tabs above the desktop drag strip (z-10) so their top half stays clickable.
+          Phones keep the row left of the avatar; wider screens center it. */}
       <nav
         aria-label="Settings sections"
         className={`flex max-w-full items-center gap-1 overflow-x-auto [scrollbar-width:none] sm:mx-auto ${
