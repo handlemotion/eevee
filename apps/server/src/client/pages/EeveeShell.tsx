@@ -307,7 +307,6 @@ function taskStatusLabel(status: TaskStatus): string {
   }
 }
 
-const TIME_RUN_GAP_MS = 20 * 60_000;
 /** A pause this long between messages starts a new conversation (gets a time divider). */
 const SESSION_GAP_MS = 60 * 60_000;
 
@@ -1894,9 +1893,8 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                         if (entry.kind === 'call') {
                           row = renderCallBubble(entry);
                         } else {
-                          const prevAt = prev && prev.kind !== 'call' ? prev.at : 0;
-                          const isRun =
-                            !newSession && prev?.kind === entry.kind && entry.at - prevAt <= TIME_RUN_GAP_MS;
+                          // Back-to-back messages from the same sender sit tight; a long pause already gets a divider.
+                          const isRun = !newSession && prev?.kind === entry.kind;
                           const afterCall = prev?.kind === 'call' || newSession;
                           row =
                             entry.kind === 'user'
