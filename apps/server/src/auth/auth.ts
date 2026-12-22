@@ -3,13 +3,17 @@ import { betterAuth } from 'better-auth';
 import { bearer, emailOTP } from 'better-auth/plugins';
 import type { Env } from '../env.js';
 import { sendSignInCode } from './email.js';
+import { DEV_OTP, IS_LOCAL_DEV } from '../dev/local-dev.js';
 
 function trustedOrigins(env: Env): string[] {
   const configured = (env.ALLOWED_ORIGIN ?? 'https://eevee.work')
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
-  const dev = env.DEV === '1' ? ['http://localhost:8787', 'http://127.0.0.1:8787', 'http://localhost:5173'] : [];
+  const dev =
+    env.DEV === '1' || IS_LOCAL_DEV
+      ? ['http://localhost:8787', 'http://127.0.0.1:8787', 'http://localhost:5173', 'https://*.on.boat.dev']
+      : [];
   return [...new Set(['eevee://', ...configured, ...dev])];
 }
 
@@ -30,8 +34,10 @@ function createAuth(env: Env) {
         otpLength: 6,
         expiresIn: 600,
         allowedAttempts: 5,
+        // Local dev server only: every code is 000000 and no email is sent.
+        ...(IS_LOCAL_DEV ? { generateOTP: () => DEV_OTP } : {}),
         sendVerificationOTP: async ({ email, otp, type }) => {
-          if (type !== 'sign-in') return;
+          if (type !== 'sign-in' || IS_LOCAL_DEV) return;
           await sendSignInCode(env, email, otp);
         },
       }),
