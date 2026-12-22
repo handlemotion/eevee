@@ -53,6 +53,7 @@ export interface ClaimedCloudTask {
   codexMcpConfigToml?: string;
   vaultItems?: unknown[];
   env?: Record<string, string>;
+  resumeSessionId?: string;
   taskRuntime?: {
     serverUrl: string;
     taskId: string;
@@ -230,7 +231,11 @@ export async function executeCloudTask(
           timedOut: false,
         };
       }
-      const claudeCfgDir = join(taskDir, 'claude-config');
+      // Per-task session dir on persistent storage enables native `claude --resume <sessionId>`
+      // across pauses and Fly sleep/wake while still requiring CLAUDE_CODE_OAUTH_TOKEN from Eevee.
+      const safeTaskKey = claimed.task.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'task';
+      const claudeCfgDir = join(config.sessionsDir, safeTaskKey);
+      const hasExistingSession = Boolean(claimed.resumeSessionId?.trim()) && existsSync(claudeCfgDir);
       mkdirSync(claudeCfgDir, { recursive: true, mode: 0o700 });
       childEnv.CLAUDE_CONFIG_DIR = claudeCfgDir;
 
@@ -240,6 +245,9 @@ export async function executeCloudTask(
       });
       command = config.claudeBin;
       args = [
+        ...(hasExistingSession && claimed.resumeSessionId?.trim()
+          ? ['--resume', claimed.resumeSessionId.trim()]
+          : []),
         '-p',
         prompt,
         '--output-format',

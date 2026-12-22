@@ -50,6 +50,7 @@ import {
   CLOUD_WORKER_CAPABILITY,
   buildCloudWorkerTaskPayload,
   createWorkerSessionToken,
+  isFlyAutoWakeConfigured,
   parseCapabilitiesList,
   resolveCloudWorkerForUser,
 } from './tasks/cloud-worker.js';
@@ -965,7 +966,8 @@ app.get('/v1/computers', async (c) => {
     settings: normalizeDeviceSettings(parseSettingsJson(r.settingsJson)),
   }));
 
-  return c.json({ computers: devices });
+  const autoWakeConfigured = await isFlyAutoWakeConfigured(c.env, user.id).catch(() => false);
+  return c.json({ computers: devices, autoWakeConfigured });
 });
 
 app.post('/v1/computers/token', async (c) => {
@@ -1222,6 +1224,7 @@ app.get('/v1/computers/:id/poll', async (c) => {
       mcpServerNames: payload.mcpServerNames,
       vaultItems: payload.vaultItems,
       env: payload.env,
+      ...(payload.resumeSessionId ? { resumeSessionId: payload.resumeSessionId } : {}),
       ...(payload.taskRuntime ? { taskRuntime: payload.taskRuntime } : {}),
       ...(payload.codexAuthJson ? { codexAuthJson: payload.codexAuthJson } : {}),
       ...(payload.agyToken ? { agyToken: payload.agyToken } : {}),
@@ -1320,6 +1323,17 @@ app.post('/v1/computers/:id/tasks/:taskId/progress', async (c) => {
     if (parsed.artifacts.length > 0) {
       await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts).catch(() => {});
     }
+    if (parsed.sessionId) {
+      await upsertTaskRuntimeState(c.env, user.id, taskId, {
+        runnerSessionId: parsed.sessionId,
+      }).catch(() => {});
+    }
+  } else {
+    // Heartbeat with no new output: bump updated_at so the DO watchdog knows the worker is alive.
+    await c.env.DB.prepare('update tasks set updated_at = ? where id = ? and user_id = ?')
+      .bind(now, taskId, user.id)
+      .run()
+      .catch(() => {});
   }
 
   return c.json({ ok: true, cancelled: false });

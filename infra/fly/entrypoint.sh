@@ -3,9 +3,12 @@ set -euo pipefail
 
 # Phase 1 (root): ensure mounted /data volume is owned by non-root `eevee`, then drop privileges.
 if [ "$(id -u)" -eq 0 ]; then
-  mkdir -p /data/workspace /data/worker-state /data/chrome-config /data/gh
+  mkdir -p /data/workspace /data/worker-state /data/task-sessions /data/chrome-config /data/gh
   # Remove any stale separate Claude login dirs so auth strictly comes from Eevee Settings.
   rm -rf /data/claude /data/claude.json /root/.claude /root/.claude.json /home/eevee/.claude /home/eevee/.claude.json
+  # Disk hygiene: prune orphaned temp dirs and expired paused task sessions (>7 days).
+  find /tmp -maxdepth 1 -name 'eevee-task-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+  find /data/task-sessions -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null || true
   chown -R eevee:eevee /data /home/eevee
 
   # Install on-demand VNC helper (not started at boot to avoid idle CPU/RAM overhead).
@@ -21,15 +24,17 @@ echo "noVNC listening on 127.0.0.1:6080 (connect via: fly proxy 6080:6080 -a eev
 VNC
   chmod 0755 /usr/local/bin/eevee-start-vnc
 
+  DEFAULT_WORKER_NAME="Eevee's Machine"
   exec runuser -u eevee -- env \
     HOME=/home/eevee \
     USER=eevee \
     PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     EEVEE_SERVER_URL="${EEVEE_SERVER_URL:-https://eevee.work}" \
     EEVEE_TOKEN="${EEVEE_TOKEN:-}" \
-    EEVEE_WORKER_NAME="${EEVEE_WORKER_NAME:-Fly Worker (iad)}" \
+    EEVEE_WORKER_NAME="${EEVEE_WORKER_NAME:-$DEFAULT_WORKER_NAME}" \
     EEVEE_WORKSPACE="${EEVEE_WORKSPACE:-/data/workspace}" \
     EEVEE_WORKER_STATE_DIR="${EEVEE_WORKER_STATE_DIR:-/data/worker-state}" \
+    EEVEE_SESSIONS_DIR="${EEVEE_SESSIONS_DIR:-/data/task-sessions}" \
     EEVEE_DISPLAY="${EEVEE_DISPLAY:-:99}" \
     EEVEE_SCREEN_GEOM="${EEVEE_SCREEN_GEOM:-1440x900x24}" \
     EEVEE_WORKER_CONCURRENCY="${EEVEE_WORKER_CONCURRENCY:-2}" \

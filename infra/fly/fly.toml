@@ -10,9 +10,10 @@ primary_region = "iad"
 
 [env]
   EEVEE_SERVER_URL = "https://eevee.work"
-  EEVEE_WORKER_NAME = "Fly Worker (iad)"
+  EEVEE_WORKER_NAME = "Eevee's Machine"
   EEVEE_WORKSPACE = "/data/workspace"
   EEVEE_WORKER_STATE_DIR = "/data/worker-state"
+  EEVEE_SESSIONS_DIR = "/data/task-sessions"
   EEVEE_DISPLAY = ":99"
   EEVEE_WORKER_CONCURRENCY = "2"
   EEVEE_IDLE_SHUTDOWN_SECONDS = "180"

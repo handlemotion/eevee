@@ -17,9 +17,10 @@ function makeTestConfig(overrides: Partial<VpsWorkerConfig> = {}): VpsWorkerConf
     serverUrl: 'https://eevee.test',
     token: 'test-token',
     workerId: 'vps-test-1',
-    workerName: 'Test VPS',
+    workerName: "Eevee's Machine",
     workspaceDir: join(dir, 'workspace'),
     stateDir: join(dir, 'state'),
+    sessionsDir: join(dir, 'sessions'),
     display: ':99',
     maxConcurrency: 2,
     pollIntervalMs: 100,
@@ -148,7 +149,7 @@ process.stdout.write(JSON.stringify({
     assert.equal(info.hasClaudeOauth, true);
     assert.equal(info.hasSettingsFlag, true);
     assert.equal(info.hasRuntimeJson, true);
-    assert.ok(info.claudeConfigDir.startsWith(info.taskDir));
+    assert.ok(info.claudeConfigDir.startsWith(config.sessionsDir));
     assert.equal(info.hasComputerMcp, true);
     assert.equal(info.computerCmd, '/usr/local/bin/cua-driver');
     assert.equal(info.vaultVal, 'secret-xyz');

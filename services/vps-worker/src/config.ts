@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir, hostname } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export interface VpsWorkerConfig {
@@ -10,6 +10,7 @@ export interface VpsWorkerConfig {
   workerName: string;
   workspaceDir: string;
   stateDir: string;
+  sessionsDir: string;
   display: string;
   maxConcurrency: number;
   pollIntervalMs: number;
@@ -57,10 +58,12 @@ export function loadVpsWorkerConfig(env: NodeJS.ProcessEnv = process.env): VpsWo
   const home = env.HOME || homedir();
   const stateDir = (env.EEVEE_WORKER_STATE_DIR || join(home, '.eevee-worker')).trim();
   const workspaceDir = (env.EEVEE_WORKSPACE || join(home, 'eevee-workspace')).trim();
+  const sessionsDir = (env.EEVEE_SESSIONS_DIR || join(stateDir, 'task-sessions')).trim();
   mkdirSync(workspaceDir, { recursive: true });
+  mkdirSync(sessionsDir, { recursive: true, mode: 0o700 });
 
   const workerId = loadOrCreateWorkerId(stateDir, env.EEVEE_WORKER_ID);
-  const workerName = (env.EEVEE_WORKER_NAME || `VPS (${hostname()})`).trim().slice(0, 80);
+  const workerName = (env.EEVEE_WORKER_NAME || "Eevee's Machine").trim().slice(0, 80);
 
   return {
     serverUrl,
@@ -69,6 +72,7 @@ export function loadVpsWorkerConfig(env: NodeJS.ProcessEnv = process.env): VpsWo
     workerName,
     workspaceDir,
     stateDir,
+    sessionsDir,
     display: (env.EEVEE_DISPLAY || env.DISPLAY || ':99').trim(),
     maxConcurrency: readPositiveInt(env.EEVEE_WORKER_CONCURRENCY, 2, 1, 6),
     pollIntervalMs: readPositiveInt(env.EEVEE_POLL_MS, 2_500, 500, 30_000),

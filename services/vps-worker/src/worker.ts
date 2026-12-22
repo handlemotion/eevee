@@ -1,3 +1,5 @@
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import type { VpsWorkerConfig } from './config.js';
 import {
   executeCloudTask,
@@ -239,18 +241,29 @@ export class VpsCloudWorker {
     });
 
     try {
-      await this.api(`/v1/computers/${workerId}/tasks/${encTaskId}/complete`, {
-        method: 'POST',
-        body: {
-          status: result.status,
-          stdout: result.stdout,
-          stderr: result.stderr,
-          exitCode: result.exitCode,
-          error: result.error,
+      const completeRes = await this.api<{ ok?: boolean; taskId?: string; status?: string }>(
+        `/v1/computers/${workerId}/tasks/${encTaskId}/complete`,
+        {
+          method: 'POST',
+          body: {
+            status: result.status,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            exitCode: result.exitCode,
+            error: result.error,
+          },
         },
-      });
+      );
+      // Keep persistent Claude session dir ONLY while paused so native `--resume` works;
+      // scrub it immediately once the task reaches a terminal state.
+      if (completeRes.status !== 'paused') {
+        const safeTaskKey = taskId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+        if (safeTaskKey) {
+          rmSync(join(this.config.sessionsDir, safeTaskKey), { recursive: true, force: true });
+        }
+      }
       this.logger.info(
-        `Finished task ${taskId}: status=${result.status} exit=${result.exitCode}${result.cancelled ? ' (cancelled)' : ''}${result.timedOut ? ' (timed out)' : ''}`,
+        `Finished task ${taskId}: status=${completeRes.status || result.status} exit=${result.exitCode}${result.cancelled ? ' (cancelled)' : ''}${result.timedOut ? ' (timed out)' : ''}`,
       );
     } catch (err) {
       this.logger.error(

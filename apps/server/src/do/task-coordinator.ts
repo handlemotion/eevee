@@ -47,6 +47,11 @@ import { openVaultForTask } from '../vault/store.js';
 
 const MAX_LIVE_TASKS = 3;
 const MAX_STARTS_PER_HOUR = 60;
+const WATCHDOG_FIRST_TICK_MS = 20_000;
+const WATCHDOG_INTERVAL_MS = 30_000;
+const QUEUED_RETRY_WAKE_MS = 15_000;
+const QUEUED_TIMEOUT_MS = 180_000;
+const RUNNING_STALE_HEARTBEAT_MS = 120_000;
 
 export interface CreateTaskInput {
   userId: string;
@@ -90,6 +95,10 @@ export class TaskCoordinator extends DurableObject<Env> {
     this.ctx.storage.sql.exec(`
       create table if not exists start_timestamps (
         ts integer not null
+      );
+      create table if not exists coordinator_meta (
+        k text primary key,
+        v text not null
       );
     `);
     this.initialized = true;
@@ -321,6 +330,12 @@ export class TaskCoordinator extends DurableObject<Env> {
       ? await wakeFlyMachineIfConfigured(this.env, input.userId)
       : { configured: false, woke: false };
 
+    this.ctx.storage.sql.exec(
+      "insert or replace into coordinator_meta (k, v) values ('user_id', ?)",
+      input.userId,
+    );
+    await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_FIRST_TICK_MS);
+
     const sandboxMcpNames = taskMcp.serverNames.includes('computer')
       ? taskMcp.serverNames
       : ['computer', ...taskMcp.serverNames];
@@ -513,6 +528,12 @@ export class TaskCoordinator extends DurableObject<Env> {
       ? await wakeFlyMachineIfConfigured(this.env, input.userId)
       : { configured: false, woke: false };
 
+    this.ctx.storage.sql.exec(
+      "insert or replace into coordinator_meta (k, v) values ('user_id', ?)",
+      input.userId,
+    );
+    await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_FIRST_TICK_MS);
+
     await appendTaskUpdate(this.env, input.userId, input.taskId, {
       kind: 'resumed',
       message: userReply,
@@ -573,7 +594,63 @@ export class TaskCoordinator extends DurableObject<Env> {
       .run();
   }
 
+  /**
+   * Durable watchdog alarm for cloud tasks:
+   * - Retries waking a sleeping Fly.io Machine if a task sits queued >15s.
+   * - Fails stuck queued tasks (>3m) or stale running tasks (no heartbeat >2m, e.g. OOM/crash)
+   *   so tasks never hang forever.
+   * - Stops scheduling once no active cloud tasks remain (zero idle DO cost).
+   */
   async alarm(): Promise<void> {
-    // No-op: cloud tasks now stream progress and completion directly from the persistent Fly.io / VPS worker.
+    this.ensureSchema();
+    const meta = this.ctx.storage.sql
+      .exec<{ v: string }>("select v from coordinator_meta where k = 'user_id'")
+      .toArray()[0];
+    const userId = meta?.v?.trim();
+    if (!userId) return;
+
+    const { results } = await this.env.DB.prepare(
+      "select id, status, updated_at as updatedAt, created_at as createdAt from tasks where user_id = ? and target = 'cloud' and status in ('queued', 'running')",
+    )
+      .bind(userId)
+      .all<{ id: string; status: string; updatedAt: number; createdAt: number }>()
+      .catch(() => ({ results: [] }));
+
+    const active = results ?? [];
+    if (active.length === 0) return;
+
+    const now = Date.now();
+    let needsWakeRetry = false;
+    let remaining = 0;
+
+    for (const row of active) {
+      const ageMs = now - (row.updatedAt || row.createdAt || now);
+      if (row.status === 'queued') {
+        if (ageMs >= QUEUED_TIMEOUT_MS) {
+          await this.failTask(row.id, "Eevee's Machine did not wake in time to claim this task.");
+          await deleteTaskInputValues(this.env, userId, row.id).catch(() => {});
+          await broadcastTaskUpdated(this.env, userId, { taskId: row.id, status: 'failed' });
+        } else {
+          if (ageMs >= QUEUED_RETRY_WAKE_MS) needsWakeRetry = true;
+          remaining++;
+        }
+      } else if (row.status === 'running') {
+        if (ageMs >= RUNNING_STALE_HEARTBEAT_MS) {
+          await this.failTask(row.id, "Eevee's Machine stopped responding mid-task (crash or timeout).");
+          await deleteTaskInputValues(this.env, userId, row.id).catch(() => {});
+          await broadcastTaskUpdated(this.env, userId, { taskId: row.id, status: 'failed' });
+        } else {
+          remaining++;
+        }
+      }
+    }
+
+    if (needsWakeRetry) {
+      await wakeFlyMachineIfConfigured(this.env, userId).catch(() => {});
+    }
+
+    if (remaining > 0) {
+      await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_INTERVAL_MS);
+    }
   }
 }

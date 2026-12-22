@@ -55,6 +55,7 @@ export interface CloudWorkerTaskPayload {
   mcpServerNames: string[];
   vaultItems: OpenedVaultItems;
   env: Record<string, string>;
+  resumeSessionId?: string;
   taskRuntime?: {
     serverUrl: string;
     taskId: string;
@@ -149,13 +150,17 @@ export function buildCloudTaskPrompt(opts: {
   const vaultSection = buildVaultPromptSection(opts.vaultItems);
   const basePrompt = buildOnePasswordTaskPrompt(opts.description, opts.opCreds);
   const interactiveSection = buildSecureInputsAndPausePromptSection(opts.inputNames ?? []);
+  const machineHint =
+    '\n\nEnvironment (Eevee\'s Machine):\n' +
+    '- You are running on a persistent Linux machine (`DISPLAY=:99`) with Google Chrome (persistent cookies/profile), `git`, `gh`, `op`, and `cua-driver` exposed as the `computer` MCP server for real browser/GUI interaction.\n' +
+    '- Persistent files and cloned repos live in your working directory (`/data/workspace` or `~/eevee-workspace`).';
   const taskProtocolHint =
     '\n\nTask progress & deliverables:\n' +
     '- Start by creating a short 2–6 step checklist using `eevee-todo set \'[{"content":"...","status":"in_progress"},{"content":"...","status":"pending"}]\'` (and optionally `eevee-todo title "<4-6 word title>"`). Update each step with `eevee-todo update <1-based-index> completed` (or `in_progress`) as you work.\n' +
     '- When you produce a reusable deliverable (a report/summary doc, structured Markdown table, screenshot/image, or generated file), save it with `eevee-artifact save --kind doc|table|image|file --title "..." --content "..."` (or `--file /path/to/file`).\n\n' +
     interactiveSection;
   const resumeSection = opts.resume
-    ? `\n\n[Resuming paused task on your persistent machine]\n` +
+    ? `\n\n[Resuming paused task on Eevee's Machine]\n` +
       `Previous pause reason: ${opts.resume.pauseMessage || 'paused'}\n` +
       (opts.resume.checkpoint ? `Saved checkpoint: ${opts.resume.checkpoint}\n` : '') +
       `User update: ${opts.resume.userMessage || 'Done — please continue from where you paused.'}\n` +
@@ -164,7 +169,7 @@ export function buildCloudTaskPrompt(opts: {
   const outputHint = opts.sessionId?.startsWith('imessage:')
     ? '\n- Output rules: Print a brief plain-text final answer directly to stdout (1 to 3 concise sentences, no markdown walls). Never mention tasks, background tasks, sandboxes, or internal execution details.'
     : '\n- End with a clear, well-structured Markdown final answer summarizing the outcome.';
-  return `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${taskProtocolHint}${resumeSection}${outputHint}`;
+  return `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${machineHint}${taskProtocolHint}${resumeSection}${outputHint}`;
 }
 
 export async function buildCloudWorkerTaskPayload(
@@ -274,6 +279,11 @@ export async function buildCloudWorkerTaskPayload(
 
   const serverUrl = (task.serverOrigin || env.BETTER_AUTH_URL || 'https://eevee.work').replace(/\/+$/, '');
 
+  const resumeSessionId =
+    runtimeState && runtimeState.resumeCount > 0 && runtimeState.runnerSessionId?.trim()
+      ? runtimeState.runnerSessionId.trim()
+      : undefined;
+
   return {
     runner,
     model: effectiveModel,
@@ -284,6 +294,7 @@ export async function buildCloudWorkerTaskPayload(
     mcpServerNames,
     vaultItems,
     env: workerEnv,
+    ...(resumeSessionId ? { resumeSessionId } : {}),
     ...(task.id && taskToken
       ? {
           taskRuntime: {
@@ -328,6 +339,19 @@ export async function createWorkerSessionToken(
     .run();
 
   return { sessionId, token, expiresAt: expiresIso };
+}
+
+export async function isFlyAutoWakeConfigured(env: Env, userId: string): Promise<boolean> {
+  const [userToken, userApp, userMachine] = await Promise.all([
+    getSecret(env, userId, 'FLY_API_TOKEN').catch(() => undefined),
+    getSecret(env, userId, 'FLY_APP_NAME').catch(() => undefined),
+    getSecret(env, userId, 'FLY_MACHINE_ID').catch(() => undefined),
+  ]);
+  return Boolean(
+    (userToken || env.FLY_API_TOKEN || '').trim() &&
+      (userApp || env.FLY_APP_NAME || '').trim() &&
+      (userMachine || env.FLY_MACHINE_ID || '').trim(),
+  );
 }
 
 export interface FlyWakeResult {

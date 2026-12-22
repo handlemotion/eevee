@@ -329,6 +329,7 @@ export function SettingsPage({
 
   // Devices
   const [computers, setComputers] = useState<Computer[] | null>(null);
+  const [autoWakeConfigured, setAutoWakeConfigured] = useState(false);
   const [computersError, setComputersError] = useState('');
   const [copiedDeviceId, setCopiedDeviceId] = useState<string | null>(null);
 
@@ -465,8 +466,12 @@ export function SettingsPage({
 
   const loadComputers = useCallback(async () => {
     try {
-      const { computers: list } = await api<{ computers: Computer[] }>('/v1/computers');
+      const { computers: list, autoWakeConfigured: wake } = await api<{
+        computers: Computer[];
+        autoWakeConfigured?: boolean;
+      }>('/v1/computers');
       setComputers(list);
+      setAutoWakeConfigured(Boolean(wake));
       setComputersError('');
     } catch (e) {
       setComputers([]);
@@ -1297,18 +1302,25 @@ export function SettingsPage({
             ) : (
               computers.map((c, idx) => {
                 const isTv = c.kind === 'tv';
+                const isCloudWorker = Boolean(c.capabilities?.includes('cloud-worker'));
                 const online = isTv
                   ? Boolean(c.settings?.tvIp)
-                  : Date.now() - c.lastSeenAt < 60_000;
+                  : Date.now() - c.lastSeenAt < (isCloudWorker ? 120_000 : 60_000);
                 const provider = deviceProvider(c.platform);
-                const outputLabel = !isTv
+                const outputLabel = !isTv && !isCloudWorker
                   ? c.settings?.audioAlias || c.settings?.audioOutputLabel
                   : undefined;
                 const sub = isTv
                   ? [provider.label, c.settings?.tvIp || 'Unconfigured'].filter(Boolean).join(' · ')
-                  : [provider.label, outputLabel, formatLastSeen(c.lastSeenAt)]
-                      .filter(Boolean)
-                      .join(' · ');
+                  : isCloudWorker
+                    ? online
+                      ? 'Cloud Machine · Awake'
+                      : autoWakeConfigured
+                        ? 'Cloud Machine · Sleeping (auto-wakes)'
+                        : `Cloud Machine · ${formatLastSeen(c.lastSeenAt)}`
+                    : [provider.label, outputLabel, formatLastSeen(c.lastSeenAt)]
+                        .filter(Boolean)
+                        .join(' · ');
                 const copied = copiedDeviceId === c.id;
 
                 return (
