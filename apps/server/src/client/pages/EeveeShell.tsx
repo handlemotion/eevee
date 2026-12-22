@@ -1509,7 +1509,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     }));
   };
 
-  const renderCallBubble = (entry: CallChatEntry) => {
+  const renderCallBubble = (entry: CallChatEntry, afterDivider: boolean, beforeDivider: boolean) => {
     const isLive = entry.status === 'active';
     const callCount = entry.callCount ?? 1;
     const tooltip =
@@ -1521,7 +1521,9 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       <div
         key={entry.id}
         title={tooltip}
-        className="animate-rise-in flex items-center justify-center gap-1.5 py-6 text-[12.5px] text-[var(--muted)] select-none"
+        className={`animate-rise-in flex items-center justify-center gap-1.5 text-[12.5px] text-[var(--muted)] select-none ${
+          afterDivider ? 'pt-0' : 'pt-6'
+        } ${beforeDivider ? 'pb-2' : 'pb-6'}`}
       >
         {isLive ? (
           <StatusDot tone="connected" />
@@ -1905,14 +1907,16 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                     <div className="flex flex-col">
                       {conversation.map((entry, idx) => {
                         const prev = idx > 0 ? conversation[idx - 1] : undefined;
+                        const next = idx + 1 < conversation.length ? conversation[idx + 1] : undefined;
                         const at = timelineItemAt(entry);
                         // A long pause starts a new conversation: mark it with a centered time divider.
                         const newSession = !prev || at - timelineItemAt(prev) > SESSION_GAP_MS;
+                        const nextStartsSession = !!next && timelineItemAt(next) - at > SESSION_GAP_MS;
                         const divider = newSession ? (
                           <div
                             key={`divider-${entry.id}`}
                             className={`flex justify-center pb-3 text-[12px] text-[var(--muted)] tabular-nums select-none ${
-                              prev ? 'pt-8' : 'pt-1'
+                              !prev ? 'pt-1' : prev.kind === 'call' ? 'pt-2' : 'pt-8'
                             }`}
                           >
                             {formatSessionDivider(at)}
@@ -1921,7 +1925,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
                         let row: ReactNode;
                         if (entry.kind === 'call') {
-                          row = renderCallBubble(entry);
+                          row = renderCallBubble(entry, newSession, nextStartsSession);
                         } else {
                           // Back-to-back messages from the same sender sit tight; a long pause already gets a divider.
                           const isRun = !newSession && prev?.kind === entry.kind;
