@@ -517,10 +517,11 @@
   z-index: 5;
 }
 
-/* Sits on top of the composer area and reaches up into the thread. */
+/* Covers the composer area and reaches 72px up into the thread, so the composer's backdrop
+   and the fade above it ramp in together (no hard edge where the composer area starts). */
 .chat-bottom-fade {
-  bottom: 100%;
-  height: 72px;
+  bottom: 0;
+  height: calc(100% + 72px);
 }
 
 .chat-top-fade::after,
@@ -546,32 +547,31 @@
 .chat-bottom-fade {
   --fade-dir: to top;
 }
-/* The composer edge melts into a solid canvas, so it starts fully opaque. */
+/* Solid behind the composer, then an eased ramp over the 72px above it. */
 .chat-bottom-fade::after {
   background: linear-gradient(
     to top,
     var(--canvas-bg) 0%,
-    color-mix(in srgb, var(--canvas-bg) 88%, transparent) 14%,
-    color-mix(in srgb, var(--canvas-bg) 66%, transparent) 32%,
-    color-mix(in srgb, var(--canvas-bg) 40%, transparent) 52%,
-    color-mix(in srgb, var(--canvas-bg) 18%, transparent) 72%,
-    color-mix(in srgb, var(--canvas-bg) 5%, transparent) 88%,
+    var(--canvas-bg) calc(100% - 72px),
+    color-mix(in srgb, var(--canvas-bg) 88%, transparent) calc(100% - 62px),
+    color-mix(in srgb, var(--canvas-bg) 66%, transparent) calc(100% - 49px),
+    color-mix(in srgb, var(--canvas-bg) 40%, transparent) calc(100% - 35px),
+    color-mix(in srgb, var(--canvas-bg) 18%, transparent) calc(100% - 20px),
+    color-mix(in srgb, var(--canvas-bg) 5%, transparent) calc(100% - 9px),
     transparent 100%
   );
 }
 
-/* Fade each layer, never the wrapper: opacity on a parent would cut its backdrop blurs short. */
+/* Each edge fades in with the scroll position (--top-fade / --bottom-fade, 0 to 1, set by the
+   thread's scroll handler), so it never snaps on. Opacity goes on each layer, never the wrapper:
+   opacity on a parent would cut its backdrop blurs short. */
 .chat-top-fade::after,
-.chat-bottom-fade::after,
-.chat-fade-layer {
-  opacity: 0;
-  transition: opacity 220ms var(--ease-out);
+.chat-top-fade .chat-fade-layer {
+  opacity: var(--top-fade, 0);
 }
-.chat-top-fade[data-visible="true"]::after,
-.chat-top-fade[data-visible="true"] .chat-fade-layer,
-.chat-bottom-fade[data-visible="true"]::after,
-.chat-bottom-fade[data-visible="true"] .chat-fade-layer {
-  opacity: 1;
+.chat-bottom-fade::after,
+.chat-bottom-fade .chat-fade-layer {
+  opacity: var(--bottom-fade, 0);
 }
 
 .chat-fade-layer {
@@ -592,28 +592,28 @@
 
 .chat-fade-layer[data-step="1"] {
   height: 100%;
-  backdrop-filter: blur(1px);
-  -webkit-backdrop-filter: blur(1px);
+  backdrop-filter: blur(1.5px);
+  -webkit-backdrop-filter: blur(1.5px);
 }
 .chat-fade-layer[data-step="2"] {
-  height: 80%;
-  backdrop-filter: blur(2px);
-  -webkit-backdrop-filter: blur(2px);
+  height: 82%;
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
 }
 .chat-fade-layer[data-step="3"] {
-  height: 62%;
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  height: 64%;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 .chat-fade-layer[data-step="4"] {
-  height: 44%;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  height: 46%;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 .chat-fade-layer[data-step="5"] {
   height: 28%;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
 }
 
 @media (prefers-reduced-motion: reduce) {

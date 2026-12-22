@@ -84,7 +84,8 @@ function Tab({ label, title, active, onClick, children, badge }: TabProps) {
       aria-current={active ? 'page' : undefined}
       className={`relative inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full border-0 px-3 text-[14px] leading-none whitespace-nowrap transition-[background-color,color,transform] active:scale-[0.96] ${
         active
-          ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
+          ? // Selected reads as the hover grey; hovering it again deepens to the old selected grey.
+            'bg-[var(--sidebar-item-hover)] text-[var(--ink)] hover:bg-[var(--sidebar-item-active)]'
           : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
       }`}
     >

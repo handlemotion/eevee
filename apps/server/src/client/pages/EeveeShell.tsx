@@ -314,6 +314,22 @@ function timelineItemAt(item: TimelineItem): number {
   return item.kind === 'call' ? item.startedAt : item.at;
 }
 
+/**
+ * The chat's edge fades follow how much of the thread is hidden past each edge: 0 at rest,
+ * fully on after EDGE_FADE_RAMP_PX of scrolling, so they ease in instead of snapping on.
+ * Written as CSS variables on the chat view (read by .chat-top-fade / .chat-bottom-fade).
+ */
+const EDGE_FADE_RAMP_PX = 16;
+function updateEdgeFades(viewport: HTMLElement) {
+  const host = viewport.parentElement;
+  if (!host) return;
+  const hiddenAbove = viewport.scrollTop;
+  const hiddenBelow = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+  const ramp = (px: number) => Math.min(1, Math.max(0, px / EDGE_FADE_RAMP_PX)).toFixed(3);
+  host.style.setProperty('--top-fade', ramp(hiddenAbove));
+  host.style.setProperty('--bottom-fade', ramp(hiddenBelow));
+}
+
 /** Stacked blur bands for the chat's top and bottom edges (see .chat-fade-layer). */
 function FadeLayers() {
   return (
@@ -545,7 +561,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
   const [mcpAuthRequired, setMcpAuthRequired] = useState<McpConnection[]>([]);
-  const [threadScrolled, setThreadScrolled] = useState(false);
   const notifiedMcpAuthIdsRef = useRef<Set<string>>(new Set());
   const lastMcpVerifyAtRef = useRef<number>(0);
 
@@ -1111,6 +1126,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       if (stickToBottomRef.current) {
         viewport.scrollTop = viewport.scrollHeight;
       }
+      updateEdgeFades(viewport);
     });
 
     ro.observe(viewport);
@@ -1834,7 +1850,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           {/* Chat view */}
           {!selectedTask && activeSection === 'chat' ? (
             <div className="relative flex min-h-0 flex-1 flex-col">
-              <div className="chat-top-fade" data-visible={threadScrolled ? 'true' : 'false'} aria-hidden="true">
+              <div className="chat-top-fade" aria-hidden="true">
                 <FadeLayers />
               </div>
 
@@ -1852,7 +1868,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   setStickToBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 64);
-                  setThreadScrolled(el.scrollTop > 2);
+                  updateEdgeFades(el);
                 }}
                 className="flex min-h-0 flex-1 flex-col overflow-y-auto"
               >
@@ -1985,12 +2001,12 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
               <div
                 ref={composerWrapRef}
-                className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-[var(--canvas-bg)] pt-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5`}
+                className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 pt-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5`}
               >
-                <div className="chat-bottom-fade" data-visible={stickToBottom ? 'false' : 'true'} aria-hidden="true">
+                <div className="chat-bottom-fade" aria-hidden="true">
                   <FadeLayers />
                 </div>
-                <div className="pointer-events-auto mx-auto w-full max-w-[680px] px-3 sm:px-6">
+                <div className="pointer-events-auto relative mx-auto w-full max-w-[680px] px-3 sm:px-6">
                   <ComposerCard
                     inputRef={inputRef}
                     value={draft}
