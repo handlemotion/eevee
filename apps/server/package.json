@@ -6,7 +6,8 @@
   "description": "Granola cloud Hono API on Cloudflare Workers: Better Auth OTP, Durable Object task coordinator, Boat.dev & local computer delegation, and Antigravity CLI subscription auth.",
   "scripts": {
     "predev": "pnpm --filter @eevee/shared build && cf d1 migrations apply 522c3559-2ac1-46de-9f40-374b2114e9ea --local",
-    "dev": "cf dev",
+    "dev": "doppler run -p eevee -c dev -- cf dev",
+    "dev:raw": "cf dev",
     "build": "cf build",
     "deploy": "cf deploy",
     "typecheck": "tsc -p tsconfig.json --noEmit",
