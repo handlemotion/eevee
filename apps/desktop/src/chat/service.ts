@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { EEVEE_CHAT_SYSTEM_INSTRUCTION, LIVE_INTERACTIONS_API_BASE, formatCurrentTimeContext } from '@eevee/shared';
+import {
+  EEVEE_CHAT_SYSTEM_INSTRUCTION,
+  LIVE_INTERACTIONS_API_BASE,
+  formatCurrentTimeContext,
+  formatDesktopContextHint,
+  parseDesktopClientActions,
+  type DesktopClientAction,
+  type DesktopContext,
+} from '@eevee/shared';
 import type { BackendClient, CloudTaskRecord, SyncedChatMessage } from '../backend-client.js';
 import type { ComputerTaskRunner } from '../cua/task-runner.js';
 import type { DesktopStore } from '../secrets.js';
@@ -32,6 +40,7 @@ export interface ParsedSseResult {
   textDelta: string;
   searchQueries: string[];
   startedTasks: StartedTaskPayload[];
+  clientActions: DesktopClientAction[];
   remainder: string;
 }
 
@@ -47,6 +56,7 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
   let textDelta = '';
   const searchQueries: string[] = [];
   const startedTasks: StartedTaskPayload[] = [];
+  const clientActions: DesktopClientAction[] = [];
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -61,6 +71,7 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
       }>;
       groundingMetadata?: { webSearchQueries?: unknown };
       eeveeMeta?: {
+        clientActions?: unknown;
         startedTasks?: Array<{
           taskId?: unknown;
           description?: unknown;
@@ -107,9 +118,10 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
         }
       }
     }
+    clientActions.push(...parseDesktopClientActions(parsed.eeveeMeta?.clientActions));
   }
 
-  return { textDelta, searchQueries, startedTasks, remainder };
+  return { textDelta, searchQueries, startedTasks, clientActions, remainder };
 }
 
 function mapTaskStatus(raw: string): TaskStatus {
@@ -139,6 +151,8 @@ export interface ChatServiceDeps {
   getComputerTaskRunner?: () => ComputerTaskRunner | undefined;
   isCuaInstalled?: () => boolean;
   onStateChange: (snapshot: ChatStateSnapshot) => void;
+  /** Runs local actions the chat agent asked for (e.g. copy text to the clipboard). */
+  onClientActions?: (actions: DesktopClientAction[]) => void;
   fetchImpl?: typeof fetch;
   taskPollIntervalMs?: number;
 }
@@ -637,6 +651,8 @@ export class ChatService {
     text: string;
     thinking: ChatThinkingMode;
     attachments?: ChatAttachment[];
+    /** Lightweight metadata about what the user has open (app, window, URL; clipboard only when asked). */
+    desktopContext?: DesktopContext | Promise<DesktopContext | undefined>;
   }): Promise<void> {
     const trimmed = input.text.trim();
     const attachments = input.attachments ?? [];
@@ -696,7 +712,19 @@ export class ChatService {
     const seenQueries = new Set<string>();
     const traces: ChatTrace[] = [];
 
-    const appendDelta = (delta: string, queries: string[], startedTasks?: StartedTaskPayload[]) => {
+    const appendDelta = (
+      delta: string,
+      queries: string[],
+      startedTasks?: StartedTaskPayload[],
+      clientActions?: DesktopClientAction[],
+    ) => {
+      if (clientActions && clientActions.length > 0) {
+        try {
+          this.deps.onClientActions?.(clientActions);
+        } catch {
+          // A failed local action never breaks the reply.
+        }
+      }
       let changed = false;
       if (delta.length > 0) {
         accumulatedText += delta;
@@ -749,6 +777,9 @@ export class ChatService {
       this.emit();
     };
 
+    // Resolved after the bubbles are on screen so sampling the active window never delays them.
+    const desktopContext = await Promise.resolve(input.desktopContext).catch(() => undefined);
+
     try {
       if (cloudSession !== undefined) {
         await this.deps.getBackend().streamChat(
@@ -756,6 +787,7 @@ export class ChatService {
             messages: contextMessages,
             mode: input.thinking,
             timeZone,
+            ...(desktopContext ? { desktopContext } : {}),
           },
           appendDelta,
           controller.signal,
@@ -770,6 +802,7 @@ export class ChatService {
           timeZone,
           appendDelta,
           controller.signal,
+          desktopContext,
         );
       } else {
         this.deps.chatStore.update(assistantId, (entry) =>
@@ -855,8 +888,12 @@ export class ChatService {
     timeZone: string,
     onDelta: (delta: string, queries: string[]) => void,
     signal: AbortSignal,
+    desktopContext?: DesktopContext,
   ): Promise<void> {
     const fetchImpl = this.deps.fetchImpl ?? fetch;
+    const desktopHint = formatDesktopContextHint(
+      desktopContext ? { ...desktopContext, capabilities: [] } : undefined,
+    );
     const primaryModel = 'gemini-helium';
     const fallbackModel = 'gemini-3.5-flash-lite';
     const thinkingLevel = mode === 'deep' ? 'high' : mode === 'fast' ? 'low' : 'medium';
@@ -888,7 +925,9 @@ export class ChatService {
           },
           body: JSON.stringify({
             systemInstruction: {
-              parts: [{ text: `${EEVEE_CHAT_SYSTEM_INSTRUCTION}\n\n${timeContext}` }],
+              parts: [
+                { text: [EEVEE_CHAT_SYSTEM_INSTRUCTION, timeContext, desktopHint].filter(Boolean).join('\n\n') },
+              ],
             },
             contents,
             tools: [{ google_search: {} }],
@@ -1184,9 +1223,23 @@ export class ChatService {
   }
 }
 
+function hasSsePayload(parsed: ParsedSseResult): boolean {
+  return (
+    parsed.textDelta.length > 0 ||
+    parsed.searchQueries.length > 0 ||
+    parsed.startedTasks.length > 0 ||
+    parsed.clientActions.length > 0
+  );
+}
+
 export async function readGeminiSseStream(
   body: ReadableStream<Uint8Array>,
-  onDelta: (delta: string, queries: string[], startedTasks?: StartedTaskPayload[]) => void,
+  onDelta: (
+    delta: string,
+    queries: string[],
+    startedTasks?: StartedTaskPayload[],
+    clientActions?: DesktopClientAction[],
+  ) => void,
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -1199,15 +1252,15 @@ export async function readGeminiSseStream(
       buffer += decoder.decode(value, { stream: true });
       const parsed = parseGeminiSseChunk(buffer);
       buffer = parsed.remainder;
-      if (parsed.textDelta || parsed.searchQueries.length > 0 || parsed.startedTasks.length > 0) {
-        onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks);
+      if (hasSsePayload(parsed)) {
+        onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks, parsed.clientActions);
       }
     }
     buffer += decoder.decode();
     if (buffer.trim()) {
       const parsed = parseGeminiSseChunk(`${buffer}\n`);
-      if (parsed.textDelta || parsed.searchQueries.length > 0 || parsed.startedTasks.length > 0) {
-        onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks);
+      if (hasSsePayload(parsed)) {
+        onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks, parsed.clientActions);
       }
     }
   } finally {

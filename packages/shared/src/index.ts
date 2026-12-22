@@ -10,3 +10,4 @@ export * from './devices.js';
 export * from './dictation.js';
 export * from './tasks.js';
 export * from './inputs.js';
+export * from './desktop-context.js';

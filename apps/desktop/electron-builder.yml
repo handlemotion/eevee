@@ -65,6 +65,7 @@ mac:
   extendInfo:
     CFBundleIconName: AppIcon
     NSMicrophoneUsageDescription: "Eevee listens locally for 'Hey Eevee' and streams your voice to Gemini Live Duplex when active."
+    NSAppleEventsUsageDescription: "Eevee reads the title and address of the window you have open so she knows what you mean by \"this\"."
 
 win:
   icon: assets/icon.ico

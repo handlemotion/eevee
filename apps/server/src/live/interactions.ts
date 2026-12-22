@@ -15,7 +15,11 @@ import {
   OPENAI_VOICES,
   PLACES_REFLEX_TOOLS,
   TIMER_REFLEX_TOOLS,
+  DESKTOP_LOCAL_TOOLS_HINT,
+  GET_CLIPBOARD_TOOL_NAME,
   buildEffectiveVoiceSystemInstruction,
+  formatDesktopContextHint,
+  normalizeDesktopContext,
   isOpenAiGptLiveModel,
   isOpenAiLiveModel,
   type ThinkingLevel,
@@ -73,6 +77,8 @@ export interface CloudLiveInteractionInput {
   systemInstruction?: string;
   memoryContext?: string;
   tools?: Array<Record<string, unknown>>;
+  /** Optional lightweight metadata from the desktop app: frontmost app, window title, browser URL. Untrusted; normalized here. */
+  desktopContext?: unknown;
   tokenTtlSeconds?: number;
   /** Required for OpenAI GPT-Live models (`gpt-live-1.2`, `gpt-live-1`), which exchange WebRTC SDP via `POST /v1/live/sessions`. */
   sdpOffer?: string;
@@ -280,6 +286,21 @@ export async function createCloudLiveInteraction(
   const desktopCuaHint = onlineDesktopCua
     ? `The user's desktop computer ("${onlineDesktopCua.name}") is online with Cua Driver GUI & browser automation. Pass target="computer" to delegate_task when asked to open or control native apps, windows, browser tabs, or UI on their computer.`
     : '';
+  const desktopLocalToolsHint =
+    seenNames.has(GET_CLIPBOARD_TOOL_NAME) && !baseInstruction.includes(DESKTOP_LOCAL_TOOLS_HINT)
+      ? DESKTOP_LOCAL_TOOLS_HINT
+      : '';
+  // Voice reads the clipboard through get_clipboard on demand, so call-start context stays window metadata only.
+  const normalizedDesktopContext = normalizeDesktopContext(input.desktopContext);
+  const desktopContextHint = formatDesktopContextHint(
+    normalizedDesktopContext
+      ? {
+          ...(normalizedDesktopContext.app ? { app: normalizedDesktopContext.app } : {}),
+          ...(normalizedDesktopContext.windowTitle ? { windowTitle: normalizedDesktopContext.windowTitle } : {}),
+          ...(normalizedDesktopContext.url ? { url: normalizedDesktopContext.url } : {}),
+        }
+      : undefined,
+  );
   const staticVoiceInstruction = buildEffectiveVoiceSystemInstruction(baseInstruction, mergedTools);
   const effectiveSystemInstruction = assemblePromptSections({
     staticSections: [
@@ -288,8 +309,8 @@ export async function createCloudLiveInteraction(
       CLARIFICATION_GUIDANCE_INSTRUCTION,
       memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
     ],
-    semiStaticSections: [baseToolContextHint, desktopCuaHint],
-    volatileSections: [timeContext, ambientContext],
+    semiStaticSections: [baseToolContextHint, desktopCuaHint, desktopLocalToolsHint],
+    volatileSections: [timeContext, ambientContext, desktopContextHint],
   });
 
   const combinedMemoryContext = [

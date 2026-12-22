@@ -4,6 +4,7 @@ import {
   formatCurrentTimeContext,
   isPlacesReflexToolName,
   isTimerReflexToolName,
+  normalizeDesktopContext,
   parseStoredSteps,
   parseStoredStringList,
   parseStoredUsage,
@@ -2359,9 +2360,11 @@ app.post('/v1/chat/stream', async (c) => {
     systemInstruction?: string;
     timeZone?: string;
     sessionId?: string;
+    desktopContext?: unknown;
   }>(c);
 
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+  const desktopContext = normalizeDesktopContext(body.desktopContext);
   if (rawMessages.length === 0) {
     return c.json({ error: 'invalid_request', message: 'messages array is required' }, 400);
   }
@@ -2423,6 +2426,7 @@ app.post('/v1/chat/stream', async (c) => {
           ...(typeof body.systemInstruction === 'string' ? { systemInstruction: body.systemInstruction } : {}),
           ...(typeof body.timeZone === 'string' ? { timeZone: body.timeZone } : {}),
           ...(typeof body.sessionId === 'string' ? { sessionId: body.sessionId } : {}),
+          ...(desktopContext ? { desktopContext } : {}),
           serverOrigin,
           onTextDelta: (delta) => {
             if (!delta) return;
@@ -2469,6 +2473,7 @@ app.post('/v1/chat/stream', async (c) => {
             thinkingLevel: result.thinkingLevel,
             startedTasks: result.startedTasks,
             ...(result.inputRequests.length > 0 ? { inputRequests: result.inputRequests } : {}),
+            ...(result.clientActions && result.clientActions.length > 0 ? { clientActions: result.clientActions } : {}),
           },
         };
         sendData(finalPayload);
