@@ -3,7 +3,12 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { EEVEE_CHAT_SYSTEM_INSTRUCTION, stripChatMarkdown } from '@eevee/shared';
+import {
+  EEVEE_CHAT_SYSTEM_INSTRUCTION,
+  EEVEE_TEXT_SYSTEM_INSTRUCTION,
+  EEVEE_VOICE_SYSTEM_INSTRUCTION,
+  stripChatMarkdown,
+} from '@eevee/shared';
 import { runUnifiedChatTurn } from '../src/chat/agent.js';
 import {
   evaluateInlineDelegationRedirect,
@@ -961,4 +966,16 @@ test('eval[guardrails]: parallel tool calls in a single round execute concurrent
   assert.equal(result.toolCallsUsed, 3);
   assert.equal(maxConcurrent, 3, 'All 3 parallel tool calls must execute concurrently');
   assert.equal(result.reply, 'Checked all three slots.');
+});
+
+test('eval[proactive-lookup]: all channel prompts and clarification rules instruct Eevee to find out instead of asking permission to look', () => {
+  for (const [label, prompt] of [
+    ['chat', EEVEE_CHAT_SYSTEM_INSTRUCTION],
+    ['text', EEVEE_TEXT_SYSTEM_INSTRUCTION],
+    ['voice', EEVEE_VOICE_SYSTEM_INSTRUCTION],
+  ] as const) {
+    assert.match(prompt, /Find out, never ask permission to look/i, `${label} prompt must include find-out-not-ask rule`);
+    assert.match(prompt, /adjacent connected sources/i, `${label} prompt must instruct checking adjacent sources when one is missing`);
+  }
+  assert.match(CLARIFICATION_GUIDANCE_INSTRUCTION, /Never ask permission to perform read-only lookups/i);
 });

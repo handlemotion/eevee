@@ -1231,7 +1231,7 @@ export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<
     serverNames.length === 0
       ? ''
       : `Connected services: ${serverNames.join(', ')}. ` +
-        'Call their tools directly for reads and simple writes (never delegate_task for work they handle); confirm irreversible actions first, and summarize results naturally without raw IDs or JSON.';
+        'Call their tools directly for reads and simple writes (never delegate_task for work they handle); proactively run read-only searches in parallel to answer the user rather than asking "want me to check X?", confirm irreversible actions first, and summarize results naturally without raw IDs or JSON.';
 
   const toolset: CloudMcpLiveToolset = {
     declarations,
