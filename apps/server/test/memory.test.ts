@@ -14,6 +14,7 @@ import {
   sanitizeFtsQuery,
 } from '../src/memory/engine.js';
 import { executeMemoryTool } from '../src/memory/tools.js';
+import { lookupPeople, upsertPerson } from '../src/memory/people.js';
 
 const migrationSql = readFileSync(
   fileURLToPath(new URL('../migrations/0009_memory_engine.sql', import.meta.url)),
@@ -446,5 +447,130 @@ test('Cross-channel continuity shares recent turns between Voice Calls and Chat 
   });
   assert.match(voiceCtx, /\[chat, 2m ago\] User: Find a good ramen spot/);
   assert.match(voiceCtx, /\[voice, .*\] User: Hey book Kazu Kitchen for 8pm/);
+
+  // Next iMessage turn also sees both chat and voice turns.
+  const imsgCtx = await buildCrossChannelContinuityContext(db, 'user-x', {
+    currentChannel: 'imessage',
+    nowMs: now,
+  });
+  assert.match(imsgCtx, /<recent_cross_channel>/);
+  assert.match(imsgCtx, /\[chat, 2m ago\] User: Find a good ramen spot/);
+  assert.match(imsgCtx, /\[voice, .*\] User: Hey book Kazu Kitchen for 8pm/);
+  db.close();
+});
+
+test('People / Contact Resolver deduplicates, resolves bilingual nicknames, and seeds into session memory', async () => {
+  const db = createTestD1();
+  const engine = new MemoryEngine(db, 'user-p');
+
+  // Save via direct API, then update/merge via live tool using accent-folded name.
+  const first = await upsertPerson(db, 'user-p', {
+    name: 'María González',
+    relationship: 'mom',
+    aliases: ['mamá', 'mami'],
+    phone: '+52 55 1234 5678',
+  });
+  assert.equal(first.mentionCount, 1);
+
+  const toolSave = await executeMemoryTool(engine, 'save_person', {
+    name: 'Maria Gonzalez',
+    email: 'maria@example.com',
+    notes: 'Lives in Guadalajara',
+  });
+  assert.equal(toolSave.isError, false);
+  const savedPerson = (toolSave.result as { person: { id: string; email: string | null } }).person;
+  assert.equal(savedPerson.id, first.id, 'accent-folded name should merge into existing person');
+  assert.equal(savedPerson.email, 'maria@example.com');
+
+  await upsertPerson(db, 'user-p', {
+    name: 'Dr. Carlos Ruiz',
+    relationship: 'dentist',
+    phone: '55-9876-5432',
+    notes: 'Clinic in Polanco',
+  });
+
+  // Bilingual alias & relationship lookups
+  const momHits = await lookupPeople(db, 'user-p', 'mamá');
+  assert.equal(momHits.length, 1);
+  assert.equal(momHits[0]?.person.email, 'maria@example.com');
+  assert.equal(momHits[0]?.person.phone, '+52 55 1234 5678');
+  assert.equal(momHits[0]?.person.mentionCount, 2);
+
+  const dentistTool = await executeMemoryTool(engine, 'lookup_person', { query: 'dentist' });
+  assert.equal(dentistTool.isError, false);
+  const foundPeople = (dentistTool.result as { people: Array<{ name: string }> }).people;
+  assert.equal(foundPeople[0]?.name, 'Dr. Carlos Ruiz');
+
+  // Passive seeding into <eevee_memory>
+  const ctx = await engine.buildSessionMemoryContext();
+  assert.match(ctx, /People you know:/);
+  assert.match(ctx, /María González \(mom\)/);
+  assert.match(ctx, /Dr\. Carlos Ruiz \(dentist\)/);
+  db.close();
+});
+
+test('MemoryEngine.runHygienePass expires TTL items, collapses near-duplicates, and prunes stale auto episodes', async () => {
+  const db = createTestD1();
+  const DAY = 24 * 60 * 60 * 1000;
+  let clock = 1_700_000_000_000;
+  const engine = new MemoryEngine(db, 'user-h', { now: () => clock });
+
+  // 1. Short TTL item that will expire
+  const temp = await engine.saveItem({
+    kind: 'episode',
+    text: 'Picking up dry cleaning tomorrow afternoon',
+    ttlDays: 2,
+    salience: 0.4,
+    source: 'auto',
+  });
+
+  // 2. Near-duplicate preferences (high Jaccard overlap, not exact match)
+  const prefA = await engine.saveItem({
+    kind: 'preference',
+    text: 'Prefers oat milk flat whites every morning',
+    salience: 0.7,
+    source: 'explicit',
+  });
+  await engine.saveItem({
+    kind: 'preference',
+    text: 'Prefers oat milk flat whites in the morning always',
+    salience: 0.55,
+    source: 'auto',
+  });
+
+  // 3. Old low-salience auto episode without TTL that decays below 0.08
+  const staleEpisode = await engine.saveItem({
+    kind: 'episode',
+    text: 'Walked past a street taco stand on Reforma',
+    ttlDays: null,
+    salience: 0.15,
+    source: 'auto',
+  });
+
+  // 4. Explicit fact that must NEVER be pruned even after 60 days
+  const coreFact = await engine.saveItem({
+    kind: 'fact',
+    text: 'Lives in Mexico City',
+    salience: 0.85,
+    source: 'explicit',
+  });
+
+  // Advance clock by 45 days
+  clock += 45 * DAY;
+
+  const stats = await engine.runHygienePass();
+  assert.equal(stats.expired, 1);
+  assert.equal(stats.deduped, 1);
+  assert.equal(stats.pruned, 1);
+
+  const remaining = await engine.listActiveItems({ limit: 50 });
+  const ids = new Set(remaining.map((i) => i.id));
+  assert.equal(ids.has(temp.id), false, 'expired TTL item should be archived');
+  assert.equal(ids.has(staleEpisode.id), false, 'heavily decayed auto episode should be pruned');
+  assert.equal(ids.has(coreFact.id), true, 'explicit core fact must remain active');
+  assert.equal(ids.has(prefA.id), true, 'stronger preference should be kept');
+
+  const keptPref = remaining.find((i) => i.id === prefA.id);
+  assert.equal(keptPref?.mentionCount, 2, 'merged duplicate should sum mention counts');
   db.close();
 });

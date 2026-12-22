@@ -52,6 +52,7 @@ import {
 } from '../mcp/store.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
+import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS } from '../memory/tools.js';
 import { evaluateInlineDelegationRedirect, selectAdaptiveThinkingLevel } from '../chat/routing.js';
@@ -1010,36 +1011,44 @@ export class TextSession extends DurableObject<Env> {
         return { runningTasks: tasks, rtByTask };
       })();
 
-      const [memoryContext, mcpToolset, { runningTasks, rtByTask }, availableInputs, { location, weather }, onlineDesktopCua] =
-        await Promise.all([
-          memoryEngine.buildSessionMemoryContext({ maxRecentItems: 10 }).catch(() => ''),
-          getCloudMcpLiveToolset(this.env, userId).catch(() => ({
-            declarations: [],
-            contextHint: '',
-            connectedServerCount: 0,
-            enabledToolCount: 0,
-          })),
-          runningTasksWithRuntimePromise,
-          listAvailableInputNames(this.env, userId).catch(() => []),
-          locationAndWeatherPromise,
-          this.env.DB.prepare(
-            "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' and last_seen_at > ? order by last_seen_at desc limit 5",
+      const [
+        memoryContext,
+        continuityContext,
+        mcpToolset,
+        { runningTasks, rtByTask },
+        availableInputs,
+        { location, weather },
+        onlineDesktopCua,
+      ] = await Promise.all([
+        memoryEngine.buildSessionMemoryContext({ maxRecentItems: 10, queryText: userText }).catch(() => ''),
+        buildCrossChannelContinuityContext(this.env.DB, userId, { currentChannel: 'imessage' }).catch(() => ''),
+        getCloudMcpLiveToolset(this.env, userId).catch(() => ({
+          declarations: [],
+          contextHint: '',
+          connectedServerCount: 0,
+          enabledToolCount: 0,
+        })),
+        runningTasksWithRuntimePromise,
+        listAvailableInputNames(this.env, userId).catch(() => []),
+        locationAndWeatherPromise,
+        this.env.DB.prepare(
+          "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' and last_seen_at > ? order by last_seen_at desc limit 5",
+        )
+          .bind(userId, Date.now() - 5 * 60_000)
+          .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
+          .then(
+            (res) =>
+              (res.results ?? []).find((row) => {
+                try {
+                  const caps = JSON.parse(row.capabilities) as unknown;
+                  return Array.isArray(caps) && (caps.includes('cua') || caps.includes('computer-tasks'));
+                } catch {
+                  return false;
+                }
+              }) ?? null,
           )
-            .bind(userId, Date.now() - 5 * 60_000)
-            .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
-            .then(
-              (res) =>
-                (res.results ?? []).find((row) => {
-                  try {
-                    const caps = JSON.parse(row.capabilities) as unknown;
-                    return Array.isArray(caps) && (caps.includes('cua') || caps.includes('computer-tasks'));
-                  } catch {
-                    return false;
-                  }
-                }) ?? null,
-            )
-            .catch(() => null),
-        ]);
+          .catch(() => null),
+      ]);
 
       const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
       const activeTasksSummary = runningTasks
@@ -1081,6 +1090,7 @@ export class TextSession extends DurableObject<Env> {
         timeContext.trim(),
         ambientContext ? ambientContext.trim() : '',
         memoryContext.trim() ? `Relevant memory:\n${memoryContext.trim()}` : '',
+        continuityContext.trim() ? continuityContext.trim() : '',
         mcpToolset.contextHint ? mcpToolset.contextHint.trim() : '',
         desktopCuaHint,
         secureInputsHint,

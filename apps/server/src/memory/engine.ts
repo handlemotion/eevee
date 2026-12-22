@@ -8,6 +8,7 @@ import {
   upsertMemoryEmbedding,
   type EmbeddingConfig,
 } from './embeddings.js';
+import { buildPeopleContextSection } from './people.js';
 import {
   MEMORY_ITEM_KINDS,
   type ConsolidationPlan,
@@ -365,6 +366,14 @@ export class MemoryEngine {
   ) {
     this.now = opts?.now ?? (() => Date.now());
     this.embeddings = opts?.embeddings;
+  }
+
+  get database(): D1Database {
+    return this.db;
+  }
+
+  get ownerUserId(): string {
+    return this.userId;
   }
 
   async getProfile(): Promise<MemoryProfile> {
@@ -747,15 +756,16 @@ export class MemoryEngine {
     maxOpenLoops?: number;
   }): Promise<{ enabled: boolean; context: string }> {
     const maxRelevantItems = Math.min(Math.max(opts?.maxRelevantItems ?? 4, 0), 8);
-    const [profile, active, relevantHits] = await Promise.all([
+    const [profile, active, relevantHits, peopleSection] = await Promise.all([
       this.getProfile(),
       this.listActiveItems({ limit: 50 }).catch(() => [] as MemoryItem[]),
       opts?.queryText?.trim() && maxRelevantItems > 0
         ? this.searchItems({ text: opts.queryText.trim(), limit: maxRelevantItems }).catch(() => [] as MemoryItemHit[])
         : Promise.resolve([] as MemoryItemHit[]),
+      buildPeopleContextSection(this.db, this.userId, 10).catch(() => ''),
     ]);
     if (!profile.enabled) return { enabled: false, context: '' };
-    const context = this.formatSessionMemoryContext(profile, active, relevantHits, opts);
+    const context = this.formatSessionMemoryContext(profile, active, relevantHits, opts, peopleSection);
     return { enabled: true, context };
   }
 
@@ -763,6 +773,7 @@ export class MemoryEngine {
    * Builds a compact, query-aware silent context block for session start or live turns.
    * Combines:
    * - Tier 1 Core Profile (Background awareness)
+   * - Known People / Contacts (People you know)
    * - Active Open Loops (`thread` items: ongoing projects, waiting-on follow-ups)
    * - Query-Relevant memories (when `queryText` is provided, via hybrid semantic + FTS5 recall)
    * - Top decay-scored Recent notes
@@ -777,13 +788,14 @@ export class MemoryEngine {
     if (opts?.profile) {
       if (!opts.profile.enabled) return '';
       const maxRelevantItems = Math.min(Math.max(opts.maxRelevantItems ?? 4, 0), 8);
-      const [active, relevantHits] = await Promise.all([
+      const [active, relevantHits, peopleSection] = await Promise.all([
         this.listActiveItems({ limit: 50 }),
         opts.queryText?.trim() && maxRelevantItems > 0
           ? this.searchItems({ text: opts.queryText.trim(), limit: maxRelevantItems }).catch(() => [] as MemoryItemHit[])
           : Promise.resolve([] as MemoryItemHit[]),
+        buildPeopleContextSection(this.db, this.userId, 10).catch(() => ''),
       ]);
-      return this.formatSessionMemoryContext(opts.profile, active, relevantHits, opts);
+      return this.formatSessionMemoryContext(opts.profile, active, relevantHits, opts, peopleSection);
     }
     const seed = await this.loadSessionMemorySeed(opts);
     return seed.context;
@@ -798,6 +810,7 @@ export class MemoryEngine {
       maxRelevantItems?: number;
       maxOpenLoops?: number;
     },
+    peopleSection = '',
   ): string {
     const now = this.now();
     const maxRecentItems = Math.min(Math.max(opts?.maxRecentItems ?? 5, 0), 12);
@@ -824,13 +837,22 @@ export class MemoryEngine {
       .sort((a, b) => b.score - a.score)
       .slice(0, maxRecentItems);
 
-    if (!profile.summary.trim() && openLoops.length === 0 && relevant.length === 0 && ranked.length === 0) {
+    if (
+      !profile.summary.trim() &&
+      !peopleSection.trim() &&
+      openLoops.length === 0 &&
+      relevant.length === 0 &&
+      ranked.length === 0
+    ) {
       return '';
     }
 
     const sections: string[] = [];
     if (profile.summary.trim()) {
       sections.push(`Background awareness:\n${profile.summary.trim()}`);
+    }
+    if (peopleSection.trim()) {
+      sections.push(`People you know:\n${peopleSection.trim()}`);
     }
     if (openLoops.length > 0) {
       sections.push(`Open loops:\n${openLoops.map(({ item }) => `- [thread] ${item.text}`).join('\n')}`);
@@ -1099,10 +1121,152 @@ export class MemoryEngine {
       await this.updateProfile({ lastConsolidatedAt: now });
     }
 
+    // Keep memory clean in the background after consolidation (zero LLM cost).
+    await this.runHygienePass().catch(() => {});
+
     return {
       skipped: false,
       applied,
       profileUpdated,
     };
+  }
+
+  /**
+   * Zero-LLM deterministic self-correcting hygiene pass:
+   * 1. Archives active items whose `expires_at` TTL has elapsed.
+   * 2. Collapses near-duplicate active items (exact normalized text, high token Jaccard >= 0.72,
+   *    or high embedding cosine >= 0.88 on the same kind), preserving combined mention counts.
+   * 3. Archives heavily decayed, unreinforced auto-captured one-off episodes.
+   */
+  async runHygienePass(): Promise<{ expired: number; deduped: number; pruned: number }> {
+    const now = this.now();
+    let expired = 0;
+    let deduped = 0;
+    let pruned = 0;
+
+    // 1. Archive expired TTL items and remove their embeddings.
+    const expiredRows = await this.db
+      .prepare(
+        "select id from memory_items where user_id = ? and status = 'active' and expires_at is not null and expires_at <= ?",
+      )
+      .bind(this.userId, now)
+      .all<{ id: string }>();
+
+    for (const row of expiredRows.results ?? []) {
+      const changed = await this.archiveItem(row.id);
+      if (changed) expired += 1;
+    }
+
+    // 2. Collapse near-duplicate active items (keeping highest-signal item first).
+    const activeRows = await this.db
+      .prepare(
+        "select id, user_id, kind, text, salience, mention_count, status, superseded_by, source, source_device_id, last_reinforced_at, expires_at, created_at, updated_at from memory_items where user_id = ? and status = 'active' order by mention_count desc, salience desc, last_reinforced_at desc limit 200",
+      )
+      .bind(this.userId)
+      .all<ItemRow>();
+
+    const active = (activeRows.results ?? []).map(rowToItem);
+    const embeddings = await loadActiveMemoryEmbeddings(this.db, this.userId).catch(
+      () => new Map<string, { model: string; vector: number[] }>(),
+    );
+
+    const normalize = (s: string): string =>
+      foldAccents(s)
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const tokenSet = (norm: string): Set<string> =>
+      new Set(norm.split(' ').filter((w) => w.length >= 3 && !QUERY_STOPWORDS.has(w)));
+
+    const jaccard = (a: Set<string>, b: Set<string>): number => {
+      if (a.size < 3 || b.size < 3) return 0;
+      let intersection = 0;
+      for (const tok of a) {
+        if (b.has(tok)) intersection += 1;
+      }
+      const union = a.size + b.size - intersection;
+      return union === 0 ? 0 : intersection / union;
+    };
+
+    const kept: Array<{ item: MemoryItem; norm: string; tokens: Set<string> }> = [];
+    const surviving: MemoryItem[] = [];
+
+    for (const candidate of active) {
+      const candNorm = normalize(candidate.text);
+      const candTokens = tokenSet(candNorm);
+      const candEmb = embeddings.get(candidate.id);
+
+      let matchedKeeper: { item: MemoryItem; norm: string; tokens: Set<string> } | null = null;
+      for (const k of kept) {
+        if (candNorm && candNorm === k.norm) {
+          matchedKeeper = k;
+          break;
+        }
+        if (jaccard(candTokens, k.tokens) >= 0.72) {
+          matchedKeeper = k;
+          break;
+        }
+        if (candEmb && candidate.kind === k.item.kind) {
+          const keepEmb = embeddings.get(k.item.id);
+          if (keepEmb && cosineSimilarity(candEmb.vector, keepEmb.vector) >= SEMANTIC_DEDUP_THRESHOLD) {
+            matchedKeeper = k;
+            break;
+          }
+        }
+      }
+
+      if (matchedKeeper) {
+        const mergedMentions = matchedKeeper.item.mentionCount + candidate.mentionCount;
+        const mergedSalience = Math.min(
+          1,
+          Math.max(matchedKeeper.item.salience, candidate.salience) + 0.04,
+        );
+        const mergedReinforced = Math.max(
+          matchedKeeper.item.lastReinforcedAt,
+          candidate.lastReinforcedAt,
+        );
+
+        await this.db
+          .prepare(
+            'update memory_items set mention_count = ?, salience = ?, last_reinforced_at = ?, updated_at = ? where id = ? and user_id = ?',
+          )
+          .bind(mergedMentions, mergedSalience, mergedReinforced, now, matchedKeeper.item.id, this.userId)
+          .run();
+
+        await this.db
+          .prepare(
+            "update memory_items set status = 'superseded', superseded_by = ?, updated_at = ? where id = ? and user_id = ? and status = 'active'",
+          )
+          .bind(matchedKeeper.item.id, now, candidate.id, this.userId)
+          .run();
+
+        await deleteMemoryEmbedding(this.db, this.userId, candidate.id);
+        matchedKeeper.item = {
+          ...matchedKeeper.item,
+          mentionCount: mergedMentions,
+          salience: mergedSalience,
+          lastReinforcedAt: mergedReinforced,
+          updatedAt: now,
+        };
+        deduped += 1;
+      } else {
+        kept.push({ item: candidate, norm: candNorm, tokens: candTokens });
+        surviving.push(candidate);
+      }
+    }
+
+    // 3. Prune heavily decayed, unreinforced auto-captured one-off episodes.
+    for (const item of surviving) {
+      if (item.kind !== 'episode') continue;
+      if (item.source === 'explicit' || item.mentionCount > 1) continue;
+      if (computeDecayScore(item, now) < 0.08) {
+        const changed = await this.archiveItem(item.id);
+        if (changed) pruned += 1;
+      }
+    }
+
+    return { expired, deduped, pruned };
   }
 }
