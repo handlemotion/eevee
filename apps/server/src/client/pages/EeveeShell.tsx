@@ -37,6 +37,7 @@ import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot, UserAvatar } from '../components/SettingsKit.js';
 import { TaskDetailView } from '../components/TaskDetailView.js';
 import { notify } from '../components/Toast.js';
+import { WebNav, type WebNavSection } from '../components/WebNav.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { SettingsPage, type SettingsTab } from './SettingsPage.js';
 
@@ -458,8 +459,9 @@ const MOBILE_WEB_QUERY = '(max-width: 767px)';
 /**
  * Unified Eevee app shell shared by both Web (`eevee.work`) and Desktop (Electron/Tauri).
  * - Desktop app can switch between left sidebar and collapsed top rail.
- * - Web uses left sidebar on wide screens and is always in top-rail mode on mobile viewports.
- * - Right (or bottom in top rail mode) inset rounded canvas: Chat thread, Task detail, or full Settings sections.
+ * - Web is one full-page white canvas with floating nav pills on the left (wide screens), or the
+ *   canvas island on top with the nav bar underneath it (mobile viewports). There is no web sidebar.
+ * - Canvas: Chat thread, Task list/detail, or full Settings sections.
  */
 export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: EeveeShellProps) {
   const bridge = getDesktopBridge();
@@ -1580,7 +1582,8 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   );
 
   const isSettingsView = !selectedTask && activeSection !== 'chat' && activeSection !== 'tasks';
-  const showTopRail = isDesktop ? !sidebarOpen : isMobileWeb;
+  const showTopRail = isDesktop && !sidebarOpen;
+  const webNavCurrent = selectedTask ? 'tasks' : activeSection;
   const activeTaskCount = useMemo(() => tasks.filter((t) => isTaskActive(t.status)).length, [tasks]);
   const activeFilteredTasks = useMemo(() => filteredTasks.filter((t) => isTaskActive(t.status)), [filteredTasks]);
   const pastFilteredTasks = useMemo(() => filteredTasks.filter((t) => !isTaskActive(t.status)), [filteredTasks]);
@@ -1604,13 +1607,9 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
   return (
     <div
-      className={`eevee-shell-root flex h-dvh w-full overflow-hidden bg-[var(--shell-bg)] ${
-        isDesktop
-          ? 'p-1'
-          : isMobileWeb
-            ? 'pt-[max(0.25rem,env(safe-area-inset-top))]'
-            : 'pt-[max(0.25rem,env(safe-area-inset-top))] pr-[max(0.25rem,env(safe-area-inset-right))] pb-[max(0.25rem,env(safe-area-inset-bottom))] pl-[max(0.25rem,env(safe-area-inset-left))]'
-      } ${showTopRail ? 'flex-col' : ''}`}
+      className={`eevee-shell-root flex h-dvh w-full overflow-hidden ${
+        isDesktop ? 'bg-[var(--shell-bg)] p-1' : isMobileWeb ? 'bg-[var(--shell-bg)]' : 'bg-[var(--canvas-bg)]'
+      } ${showTopRail || isMobileWeb ? 'flex-col' : ''}`}
     >
       <input
         ref={fileInputRef}
@@ -1620,167 +1619,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         className="hidden"
         onChange={handleWebFileChange}
       />
-
-      {/* Top rail: toggleable centered layout on desktop, always-on left-aligned layout on mobile web (no toggle) */}
-      {showTopRail && !isDesktop ? (
-        <header className="flex min-h-12 shrink-0 items-center justify-between gap-2 px-2.5 select-none">
-          <div className="flex min-w-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => selectSection('chat')}
-              title="Eevee"
-              aria-label="Eevee"
-              aria-current={selectedTask === null && activeSection === 'chat' ? 'page' : undefined}
-              className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 p-0 transition-colors active:scale-[0.96] ${
-                selectedTask === null && activeSection === 'chat'
-                  ? 'bg-[var(--sidebar-item-active)]'
-                  : 'bg-transparent hover:bg-[var(--sidebar-item-hover)]'
-              }`}
-            >
-              <MiniOrb size="2xs" live={voiceActive && !chatState.voiceMuted} />
-            </button>
-
-            <nav className="flex min-w-0 items-center gap-1" aria-label="Primary">
-              <button
-                type="button"
-                onClick={() => selectSection('tasks')}
-                title="Tasks"
-                aria-label="Tasks"
-                aria-current={activeSection === 'tasks' || selectedTask !== null ? 'page' : undefined}
-                className={`relative inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors active:scale-[0.96] sm:h-8 ${
-                  activeSection === 'tasks' || selectedTask !== null
-                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
-                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <IconChecklist
-                  size={16}
-                  aria-hidden="true"
-                  className={`shrink-0 transition-colors sm:h-3.5 sm:w-3.5 ${
-                    activeSection === 'tasks' || selectedTask !== null
-                      ? 'text-[var(--sidebar-nav-icon-active)]'
-                      : 'text-[var(--sidebar-nav-icon)]'
-                  }`}
-                />
-                <span className="hidden sm:inline">Tasks</span>
-                {activeTaskCount > 0 ? (
-                  <>
-                    <span
-                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--ok)] sm:hidden"
-                      aria-hidden="true"
-                    />
-                    <span className="hidden sm:inline-flex">
-                      <StatusDot tone="connected" />
-                    </span>
-                  </>
-                ) : null}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => selectSection('connections')}
-                title="Connections"
-                aria-label="Connections"
-                aria-current={selectedTask === null && activeSection === 'connections' ? 'page' : undefined}
-                className={`relative inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors active:scale-[0.96] sm:h-8 ${
-                  selectedTask === null && activeSection === 'connections'
-                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
-                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <IconPuzzle
-                  size={16}
-                  aria-hidden="true"
-                  className={`shrink-0 transition-colors sm:h-3.5 sm:w-3.5 ${
-                    selectedTask === null && activeSection === 'connections'
-                      ? 'text-[var(--sidebar-nav-icon-active)]'
-                      : 'text-[var(--sidebar-nav-icon)]'
-                  }`}
-                />
-                <span className="hidden sm:inline">Connections</span>
-                {mcpAuthRequired.length > 0 ? (
-                  <span
-                    className="absolute top-1.5 right-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--warn)] sm:static"
-                    title={`${mcpAuthRequired.map((c) => c.name).join(', ')} need${mcpAuthRequired.length === 1 ? 's' : ''} sign-in`}
-                  />
-                ) : null}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => selectSection('vault')}
-                title="Vault"
-                aria-label="Vault"
-                aria-current={selectedTask === null && activeSection === 'vault' ? 'page' : undefined}
-                className={`inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors active:scale-[0.96] sm:h-8 ${
-                  selectedTask === null && activeSection === 'vault'
-                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
-                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <IconKeyhole2
-                  size={16}
-                  aria-hidden="true"
-                  className={`shrink-0 transition-colors sm:h-3.5 sm:w-3.5 ${
-                    selectedTask === null && activeSection === 'vault'
-                      ? 'text-[var(--sidebar-nav-icon-active)]'
-                      : 'text-[var(--sidebar-nav-icon)]'
-                  }`}
-                />
-                <span className="hidden sm:inline">Vault</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => selectSection('memory')}
-                title="Memory"
-                aria-label="Memory"
-                aria-current={selectedTask === null && activeSection === 'memory' ? 'page' : undefined}
-                className={`inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border-0 px-2.5 text-[13px] font-normal leading-none whitespace-nowrap transition-colors active:scale-[0.96] sm:h-8 ${
-                  selectedTask === null && activeSection === 'memory'
-                    ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
-                    : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <IconBrain
-                  size={16}
-                  aria-hidden="true"
-                  className={`shrink-0 transition-colors sm:h-3.5 sm:w-3.5 ${
-                    selectedTask === null && activeSection === 'memory'
-                      ? 'text-[var(--sidebar-nav-icon-active)]'
-                      : 'text-[var(--sidebar-nav-icon)]'
-                  }`}
-                />
-                <span className="hidden sm:inline">Memory</span>
-              </button>
-            </nav>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => selectSection('general')}
-            title={activeUser ? `${activeUser.name || activeUser.email} · Settings` : 'Settings'}
-            aria-label={activeUser ? `${activeUser.name || activeUser.email} settings` : 'Account and settings'}
-            aria-current={selectedTask === null && activeSection === 'general' ? 'page' : undefined}
-            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-colors active:scale-[0.96]"
-          >
-            <span
-              className={`inline-flex h-6 w-6 items-center justify-center overflow-hidden rounded-full transition-colors ${
-                selectedTask === null && activeSection === 'general'
-                  ? 'ring-1 ring-[var(--composer-border-focus)]'
-                  : 'hover:opacity-90'
-              }`}
-            >
-              <UserAvatar
-                src={activeUser?.image}
-                name={activeUser?.name}
-                email={activeUser?.email}
-                size="xs"
-              />
-            </span>
-          </button>
-        </header>
-      ) : null}
 
       {showTopRail && isDesktop ? (
         <header className="app-drag mb-1 grid h-8 shrink-0 grid-cols-[1fr_auto_1fr] items-center select-none">
@@ -1984,7 +1822,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       ) : null}
 
       {/* Left greyish sidebar */}
-      {!showTopRail ? (
+      {isDesktop && !showTopRail ? (
         <aside className="flex w-[264px] shrink-0 flex-col bg-[var(--shell-bg)] select-none">
           {/* Desktop top strip: draggable for macOS traffic lights + collapse button. Web: clean top padding, no collapse button. */}
           {isDesktop ? (
@@ -2206,12 +2044,14 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       ) : null}
 
       {/* Right (or bottom in top rail mode) inset rounded content canvas */}
-      <main className={`flex min-h-0 min-w-0 flex-1 ${!showTopRail ? 'pl-1' : ''}`}>
+      <main className={`flex min-h-0 min-w-0 flex-1 ${isDesktop && !showTopRail ? 'pl-1' : !isDesktop && !isMobileWeb ? 'md:pl-[148px] lg:pl-0' : ''}`}>
         <div
           className={`relative flex h-full w-full flex-col overflow-hidden bg-[var(--canvas-bg)] ${
             isMobileWeb
-              ? 'rounded-t-[16px] rounded-b-none border-x-0 border-b-0 border-t border-[var(--canvas-border)]'
-              : 'rounded-[12px] border border-[var(--canvas-border)]'
+              ? 'rounded-t-none rounded-b-[16px] border-x-0 border-t-0 border-b border-[var(--canvas-border)] pt-[env(safe-area-inset-top)]'
+              : isDesktop
+                ? 'rounded-[12px] border border-[var(--canvas-border)]'
+                : ''
           }`}
         >
           {/* Overlaid top chrome: never crops the scroll area */}
@@ -2236,7 +2076,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
               task={selectedTask}
               taskInputs={inputRequests}
               onBack={
-                showTopRail || activeSection === 'tasks'
+                showTopRail || !isDesktop || activeSection === 'tasks'
                   ? () => {
                       setSelectedTaskId(null);
                       setActiveSection('tasks');
@@ -2536,7 +2376,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                   background:
                     'linear-gradient(to top, var(--canvas-bg) 0%, var(--canvas-bg) calc(100% - 14px), transparent 100%)',
                 }}
-                className="pointer-events-none absolute inset-x-0 bottom-0 z-10 pt-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5"
+                className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 pt-3.5 ${isMobileWeb ? 'pb-3' : 'pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5'}`}
               >
                 <div className="pointer-events-auto mx-auto w-full max-w-[680px] px-3 sm:px-6">
                   <ComposerCard
@@ -2559,6 +2399,22 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           ) : null}
         </div>
       </main>
+
+      {!isDesktop ? (
+        <WebNav
+          variant={isMobileWeb ? 'bar' : 'rail'}
+          current={webNavCurrent}
+          activeTaskCount={activeTaskCount}
+          connectionsAttention={
+            mcpAuthRequired.length > 0
+              ? `${mcpAuthRequired.map((c) => c.name).join(', ')} need${mcpAuthRequired.length === 1 ? 's' : ''} sign-in`
+              : null
+          }
+          user={activeUser}
+          orbLive={voiceActive && !chatState.voiceMuted}
+          onSelect={(section: WebNavSection) => selectSection(section)}
+        />
+      ) : null}
     </div>
   );
 }
