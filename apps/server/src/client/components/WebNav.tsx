@@ -34,16 +34,14 @@ interface PillProps {
   children: ReactNode;
   /** Badge rendered over the icon corner (and inline after the label on wide rails). */
   badge?: ReactNode;
-  /** Never show the label (the Eevee orb, like the desktop top rail). */
-  iconOnly?: boolean;
 }
 
-function Pill({ variant, label, title, active, onClick, children, badge, iconOnly }: PillProps) {
+function Pill({ variant, label, title, active, onClick, children, badge }: PillProps) {
   const base =
     'relative inline-flex cursor-pointer items-center justify-center gap-2 rounded-full whitespace-nowrap text-[13px] font-normal leading-none transition-[background-color,color,transform] active:scale-[0.96]';
   const look =
     variant === 'rail'
-      ? `h-7 border-0 ${iconOnly ? 'w-7' : 'w-7 lg:w-auto lg:px-2.5'} ${
+      ? `h-7 border-0 px-2.5 ${
           active
             ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
             : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
@@ -53,7 +51,7 @@ function Pill({ variant, label, title, active, onClick, children, badge, iconOnl
             ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
             : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
         }`;
-  const labelClass = iconOnly ? 'sr-only' : variant === 'rail' ? 'hidden lg:inline' : 'hidden sm:inline';
+  const labelClass = variant === 'rail' ? '' : 'hidden sm:inline';
   return (
     <button
       type="button"
@@ -93,8 +91,8 @@ export function WebNav({
   onSelect,
 }: WebNavProps) {
   const isRail = variant === 'rail';
-  const dotCorner = isRail ? 'absolute top-0.5 right-0.5 lg:hidden' : 'absolute top-1.5 right-1.5 sm:hidden';
-  const dotInline = isRail ? 'hidden lg:inline-flex' : 'hidden sm:inline-flex';
+  const dotCorner = isRail ? 'hidden' : 'absolute top-1.5 right-1.5 sm:hidden';
+  const dotInline = isRail ? 'inline-flex' : 'hidden sm:inline-flex';
 
   const avatar = (
     <button
@@ -169,7 +167,7 @@ export function WebNav({
     return (
       <nav
         aria-label="Primary"
-        className="pointer-events-none fixed top-1/2 left-3 z-20 hidden -translate-y-1/2 flex-col items-start gap-1 pl-[env(safe-area-inset-left)] select-none md:flex lg:left-4"
+        className="pointer-events-none fixed top-1/2 left-3 z-20 hidden -translate-y-1/2 flex-col items-start gap-1 pl-[env(safe-area-inset-left)] select-none md:flex"
       >
         <div className="pointer-events-auto flex flex-col items-start gap-1">
           {items}

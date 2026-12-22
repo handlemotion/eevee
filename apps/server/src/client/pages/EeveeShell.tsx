@@ -2044,7 +2044,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       ) : null}
 
       {/* Right (or bottom in top rail mode) inset rounded content canvas */}
-      <main className={`flex min-h-0 min-w-0 flex-1 ${isDesktop && !showTopRail ? 'pl-1' : ''}`}>
+      <main className={`flex min-h-0 min-w-0 flex-1 ${isDesktop && !showTopRail ? 'pl-1' : !isDesktop && !isMobileWeb ? 'md:pl-[148px] lg:pl-0' : ''}`}>
         <div
           className={`relative flex h-full w-full flex-col overflow-hidden bg-[var(--canvas-bg)] ${
             isMobileWeb
