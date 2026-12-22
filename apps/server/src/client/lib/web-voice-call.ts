@@ -182,8 +182,8 @@ export async function startWebVoiceCall(opts: {
       const res = await api<unknown>('/v1/tools/call', {
         method: 'POST',
         body: JSON.stringify({
-          name,
-          arguments: args,
+          toolName: name,
+          input: args,
           callId,
           sessionId: interactionId,
         }),

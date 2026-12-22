@@ -201,6 +201,13 @@ test('ChatService streams chat replies via helium medium (with fallback) and gro
     service.setVoiceState('idle', false);
     assert.equal(chatStore.list().length, countBefore);
 
+    // A failed call reaches the chat window with its reason, and the next call clears it.
+    service.setVoiceError('Could not create session');
+    service.setVoiceState('error', false);
+    assert.equal(service.getSnapshot().voiceError?.message, 'Could not create session');
+    service.setVoiceState('connecting', false);
+    assert.equal(service.getSnapshot().voiceError, undefined);
+
     assert.ok(snapshots.length >= 2);
     service.dispose();
   } finally {

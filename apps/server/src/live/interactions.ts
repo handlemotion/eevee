@@ -83,6 +83,21 @@ export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
   },
 };
 
+/**
+ * The only GPT-Live events the web and desktop clients read from the WebRTC data channel.
+ * Everything else stays off it: events that echo the session config (`session.started`,
+ * nested `response.created` / `response.completed`) carry every tool schema, and with many
+ * connected MCP tools they exceed the channel's 256 KB message limit and fail the call.
+ * Add an event here before handling it in `web-voice-call.ts` or desktop `openai-realtime.ts`.
+ */
+export const GPT_LIVE_CLIENT_SERVER_EVENTS: ReadonlyArray<{ type: string; response_event?: string }> = [
+  { type: 'session.input_transcript.delta' },
+  { type: 'session.output_transcript.delta' },
+  { type: 'session.closed' },
+  { type: 'error' },
+  { type: 'response.event', response_event: 'response.output_item.done' },
+];
+
 export interface CloudLiveInteractionInput {
   model?: string;
   voice?: string;
@@ -388,6 +403,9 @@ export async function createCloudLiveInteraction(
               output: {
                 voice: resolvedOpenAiVoice,
               },
+            },
+            client: {
+              data_channel: { allowed_server_events: GPT_LIVE_CLIENT_SERVER_EVENTS },
             },
             delegation: {
               type: 'responses',

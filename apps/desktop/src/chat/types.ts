@@ -92,6 +92,8 @@ export interface ChatStateSnapshot {
   activeTaskIds: string[];
   voicePhase: VoicePhase;
   voiceMuted: boolean;
+  /** Why the last call failed; cleared when the next one starts. */
+  voiceError?: { message: string; at: number };
 }
 
 export interface ComposerDraftTransfer {

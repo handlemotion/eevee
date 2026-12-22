@@ -93,6 +93,7 @@ export interface GranolaBridge {
   ensureWakeModel(): Promise<WakeWordEngineState>;
   triggerTestWake(): void;
   reportState(state: RendererStateReport): void;
+  reportVoiceError(message: string): void;
   reportAudioLevel(level: number): void;
   reportMicLevel(level: number): void;
   openExternal(url: string): Promise<void>;

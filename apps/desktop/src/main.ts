@@ -1629,6 +1629,12 @@ function registerIpcHandlers(): void {
     chatService?.setVoiceState(state.phase, state.muted === true);
   });
 
+  ipcMain.on('granola:voice-error', (_event, message: string) => {
+    if (typeof message !== 'string' || !message.trim()) return;
+    console.error('[eevee] voice call failed:', message);
+    chatService?.setVoiceError(message.slice(0, 500));
+  });
+
   ipcMain.on('granola:audio-level', (_event, level: number) => {
     if (!orbVisible) return;
     if (typeof level !== 'number' || !Number.isFinite(level)) return;
