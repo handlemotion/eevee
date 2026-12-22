@@ -303,3 +303,127 @@ test('renderChatText renders bullets and links without bold, italic, code, or he
   assert.match(html, /<ul><li>Play: <a href="#" data-external-href="https:\/\/play\.google\.com\/store">https:\/\/play\.google\.com\/store<\/a><\/li>/);
   assert.match(html, /<a href="#" data-external-href="https:\/\/reportaproblem\.apple\.com">Apple<\/a> &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 });
+
+test('runUnifiedChatTurn forwards conditional watch fields to schedule_check_in and preserves leading proactive replies', async () => {
+  const createdWatches: Record<string, unknown>[] = [];
+  const baseEnv = makeStubEnv();
+  const env = {
+    ...baseEnv,
+    TEXT_SESSIONS: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.endsWith('/proactive/context')) {
+            return Response.json({
+              watches: [
+                {
+                  id: 'w-flight',
+                  kind: 'flight',
+                  title: 'UA123 status',
+                  details: 'Watch flight UA123 for delays',
+                  condition: 'flight delayed or gate changes',
+                  dueAt: Date.now() + 1_800_000,
+                  sourceRef: 'UA123',
+                  state: 'active',
+                  createdAt: Date.now() - 60_000,
+                  updatedAt: Date.now() - 60_000,
+                },
+              ],
+              recentAlerts: [
+                {
+                  id: 'a-alex',
+                  fingerprint: 'alex-reply',
+                  category: 'reply',
+                  urgency: 'timely',
+                  title: 'Alex replied',
+                  text: 'Alex just replied on the Q4 deck thread asking if Thursday at 3pm works.',
+                  status: 'sent',
+                  sentAt: Date.now() - 300_000,
+                  expiresAt: null,
+                },
+              ],
+            });
+          }
+          if (url.endsWith('/proactive/watches') && init?.method === 'POST') {
+            const payload = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+            createdWatches.push(payload);
+            return Response.json({ ok: true, watch: { id: 'w-new', ...payload } });
+          }
+          return Response.json({ ok: true });
+        },
+      }),
+    },
+  } as unknown as Env;
+
+  let capturedSystem = '';
+  let round = 0;
+  const mockFetch: typeof fetch = async (_url, init) => {
+    round += 1;
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      systemInstruction?: { parts?: Array<{ text?: string }> };
+    };
+    if (round === 1) {
+      capturedSystem = body.systemInstruction?.parts?.[0]?.text ?? '';
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [
+                {
+                  functionCall: {
+                    name: 'schedule_check_in',
+                    args: {
+                      title: 'Alex reply on Q4 deck',
+                      details: 'Check Gmail thread with Alex',
+                      condition: 'Alex replies by Thursday',
+                      kind: 'reply',
+                      dueAtIso: '2026-12-22T18:00:00Z',
+                      repeatEveryMinutes: 60,
+                      expiresAtIso: '2026-12-24T23:59:00Z',
+                      resolveOnTrigger: true,
+                      notifyOnExpiry: true,
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }
+    return Response.json({
+      candidates: [
+        {
+          content: {
+            role: 'model',
+            parts: [{ text: 'got it, i will ping you if he replies by thursday.' }],
+          },
+        },
+      ],
+    });
+  };
+
+  const result = await runUnifiedChatTurn({
+    env,
+    userId: 'user-1',
+    apiKey: 'test-key',
+    messages: [
+      { role: 'model', text: 'Alex just replied on the Q4 deck thread asking if Thursday at 3pm works.' },
+      { role: 'user', text: 'let me know if he replies again by thursday' },
+    ],
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(createdWatches.length, 1);
+  assert.equal(createdWatches[0]!.condition, 'Alex replies by Thursday');
+  assert.equal(createdWatches[0]!.kind, 'reply');
+  assert.equal(createdWatches[0]!.repeatEveryMinutes, 60);
+  assert.equal(createdWatches[0]!.resolveOnTrigger, true);
+  assert.equal(createdWatches[0]!.notifyOnExpiry, true);
+  assert.match(capturedSystem, /Recent message you just sent the user/);
+  assert.match(capturedSystem, /Alex just replied on the Q4 deck thread/);
+  assert.match(capturedSystem, /UA123 status/);
+});

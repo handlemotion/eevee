@@ -3,6 +3,9 @@ import test from 'node:test';
 import type { CloudMcpDiscoveredTool } from '../src/mcp/types.js';
 import {
   computeNextCheckDelayMs,
+  detectAmbientPulseWindow,
+  isDuplicateCandidate,
+  isDuplicateDeliveryText,
   isWithinQuietHours,
   normalizeProactiveSettings,
   runProactiveCheck,
@@ -14,6 +17,14 @@ import {
   isReadOnlyCandidate,
   substituteTemplateArgs,
 } from '../src/proactive/mcp-generic.js';
+import {
+  buildWatchRecordFromInput,
+  formatActiveWatchesContext,
+  formatRecentProactiveContext,
+  PROACTIVE_LIVE_TOOLS,
+} from '../src/proactive/tools.js';
+import { createCloudLiveInteraction } from '../src/live/interactions.js';
+import type { Env } from '../src/env.js';
 import {
   DEFAULT_PROACTIVE_SETTINGS,
   type ProactiveAlertRecord,
@@ -48,8 +59,8 @@ function makeInMemoryStorage(): ProactiveStorage {
       [...watches.values()].filter(
         (w) =>
           w.state === 'active' &&
-          (!w.expiresAt || w.expiresAt >= now) &&
-          (w.repeatEveryHours ? true : w.dueAt >= now - 24 * 60 * 60_000),
+          (!w.expiresAt || (w.notifyOnExpiry ? w.expiresAt >= now - 24 * 60 * 60_000 : w.expiresAt >= now)) &&
+          (w.repeatEveryHours || w.repeatEveryMinutes ? true : w.dueAt >= now - 24 * 60 * 60_000),
       ),
     upsertWatch: (watch) => void watches.set(watch.id, watch),
     deleteWatch: (id) => watches.delete(id),
@@ -484,4 +495,523 @@ test('runProactiveCheck runs scheduled one-shot and recurring check-ins with pro
     'America/Mexico_City',
   );
   assert.equal(nextDelay, 24 * 3_600_000);
+});
+
+test('conditional watch stays silent until triggered, saves observation baseline, and auto-resolves once triggered', async () => {
+  const storage = makeInMemoryStorage();
+  const t0 = Date.parse('2026-12-21T19:00:00Z'); // 1:00 PM Mexico City
+  const created = buildWatchRecordFromInput(
+    {
+      title: 'Alex reply on Q4 deck',
+      details: 'Check Gmail thread with Alex about the Q4 deck',
+      condition: 'Alex replies to the thread',
+      kind: 'reply',
+      dueAtIso: new Date(t0 + 60_000).toISOString(),
+      repeatEveryMinutes: 30,
+      expiresAtIso: new Date(t0 + 3 * 24 * 3_600_000).toISOString(),
+      notifyOnExpiry: true,
+      sourceRef: 'https://mail.google.com/mail/u/0/#inbox/thread-alex',
+    },
+    t0,
+  );
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  assert.equal(created.watch.resolveOnTrigger, true);
+  assert.equal(created.watch.repeatEveryMinutes, 30);
+  storage.upsertWatch(created.watch);
+
+  // Alarm wakes right on time for the 30-min watch even when passive polling is off.
+  assert.equal(
+    computeNextCheckDelayMs({ ...DEFAULT_PROACTIVE_SETTINGS, enabled: false }, storage.listActiveWatches(t0), t0),
+    60_000,
+  );
+
+  let checkNumber = 0;
+  let secondPrompt = '';
+  const delivered: string[] = [];
+
+  const adapter: ProactiveModelAdapter = {
+    id: 'mock:helium',
+    async generateJson() {
+      return null;
+    },
+    async runWithTools(input) {
+      checkNumber += 1;
+      if (checkNumber === 1) {
+        await input.executeTool('update_watch_note', {
+          observation: 'No reply from Alex yet; last message is still from user at 12:30 PM.',
+        });
+        return { ok: true, text: '[NO_REPLY]', suppressed: true, toolCallsUsed: 1 };
+      }
+      secondPrompt = input.prompt;
+      return {
+        ok: true,
+        text: 'Alex just replied on the [Q4 deck thread](https://mail.google.com/mail/u/0/#inbox/thread-alex): he is good with Thursday at 3pm and asked for the latest numbers. Want me to send them over?',
+        suppressed: false,
+        toolCallsUsed: 1,
+      };
+    },
+  };
+
+  // Check #1: condition not met -> silent, saves baseline observation, reschedules +30m.
+  const t1 = t0 + 2 * 60_000;
+  const r1 = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false },
+    sources: [],
+    callMcpTool: async () => null,
+    memoryContext: '',
+    timeContext: 'Mon Dec 21 2026 1:02 PM',
+    timeZone: 'America/Mexico_City',
+    recentChatMessages: [],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now: t1,
+  });
+  assert.equal(r1.sent, 0);
+  const afterFirst = storage.listActiveWatches(t1);
+  assert.equal(afterFirst.length, 1);
+  assert.equal(afterFirst[0]!.dueAt, t1 + 30 * 60_000);
+  assert.match(afterFirst[0]!.lastObservation ?? '', /No reply from Alex yet/);
+
+  // Check #2: Alex replied -> receives previous baseline, delivers once, and auto-retires (no nagging!).
+  const t2 = t1 + 31 * 60_000;
+  const r2 = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false },
+    sources: [],
+    callMcpTool: async () => null,
+    memoryContext: '',
+    timeContext: 'Mon Dec 21 2026 1:33 PM',
+    timeZone: 'America/Mexico_City',
+    recentChatMessages: [],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now: t2,
+  });
+  assert.equal(r2.sent, 1);
+  assert.equal(delivered.length, 1);
+  assert.match(secondPrompt, /No reply from Alex yet/);
+  assert.equal(storage.listActiveWatches(t2).length, 0, 'conditional watch must auto-resolve once triggered');
+});
+
+test('conditional watch calls resolve_watch silently when user already handled it in recent chat', async () => {
+  const storage = makeInMemoryStorage();
+  const now = Date.parse('2026-12-21T20:00:00Z');
+  storage.upsertWatch({
+    id: 'w-alex',
+    kind: 'reply',
+    title: 'Alex reply on Q4 deck',
+    details: 'Check if Alex replied to the Q4 deck email',
+    condition: 'Alex replies to the thread',
+    dueAt: now - 60_000,
+    sourceRef: null,
+    repeatEveryMinutes: 60,
+    expiresAt: now + 24 * 3_600_000,
+    resolveOnTrigger: true,
+    notifyOnExpiry: false,
+    state: 'active',
+    createdAt: now - 3_600_000,
+    updatedAt: now - 3_600_000,
+  });
+
+  let sawRecentChat = false;
+  const delivered: string[] = [];
+  const adapter: ProactiveModelAdapter = {
+    id: 'mock:helium',
+    async generateJson() {
+      return null;
+    },
+    async runWithTools(input) {
+      sawRecentChat = input.prompt.includes('Alex just called me, all sorted');
+      await input.executeTool('resolve_watch', { reason: 'user already spoke with Alex' });
+      return { ok: true, text: '[NO_REPLY]', suppressed: true, toolCallsUsed: 1 };
+    },
+  };
+
+  const res = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false },
+    sources: [],
+    callMcpTool: async () => null,
+    memoryContext: '',
+    timeContext: 'Mon Dec 21 2026 2:00 PM',
+    timeZone: 'America/Mexico_City',
+    recentChatMessages: [{ role: 'user', text: 'Alex just called me, all sorted on Q4', createdAt: now - 120_000 }],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now,
+  });
+
+  assert.equal(sawRecentChat, true, 'watch check should receive recent conversation context');
+  assert.equal(res.sent, 0);
+  assert.equal(delivered.length, 0);
+  assert.equal(storage.listActiveWatches(now).length, 0, 'resolve_watch must retire the watch cleanly');
+});
+
+test('notifyOnExpiry runs one final check at deadline and retires, and pre-event weather watch uses ambientContext', async () => {
+  const storage = makeInMemoryStorage();
+  const now = Date.parse('2026-12-21T22:00:00Z'); // 4:00 PM Mexico City (2h before 6pm event)
+
+  storage.upsertWatch({
+    id: 'w-expiry',
+    kind: 'reply',
+    title: 'Alex reply by Thursday',
+    details: 'Check if Alex replied before deadline',
+    condition: 'Alex replies to the thread',
+    dueAt: now + 3_600_000, // next poll would be after expiry
+    sourceRef: null,
+    repeatEveryHours: 4,
+    expiresAt: now - 1_000, // just reached deadline
+    resolveOnTrigger: true,
+    notifyOnExpiry: true,
+    state: 'active',
+    createdAt: now - 48 * 3_600_000,
+    updatedAt: now - 4 * 3_600_000,
+  });
+
+  storage.upsertWatch({
+    id: 'w-rain',
+    kind: 'weather',
+    title: 'Rain before 6pm dinner',
+    details: 'Check if it will rain around 6pm outdoor dinner',
+    condition: 'rain chance >= 40% around 6pm',
+    dueAt: now - 30_000,
+    sourceRef: null,
+    repeatEveryHours: null,
+    expiresAt: null,
+    resolveOnTrigger: true,
+    notifyOnExpiry: false,
+    state: 'active',
+    createdAt: now - 6 * 3_600_000,
+    updatedAt: now - 6 * 3_600_000,
+  });
+
+  const prompts: string[] = [];
+  const delivered: string[] = [];
+  const adapter: ProactiveModelAdapter = {
+    id: 'mock:helium',
+    async generateJson() {
+      return null;
+    },
+    async runWithTools(input) {
+      prompts.push(input.prompt);
+      if (input.prompt.includes('FINAL EXPIRY CHECK')) {
+        return {
+          ok: true,
+          text: 'Alex still has not replied before your deadline. Want me to send a quick bump?',
+          suppressed: false,
+          toolCallsUsed: 0,
+        };
+      }
+      if (input.prompt.includes('80% rain chance')) {
+        return {
+          ok: true,
+          text: 'Heads up, 80% chance of rain before your 6pm dinner. Grab an umbrella or want me to move it indoors?',
+          suppressed: false,
+          toolCallsUsed: 0,
+        };
+      }
+      return { ok: true, text: '[NO_REPLY]', suppressed: true, toolCallsUsed: 0 };
+    },
+  };
+
+  const res = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false },
+    sources: [],
+    callMcpTool: async () => null,
+    memoryContext: '',
+    timeContext: 'Mon Dec 21 2026 4:00 PM (America/Mexico_City)',
+    ambientContext: 'Approximate user location: Mexico City, MX. Current local weather: 18°C, rain showers, 80% rain chance.',
+    timeZone: 'America/Mexico_City',
+    recentChatMessages: [],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now,
+  });
+
+  assert.equal(res.sent, 2);
+  assert.equal(prompts.some((p) => p.includes('FINAL EXPIRY CHECK')), true);
+  assert.equal(prompts.some((p) => p.includes('80% rain chance')), true);
+  assert.equal(delivered.some((d) => d.includes('still has not replied')), true);
+  assert.equal(delivered.some((d) => d.includes('80% chance of rain')), true);
+  assert.equal(storage.listActiveWatches(now).length, 0, 'both watches must retire after firing');
+});
+
+test('semantic candidate deduplication and delivery text deduplication suppress noisy repeats while allowing critical escalations', () => {
+  const storage = makeInMemoryStorage();
+  const now = Date.parse('2026-12-21T19:00:00Z');
+  const existing: ProactiveAlertRecord = {
+    id: 'a1',
+    fingerprint: 'flight-ua123-delay',
+    category: 'travel',
+    urgency: 'timely',
+    title: 'United flight UA123 delayed to 9:25 AM',
+    text: 'Your flight UA123 to Mexico City moved from 8:10 to 9:25 AM, gate B14.',
+    status: 'sent',
+    sentAt: now - 2 * 3_600_000,
+    expiresAt: null,
+  };
+  storage.saveAlert(existing);
+
+  // Different fingerprint string with normalized equivalence or high token overlap is deduplicated.
+  assert.equal(
+    isDuplicateCandidate(
+      {
+        fingerprint: 'FLIGHT_UA123_DELAY',
+        urgency: 'timely',
+        title: 'UA123 delayed',
+        summary: 'Flight moved to 9:25 AM',
+      },
+      [existing],
+      storage,
+      now,
+    ),
+    true,
+  );
+  assert.equal(
+    isDuplicateCandidate(
+      {
+        fingerprint: 'new-fp-ua123',
+        urgency: 'timely',
+        title: 'United flight UA123 delayed to 9:25 AM',
+        summary: 'Flight UA123 to Mexico City moved from 8:10 to 9:25 AM at gate B14',
+      },
+      [existing],
+      storage,
+      now,
+    ),
+    true,
+  );
+  // Genuine escalation to critical is allowed through.
+  assert.equal(
+    isDuplicateCandidate(
+      {
+        fingerprint: 'flight-ua123-delay',
+        urgency: 'critical',
+        title: 'United flight UA123 cancelled',
+        summary: 'Flight UA123 was cancelled',
+      },
+      [existing],
+      storage,
+      now,
+    ),
+    false,
+  );
+  // Near-identical delivery phrasing is suppressed.
+  assert.equal(
+    isDuplicateDeliveryText(
+      'Your flight UA123 to Mexico City moved from 8:10 to 9:25 AM, gate B14!',
+      [existing],
+      now,
+    ),
+    true,
+  );
+  assert.equal(
+    isDuplicateDeliveryText(
+      'Alex just replied about the Q4 deck and asked to move Thursday to 4pm.',
+      [existing],
+      now,
+    ),
+    false,
+  );
+});
+
+test('morning and evening ambient pulses run at most once per window and stay silent on [NO_REPLY]', async () => {
+  const storage = makeInMemoryStorage();
+  const morningUtc = Date.parse('2026-12-22T14:30:00Z'); // 8:30 AM America/Mexico_City
+  const eveningUtc = Date.parse('2026-12-23T01:30:00Z'); // 7:30 PM America/Mexico_City
+  assert.equal(detectAmbientPulseWindow(morningUtc, 'America/Mexico_City'), 'morning');
+  assert.equal(detectAmbientPulseWindow(eveningUtc, 'America/Mexico_City'), 'evening');
+  assert.equal(detectAmbientPulseWindow(Date.parse('2026-12-22T19:00:00Z'), 'America/Mexico_City'), null);
+
+  storage.saveSourcePlan({
+    connectionId: 'cal-1',
+    serverName: 'Calendar',
+    toolsHash: 'ignored',
+    enabled: true,
+    calls: [{ toolName: 'mcp_cal_list_events', args: {}, description: 'list events' }],
+    failureCount: 0,
+    backoffUntil: null,
+    updatedAt: morningUtc - 3_600_000,
+  });
+
+  const sources: ConnectedMcpSource[] = [
+    {
+      id: 'cal-1',
+      name: 'Calendar',
+      enabledTools: [tool({ name: 'list_events', qualifiedName: 'mcp_cal_list_events', readOnlyHint: true })],
+      readOnlyTools: [tool({ name: 'list_events', qualifiedName: 'mcp_cal_list_events', readOnlyHint: true })],
+    },
+  ];
+
+  // Pre-seed cursor hash matching payload so Stage 0 produces 0 new deltas; morning pulse still evaluates once.
+  const emptyPayload = { events: [] };
+  const initialDelta = await extractSourceDeltas({
+    sourceKey: 'cal-1:0:mcp_cal_list_events',
+    connectionId: 'cal-1',
+    serverName: 'Calendar',
+    toolName: 'mcp_cal_list_events',
+    rawResult: emptyPayload,
+    previousHash: null,
+  });
+  storage.saveCursor({
+    sourceKey: 'cal-1:0:mcp_cal_list_events',
+    lastHash: initialDelta.payloadHash,
+    lastPolledAt: morningUtc - 900_000,
+  });
+
+  let pulseCalls = 0;
+  const delivered: string[] = [];
+  const adapter: ProactiveModelAdapter = {
+    id: 'mock:helium',
+    async generateJson<T>(input: { systemInstruction: string }): Promise<T | null> {
+      if (input.systemInstruction.includes('background polling')) {
+        return {
+          enabled: true,
+          calls: [{ toolName: 'mcp_cal_list_events', args: {}, description: 'list events' }],
+        } as T;
+      }
+      return { decision: 'silent', candidates: [] } as T;
+    },
+    async runWithTools(input) {
+      pulseCalls += 1;
+      if (input.systemInstruction.includes('quiet morning glance')) {
+        // Nothing warrants interrupting -> silent!
+        return { ok: true, text: '[NO_REPLY]', suppressed: true, toolCallsUsed: 1 };
+      }
+      return {
+        ok: true,
+        text: 'Quick heads up for tomorrow: 7:30am flight to Denver and check-in is open now. Want me to pull up your boarding pass?',
+        suppressed: false,
+        toolCallsUsed: 1,
+      };
+    },
+  };
+
+  // First run in morning window: runs pulse, returns [NO_REPLY] -> 0 sent.
+  const m1 = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool: async () => ({ result: emptyPayload }),
+    memoryContext: '',
+    timeContext: 'Tue Dec 22 2026 8:30 AM (America/Mexico_City)',
+    timeZone: 'America/Mexico_City',
+    recentChatMessages: [],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now: morningUtc,
+  });
+  assert.equal(m1.ambientPulse, 'morning');
+  assert.equal(m1.sent, 0);
+  assert.equal(pulseCalls, 1);
+
+  // Second run 15 minutes later in same morning window: pulse already checked today -> 0 extra LLM calls!
+  const m2 = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool: async () => ({ result: emptyPayload }),
+    memoryContext: '',
+    timeContext: 'Tue Dec 22 2026 8:45 AM (America/Mexico_City)',
+    timeZone: 'America/Mexico_City',
+    recentChatMessages: [],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now: morningUtc + 15 * 60_000,
+  });
+  assert.equal(m2.ambientPulse, null);
+  assert.equal(pulseCalls, 1, 'morning pulse must not run twice in the same day');
+
+  // Evening window: concrete early flight tomorrow -> delivers 1 crisp heads-up.
+  const e1 = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool: async () => ({ result: emptyPayload }),
+    memoryContext: '',
+    timeContext: 'Tue Dec 22 2026 7:30 PM (America/Mexico_City)',
+    timeZone: 'America/Mexico_City',
+    recentChatMessages: [],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now: eveningUtc,
+  });
+  assert.equal(e1.ambientPulse, 'evening');
+  assert.equal(e1.sent, 1);
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0]!, /7:30am flight to Denver/);
+});
+
+test('live voice sessions register natural follow-through watch tools and hidden context formatters stay concise', async () => {
+  assert.deepEqual(
+    PROACTIVE_LIVE_TOOLS.map((t) => t.name),
+    ['schedule_check_in', 'list_check_ins', 'cancel_check_in'],
+  );
+
+  const watchCtx = formatActiveWatchesContext([
+    {
+      id: 'w-1',
+      kind: 'reply',
+      title: 'Alex reply on Q4 deck',
+      details: 'Check Gmail',
+      condition: 'Alex replies by Thursday',
+      dueAt: Date.parse('2026-12-22T18:00:00Z'),
+      sourceRef: 'https://mail.google.com/mail/u/0/#inbox/abc',
+      state: 'active',
+      createdAt: Date.parse('2026-12-22T16:00:00Z'),
+      updatedAt: Date.parse('2026-12-22T16:00:00Z'),
+    },
+  ]);
+  assert.match(watchCtx, /Alex reply on Q4 deck/);
+  assert.match(watchCtx, /Alex replies by Thursday/);
+
+  const alertCtx = formatRecentProactiveContext(
+    [
+      {
+        id: 'a-1',
+        fingerprint: 'fp-1',
+        category: 'reply',
+        urgency: 'timely',
+        title: 'Alex replied',
+        text: 'Alex replied saying Thursday at 3pm works.',
+        status: 'sent',
+        sentAt: Date.parse('2026-12-22T16:30:00Z'),
+        expiresAt: null,
+      },
+    ],
+    Date.parse('2026-12-22T17:00:00Z'),
+  );
+  assert.match(alertCtx, /Alex replied saying Thursday at 3pm works/);
+
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    calls.push({ url, body });
+    if (url.endsWith('/interactions')) {
+      return Response.json({ id: 'int-1' });
+    }
+    return Response.json({ auth_token: 'tok-1', expires_at: '2026-12-22T18:00:00Z' });
+  };
+
+  const emptyStmt = {
+    bind: () => emptyStmt,
+    all: async () => ({ results: [] }),
+    first: async () => null,
+    run: async () => ({ success: true }),
+  };
+  const fakeEnv = {
+    DB: { prepare: () => emptyStmt },
+    GEMINI_API_KEY: 'test-gemini-key',
+  } as unknown as Env;
+
+  await createCloudLiveInteraction(fakeEnv, 'user-1', { fetchImpl: fakeFetch });
+  const tools = (calls[0]!.body.tools as Array<{ name?: string }>) ?? [];
+  const toolNames = tools.map((t) => t.name).filter(Boolean);
+  assert.equal(toolNames.includes('schedule_check_in'), true);
+  assert.equal(toolNames.includes('list_check_ins'), true);
+  assert.equal(toolNames.includes('cancel_check_in'), true);
 });

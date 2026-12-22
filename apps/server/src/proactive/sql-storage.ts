@@ -41,10 +41,16 @@ export const PROACTIVE_SCHEMA_SQL = `
     kind text not null,
     title text not null,
     details text not null,
+    condition text,
     due_at integer not null,
     source_ref text,
+    repeat_every_minutes integer,
     repeat_every_hours integer,
     expires_at integer,
+    resolve_on_trigger integer not null default 1,
+    notify_on_expiry integer not null default 0,
+    last_observation text,
+    last_checked_at integer,
     state text not null default 'active',
     created_at integer not null,
     updated_at integer not null
@@ -78,12 +84,21 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
 
   ensureSchema(): void {
     this.sql.exec(PROACTIVE_SCHEMA_SQL);
-    try {
-      this.sql.exec('alter table proactive_watches add column repeat_every_hours integer');
-    } catch {}
-    try {
-      this.sql.exec('alter table proactive_watches add column expires_at integer');
-    } catch {}
+    const migrations = [
+      'alter table proactive_watches add column repeat_every_hours integer',
+      'alter table proactive_watches add column expires_at integer',
+      'alter table proactive_watches add column condition text',
+      'alter table proactive_watches add column repeat_every_minutes integer',
+      'alter table proactive_watches add column resolve_on_trigger integer not null default 1',
+      'alter table proactive_watches add column notify_on_expiry integer not null default 0',
+      'alter table proactive_watches add column last_observation text',
+      'alter table proactive_watches add column last_checked_at integer',
+    ];
+    for (const stmt of migrations) {
+      try {
+        this.sql.exec(stmt);
+      } catch {}
+    }
   }
 
   getSourcePlan(connectionId: string): ProactiveSourcePlan | null {
@@ -242,15 +257,23 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
   }
 
   listActiveWatches(now: number): ProactiveWatchRecord[] {
-    // Expire very old one-shot watches or past-expiry recurring watches quietly so storage stays bounded.
+    // Expire old one-shot watches or past-expiry watches quietly so storage stays bounded.
+    // Watches with notify_on_expiry = 1 keep a 24h window past expires_at so the engine can run
+    // one final expiry check before retiring them.
+    const dayAgo = now - 24 * 60 * 60_000;
     this.sql.exec(
       `update proactive_watches
        set state = 'resolved', updated_at = ?
        where state in ('active', 'nudged')
-         and ((expires_at is not null and expires_at < ?) or (repeat_every_hours is null and due_at < ?))`,
+         and (
+           (expires_at is not null and notify_on_expiry = 0 and expires_at < ?)
+           or (expires_at is not null and notify_on_expiry = 1 and expires_at < ?)
+           or (repeat_every_hours is null and repeat_every_minutes is null and due_at < ?)
+         )`,
       now,
       now,
-      now - 24 * 60 * 60_000,
+      dayAgo,
+      dayAgo,
     );
     return this.sql
       .exec<{
@@ -259,17 +282,25 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
         kind: string;
         title: string;
         details: string;
+        condition: string | null;
         dueAt: number;
         sourceRef: string | null;
+        repeatEveryMinutes: number | null;
         repeatEveryHours: number | null;
         expiresAt: number | null;
+        resolveOnTrigger: number | null;
+        notifyOnExpiry: number | null;
+        lastObservation: string | null;
+        lastCheckedAt: number | null;
         state: string;
         createdAt: number;
         updatedAt: number;
       }>(
-        `select id, kind, title, details, due_at as dueAt, source_ref as sourceRef,
-                repeat_every_hours as repeatEveryHours, expires_at as expiresAt,
-                state, created_at as createdAt, updated_at as updatedAt
+        `select id, kind, title, details, condition, due_at as dueAt, source_ref as sourceRef,
+                repeat_every_minutes as repeatEveryMinutes, repeat_every_hours as repeatEveryHours,
+                expires_at as expiresAt, resolve_on_trigger as resolveOnTrigger,
+                notify_on_expiry as notifyOnExpiry, last_observation as lastObservation,
+                last_checked_at as lastCheckedAt, state, created_at as createdAt, updated_at as updatedAt
          from proactive_watches where state = 'active' order by due_at asc limit 40`,
       )
       .toArray()
@@ -278,10 +309,16 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
         kind: r.kind,
         title: r.title,
         details: r.details,
+        condition: r.condition,
         dueAt: r.dueAt,
         sourceRef: r.sourceRef,
+        repeatEveryMinutes: r.repeatEveryMinutes,
         repeatEveryHours: r.repeatEveryHours,
         expiresAt: r.expiresAt,
+        resolveOnTrigger: r.resolveOnTrigger === 0 ? false : true,
+        notifyOnExpiry: r.notifyOnExpiry === 1,
+        lastObservation: r.lastObservation,
+        lastCheckedAt: r.lastCheckedAt,
         state: r.state === 'nudged' ? 'nudged' : r.state === 'resolved' ? 'resolved' : 'active',
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
@@ -290,26 +327,43 @@ export class DurableObjectProactiveStorage implements ProactiveStorage {
 
   upsertWatch(watch: ProactiveWatchRecord): void {
     this.sql.exec(
-      `insert into proactive_watches (id, kind, title, details, due_at, source_ref, repeat_every_hours, expires_at, state, created_at, updated_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `insert into proactive_watches (
+         id, kind, title, details, condition, due_at, source_ref,
+         repeat_every_minutes, repeat_every_hours, expires_at,
+         resolve_on_trigger, notify_on_expiry, last_observation, last_checked_at,
+         state, created_at, updated_at
+       )
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict(id) do update set
          kind = excluded.kind,
          title = excluded.title,
          details = excluded.details,
+         condition = excluded.condition,
          due_at = excluded.due_at,
          source_ref = excluded.source_ref,
+         repeat_every_minutes = excluded.repeat_every_minutes,
          repeat_every_hours = excluded.repeat_every_hours,
          expires_at = excluded.expires_at,
+         resolve_on_trigger = excluded.resolve_on_trigger,
+         notify_on_expiry = excluded.notify_on_expiry,
+         last_observation = excluded.last_observation,
+         last_checked_at = excluded.last_checked_at,
          state = excluded.state,
          updated_at = excluded.updated_at`,
       watch.id,
       watch.kind,
       watch.title,
       watch.details,
+      watch.condition ?? null,
       watch.dueAt,
       watch.sourceRef,
+      watch.repeatEveryMinutes ?? null,
       watch.repeatEveryHours ?? null,
       watch.expiresAt ?? null,
+      watch.resolveOnTrigger === false ? 0 : 1,
+      watch.notifyOnExpiry === true ? 1 : 0,
+      watch.lastObservation ?? null,
+      watch.lastCheckedAt ?? null,
       watch.state,
       watch.createdAt,
       watch.updatedAt,

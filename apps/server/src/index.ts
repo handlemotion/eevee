@@ -1927,6 +1927,94 @@ app.post('/v1/tools/call', async (c) => {
     });
   }
 
+  if (toolName === 'schedule_check_in' || toolName === 'list_check_ins' || toolName === 'cancel_check_in') {
+    if (!c.env.TEXT_SESSIONS) {
+      return c.json({
+        callId,
+        toolName,
+        status: 'error',
+        error: { code: 'proactive_unavailable', message: 'Follow-ups are temporarily unavailable.' },
+        scheduling: 'WHEN_IDLE',
+      });
+    }
+    const stub = textSessionStub(c.env, user.id);
+    if (toolName === 'schedule_check_in') {
+      const res = await stub.fetch('https://text-session/proactive/watches', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          userId: user.id,
+          title: toolInput.title,
+          details: toolInput.details,
+          dueAtIso: toolInput.dueAtIso,
+          ...(toolInput.condition !== undefined ? { condition: toolInput.condition } : {}),
+          ...(toolInput.kind !== undefined ? { kind: toolInput.kind } : {}),
+          ...(toolInput.repeatEveryMinutes !== undefined ? { repeatEveryMinutes: toolInput.repeatEveryMinutes } : {}),
+          ...(toolInput.repeatEveryHours !== undefined ? { repeatEveryHours: toolInput.repeatEveryHours } : {}),
+          ...(toolInput.expiresAtIso !== undefined ? { expiresAtIso: toolInput.expiresAtIso } : {}),
+          ...(toolInput.resolveOnTrigger !== undefined ? { resolveOnTrigger: toolInput.resolveOnTrigger } : {}),
+          ...(toolInput.notifyOnExpiry !== undefined ? { notifyOnExpiry: toolInput.notifyOnExpiry } : {}),
+          ...(toolInput.sourceRef !== undefined ? { sourceRef: toolInput.sourceRef } : {}),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok || data.ok === false) {
+        return c.json({
+          callId,
+          toolName,
+          status: 'error',
+          error: {
+            code: 'invalid_request',
+            message: typeof data.error === 'string' ? data.error : 'Could not set up follow-up.',
+          },
+          scheduling: 'WHEN_IDLE',
+        });
+      }
+      return c.json({
+        callId,
+        toolName,
+        status: 'ok',
+        output: {
+          ...data,
+          note: 'Saved quietly. Confirm briefly in plain language without mentioning watches, check-ins, or tools.',
+        },
+        scheduling: 'WHEN_IDLE',
+      });
+    }
+    if (toolName === 'list_check_ins') {
+      const res = await stub.fetch('https://text-session/proactive/watches');
+      const data = (await res.json().catch(() => ({ watches: [] }))) as Record<string, unknown>;
+      return c.json({
+        callId,
+        toolName,
+        status: 'ok',
+        output: data,
+        scheduling: 'WHEN_IDLE',
+      });
+    }
+    const checkInId = typeof toolInput.checkInId === 'string' ? toolInput.checkInId.trim() : '';
+    if (!checkInId) {
+      return c.json({
+        callId,
+        toolName,
+        status: 'error',
+        error: { code: 'invalid_request', message: 'checkInId is required.' },
+        scheduling: 'WHEN_IDLE',
+      });
+    }
+    const delUrl = new URL(`https://text-session/proactive/watches/${encodeURIComponent(checkInId)}`);
+    delUrl.searchParams.set('userId', user.id);
+    const res = await stub.fetch(delUrl.toString(), { method: 'DELETE' });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return c.json({
+      callId,
+      toolName,
+      status: res.ok ? 'ok' : 'error',
+      output: data,
+      scheduling: 'WHEN_IDLE',
+    });
+  }
+
   if (isMemoryToolName(toolName)) {
     const engine = new MemoryEngine(c.env.DB, user.id);
     const outcome = await executeMemoryTool(engine, toolName, toolInput, sessionId);
@@ -2603,10 +2691,14 @@ app.post('/v1/proactive/watches', async (c) => {
   const body = await readBody<{
     title?: string;
     details?: string;
+    condition?: string | null;
     dueAtIso?: string;
     kind?: string;
+    repeatEveryMinutes?: number | null;
     repeatEveryHours?: number | null;
     expiresAtIso?: string | null;
+    resolveOnTrigger?: boolean;
+    notifyOnExpiry?: boolean;
     sourceRef?: string | null;
   }>(c).catch(() => ({} as Record<string, unknown>));
   return textSessionStub(c.env, user.id).fetch('https://text-session/proactive/watches', {

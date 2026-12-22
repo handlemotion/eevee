@@ -41,6 +41,13 @@ import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
+import {
+  formatActiveWatchesContext,
+  formatRecentProactiveContext,
+  PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
+  PROACTIVE_LIVE_TOOLS,
+} from '../proactive/tools.js';
+import type { ProactiveAlertRecord, ProactiveWatchRecord } from '../proactive/types.js';
 import { broadcastInputRequestUpdated } from '../tasks/notify.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
 import { listVault } from '../vault/store.js';
@@ -200,7 +207,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const latestUserQuery =
     [...input.messages].reverse().find((m) => m.role === 'user' && m.text.trim())?.text.trim() ?? '';
 
-  const [mcpToolset, memorySeed, voiceContinuity, location, desktopComputer, recentTasksRaw, availableInputs, vaultItems] =
+  const [mcpToolset, memorySeed, voiceContinuity, location, desktopComputer, recentTasksRaw, availableInputs, vaultItems, proactiveCtx] =
     await Promise.all([
       getCloudMcpLiveToolset(env, userId).catch(() => ({
         declarations: [],
@@ -233,6 +240,21 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         .catch(() => []),
       listAvailableInputNames(env, userId).catch(() => []),
       listVault(env, userId).catch(() => []),
+      env.TEXT_SESSIONS
+        ? Promise.race([
+            env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`))
+              .fetch('https://text-session/proactive/context')
+              .then((res) =>
+                res.ok
+                  ? (res.json() as Promise<{ watches?: ProactiveWatchRecord[]; recentAlerts?: ProactiveAlertRecord[] }>)
+                  : { watches: [], recentAlerts: [] },
+              )
+              .catch(() => ({ watches: [], recentAlerts: [] })),
+            new Promise<{ watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[] }>((resolve) =>
+              setTimeout(() => resolve({ watches: [], recentAlerts: [] }), 250),
+            ),
+          ])
+        : Promise.resolve({ watches: [] as ProactiveWatchRecord[], recentAlerts: [] as ProactiveAlertRecord[] }),
     ]);
 
   const runtimeByTask = await listTaskRuntimeStatesByTaskIds(
@@ -256,10 +278,34 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
 
   const systemParts: string[] = [
     resolveUnifiedChatSystemInstruction(input.systemInstruction),
+    PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
     timeContext,
   ];
   if (ambientContext.trim()) {
     systemParts.push(ambientContext.trim());
+  }
+  const activeWatchesHint = formatActiveWatchesContext(proactiveCtx.watches ?? []);
+  if (activeWatchesHint) {
+    systemParts.push(activeWatchesHint);
+  }
+  const recentProactiveHint = formatRecentProactiveContext(proactiveCtx.recentAlerts ?? []);
+  if (recentProactiveHint) {
+    systemParts.push(recentProactiveHint);
+  }
+  // Preserve leading model message(s) (e.g. a proactive nudge at the start of the window)
+  // before buildMultimodalGeminiContents trims leading orphan model turns.
+  const leadingModelTurns: string[] = [];
+  for (const m of input.messages.slice(-24)) {
+    if (m.role === 'model' && typeof m.text === 'string' && m.text.trim()) {
+      leadingModelTurns.push(m.text.trim());
+    } else if (m.role === 'user' && ((typeof m.text === 'string' && m.text.trim()) || (m.attachments?.length ?? 0) > 0)) {
+      break;
+    }
+  }
+  if (leadingModelTurns.length > 0) {
+    systemParts.push(
+      `Recent message you just sent the user (they are replying directly to this):\n${leadingModelTurns.join('\n')}`,
+    );
   }
   if (memorySeed.enabled) {
     systemParts.push(SOFT_MEMORY_GUIDANCE_INSTRUCTION);
@@ -450,39 +496,11 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         required: ['summary', 'idempotencyKey'],
       }),
     },
-    {
-      name: 'schedule_check_in',
-      description:
-        'Schedule a proactive future check-in or recurring watch (for example: rechecking train/flight/hotel prices on a date, following up on a refund, checking if a deadline is approaching, or watching availability). When due, Eevee checks live web search and connected read-only apps and messages the user in web chat.',
-      parameters: toGeminiRestSchema({
-        type: 'object',
-        properties: {
-          title: { type: 'string', description: 'Short human-readable label (e.g. "Recheck Amtrak BOS-NYC prices").' },
-          details: { type: 'string', description: 'Clear instruction for what to check when the check-in fires.' },
-          dueAtIso: { type: 'string', description: 'ISO-8601 timestamp for when to check first (e.g. 2026-12-28T15:00:00Z).' },
-          repeatEveryHours: { type: 'integer', description: 'Optional repeat cadence in hours (1..720) for ongoing watches.' },
-          expiresAtIso: { type: 'string', description: 'Optional ISO-8601 end date for recurring watches.' },
-          sourceRef: { type: 'string', description: 'Optional URL or reference.' },
-        },
-        required: ['title', 'details', 'dueAtIso'],
-      }),
-    },
-    {
-      name: 'list_check_ins',
-      description: 'List active scheduled proactive check-ins and deadline watches for the user.',
-      parameters: toGeminiRestSchema({ type: 'object', properties: {} }),
-    },
-    {
-      name: 'cancel_check_in',
-      description: 'Cancel a scheduled proactive check-in or watch by id.',
-      parameters: toGeminiRestSchema({
-        type: 'object',
-        properties: {
-          checkInId: { type: 'string', description: 'Check-in ID from list_check_ins.' },
-        },
-        required: ['checkInId'],
-      }),
-    },
+    ...PROACTIVE_LIVE_TOOLS.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: toGeminiRestSchema(tool.parameters),
+    })),
   ];
 
   const seenNames = new Set(declarations.map((d) => d.name));
@@ -738,9 +756,13 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
             title: args.title,
             details: args.details,
             dueAtIso: args.dueAtIso,
-            kind: 'check_in',
+            ...(args.condition !== undefined ? { condition: args.condition } : {}),
+            ...(args.kind !== undefined ? { kind: args.kind } : {}),
+            ...(args.repeatEveryMinutes !== undefined ? { repeatEveryMinutes: args.repeatEveryMinutes } : {}),
             ...(args.repeatEveryHours !== undefined ? { repeatEveryHours: args.repeatEveryHours } : {}),
             ...(args.expiresAtIso !== undefined ? { expiresAtIso: args.expiresAtIso } : {}),
+            ...(args.resolveOnTrigger !== undefined ? { resolveOnTrigger: args.resolveOnTrigger } : {}),
+            ...(args.notifyOnExpiry !== undefined ? { notifyOnExpiry: args.notifyOnExpiry } : {}),
             ...(args.sourceRef !== undefined ? { sourceRef: args.sourceRef } : {}),
           }),
         });

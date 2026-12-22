@@ -105,6 +105,7 @@ export interface ProactiveCandidate {
   summary: string;
   sourceHints: string[];
   dueAt: number | null;
+  watchId?: string | null;
 }
 
 export interface ProactiveTriageDecision {
@@ -117,10 +118,21 @@ export interface ProactiveWatchRecord {
   kind: string;
   title: string;
   details: string;
+  /** Optional trigger condition (e.g. "Alex replies to the Q4 thread", "rain >= 40% before 6pm"). */
+  condition?: string | null;
   dueAt: number;
   sourceRef: string | null;
+  /** Optional sub-hour / minute repeat cadence (15..43200 min). Takes precedence over repeatEveryHours. */
+  repeatEveryMinutes?: number | null;
   repeatEveryHours?: number | null;
   expiresAt?: number | null;
+  /** Auto-resolve once this watch triggers and notifies the user (defaults to true for conditional/one-shot watches). */
+  resolveOnTrigger?: boolean;
+  /** When true, run one final check at expiry so Eevee can notify if the condition never happened. */
+  notifyOnExpiry?: boolean;
+  /** Compact memory of what was last observed so recurring watches detect real status flips. */
+  lastObservation?: string | null;
+  lastCheckedAt?: number | null;
   state: 'active' | 'nudged' | 'resolved';
   createdAt: number;
   updatedAt: number;
@@ -163,6 +175,8 @@ export interface ProactiveDeliveryPayload {
   urgency: ProactiveUrgency;
   category: string;
   title: string;
+  sourceRef?: string | null;
+  watchId?: string | null;
   createdAt: number;
 }
 
@@ -174,6 +188,7 @@ export interface ProactiveRunSummary {
   plannedSources: number;
   newDeltas: number;
   dueWatches: number;
+  ambientPulse?: 'morning' | 'evening' | null;
   triaged: boolean;
   candidates: number;
   sent: number;
