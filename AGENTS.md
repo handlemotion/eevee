@@ -8,6 +8,8 @@
 - Scheduled check-ins and watches are **hidden internal plumbing** managed by Eevee through its tools—never expose them as a separate UI list or dashboard.
 
 ## App Shell
+- The main page is just the chat: no nav rail or bottom bar. The avatar (top right) opens Settings, whose pages (General, Tasks, Connections, Vault) show as horizontal tabs along the top; the back arrow or the avatar returns to the chat.
+- Memory has no page: Eevee manages it in the background.
 - Web and desktop render the same `EeveeShell` and must look the same. Do not fork the layout on `isDesktop`; desktop may only add window chrome (the draggable title strip and the update pill). Change the shell once, for both.
 
 ## Previews: Always Share A Signed-In Link

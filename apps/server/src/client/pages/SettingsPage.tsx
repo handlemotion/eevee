@@ -30,7 +30,6 @@ import {
   type ThemeMode as AppThemeMode,
 } from '../theme.js';
 import { IMessageRow } from '../components/IMessageSection.js';
-import { MemorySection } from '../components/MemorySection.js';
 import { VaultSection } from '../components/VaultSection.js';
 import { DormantOrb, EeveeOrb } from '../components/Orb.js';
 import { notify } from '../components/Toast.js';
@@ -54,7 +53,6 @@ import {
 } from '../components/SettingsKit.js';
 import {
   AppleIcon,
-  BrainIcon,
   CheckIcon,
   CopyIcon,
   EllipsisIcon,
@@ -72,7 +70,7 @@ import {
   WindowsIcon,
 } from '../icons.js';
 
-export type SettingsTab = 'general' | 'connections' | 'memory' | 'vault';
+export type SettingsTab = 'general' | 'connections' | 'vault';
 
 function getInitialTab(): SettingsTab {
   const params = new URLSearchParams(window.location.search);
@@ -80,7 +78,6 @@ function getInitialTab(): SettingsTab {
   if (
     explicit === 'general' ||
     explicit === 'connections' ||
-    explicit === 'memory' ||
     explicit === 'vault'
   ) {
     return explicit;
@@ -99,7 +96,6 @@ function getInitialTab(): SettingsTab {
 const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: 'General', icon: <SlidersIcon /> },
   { id: 'connections', label: 'Connections', icon: <PlugIcon /> },
-  { id: 'memory', label: 'Memory', icon: <BrainIcon /> },
   { id: 'vault', label: 'Vault', icon: <VaultIcon /> },
 ];
 
@@ -971,7 +967,7 @@ export function SettingsPage({
     <div
       className={
         isEmbedded
-          ? 'flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pt-6 pb-8 sm:px-6 sm:pt-10 sm:pb-12'
+          ? 'flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pt-2 pb-8 sm:px-6 sm:pt-4 sm:pb-12'
           : 'min-h-dvh px-4 pb-[72px] flex justify-center'
       }
     >
@@ -1446,9 +1442,6 @@ export function SettingsPage({
           </SettingsSection>
         </div>
 
-        <div className={activeTab === 'memory' ? 'flex flex-col gap-5' : 'hidden'}>
-          <MemorySection />
-        </div>
 
         <div className={activeTab === 'vault' ? 'flex flex-col gap-5' : 'hidden'}>
           <VaultSection />

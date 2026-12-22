@@ -32,7 +32,7 @@ import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot } from '../components/SettingsKit.js';
 import { TaskDetailView } from '../components/TaskDetailView.js';
 import { notify } from '../components/Toast.js';
-import { AppNav, type AppNavSection } from '../components/AppNav.js';
+import { AppNav, SectionTabs, type AppNavSection } from '../components/AppNav.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { SettingsPage, type SettingsTab } from './SettingsPage.js';
 
@@ -180,12 +180,12 @@ function getInitialSection(): ActiveSection {
   if (path === '/tasks') return 'tasks';
   if (path === '/connections') return 'connections';
   if (path === '/vault') return 'vault';
-  if (path === '/memory') return 'memory';
+  if (path === '/memory') return 'general';
   if (path === '/settings') return 'general';
 
   const params = new URLSearchParams(window.location.search);
   const tab = params.get('tab');
-  if (tab === 'tasks' || tab === 'connections' || tab === 'vault' || tab === 'memory' || tab === 'general') {
+  if (tab === 'tasks' || tab === 'connections' || tab === 'vault' || tab === 'general') {
     return tab;
   }
   if (
@@ -313,6 +313,17 @@ const SESSION_GAP_MS = 60 * 60_000;
 
 function timelineItemAt(item: TimelineItem): number {
   return item.kind === 'call' ? item.startedAt : item.at;
+}
+
+/** Stacked blur bands for the chat's top and bottom edges (see .chat-fade-layer). */
+function FadeLayers() {
+  return (
+    <>
+      {[1, 2, 3, 4, 5].map((step) => (
+        <div key={step} className="chat-fade-layer" data-step={step} />
+      ))}
+    </>
+  );
 }
 
 /** "Today 7:53 AM", "Yesterday 4:10 PM", "Monday 9:02 AM", then "Dec 14, 3:00 PM". */
@@ -1588,6 +1599,10 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
   const isSettingsView = !selectedTask && activeSection !== 'chat' && activeSection !== 'tasks';
   const navCurrent = selectedTask ? 'tasks' : activeSection;
+  const connectionsAttention =
+    mcpAuthRequired.length > 0
+      ? `${mcpAuthRequired.map((c) => c.name).join(', ')} need${mcpAuthRequired.length === 1 ? 's' : ''} sign-in`
+      : null;
   const activeTaskCount = useMemo(() => tasks.filter((t) => isTaskActive(t.status)).length, [tasks]);
   const activeFilteredTasks = useMemo(() => filteredTasks.filter((t) => isTaskActive(t.status)), [filteredTasks]);
   const pastFilteredTasks = useMemo(() => filteredTasks.filter((t) => !isTaskActive(t.status)), [filteredTasks]);
@@ -1612,7 +1627,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   return (
     <div
       className={`eevee-shell-root flex h-dvh w-full overflow-hidden ${
-        isMobileWeb ? 'bg-[var(--shell-bg)]' : 'bg-[var(--canvas-bg)]'
+        'bg-[var(--canvas-bg)]'
       } ${isDesktop || isMobileWeb ? 'flex-col' : ''}`}
     >
       <input
@@ -1630,15 +1645,23 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         <div className="app-drag fixed inset-x-0 top-0 z-10 h-8 select-none" aria-hidden="true" />
       ) : null}
 
-      {/* Content canvas: full page on wide screens, rounded island on mobile web */}
-      <main className={`flex min-h-0 min-w-0 flex-1 ${isMobileWeb ? '' : 'md:pl-[160px] lg:pl-0'}`}>
+      {/* Content canvas: the chat fills the page; Settings pages get horizontal tabs on top. */}
+      <main className="flex min-h-0 min-w-0 flex-1">
         <div
           className={`relative flex h-full w-full flex-col overflow-hidden bg-[var(--canvas-bg)] ${
-            isMobileWeb
-              ? 'rounded-t-none rounded-b-[16px] border-x-0 border-t-0 border-b border-[var(--canvas-border)] pt-[env(safe-area-inset-top)]'
-              : ''
+            isMobileWeb ? 'pt-[env(safe-area-inset-top)]' : ''
           }`}
         >
+          {navCurrent !== 'chat' ? (
+            <SectionTabs
+              current={navCurrent}
+              activeTaskCount={activeTaskCount}
+              connectionsAttention={connectionsAttention}
+              onSelect={(section: AppNavSection) => selectSection(section)}
+              windowChrome={isDesktop}
+            />
+          ) : null}
+
           {/* Task detail view */}
           {selectedTask ? (
             <TaskDetailView
@@ -1661,7 +1684,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
           {/* Tasks list page (accessible from top rail) */}
           {!selectedTask && activeSection === 'tasks' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pt-6 pb-8 sm:px-6 sm:pt-10 sm:pb-12">
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pt-2 pb-8 sm:px-6 sm:pt-4 sm:pb-12">
               <div className="mx-auto flex w-full max-w-[520px] flex-col gap-5">
                 <label className="flex h-9 w-full cursor-text items-center gap-2 rounded-[10px] bg-[var(--input-bg)] px-3 text-[13.5px] text-[var(--muted)]">
                   <IconMagnifyingGlass2 size={15} aria-hidden="true" className="shrink-0" />
@@ -1765,7 +1788,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
             </div>
           ) : null}
 
-          {/* Embedded Settings sections (Connections / Vault / Memory / General) */}
+          {/* Embedded Settings sections (General / Connections / Vault) */}
           {settingsMounted && activeUser ? (
             <div className={isSettingsView ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
               <SettingsPage
@@ -1792,7 +1815,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
               <MiniOrb size="sm" />
               <div className="text-[14px] font-medium text-[var(--ink)]">Sign in to Eevee</div>
               <div className="max-w-[300px] text-[12.5px] text-[var(--muted)]">
-                Sign in to manage Connections, Vault, Memory, and synced devices.
+                Sign in to manage Connections, Vault, and synced devices.
               </div>
               {bridge?.signInCloud ? (
                 <Button
@@ -1813,11 +1836,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           {!selectedTask && activeSection === 'chat' ? (
             <div className="relative flex min-h-0 flex-1 flex-col">
               <div className="chat-top-fade" data-visible={threadScrolled ? 'true' : 'false'} aria-hidden="true">
-                <div className="chat-top-fade-layer" data-step="1" />
-                <div className="chat-top-fade-layer" data-step="2" />
-                <div className="chat-top-fade-layer" data-step="3" />
-                <div className="chat-top-fade-layer" data-step="4" />
-                <div className="chat-top-fade-layer" data-step="5" />
+                <FadeLayers />
               </div>
 
               {conversation.length > 0 ? (
@@ -1968,12 +1987,11 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
               <div
                 ref={composerWrapRef}
-                style={{
-                  background:
-                    'linear-gradient(to top, var(--canvas-bg) 0%, var(--canvas-bg) calc(100% - 14px), transparent 100%)',
-                }}
-                className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 pt-3.5 ${isMobileWeb ? 'pb-3' : 'pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5'}`}
+                className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-[var(--canvas-bg)] pt-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5`}
               >
+                <div className="chat-bottom-fade" data-visible={stickToBottom ? 'false' : 'true'} aria-hidden="true">
+                  <FadeLayers />
+                </div>
                 <div className="pointer-events-auto mx-auto w-full max-w-[680px] px-3 sm:px-6">
                   <ComposerCard
                     inputRef={inputRef}
@@ -1998,16 +2016,9 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
       {/* Same nav on web and desktop. */}
       <AppNav
-        variant={isMobileWeb ? 'bar' : 'rail'}
         current={navCurrent}
-        activeTaskCount={activeTaskCount}
-        connectionsAttention={
-          mcpAuthRequired.length > 0
-            ? `${mcpAuthRequired.map((c) => c.name).join(', ')} need${mcpAuthRequired.length === 1 ? 's' : ''} sign-in`
-            : null
-        }
+        connectionsAttention={connectionsAttention}
         user={activeUser}
-        orbLive={voiceActive && !chatState.voiceMuted}
         onSelect={(section: AppNavSection) => selectSection(section)}
         windowChrome={isDesktop}
         accessory={
