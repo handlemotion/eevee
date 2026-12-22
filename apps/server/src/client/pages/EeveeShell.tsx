@@ -3,7 +3,7 @@ import { IconArrowDown } from '@central-icons-react/round-outlined-radius-2-stro
 import { IconArrowLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowLeft';
 import { IconArrowRotateClockwise } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowRotateClockwise';
 import { IconMagnifyingGlass2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconMagnifyingGlass2';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   deriveTaskTitle,
   type ConfirmationRequest,
@@ -17,25 +17,30 @@ import {
 import {
   api,
   streamWebChat,
+  type BootstrapPayload,
   type ChatAttachment,
   type CloudTaskSummary,
   type McpConnection,
   type SessionUser,
   type SyncedChatMessage,
 } from '../api.js';
+import { AssistantBubble, CallBubble, UserBubble } from '../components/ChatBubbles.js';
 import { ComposerCard } from '../components/ComposerCard.js';
 import { ScrollToBottomButton } from '../components/ScrollToBottomButton.js';
-import { MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../components/ConnectionsSection.js';
+import { markMcpVerified, MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../lib/mcp-events.js';
 import { InputRequestCard } from '../components/InputRequestCard.js';
-import { MorphBubble } from '../components/MorphBubble.js';
 import { MiniOrb } from '../components/MiniOrb.js';
 import { PausedTaskCard } from '../components/PausedTaskCard.js';
-import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot } from '../components/SettingsKit.js';
-import { TaskDetailView } from '../components/TaskDetailView.js';
+import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot } from '../components/Primitives.js';
 import { notify } from '../components/Toast.js';
 import { AppNav, SectionTabs, type AppNavSection } from '../components/AppNav.js';
-import { renderChatText } from '../lib/chat-markdown.js';
-import { SettingsPage, type SettingsTab } from './SettingsPage.js';
+import type { SettingsTab } from './SettingsPage.js';
+
+const loadSettingsPage = () => import('./SettingsPage.js');
+const loadTaskDetailView = () => import('../components/TaskDetailView.js');
+
+const SettingsPage = lazy(() => loadSettingsPage().then((m) => ({ default: m.SettingsPage })));
+const TaskDetailView = lazy(() => loadTaskDetailView().then((m) => ({ default: m.TaskDetailView })));
 
 type TaskStatus = 'queued' | 'provisioning' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -318,26 +323,37 @@ function timelineItemAt(item: TimelineItem): number {
 /**
  * The chat's edge fades follow how much of the thread is hidden past each edge: 0 at rest,
  * fully on after EDGE_FADE_RAMP_PX of scrolling, so they ease in instead of snapping on.
- * Written as CSS variables on the chat view (read by .chat-top-fade / .chat-bottom-fade).
+ * Written directly onto the fade overlays (not the chat parent) so scrolling never triggers
+ * inherited CSS custom property style recalculation across the message tree.
  */
 const EDGE_FADE_RAMP_PX = 16;
-function updateEdgeFades(viewport: HTMLElement) {
-  const host = viewport.parentElement;
-  if (!host) return;
+function updateEdgeFades(
+  viewport: HTMLElement,
+  topFadeEl: HTMLElement | null,
+  bottomFadeEl: HTMLElement | null,
+  last: { top: string; bottom: string },
+) {
   const hiddenAbove = viewport.scrollTop;
   const hiddenBelow = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
-  const ramp = (px: number) => Math.min(1, Math.max(0, px / EDGE_FADE_RAMP_PX)).toFixed(3);
-  host.style.setProperty('--top-fade', ramp(hiddenAbove));
-  host.style.setProperty('--bottom-fade', ramp(hiddenBelow));
+  const ramp = (px: number) => Math.min(1, Math.max(0, px / EDGE_FADE_RAMP_PX)).toFixed(2);
+  const nextTop = ramp(hiddenAbove);
+  const nextBottom = ramp(hiddenBelow);
+  if (topFadeEl && nextTop !== last.top) {
+    last.top = nextTop;
+    topFadeEl.style.setProperty('--top-fade', nextTop);
+  }
+  if (bottomFadeEl && nextBottom !== last.bottom) {
+    last.bottom = nextBottom;
+    bottomFadeEl.style.setProperty('--bottom-fade', nextBottom);
+  }
 }
 
-/** Stacked blur bands for the chat's top and bottom edges (see .chat-fade-layer). */
+/** Two lightweight blur bands for the chat's top and bottom edges (see .chat-fade-layer). */
 function FadeLayers() {
   return (
     <>
-      {[1, 2, 3, 4, 5].map((step) => (
-        <div key={step} className="chat-fade-layer" data-step={step} />
-      ))}
+      <div className="chat-fade-layer" data-step={1} />
+      <div className="chat-fade-layer" data-step={2} />
     </>
   );
 }
@@ -491,6 +507,8 @@ function buildTimelineItems(entries: AnyChatEntry[]): TimelineItem[] {
 export interface EeveeShellProps {
   /** Provided on web when authenticated; on desktop populated from `window.granola.bootstrap()`. */
   user: SessionUser | null;
+  /** Optional pre-fetched bootstrap payload from `/v1/bootstrap` to avoid startup waterfall. */
+  initialBootstrap?: BootstrapPayload | null;
   onUserUpdated?: (user: SessionUser) => void;
   onSignedOut?: () => void;
 }
@@ -505,7 +523,7 @@ const MOBILE_WEB_QUERY = '(max-width: 767px)';
  * - Desktop only adds a thin draggable title strip for the window (macOS traffic lights).
  * - Canvas: Chat thread, Task list/detail, or full Settings sections.
  */
-export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: EeveeShellProps) {
+export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated, onSignedOut }: EeveeShellProps) {
   const bridge = getDesktopBridge();
   const isDesktop = Boolean(bridge);
 
@@ -542,7 +560,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const [pendingConfirmations, setPendingConfirmations] = useState<ConfirmationRequest[]>([]);
   const [inputRequests, setInputRequests] = useState<InputRequestView[]>([]);
   const [draft, setDraft] = useState('');
-  const [isDictating, setIsDictating] = useState(false);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSection, setActiveSection] = useState<ActiveSection>(getInitialSection);
@@ -557,11 +574,23 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const threadContentRef = useRef<HTMLDivElement | null>(null);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
+  const topFadeRef = useRef<HTMLDivElement | null>(null);
+  const bottomFadeRef = useRef<HTMLDivElement | null>(null);
+  const lastFadeRef = useRef({ top: '', bottom: '' });
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const webAbortRef = useRef<AbortController | null>(null);
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
+  const [hasMoreMessages, setHasMoreMessages] = useState(
+    () => Boolean(initialBootstrap?.hasMoreMessages),
+  );
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const loadingOlderRef = useRef(false);
+  const hasMoreMessagesRef = useRef(hasMoreMessages);
+  hasMoreMessagesRef.current = hasMoreMessages;
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const animatedEntryIdsRef = useRef<Set<string>>(new Set());
   const [mcpAuthRequired, setMcpAuthRequired] = useState<McpConnection[]>([]);
   const notifiedMcpAuthIdsRef = useRef<Set<string>>(new Set());
   const lastMcpVerifyAtRef = useRef<number>(0);
@@ -612,6 +641,32 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
   const voiceActive = chatState.voicePhase === 'live' || chatState.voicePhase === 'connecting';
 
+  const handleToggleCall = useCallback(() => {
+    if (bridge) {
+      bridge.toggleTalk();
+      return;
+    }
+    if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
+      setChatState((prev) => ({
+        ...prev,
+        voicePhase: prev.voicePhase === 'live' || prev.voicePhase === 'connecting' ? 'idle' : 'live',
+        voiceMuted: false,
+      }));
+      return;
+    }
+    notify.info('Voice calls are available in the Eevee desktop app.');
+  }, [bridge]);
+
+  const handleToggleMute = useCallback(() => {
+    if (bridge) {
+      bridge.toggleMute();
+      return;
+    }
+    if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
+      setChatState((prev) => ({ ...prev, voiceMuted: !prev.voiceMuted }));
+    }
+  }, [bridge]);
+
   const selectSection = useCallback(
     (next: ActiveSection) => {
       setSelectedTaskId(null);
@@ -635,6 +690,20 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     },
     [isDesktop, isMobileWeb],
   );
+
+  // ⌘, (or Ctrl+,) opens Settings from anywhere in the shell (web & desktop).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.altKey || event.shiftKey) return;
+      if (!(event.metaKey || event.ctrlKey)) return;
+      if (event.key !== ',' && event.code !== 'Comma') return;
+      event.preventDefault();
+      selectSection('general');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectSection]);
 
   // Sync theme on mount
   useEffect(() => {
@@ -687,6 +756,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       if (now - lastMcpVerifyAtRef.current < minClientIntervalMs) return;
       inFlight = true;
       lastMcpVerifyAtRef.current = now;
+      markMcpVerified(now);
       try {
         const res = await api<{
           connections: McpConnection[];
@@ -717,7 +787,12 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       }
     };
 
-    void runVerify(0);
+    // Defer initial MCP verification until after startup paint/network settles.
+    const idleTimer = window.setTimeout(() => {
+      if (!cancelled && document.visibilityState === 'visible') {
+        void runVerify(0);
+      }
+    }, 2_500);
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void runVerify(60_000);
@@ -730,6 +805,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
     return () => {
       cancelled = true;
+      window.clearTimeout(idleTimer);
       window.clearInterval(interval);
       window.removeEventListener(MCP_CONNECTIONS_UPDATED_EVENT, onExternalUpdate);
       window.removeEventListener('focus', onFocusOrVisible);
@@ -942,8 +1018,11 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
     const loadWebState = async () => {
       const [msgRes, taskRes, inputRes] = await Promise.all([
-        api<{ messages?: SyncedChatMessage[] }>('/v1/chat/messages?limit=200').catch(() => ({ messages: [] })),
-        api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30').catch(() => ({ tasks: [] })),
+        api<{ messages?: SyncedChatMessage[]; hasMore?: boolean }>('/v1/chat/messages?limit=40').catch(() => ({
+          messages: [],
+          hasMore: false,
+        })),
+        api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30&summary=1').catch(() => ({ tasks: [] })),
         api<{ inputs?: InputRequestView[] }>('/v1/inputs').catch(() => ({ inputs: [] })),
       ]);
       if (cancelled) return;
@@ -954,17 +1033,22 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         setInputRequests(inputRes.inputs);
       }
 
-      setChatState((prev) => ({
-        ...prev,
-        entries: mergeEntries(
-          prev.entries.filter((e) => e.kind === 'assistant' && e.streaming),
-          [...msgEntries, ...taskEntries],
-        ),
-      }));
+      setChatState((prev) => {
+        const hadOlder = prev.entries.some((e) => e.kind !== 'task');
+        if (!hadOlder) {
+          setHasMoreMessages(Boolean(msgRes.hasMore));
+        }
+        return {
+          ...prev,
+          entries: mergeEntries(prev.entries, [...msgEntries, ...taskEntries]),
+        };
+      });
     };
 
     const refreshWebTasks = async () => {
-      const taskRes = await api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30').catch(() => ({ tasks: [] }));
+      const taskRes = await api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30&summary=1').catch(() => ({
+        tasks: [],
+      }));
       if (cancelled) return;
       const taskEntries: TaskChatEntry[] = (taskRes.tasks ?? []).map(mapCloudTaskSummary);
       setChatState((prev) => ({
@@ -1088,7 +1172,23 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     };
     document.addEventListener('visibilitychange', onVisible);
 
-    void loadWebState();
+    if (initialBootstrap && initialBootstrap.user?.id === externalUser.id) {
+      const msgEntries: AnyChatEntry[] = (initialBootstrap.messages ?? []).map(toEntry);
+      const taskEntries: TaskChatEntry[] = (initialBootstrap.tasks ?? []).map(mapCloudTaskSummary);
+      setHasMoreMessages(Boolean(initialBootstrap.hasMoreMessages));
+      if (Array.isArray(initialBootstrap.inputs)) {
+        setInputRequests(initialBootstrap.inputs);
+      }
+      setChatState((prev) => ({
+        ...prev,
+        entries: mergeEntries(
+          prev.entries.filter((e) => e.kind === 'assistant' && e.streaming),
+          [...msgEntries, ...taskEntries],
+        ),
+      }));
+    } else {
+      void loadWebState();
+    }
     connectWs();
 
     return () => {
@@ -1103,6 +1203,98 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       }
     };
   }, [bridge, externalUser]);
+
+  // Idle-prefetch Settings and TaskDetailView chunks after initial paint so screen switches feel instant.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadSettingsPage();
+      void loadTaskDetailView();
+    }, 1_500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // Load older chat history page on scroll-up with cursor pagination.
+  const loadOlderMessages = useCallback(async () => {
+    if (bridge || !externalUser || loadingOlderRef.current || !hasMoreMessagesRef.current) return;
+    let oldestAt = Infinity;
+    let oldestId = '';
+    for (const entry of chatState.entries) {
+      if (entry.kind === 'task' || entry.kind === 'divider') continue;
+      const at = entry.kind === 'call' ? entry.startedAt : entry.at;
+      if (at < oldestAt || (at === oldestAt && entry.id < oldestId)) {
+        oldestAt = at;
+        oldestId = entry.id;
+      }
+    }
+    if (!Number.isFinite(oldestAt) || !oldestId) return;
+
+    loadingOlderRef.current = true;
+    setLoadingOlderMessages(true);
+    try {
+      const res = await api<{ messages?: SyncedChatMessage[]; hasMore?: boolean }>(
+        `/v1/chat/messages?limit=40&before=${oldestAt}&beforeId=${encodeURIComponent(oldestId)}`,
+      );
+      const incoming: AnyChatEntry[] = (res.messages ?? []).map((m) =>
+        m.role === 'call'
+          ? parseSyncedCallEntry(m)
+          : m.role === 'assistant'
+            ? {
+                id: m.id,
+                kind: 'assistant' as const,
+                text: m.text,
+                at: m.at,
+                source: m.source ?? 'text',
+                ...(m.meta ? { meta: m.meta } : {}),
+                ...(m.error ? { error: m.error } : {}),
+              }
+            : {
+                id: m.id,
+                kind: 'user' as const,
+                text: m.text,
+                at: m.at,
+                source: m.source === 'voice' ? 'voice' : 'text',
+              },
+      );
+      setHasMoreMessages(Boolean(res.hasMore));
+      if (incoming.length > 0) {
+        const viewport = viewportRef.current;
+        if (viewport) {
+          prependAnchorRef.current = {
+            scrollHeight: viewport.scrollHeight,
+            scrollTop: viewport.scrollTop,
+          };
+        }
+        setChatState((prev) => {
+          const byId = new Map<string, AnyChatEntry>();
+          for (const e of incoming) byId.set(e.id, e);
+          for (const e of prev.entries) byId.set(e.id, e);
+          const entryTime = (e: AnyChatEntry) =>
+            e.kind === 'call' ? e.startedAt : e.kind === 'task' ? e.createdAt : e.at;
+          return {
+            ...prev,
+            entries: Array.from(byId.values()).sort((a, b) => entryTime(a) - entryTime(b)),
+          };
+        });
+      }
+    } catch {
+      // Ignore transient error; user can scroll again to retry.
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlderMessages(false);
+    }
+  }, [bridge, externalUser, chatState.entries]);
+
+  // Preserve exact scroll offset when older messages are prepended above the viewport.
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current;
+    const el = viewportRef.current;
+    if (!anchor || !el) return;
+    prependAnchorRef.current = null;
+    const delta = el.scrollHeight - anchor.scrollHeight;
+    if (delta > 0) {
+      el.scrollTop = anchor.scrollTop + delta;
+    }
+  }, [conversation]);
 
   // Keep chat scrolled to bottom when content changes while stickToBottom is active
   // (reads stickToBottomRef so scrolling back into the bottom zone doesn't snap a smooth scroll).
@@ -1119,8 +1311,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     selectedTask,
     composerHeight,
     activeSection,
-    isDictating,
-    isDictating ? draft : '',
   ]);
 
   // Observe composer + thread content size for dynamic bottom padding & auto-scroll
@@ -1139,7 +1329,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       if (stickToBottomRef.current) {
         viewport.scrollTop = viewport.scrollHeight;
       }
-      updateEdgeFades(viewport);
+      updateEdgeFades(viewport, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
     });
 
     ro.observe(viewport);
@@ -1238,6 +1428,8 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       },
     ];
 
+    animatedEntryIdsRef.current.add(userId);
+    animatedEntryIdsRef.current.add(assistantId);
     setChatState((prev) => ({
       ...prev,
       entries: [...prev.entries, userEntry, assistantEntry],
@@ -1509,122 +1701,30 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     }));
   };
 
-  const renderCallBubble = (entry: CallChatEntry, afterDivider: boolean, beforeDivider: boolean) => {
-    const isLive = entry.status === 'active';
-    const callCount = entry.callCount ?? 1;
-    const tooltip =
-      !isLive && callCount > 1
-        ? `${callCount} calls · ${formatDurationMs(entry.totalDurationMs ?? 0)} total`
-        : formatTimestamp(entry.startedAt);
-
-    return (
-      <div
-        key={entry.id}
-        title={tooltip}
-        className={`animate-rise-in flex items-center justify-center gap-1.5 text-[12.5px] text-[var(--muted)] select-none ${
-          afterDivider ? 'pt-0' : 'pt-6'
-        } ${beforeDivider ? 'pb-2' : 'pb-6'}`}
-      >
-        {isLive ? (
-          <StatusDot tone="connected" />
-        ) : (
-          <IconCall size={13} aria-hidden="true" className="shrink-0 opacity-75" />
-        )}
-        <span>
-          {isLive
-            ? 'In a call'
-            : callCount > 1
-              ? `${callCount} calls`
-              : `Called for ${formatCallDuration(entry.startedAt, entry.endedAt)}`}
-        </span>
-      </div>
-    );
-  };
-
-  const renderUserBubble = (entry: UserChatEntry, isRun: boolean, afterCall: boolean) => (
-    <div
-      key={entry.id}
-      className={`animate-rise-in flex flex-col items-end ${afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'}`}
-    >
-      {entry.attachments && entry.attachments.length > 0 ? (
-        <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
-          {entry.attachments.map((att) => (
-            <img
-              key={att.id}
-              src={`data:${att.mimeType};base64,${att.dataBase64}`}
-              alt={att.name}
-              className="max-h-[180px] max-w-[260px] rounded-[16px] object-cover"
-            />
-          ))}
-        </div>
-      ) : null}
-
-      {entry.text ? (
-        <div
-          data-selectable
-          title={formatTimestamp(entry.at)}
-          className="max-w-[86%] whitespace-pre-wrap break-words rounded-[20px] bg-[var(--user-bubble)] px-4 py-2 text-[14px] leading-[1.4286] text-[var(--user-bubble-fg)] sm:max-w-[80%]"
-        >
-          {entry.text}
-        </div>
-      ) : null}
-    </div>
-  );
-
-  const renderAssistantBubble = (entry: AssistantChatEntry, isRun: boolean, afterCall: boolean) => (
-    <div
-      key={entry.id}
-      className={`animate-rise-in flex items-end ${afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'}`}
-    >
-
-      <MorphBubble
-        morphKey={entry.error ? 'error' : entry.streaming && !entry.text ? 'typing' : 'text'}
-        data-selectable
-        title={formatTimestamp(entry.at)}
-        className={`max-w-[86%] break-words rounded-[20px] px-4 py-2 text-[14px] leading-[1.4286] sm:max-w-[80%] ${
-          entry.error
-            ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
-            : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
-        }`}
-      >
-        {entry.error ? (
-          entry.error
-        ) : entry.streaming && !entry.text ? (
-          <div className="flex h-5 items-center gap-[5px] px-0.5" role="status" aria-label="Thinking">
-            <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)]" />
-            <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)] [animation-delay:180ms]" />
-            <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)] [animation-delay:360ms]" />
-          </div>
-        ) : (
-          <div
-            className="eevee-md animate-text-in"
-            onClick={(event) => {
-              const a = (event.target as HTMLElement).closest('a[data-external-href]') as HTMLAnchorElement | null;
-              if (a?.dataset.externalHref) {
-                event.preventDefault();
-                if (bridge) {
-                  void bridge.openExternal(a.dataset.externalHref);
-                } else {
-                  window.open(a.dataset.externalHref, '_blank', 'noopener,noreferrer');
-                }
-                return;
-              }
-              const btn = (event.target as HTMLElement).closest('button[data-copy-code]') as HTMLButtonElement | null;
-              if (btn) {
-                const code = btn.closest('.md-code-block')?.querySelector('code')?.textContent ?? '';
-                void navigator.clipboard?.writeText(code);
-                const prev = btn.textContent;
-                btn.textContent = 'Copied';
-                setTimeout(() => {
-                  btn.textContent = prev;
-                }, 1200);
-              }
-            }}
-            dangerouslySetInnerHTML={{ __html: renderChatText(entry.text) }}
-          />
-        )}
-      </MorphBubble>
-    </div>
+  const handleBubbleClick = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      const a = (event.target as HTMLElement).closest('a[data-external-href]') as HTMLAnchorElement | null;
+      if (a?.dataset.externalHref) {
+        event.preventDefault();
+        if (bridge) {
+          void bridge.openExternal(a.dataset.externalHref);
+        } else {
+          window.open(a.dataset.externalHref, '_blank', 'noopener,noreferrer');
+        }
+        return;
+      }
+      const btn = (event.target as HTMLElement).closest('button[data-copy-code]') as HTMLButtonElement | null;
+      if (btn) {
+        const code = btn.closest('.md-code-block')?.querySelector('code')?.textContent ?? '';
+        void navigator.clipboard?.writeText(code);
+        const prev = btn.textContent;
+        btn.textContent = 'Copied';
+        setTimeout(() => {
+          btn.textContent = prev;
+        }, 1200);
+      }
+    },
+    [bridge],
   );
 
   const isSettingsView = !selectedTask && activeSection !== 'chat' && activeSection !== 'tasks';
@@ -1694,22 +1794,24 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
           {/* Task detail view */}
           {selectedTask ? (
-            <TaskDetailView
-              task={selectedTask}
-              taskInputs={inputRequests}
-              onBack={() => {
-                setSelectedTaskId(null);
-                setActiveSection('tasks');
-              }}
-              onPause={(t) => void handlePauseTask(t as TaskChatEntry)}
-              onResume={(t, msg) => void handleResumeTask(t as TaskChatEntry, msg)}
-              onInputResolved={handleInputResolved}
-              onCancel={() => void handleCancelTask(selectedTask)}
-              onOpenExternal={(url) => {
-                if (bridge?.openExternal) void bridge.openExternal(url);
-                else window.open(url, '_blank', 'noopener,noreferrer');
-              }}
-            />
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-[13px] text-[var(--muted)]">Loading…</div>}>
+              <TaskDetailView
+                task={selectedTask}
+                taskInputs={inputRequests}
+                onBack={() => {
+                  setSelectedTaskId(null);
+                  setActiveSection('tasks');
+                }}
+                onPause={(t) => void handlePauseTask(t as TaskChatEntry)}
+                onResume={(t, msg) => void handleResumeTask(t as TaskChatEntry, msg)}
+                onInputResolved={handleInputResolved}
+                onCancel={() => void handleCancelTask(selectedTask)}
+                onOpenExternal={(url) => {
+                  if (bridge?.openExternal) void bridge.openExternal(url);
+                  else window.open(url, '_blank', 'noopener,noreferrer');
+                }}
+              />
+            </Suspense>
           ) : null}
 
           {/* Tasks list page (accessible from top rail) */}
@@ -1821,24 +1923,26 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           {/* Embedded Settings sections (General / Connections / Vault) */}
           {settingsMounted && activeUser ? (
             <div className={isSettingsView ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-              <SettingsPage
-                user={activeUser}
-                embeddedSection={
-                  activeSection === 'chat' || activeSection === 'tasks' ? 'general' : activeSection
-                }
-                onUserUpdated={(next) => {
-                  if (isDesktop) setDesktopUser(next);
-                  onUserUpdated?.(next);
-                }}
-                onSignedOut={() => {
-                  if (isDesktop) {
-                    setDesktopUser(null);
-                    setSettingsMounted(false);
-                    selectSection('chat');
+              <Suspense fallback={<div className="flex flex-1 items-center justify-center text-[13px] text-[var(--muted)]">Loading…</div>}>
+                <SettingsPage
+                  user={activeUser}
+                  embeddedSection={
+                    activeSection === 'chat' || activeSection === 'tasks' ? 'general' : activeSection
                   }
-                  onSignedOut?.();
-                }}
-              />
+                  onUserUpdated={(next) => {
+                    if (isDesktop) setDesktopUser(next);
+                    onUserUpdated?.(next);
+                  }}
+                  onSignedOut={() => {
+                    if (isDesktop) {
+                      setDesktopUser(null);
+                      setSettingsMounted(false);
+                      selectSection('chat');
+                    }
+                    onSignedOut?.();
+                  }}
+                />
+              </Suspense>
             </div>
           ) : isSettingsView && !activeUser ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
@@ -1865,16 +1969,16 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           {/* Chat view */}
           {!selectedTask && activeSection === 'chat' ? (
             <div className="relative flex min-h-0 flex-1 flex-col">
-              <div className="chat-top-fade" aria-hidden="true">
+              <div ref={topFadeRef} className="chat-top-fade" aria-hidden="true">
                 <FadeLayers />
               </div>
 
-              {conversation.length > 0 ? (
+              {conversation.length > 0 && !voiceActive ? (
                 <div
                   className="pointer-events-none absolute top-3.5 left-1/2 z-[6] flex -translate-x-1/2 items-center justify-center"
                   aria-hidden="true"
                 >
-                  <MiniOrb size="sm" live={voiceActive && !chatState.voiceMuted} />
+                  <MiniOrb size="sm" />
                 </div>
               ) : null}
 
@@ -1882,8 +1986,14 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                 ref={viewportRef}
                 onScroll={(e) => {
                   const el = e.currentTarget;
-                  setStickToBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 64);
-                  updateEdgeFades(el);
+                  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+                  if (nearBottom !== stickToBottomRef.current) {
+                    setStickToBottom(nearBottom);
+                  }
+                  updateEdgeFades(el, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
+                  if (el.scrollTop < 320 && hasMoreMessagesRef.current && !loadingOlderRef.current) {
+                    void loadOlderMessages();
+                  }
                 }}
                 className="flex min-h-0 flex-1 flex-col overflow-y-auto"
               >
@@ -1893,7 +2003,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                   className="mx-auto flex min-h-full w-full max-w-[680px] shrink-0 flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px]"
                 >
                   {conversation.length === 0 &&
-                  !(isDictating && draft.trim().length > 0) &&
                   pendingConfirmations.length === 0 &&
                   chatInputCards.length === 0 &&
                   chatPausedTasks.length === 0 ? (
@@ -1905,6 +2014,11 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                     </div>
                   ) : (
                     <div className="flex flex-col">
+                      {loadingOlderMessages ? (
+                        <div className="flex justify-center py-3 text-[12px] text-[var(--muted)] select-none">
+                          Loading older messages…
+                        </div>
+                      ) : null}
                       {conversation.map((entry, idx) => {
                         const prev = idx > 0 ? conversation[idx - 1] : undefined;
                         const next = idx + 1 < conversation.length ? conversation[idx + 1] : undefined;
@@ -1915,7 +2029,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                         const divider = newSession ? (
                           <div
                             key={`divider-${entry.id}`}
-                            className={`flex justify-center pb-3 text-[12px] text-[var(--muted)] tabular-nums select-none ${
+                            className={`chat-row flex justify-center pb-3 text-[12px] text-[var(--muted)] tabular-nums select-none ${
                               !prev ? 'pt-1' : prev.kind === 'call' ? 'pt-2' : 'pt-8'
                             }`}
                           >
@@ -1925,15 +2039,38 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
                         let row: ReactNode;
                         if (entry.kind === 'call') {
-                          row = renderCallBubble(entry, newSession, nextStartsSession);
+                          row = (
+                            <CallBubble
+                              key={entry.id}
+                              entry={entry}
+                              afterDivider={newSession}
+                              beforeDivider={nextStartsSession}
+                            />
+                          );
                         } else {
                           // Back-to-back messages from the same sender sit tight; a long pause already gets a divider.
                           const isRun = !newSession && prev?.kind === entry.kind;
                           const afterCall = prev?.kind === 'call' || newSession;
+                          const shouldAnimate = animatedEntryIdsRef.current.has(entry.id);
                           row =
-                            entry.kind === 'user'
-                              ? renderUserBubble(entry, isRun, afterCall)
-                              : renderAssistantBubble(entry, isRun, afterCall);
+                            entry.kind === 'user' ? (
+                              <UserBubble
+                                key={entry.id}
+                                entry={entry}
+                                isRun={isRun}
+                                afterCall={afterCall}
+                                animate={shouldAnimate}
+                              />
+                            ) : (
+                              <AssistantBubble
+                                key={entry.id}
+                                entry={entry}
+                                isRun={isRun}
+                                afterCall={afterCall}
+                                animate={shouldAnimate}
+                                onBubbleClick={handleBubbleClick}
+                              />
+                            );
                         }
                         return divider ? (
                           <Fragment key={`session-${entry.id}`}>
@@ -1944,23 +2081,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                           row
                         );
                       })}
-
-                      {isDictating && draft.trim().length > 0 ? (
-                        <div
-                          data-testid="dictation-draft-bubble"
-                          className={`animate-rise-in flex flex-col items-end ${
-                            conversation.length === 0
-                              ? 'mt-0'
-                              : conversation[conversation.length - 1]?.kind === 'user'
-                                ? 'mt-1'
-                                : 'mt-5'
-                          }`}
-                        >
-                          <div className="max-w-[86%] whitespace-pre-wrap break-words rounded-[20px] bg-[var(--dork-bubble)] px-4 py-2 text-[14px] leading-[1.4286] text-[var(--dork-bubble-fg)] sm:max-w-[80%]">
-                            {draft}
-                          </div>
-                        </div>
-                      ) : null}
 
                       {chatInputCards.length > 0 ? (
                         <div className="mt-3 flex flex-col gap-1">
@@ -2049,9 +2169,25 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                 ref={composerWrapRef}
                 className="pointer-events-none absolute inset-x-0 bottom-0 z-10 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5"
               >
-                <div className="chat-bottom-fade" aria-hidden="true">
+                <div ref={bottomFadeRef} className="chat-bottom-fade" aria-hidden="true">
                   <FadeLayers />
                 </div>
+                {voiceActive ? (
+                  <div className="animate-rise-in relative mb-6 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={handleToggleMute}
+                      title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                      aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                      aria-pressed={chatState.voiceMuted}
+                      className={`pointer-events-auto cursor-pointer rounded-full border-0 bg-transparent p-0 transition-[transform,opacity] duration-200 ease-[var(--ease-out)] active:scale-[0.96] ${
+                        chatState.voiceMuted ? 'opacity-60' : 'opacity-100'
+                      }`}
+                    >
+                      <MiniOrb size="call" live={!chatState.voiceMuted} />
+                    </button>
+                  </div>
+                ) : null}
                 <div className="pointer-events-auto relative mx-auto w-full max-w-[680px] px-3 sm:px-6">
                   <ComposerCard
                     inputRef={inputRef}
@@ -2063,8 +2199,10 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                     onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
                     onSubmit={() => void handleSubmit()}
                     onStop={handleStopStream}
-                    onDictationChange={setIsDictating}
-                    onFallbackVoice={bridge ? () => bridge.toggleTalk() : undefined}
+                    voiceActive={voiceActive}
+                    voiceMuted={chatState.voiceMuted}
+                    onToggleCall={handleToggleCall}
+                    onToggleMute={handleToggleMute}
                     isStreaming={chatState.streamingEntryId !== null}
                     autoFocus={!isMobileWeb}
                   />
@@ -2081,19 +2219,12 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         connectionsAttention={connectionsAttention}
         user={activeUser}
         onSelect={(section: AppNavSection) => selectSection(section)}
+        onPrefetchSettings={() => {
+          void loadSettingsPage();
+        }}
         windowChrome={isDesktop}
         accessory={
           <>
-            {voiceActive && bridge ? (
-              <button
-                type="button"
-                onClick={() => bridge.toggleMute()}
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-[var(--dork-bubble)] px-3 text-[12px] font-medium text-[var(--text)] transition-opacity hover:opacity-85"
-              >
-                <StatusDot tone={chatState.voiceMuted ? 'signing_in' : 'connected'} />
-                <span>{chatState.voiceMuted ? 'Muted' : 'Listening'}</span>
-              </button>
-            ) : null}
             {isDesktop && updateStatus && (updateStatus.phase === 'downloading' || updateStatus.phase === 'installing') ? (
               <span
                 title={
@@ -2126,22 +2257,16 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
             {navCurrent === 'chat' ? (
               <button
                 type="button"
-                onClick={() => {
-                  if (bridge) {
-                    bridge.toggleTalk();
-                  } else {
-                    notify.info('Voice calls are available in the Eevee desktop app.');
-                  }
-                }}
+                onClick={handleToggleCall}
                 title={voiceActive ? 'End call' : 'Call Eevee'}
                 aria-label={voiceActive ? 'End call' : 'Call Eevee'}
-                className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
+                className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
                   voiceActive
                     ? 'bg-[var(--danger-bg)] text-[var(--danger-fg)] hover:bg-[var(--danger-hover)]'
                     : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
                 }`}
               >
-                <IconCall size={16} aria-hidden="true" />
+                <IconCall size={15} aria-hidden="true" />
               </button>
             ) : null}
           </>

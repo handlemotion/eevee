@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import { deriveTaskTitle, type TaskPauseKind } from '@eevee/shared';
 import { PlayIcon } from '../icons.js';
-import { Button } from './SettingsKit.js';
+import { Button } from './Primitives.js';
 
 export interface PausedTaskCardProps {
   taskId: string;

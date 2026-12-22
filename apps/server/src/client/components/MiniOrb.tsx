@@ -5,13 +5,20 @@ export function MiniOrb({
   size = 'xs',
   live = false,
 }: {
-  size?: 'sm' | 'xs' | '2xs';
+  size?: 'call' | 'sm' | 'xs' | '2xs';
   live?: boolean;
 }) {
-  const sizeClass = size === 'sm' ? 'orb-sm' : size === '2xs' ? 'orb-2xs' : 'orb-xs';
+  const sizeClass =
+    size === 'call' ? 'orb-call' : size === 'sm' ? 'orb-sm' : size === '2xs' ? 'orb-2xs' : 'orb-xs';
   return (
     <div
-      className={`orb ${sizeClass} select-none pointer-events-none ${live ? 'ring-2 ring-[var(--accent-ring)] ring-offset-1 ring-offset-transparent' : ''}`}
+      className={`orb ${sizeClass} select-none pointer-events-none ${
+        live
+          ? size === 'call'
+            ? 'orb-call-live'
+            : 'ring-2 ring-[var(--accent-ring)] ring-offset-1 ring-offset-transparent'
+          : ''
+      }`}
       aria-hidden="true"
     >
       <div className="orb-orange" />

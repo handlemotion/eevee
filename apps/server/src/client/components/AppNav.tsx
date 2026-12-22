@@ -5,7 +5,7 @@ import { IconPuzzle } from '@central-icons-react/round-filled-radius-2-stroke-2/
 import { IconSettingsGear1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconSettingsGear1';
 import type { ReactNode } from 'react';
 import type { SessionUser } from '../api.js';
-import { StatusDot, UserAvatar } from './SettingsKit.js';
+import { StatusDot, UserAvatar } from './Primitives.js';
 
 export type AppNavSection = 'chat' | 'tasks' | 'connections' | 'vault' | 'general';
 
@@ -20,6 +20,8 @@ export interface AppNavProps {
   /** Tooltip text when a connection needs sign-in; null when none do. */
   connectionsAttention: string | null;
   onSelect: (section: AppNavSection) => void;
+  /** Optional hook to prefetch the settings chunk on pointer-enter/focus. */
+  onPrefetchSettings?: () => void;
   /** Desktop app: keep the avatar clickable inside the draggable title strip. */
   windowChrome?: boolean;
   /** Extra controls shown left of the avatar (voice status, desktop update). */
@@ -27,7 +29,7 @@ export interface AppNavProps {
 }
 
 /** Avatar in the top-right corner. From the chat it opens Settings; from Settings it returns to the chat. */
-export function AppNav({ current, user, connectionsAttention, onSelect, windowChrome = false, accessory }: AppNavProps) {
+export function AppNav({ current, user, connectionsAttention, onSelect, onPrefetchSettings, windowChrome = false, accessory }: AppNavProps) {
   const inChat = current === 'chat';
   const name = user ? user.name || user.email : '';
   return (
@@ -42,17 +44,19 @@ export function AppNav({ current, user, connectionsAttention, onSelect, windowCh
       <button
         type="button"
         onClick={() => onSelect(inChat ? 'general' : 'chat')}
-        title={inChat ? (name ? `${name} · Settings` : 'Settings') : 'Back to chat'}
+        onPointerEnter={inChat ? onPrefetchSettings : undefined}
+        onFocus={inChat ? onPrefetchSettings : undefined}
+        title={inChat ? (name ? `${name} · Settings (⌘,)` : 'Settings (⌘,)') : 'Back to chat'}
         aria-label={inChat ? 'Open settings' : 'Back to chat'}
         aria-expanded={!inChat}
-        className="relative inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-transform active:scale-[0.96]"
+        className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-transform active:scale-[0.96]"
       >
         <span
-          className={`inline-flex h-9 w-9 items-center justify-center overflow-hidden rounded-full transition-shadow ${
+          className={`inline-flex h-8 w-8 items-center justify-center overflow-hidden rounded-full transition-shadow ${
             inChat ? 'hover:opacity-90' : 'ring-2 ring-[var(--composer-border-focus)]'
           }`}
         >
-          <UserAvatar src={user?.image} name={user?.name} email={user?.email} size="xs" className="!h-9 !w-9 !text-[14px]" />
+          <UserAvatar src={user?.image} name={user?.name} email={user?.email} size="xs" className="!h-8 !w-8 !text-[13px]" />
         </span>
         {connectionsAttention && inChat ? (
           <span

@@ -693,10 +693,19 @@ function positionCallModeWindows(): void {
   }
 }
 
+let lastOrbState: RendererStateReport | undefined;
+
+function isChatWindowFocused(): boolean {
+  return chatWindow !== undefined && !chatWindow.isDestroyed() && chatWindow.isVisible() && chatWindow.isFocused();
+}
+
 function syncOrbForState(state: RendererStateReport): void {
+  lastOrbState = state;
   if (orbWindow === undefined || orbWindow.isDestroyed()) return;
 
-  const shouldShow = state.phase === 'connecting' || state.phase === 'live';
+  // When the main Eevee window is focused, its in-app top-center orb + flanking buttons
+  // take over so there are never two orbs on screen; hand back to the floating orb on blur/hide.
+  const shouldShow = (state.phase === 'connecting' || state.phase === 'live') && !isChatWindowFocused();
 
   if (shouldShow) {
     if (orbHideTimer !== undefined) {
@@ -1082,6 +1091,17 @@ async function createChatWindow(): Promise<BrowserWindow> {
     }
   });
 
+  // Hand off the floating orb window <-> in-app orb takeover on focus changes.
+  const syncOrbOnWindowChange = () => {
+    if (lastOrbState !== undefined) {
+      syncOrbForState(lastOrbState);
+    }
+  };
+  win.on('focus', syncOrbOnWindowChange);
+  win.on('blur', syncOrbOnWindowChange);
+  win.on('show', syncOrbOnWindowChange);
+  win.on('hide', syncOrbOnWindowChange);
+
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
       void shell.openExternal(url);
@@ -1108,6 +1128,28 @@ async function createChatWindow(): Promise<BrowserWindow> {
         fellBack = true;
         void win.loadFile(localChatPath);
       }
+    });
+    // If the remote OTA page finishes loading but React fails to mount (e.g. stale hashed
+    // bundle right after a deploy), fall back to the bundled local UI instead of staying blank.
+    win.webContents.on('did-finish-load', () => {
+      if (fellBack) return;
+      const url = win.webContents.getURL();
+      if (!url.startsWith('http://') && !url.startsWith('https://')) return;
+      const timer = setTimeout(() => {
+        if (fellBack || win.isDestroyed()) return;
+        void win.webContents
+          .executeJavaScript(
+            'Boolean(document.getElementById("root")?.firstElementChild && !document.getElementById("eevee-boot-loader"))',
+          )
+          .then((mounted) => {
+            if (!mounted && !fellBack && !win.isDestroyed()) {
+              fellBack = true;
+              void win.loadFile(localChatPath);
+            }
+          })
+          .catch(() => {});
+      }, 4500);
+      timer.unref();
     });
     try {
       await win.loadURL(remoteUrl);

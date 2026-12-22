@@ -9,7 +9,7 @@ import {
   ToggleSwitch,
 } from './SettingsKit.js';
 
-interface IMessageStatus {
+export interface IMessageStatus {
   configured: boolean;
   enabled: boolean;
   identityId: string | null;
@@ -28,13 +28,19 @@ interface IMessageStatus {
   };
 }
 
-export function IMessageRow() {
-  const [status, setStatus] = useState<IMessageStatus | null>(null);
+export function IMessageRow({ initialStatus }: { initialStatus?: IMessageStatus | null } = {}) {
+  const [status, setStatus] = useState<IMessageStatus | null>(initialStatus ?? null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [phone, setPhone] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    if (initialStatus !== undefined) {
+      setStatus(initialStatus);
+    }
+  }, [initialStatus]);
 
   const load = useCallback(async () => {
     try {
@@ -46,8 +52,9 @@ export function IMessageRow() {
   }, []);
 
   useEffect(() => {
+    if (initialStatus !== undefined) return;
     void load();
-  }, [load]);
+  }, [initialStatus, load]);
 
   function openDialog() {
     setPhone(status?.allowedPhone ?? '');

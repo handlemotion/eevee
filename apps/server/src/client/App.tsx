@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Toaster } from 'sonner';
-import { api, type SessionUser } from './api.js';
+import { api, type BootstrapPayload, type SessionUser } from './api.js';
+import { MiniOrb } from './components/MiniOrb.js';
 import { notify } from './components/Toast.js';
-import { LoginPage } from './pages/LoginPage.js';
 import { EeveeShell } from './pages/EeveeShell.js';
 import { toggleResolvedTheme } from './theme.js';
+
+const LoginPage = lazy(() => import('./pages/LoginPage.js').then((m) => ({ default: m.LoginPage })));
 
 function OnePasswordCallback({ onDone }: { onDone: (to: string) => void }) {
   const ranRef = useRef(false);
@@ -63,6 +65,7 @@ export function App() {
   const isDesktop = Boolean((window as unknown as { granola?: unknown }).granola);
   const [pathname, setPathname] = useState(() => window.location.pathname);
   const [user, setUser] = useState<SessionUser | null>(null);
+  const [initialBootstrap, setInitialBootstrap] = useState<BootstrapPayload | null>(null);
   const [checked, setChecked] = useState(isDesktop);
 
   const navigate = useCallback((to: string) => {
@@ -72,10 +75,11 @@ export function App() {
 
   const checkSession = useCallback(async () => {
     try {
-      const res = await fetch('/v1/auth/session', { credentials: 'include' });
+      const res = await fetch('/v1/bootstrap?limit=40', { credentials: 'include' });
       if (res.ok) {
-        const data = (await res.json()) as { user: SessionUser };
+        const data = (await res.json()) as BootstrapPayload;
         setUser(data.user);
+        setInitialBootstrap(data);
         setChecked(true);
         return data.user;
       }
@@ -83,6 +87,7 @@ export function App() {
       // Unauthenticated
     }
     setUser(null);
+    setInitialBootstrap(null);
     setChecked(true);
     return null;
   }, []);
@@ -141,24 +146,34 @@ export function App() {
     content = <EeveeShell user={null} />;
   } else if (isLoginRoute) {
     content = (
-      <LoginPage
-        nextPath={getSafeNext()}
-        onSignedIn={() => {
-          void checkSession().then(() => navigate('/'));
-        }}
-      />
+      <Suspense fallback={<div className="min-h-dvh bg-[var(--bg)]" />}>
+        <LoginPage
+          nextPath={getSafeNext()}
+          onSignedIn={() => {
+            void checkSession().then(() => navigate('/'));
+          }}
+        />
+      </Suspense>
     );
   } else if (!checked || !user) {
-    content = <div className="min-h-dvh bg-[var(--bg)]" />;
+    content = (
+      <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas-bg)]">
+        <div className="animate-pulse">
+          <MiniOrb size="sm" />
+        </div>
+      </div>
+    );
   } else if (isOnePasswordCallback) {
     content = <OnePasswordCallback onDone={(to) => navigate(to)} />;
   } else {
     content = (
       <EeveeShell
         user={user}
+        initialBootstrap={initialBootstrap}
         onUserUpdated={(next) => setUser(next)}
         onSignedOut={() => {
           setUser(null);
+          setInitialBootstrap(null);
           navigate('/login');
         }}
       />

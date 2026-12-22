@@ -29,7 +29,7 @@ import {
   getStoredTheme,
   type ThemeMode as AppThemeMode,
 } from '../theme.js';
-import { IMessageRow } from '../components/IMessageSection.js';
+import { IMessageRow, type IMessageStatus } from '../components/IMessageSection.js';
 import { VaultSection } from '../components/VaultSection.js';
 import { DormantOrb, EeveeOrb } from '../components/Orb.js';
 import { notify } from '../components/Toast.js';
@@ -242,6 +242,10 @@ export function SettingsPage({
 
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => embeddedSection ?? getInitialTab());
+  const [visitedTabs, setVisitedTabs] = useState<Set<SettingsTab>>(
+    () => new Set([embeddedSection ?? getInitialTab()]),
+  );
+  const [imessageStatus, setImessageStatus] = useState<IMessageStatus | null>(null);
 
   useEffect(() => {
     const onThemeChanged = (event: Event) => {
@@ -257,6 +261,7 @@ export function SettingsPage({
   useEffect(() => {
     if (embeddedSection !== undefined) {
       setActiveTab(embeddedSection);
+      setVisitedTabs((prev) => (prev.has(embeddedSection) ? prev : new Set(prev).add(embeddedSection)));
     }
   }, [embeddedSection]);
 
@@ -282,6 +287,7 @@ export function SettingsPage({
 
   function handleTabChange(next: SettingsTab) {
     setActiveTab(next);
+    setVisitedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
     const url = new URL(window.location.href);
     if (next === 'general') {
       url.searchParams.delete('tab');
@@ -476,14 +482,77 @@ export function SettingsPage({
   }, []);
 
   useEffect(() => {
-    void loadAccountSettings();
-    void loadAgy();
-    void loadChatGpt();
-    void loadCodex();
-    void loadClaude();
-    void loadOnePassword();
-    void loadApiKeys();
-    void loadComputers();
+    let cancelled = false;
+    void api<{
+      settings: AccountSettings;
+      antigravity: AntigravityStatus;
+      chatgpt: ChatGptStatus;
+      codex: CodexStatus;
+      claude: ClaudeStatus;
+      onePassword: OnePasswordStatus;
+      secrets: SecretItem[];
+      computers: Computer[];
+      autoWakeConfigured?: boolean;
+      imessage?: IMessageStatus | null;
+    }>('/v1/settings/overview')
+      .then((res) => {
+        if (cancelled) return;
+        if (res.settings) setAccountSettings(res.settings);
+        setSettingsLoaded(true);
+        if (res.antigravity) {
+          setAgy(res.antigravity);
+          if (res.antigravity.error) {
+            notify.error('Google Antigravity error', { description: res.antigravity.error, id: 'agy-error' });
+          }
+        }
+        if (res.chatgpt) setChatgpt(res.chatgpt);
+        if (res.codex) setCodex(res.codex);
+        if (res.claude) setClaude(res.claude);
+        if (res.onePassword) {
+          setOnePassword(res.onePassword);
+          if (res.onePassword.lastFailure?.reason) {
+            const msg = `Last refresh warning: ${res.onePassword.lastFailure.reason}`;
+            setOpError(msg);
+            notify.error('1Password refresh failed', {
+              description: res.onePassword.lastFailure.reason,
+              id: 'op-error',
+            });
+          } else if (!res.onePassword.connected && res.onePassword.revoked?.reason) {
+            setOpError(res.onePassword.revoked.reason);
+            notify.error('1Password disconnected', {
+              description: res.onePassword.revoked.reason,
+              id: 'op-error',
+            });
+          }
+        }
+        if (Array.isArray(res.secrets)) {
+          setHasGeminiKey(res.secrets.some((s) => s.name === 'GEMINI_API_KEY'));
+          setHasOpenAiKey(res.secrets.some((s) => s.name === 'OPENAI_API_KEY'));
+        }
+        if (Array.isArray(res.computers)) {
+          setComputers(res.computers);
+          setAutoWakeConfigured(Boolean(res.autoWakeConfigured));
+          setComputersError('');
+        }
+        if (res.imessage !== undefined) {
+          setImessageStatus(res.imessage);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // Fallback to individual endpoints if overview fails.
+        void loadAccountSettings();
+        void loadAgy();
+        void loadChatGpt();
+        void loadCodex();
+        void loadClaude();
+        void loadOnePassword();
+        void loadApiKeys();
+        void loadComputers();
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [loadAccountSettings, loadAgy, loadChatGpt, loadCodex, loadClaude, loadOnePassword, loadApiKeys, loadComputers]);
 
   // If opened via `/?device=<id>` from the desktop menu bar, open that device's edit dialog automatically.
@@ -1022,6 +1091,7 @@ export function SettingsPage({
 
         <div className={activeTab === 'connections' ? 'flex flex-col gap-5' : 'hidden'}>
           {/* Remote MCP Connections (1Password grouped inside Productivity) */}
+          {visitedTabs.has('connections') ? (
           <ConnectionsSection
             active={activeTab === 'connections'}
             productivityExtraConnected={Boolean(onePassword?.connected)}
@@ -1081,6 +1151,7 @@ export function SettingsPage({
               </div>
             }
           />
+          ) : null}
         </div>
 
         <div className={activeTab === 'general' ? 'flex flex-col gap-5' : 'hidden'}>
@@ -1432,7 +1503,7 @@ export function SettingsPage({
                 </Button>
               </div>
               <RowDivider />
-              <IMessageRow />
+              <IMessageRow initialStatus={imessageStatus} />
               <RowDivider />
               <div className="flex items-center justify-between gap-3 h-[52px] px-3">
                 <span className="text-[13.5px] font-normal text-[var(--text)]">Theme</span>
@@ -1444,7 +1515,7 @@ export function SettingsPage({
 
 
         <div className={activeTab === 'vault' ? 'flex flex-col gap-5' : 'hidden'}>
-          <VaultSection />
+          {visitedTabs.has('vault') ? <VaultSection /> : null}
         </div>
       </main>
 

@@ -12,7 +12,7 @@ import { useId, useState } from 'react';
 import type { InputField, InputRequestView } from '@eevee/shared';
 import { api } from '../api.js';
 import { CheckIcon, ExternalLinkIcon, KeyIcon, VaultIcon } from '../icons.js';
-import { Button } from './SettingsKit.js';
+import { Button } from './Primitives.js';
 import { notify } from './Toast.js';
 
 function EyeIcon({ off }: { off?: boolean }) {

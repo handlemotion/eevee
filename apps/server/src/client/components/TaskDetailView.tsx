@@ -15,7 +15,7 @@ import { PauseIcon } from '../icons.js';
 import { renderChatMarkdown } from '../lib/chat-markdown.js';
 import { InputRequestCard } from './InputRequestCard.js';
 import { PausedTaskCard } from './PausedTaskCard.js';
-import { Button } from './SettingsKit.js';
+import { Button } from './Primitives.js';
 import { notify } from './Toast.js';
 
 export type TaskViewStatus = 'queued' | 'provisioning' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
@@ -339,34 +339,39 @@ export function TaskDetailView({
   const [artifactLoading, setArtifactLoading] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
   const [pausing, setPausing] = useState(false);
+  const [hydratedTask, setHydratedTask] = useState<TaskDetailModel | null>(null);
   const [taskUpdates, setTaskUpdates] = useState<TaskUpdateItem[]>(task.updates ?? []);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
-  const active = isTaskActive(task.status);
-  const running = task.status === 'running';
-  const paused = task.status === 'paused';
+  const effectiveTask = hydratedTask && hydratedTask.taskId === task.taskId ? { ...task, ...hydratedTask } : task;
+  const active = isTaskActive(effectiveTask.status);
+  const running = effectiveTask.status === 'running';
+  const paused = effectiveTask.status === 'paused';
   const inputsForTask = useMemo(() => {
     const merged = new Map<string, InputRequestView>();
-    for (const r of task.inputs ?? []) merged.set(r.id, r);
+    for (const r of effectiveTask.inputs ?? []) merged.set(r.id, r);
     for (const r of taskInputs ?? []) {
-      if (r.taskId === task.taskId) merged.set(r.id, r);
+      if (r.taskId === effectiveTask.taskId) merged.set(r.id, r);
     }
     return Array.from(merged.values()).sort((a, b) => a.createdAt - b.createdAt);
-  }, [task.inputs, taskInputs, task.taskId]);
+  }, [effectiveTask.inputs, taskInputs, effectiveTask.taskId]);
   const pendingInputForPause = useMemo(
     () =>
       inputsForTask.find(
-        (r) => r.status === 'pending' && (!task.pauseInputRequestId || r.id === task.pauseInputRequestId),
+        (r) => r.status === 'pending' && (!effectiveTask.pauseInputRequestId || r.id === effectiveTask.pauseInputRequestId),
       ) ?? null,
-    [inputsForTask, task.pauseInputRequestId],
+    [inputsForTask, effectiveTask.pauseInputRequestId],
   );
-  const displayTitle = useMemo(() => deriveTaskTitle(task.description, task.title), [task.description, task.title]);
-  const promptDiffersFromTitle = task.description.trim() !== displayTitle.trim();
-  const steps = task.steps ?? [];
+  const displayTitle = useMemo(
+    () => deriveTaskTitle(effectiveTask.description, effectiveTask.title),
+    [effectiveTask.description, effectiveTask.title],
+  );
+  const promptDiffersFromTitle = effectiveTask.description.trim() !== displayTitle.trim();
+  const steps = effectiveTask.steps ?? [];
   const completedSteps = useMemo(() => steps.filter((s) => s.status === 'completed').length, [steps]);
-  const artifacts = task.artifacts ?? [];
-  const toolsUsed = task.toolsUsed ?? [];
-  const resultText = (task.result ?? task.output ?? '').trim();
+  const artifacts = effectiveTask.artifacts ?? [];
+  const toolsUsed = effectiveTask.toolsUsed ?? [];
+  const resultText = (effectiveTask.result ?? effectiveTask.output ?? '').trim();
 
   // Reset per-task view state when switching tasks.
   useEffect(() => {
@@ -375,15 +380,45 @@ export function TaskDetailView({
     setStepsExpanded(true);
     setSelectedArtifactId(null);
     setArtifactError(null);
+    setHydratedTask(null);
     setTaskUpdates(task.updates ?? []);
   }, [task.taskId]);
 
-  // Fetch task updates timeline when viewing a task.
+  // Fetch full task details (result, stdout, stderr, updates, inputs) in one request when viewing a task.
   useEffect(() => {
     let cancelled = false;
-    void api<{ updates?: TaskUpdateItem[] }>(`/v1/tasks/${encodeURIComponent(task.taskId)}/updates`)
+    void api<{
+      task?: {
+        result?: string | null;
+        stdout?: string | null;
+        stderr?: string | null;
+        error?: string | null;
+        steps?: TaskStep[];
+        toolsUsed?: string[];
+        artifacts?: TaskArtifactSummary[];
+        updates?: TaskUpdateItem[];
+        inputs?: InputRequestView[];
+        durationMs?: number | null;
+        usage?: TaskUsage | null;
+      };
+    }>(`/v1/tasks/${encodeURIComponent(task.taskId)}`)
       .then((res) => {
-        if (!cancelled && Array.isArray(res.updates)) setTaskUpdates(res.updates);
+        if (cancelled || !res.task) return;
+        const full = res.task;
+        if (Array.isArray(full.updates)) setTaskUpdates(full.updates);
+        setHydratedTask({
+          ...task,
+          ...(full.result ? { result: full.result } : {}),
+          ...(full.stdout ? { output: full.stdout } : {}),
+          ...(full.stderr ? { stderr: full.stderr } : {}),
+          ...(full.error ? { error: full.error } : {}),
+          ...(full.steps && full.steps.length > 0 ? { steps: full.steps } : {}),
+          ...(full.toolsUsed && full.toolsUsed.length > 0 ? { toolsUsed: full.toolsUsed } : {}),
+          ...(full.artifacts && full.artifacts.length > 0 ? { artifacts: full.artifacts } : {}),
+          ...(full.inputs && full.inputs.length > 0 ? { inputs: full.inputs } : {}),
+          ...(typeof full.durationMs === 'number' ? { durationMs: full.durationMs } : {}),
+          ...(full.usage ? { usage: full.usage } : {}),
+        });
       })
       .catch(() => {});
     return () => {
@@ -495,7 +530,12 @@ export function TaskDetailView({
     setActiveTab('artifacts');
   };
 
-  const hasLogs = Boolean(task.stderr || (task.output && task.output !== resultText) || toolsUsed.length > 0 || task.usage);
+  const hasLogs = Boolean(
+    effectiveTask.stderr ||
+      (effectiveTask.output && effectiveTask.output !== resultText) ||
+      toolsUsed.length > 0 ||
+      effectiveTask.usage,
+  );
 
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-[720px] flex-1 flex-col overflow-y-auto px-3.5 pt-5 pb-8 sm:px-6 sm:pt-9">
@@ -943,24 +983,24 @@ export function TaskDetailView({
       {/* LOGS TAB */}
       {activeTab === 'logs' ? (
         <div className="mt-5 flex flex-col gap-4">
-          {toolsUsed.length > 0 || task.usage ? (
+          {toolsUsed.length > 0 || effectiveTask.usage ? (
             <div className="flex flex-wrap items-center gap-1.5">
               {toolsUsed.map((tool) => (
                 <MetadataPill key={tool}>{tool}</MetadataPill>
               ))}
-              {task.usage?.totalTokens ? (
-                <MetadataPill>{formatTokens(task.usage.totalTokens)} tokens</MetadataPill>
+              {effectiveTask.usage?.totalTokens ? (
+                <MetadataPill>{formatTokens(effectiveTask.usage.totalTokens)} tokens</MetadataPill>
               ) : null}
             </div>
           ) : null}
 
-          {task.stderr ? (
+          {effectiveTask.stderr ? (
             <section className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-medium text-[var(--muted)]">Stderr</span>
                 <button
                   type="button"
-                  onClick={() => copyText(task.stderr!, 'Logs')}
+                  onClick={() => copyText(effectiveTask.stderr!, 'Logs')}
                   className="cursor-pointer rounded-[6px] px-2 py-0.5 text-[12px] text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
                 >
                   Copy
@@ -970,18 +1010,18 @@ export function TaskDetailView({
                 data-selectable
                 className="m-0 max-h-[380px] overflow-auto whitespace-pre-wrap break-words rounded-[12px] border border-[var(--card-border)] bg-[var(--dork-bubble)] px-4 py-3 font-mono text-[12px] leading-[1.5] text-[var(--muted)]"
               >
-                {task.stderr}
+                {effectiveTask.stderr}
               </pre>
             </section>
           ) : null}
 
-          {task.output && task.output !== resultText ? (
+          {effectiveTask.output && effectiveTask.output !== resultText ? (
             <section className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-medium text-[var(--muted)]">Raw stream output</span>
                 <button
                   type="button"
-                  onClick={() => copyText(task.output!, 'Raw output')}
+                  onClick={() => copyText(effectiveTask.output!, 'Raw output')}
                   className="cursor-pointer rounded-[6px] px-2 py-0.5 text-[12px] text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
                 >
                   Copy
@@ -991,12 +1031,12 @@ export function TaskDetailView({
                 data-selectable
                 className="m-0 max-h-[320px] overflow-auto whitespace-pre-wrap break-words rounded-[12px] border border-[var(--card-border)] bg-[var(--dork-bubble)] px-4 py-3 font-mono text-[11.5px] leading-[1.5] text-[var(--muted)]"
               >
-                {task.output}
+                {effectiveTask.output}
               </pre>
             </section>
           ) : null}
 
-          {!task.stderr && !(task.output && task.output !== resultText) ? (
+          {!effectiveTask.stderr && !(effectiveTask.output && effectiveTask.output !== resultText) ? (
             <div className="rounded-[12px] border border-[var(--card-border)] bg-[var(--card-bg)] px-4 py-3.5 text-[13.5px] text-[var(--muted)]">
               No stderr or raw logs for this task.
             </div>

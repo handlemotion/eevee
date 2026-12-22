@@ -27,6 +27,14 @@ export interface SessionUser {
   image?: string | null;
 }
 
+export interface BootstrapPayload {
+  user: SessionUser;
+  messages: SyncedChatMessage[];
+  hasMoreMessages: boolean;
+  tasks: CloudTaskSummary[];
+  inputs: InputRequestView[];
+}
+
 export interface AntigravityStatus {
   connected: boolean;
   state?: 'signing_in' | 'connected' | 'error' | string;

@@ -224,11 +224,13 @@ function connectionSubtitle(conn: McpConnection): { text: string; isError: boole
   return { text: host, isError: false };
 }
 
-export const MCP_CONNECTIONS_UPDATED_EVENT = 'eevee:mcp-connections';
-
-export function publishMcpConnections(connections: McpConnection[]): void {
-  window.dispatchEvent(new CustomEvent<McpConnection[]>(MCP_CONNECTIONS_UPDATED_EVENT, { detail: connections }));
-}
+import {
+  getLastMcpVerifyAt,
+  markMcpVerified,
+  MCP_CONNECTIONS_UPDATED_EVENT,
+  publishMcpConnections,
+} from '../lib/mcp-events.js';
+export { MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections };
 
 export function ConnectionsSection({
   active = true,
@@ -248,7 +250,9 @@ export function ConnectionsSection({
     (updater: McpConnection[] | null | ((prev: McpConnection[] | null) => McpConnection[] | null)) => {
       setConnectionsState((prev) => {
         const next = typeof updater === 'function' ? updater(prev) : updater;
-        if (next !== null) publishMcpConnections(next);
+        if (next !== null) {
+          queueMicrotask(() => publishMcpConnections(next));
+        }
         return next;
       });
     },
@@ -284,7 +288,9 @@ export function ConnectionsSection({
 
   const verifyConnections = useCallback(async () => {
     if (verifyingRef.current) return;
+    if (Date.now() - getLastMcpVerifyAt() < 60_000) return;
     verifyingRef.current = true;
+    markMcpVerified();
     try {
       const { connections: list } = await api<{
         connections: McpConnection[];

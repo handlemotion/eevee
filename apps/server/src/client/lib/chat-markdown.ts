@@ -205,6 +205,9 @@ function renderPlainInline(raw: string): string {
   return html;
 }
 
+const CHAT_TEXT_CACHE_MAX = 500;
+const chatTextCache = new Map<string, string>();
+
 /**
  * Plain-text chat bubble renderer: supports paragraphs, line breaks, simple
  * bullet/numbered lists, and clickable links, while stripping bold/italic/
@@ -212,6 +215,9 @@ function renderPlainInline(raw: string): string {
  */
 export function renderChatText(source: string): string {
   if (!source) return '';
+
+  const cached = chatTextCache.get(source);
+  if (cached !== undefined) return cached;
 
   const normalized = source.replace(/\r\n/g, '\n');
   const blocks = normalized.split(/\n{2,}/);
@@ -242,5 +248,11 @@ export function renderChatText(source: string): string {
     out.push(`<p>${lines.map((l) => renderPlainInline(l)).join('<br>')}</p>`);
   }
 
-  return out.join('');
+  const html = out.join('');
+  if (chatTextCache.size >= CHAT_TEXT_CACHE_MAX) {
+    const firstKey = chatTextCache.keys().next().value;
+    if (firstKey !== undefined) chatTextCache.delete(firstKey);
+  }
+  chatTextCache.set(source, html);
+  return html;
 }

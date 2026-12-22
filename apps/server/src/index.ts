@@ -264,6 +264,32 @@ app.get('/v1/auth/session', async (c) => {
   return c.json({ user: session.user });
 });
 
+app.get('/v1/bootstrap', async (c) => {
+  const session = await checkSession(c.req.raw, c.env);
+  if (!session.ok) return c.json({ error: 'unauthorized', message: 'Sign in required' }, 401);
+  const rawLimit = Number(c.req.query('limit') ?? 40);
+  const msgLimit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 40;
+  const rawTaskLimit = Number(c.req.query('taskLimit') ?? 30);
+  const taskLimit = Number.isFinite(rawTaskLimit) ? Math.min(Math.max(Math.trunc(rawTaskLimit), 1), 100) : 30;
+
+  const [chatPage, tasks, inputs] = await Promise.all([
+    fetchChatMessagesPage(c.env.DB, session.user.id, { limit: msgLimit }).catch(() => ({
+      messages: [],
+      hasMore: false,
+    })),
+    fetchTaskList(c.env, session.user.id, { limit: taskLimit, summary: true }).catch(() => []),
+    listInputRequests(c.env, session.user.id, { limit: 30 }).catch(() => [] as InputRequestView[]),
+  ]);
+
+  return c.json({
+    user: session.user,
+    messages: chatPage.messages,
+    hasMoreMessages: chatPage.hasMore,
+    tasks,
+    inputs,
+  });
+});
+
 app.patch('/v1/auth/profile', async (c) => {
   const session = await checkSession(c.req.raw, c.env);
   if (!session.ok) return c.json({ error: 'unauthorized', message: 'Sign in required' }, 401);
@@ -464,6 +490,33 @@ const TASK_SELECT_COLUMNS =
   'steps_json as stepsJson, tools_used_json as toolsUsedJson, duration_ms as durationMs, usage_json as usageJson, ' +
   'exit_code as exitCode, error, created_at as createdAt, started_at as startedAt, finished_at as finishedAt, updated_at as updatedAt';
 
+const TASK_SUMMARY_COLUMNS =
+  "id, session_id as sessionId, title, description, status, target, computer_id as computerId, " +
+  "sandbox_id as sandboxId, command_id as commandId, runner, model, urgency, '' as result, '' as stdout, '' as stderr, " +
+  "steps_json as stepsJson, tools_used_json as toolsUsedJson, duration_ms as durationMs, usage_json as usageJson, " +
+  "exit_code as exitCode, error, created_at as createdAt, started_at as startedAt, finished_at as finishedAt, updated_at as updatedAt";
+
+async function fetchTaskList(
+  env: Env,
+  userId: string,
+  opts: { limit: number; summary?: boolean },
+) {
+  const columns = opts.summary ? TASK_SUMMARY_COLUMNS : TASK_SELECT_COLUMNS;
+  const { results } = await env.DB.prepare(
+    `select ${columns} from tasks where user_id = ? order by created_at desc limit ?`,
+  )
+    .bind(userId, opts.limit)
+    .all<RawTaskRow>();
+  const taskIds = results.map((r) => r.id);
+  const [artifactsByTask, runtimeByTask] = await Promise.all([
+    listArtifactCountsByTask(env, userId, taskIds),
+    listTaskRuntimeStatesByTaskIds(env, userId, taskIds).catch(() => new Map<string, TaskRuntimeState>()),
+  ]);
+  return results.map((row) =>
+    serializeTaskRow(row, artifactsByTask.get(row.id) ?? [], runtimeByTask.get(row.id) ?? null),
+  );
+}
+
 function serializeTaskRow(
   row: RawTaskRow,
   artifacts: TaskArtifactSummary[] = [],
@@ -527,21 +580,9 @@ function serializeTaskRow(
 app.get('/v1/tasks', async (c) => {
   const user = c.get('user');
   const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 30), 1), 100);
-  const { results } = await c.env.DB.prepare(
-    `select ${TASK_SELECT_COLUMNS} from tasks where user_id = ? order by created_at desc limit ?`,
-  )
-    .bind(user.id, limit)
-    .all<RawTaskRow>();
-  const taskIds = results.map((r) => r.id);
-  const [artifactsByTask, runtimeByTask] = await Promise.all([
-    listArtifactCountsByTask(c.env, user.id, taskIds),
-    listTaskRuntimeStatesByTaskIds(c.env, user.id, taskIds).catch(() => new Map<string, TaskRuntimeState>()),
-  ]);
-  return c.json({
-    tasks: results.map((row) =>
-      serializeTaskRow(row, artifactsByTask.get(row.id) ?? [], runtimeByTask.get(row.id) ?? null),
-    ),
-  });
+  const summary = c.req.query('summary') === '1' || c.req.query('summary') === 'true';
+  const tasks = await fetchTaskList(c.env, user.id, { limit, summary });
+  return c.json({ tasks });
 });
 
 app.get('/v1/tasks/:id', async (c) => {
@@ -879,6 +920,48 @@ app.get('/v1/settings', async (c) => {
   return c.json({ settings: await loadAccountSettings(c.env, user.id) });
 });
 
+app.get('/v1/settings/overview', async (c) => {
+  const user = c.get('user');
+  const [
+    settings,
+    antigravity,
+    chatgpt,
+    codex,
+    claude,
+    onePassword,
+    secretNames,
+    devicesPayload,
+    imessage,
+  ] = await Promise.all([
+    loadAccountSettings(c.env, user.id).catch(() => normalizeAccountSettings(undefined)),
+    getAntigravityStatus(c.env, user.id).catch(() => ({ connected: false })),
+    getChatGptStatus(c.env, user.id).catch(() => ({ connected: false })),
+    getCodexStatus(c.env, user.id).catch(() => ({ connected: false })),
+    getClaudeStatus(c.env, user.id).catch(() => ({ connected: false })),
+    getOnePasswordStatus(c.env, user.id).catch(() => ({
+      connected: false,
+      oauthConfigured: onePasswordOAuthConfigured(c.env),
+      mode: null,
+    })),
+    listSecretNames(c.env, user.id).catch(() => [] as string[]),
+    loadUserComputers(c.env, user.id).catch(() => ({ computers: [], autoWakeConfigured: false })),
+    loadUserImessageStatus(c.env, user.id).catch(() => null),
+  ]);
+
+  return c.json({
+    settings,
+    antigravity,
+    chatgpt,
+    codex,
+    claude,
+    onePassword,
+    secrets: secretNames.map((name) => ({ name })),
+    computers: devicesPayload.computers,
+    autoWakeConfigured: devicesPayload.autoWakeConfigured,
+    imessage,
+  });
+});
+
 function scheduleWaitUntil(
   c: { executionCtx: { waitUntil(promise: Promise<unknown>): void } },
   promise: Promise<unknown>,
@@ -950,21 +1033,23 @@ function inferDeviceKind(platform: string | null | undefined): 'computer' | 'tv'
   return 'computer';
 }
 
-app.get('/v1/computers', async (c) => {
-  const user = c.get('user');
-  const compRes = await c.env.DB.prepare(
-    'select id, name, platform, capabilities, settings_json as settingsJson, last_seen_at as lastSeenAt, created_at as createdAt from computers where user_id = ? order by last_seen_at desc',
-  )
-    .bind(user.id)
-    .all<{
-      id: string;
-      name: string;
-      platform: string;
-      capabilities: string;
-      settingsJson: string | null;
-      lastSeenAt: number;
-      createdAt: number;
-    }>();
+async function loadUserComputers(env: Env, userId: string) {
+  const [compRes, autoWakeConfigured] = await Promise.all([
+    env.DB.prepare(
+      'select id, name, platform, capabilities, settings_json as settingsJson, last_seen_at as lastSeenAt, created_at as createdAt from computers where user_id = ? order by last_seen_at desc',
+    )
+      .bind(userId)
+      .all<{
+        id: string;
+        name: string;
+        platform: string;
+        capabilities: string;
+        settingsJson: string | null;
+        lastSeenAt: number;
+        createdAt: number;
+      }>(),
+    isFlyAutoWakeConfigured(env, userId).catch(() => false),
+  ]);
 
   const devices = compRes.results.map((r) => ({
     id: r.id,
@@ -977,8 +1062,12 @@ app.get('/v1/computers', async (c) => {
     settings: normalizeDeviceSettings(parseSettingsJson(r.settingsJson)),
   }));
 
-  const autoWakeConfigured = await isFlyAutoWakeConfigured(c.env, user.id).catch(() => false);
-  return c.json({ computers: devices, autoWakeConfigured });
+  return { computers: devices, autoWakeConfigured };
+}
+
+app.get('/v1/computers', async (c) => {
+  const user = c.get('user');
+  return c.json(await loadUserComputers(c.env, user.id));
 });
 
 app.post('/v1/computers/token', async (c) => {
@@ -2485,6 +2574,12 @@ async function ensureChatMessagesTable(db: D1Database): Promise<void> {
        on chat_messages(user_id, created_at desc)`,
     )
     .run();
+  await db
+    .prepare(
+      `create index if not exists idx_chat_messages_user_created_id
+       on chat_messages(user_id, created_at desc, id desc)`,
+    )
+    .run();
   chatMessagesTableReady = true;
 }
 
@@ -2545,51 +2640,105 @@ app.get('/v1/chat/ws', async (c) => {
   return stub.fetch(new Request(doUrl.toString(), c.req.raw));
 });
 
+async function fetchChatMessagesPage(
+  db: D1Database,
+  userId: string,
+  opts: { limit: number; before?: number; beforeId?: string },
+) {
+  await ensureChatMessagesTable(db);
+  const fetchLimit = opts.limit + 1;
+  type Row = {
+    id: string;
+    role: 'user' | 'assistant' | 'call';
+    text: string;
+    source: 'text' | 'voice' | 'proactive';
+    error: string | null;
+    metaJson: string | null;
+    at: number;
+  };
+
+  let results: Row[] | undefined;
+  if (typeof opts.before === 'number' && Number.isFinite(opts.before)) {
+    const beforeAt = Math.trunc(opts.before);
+    const beforeId = opts.beforeId?.trim() ?? '';
+    const query = beforeId
+      ? db
+          .prepare(
+            `select id, role, text, source, error, meta_json as metaJson, created_at as at
+             from chat_messages
+             where user_id = ? and (created_at < ? or (created_at = ? and id < ?))
+             order by created_at desc, id desc
+             limit ?`,
+          )
+          .bind(userId, beforeAt, beforeAt, beforeId, fetchLimit)
+      : db
+          .prepare(
+            `select id, role, text, source, error, meta_json as metaJson, created_at as at
+             from chat_messages
+             where user_id = ? and created_at < ?
+             order by created_at desc, id desc
+             limit ?`,
+          )
+          .bind(userId, beforeAt, fetchLimit);
+    const res = await query.all<Row>();
+    results = res.results;
+  } else {
+    const res = await db
+      .prepare(
+        `select id, role, text, source, error, meta_json as metaJson, created_at as at
+         from chat_messages
+         where user_id = ?
+         order by created_at desc, id desc
+         limit ?`,
+      )
+      .bind(userId, fetchLimit)
+      .all<Row>();
+    results = res.results;
+  }
+
+  const rows = results ?? [];
+  const hasMore = rows.length > opts.limit;
+  const pageRows = hasMore ? rows.slice(0, opts.limit) : rows;
+  // Reverse in JS instead of a nested SQL subquery sort.
+  pageRows.reverse();
+
+  return {
+    hasMore,
+    messages: pageRows.map((row) => {
+      const meta = parseChatMetaJson(row.metaJson);
+      return {
+        id: row.id,
+        role: (row.role === 'assistant' ? 'assistant' : row.role === 'call' ? 'call' : 'user') as
+          | 'user'
+          | 'assistant'
+          | 'call',
+        text: row.text ?? '',
+        source: normalizeChatSource(row.source, row.role),
+        ...(row.error ? { error: row.error } : {}),
+        ...(meta ? { meta } : {}),
+        at: row.at,
+      };
+    }),
+  };
+}
+
 app.get('/v1/chat/messages', async (c) => {
   const user = c.get('user');
   const rawLimit = Number(c.req.query('limit') ?? 200);
   const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 500) : 200;
+  const rawBefore = c.req.query('before');
+  const before = rawBefore !== undefined && rawBefore !== '' ? Number(rawBefore) : undefined;
+  const beforeId = c.req.query('beforeId') ?? undefined;
 
   try {
-    await ensureChatMessagesTable(c.env.DB);
-    const { results } = await c.env.DB.prepare(
-      `select id, role, text, source, error, meta_json as metaJson, created_at as at
-       from (
-         select id, role, text, source, error, meta_json, created_at
-         from chat_messages
-         where user_id = ?
-         order by created_at desc
-         limit ?
-       )
-       order by created_at asc`,
-    )
-      .bind(user.id, limit)
-      .all<{
-        id: string;
-        role: 'user' | 'assistant' | 'call';
-        text: string;
-        source: 'text' | 'voice' | 'proactive';
-        error: string | null;
-        metaJson: string | null;
-        at: number;
-      }>();
-
-    return c.json({
-      messages: (results ?? []).map((row) => {
-        const meta = parseChatMetaJson(row.metaJson);
-        return {
-          id: row.id,
-          role: row.role === 'assistant' ? 'assistant' : row.role === 'call' ? 'call' : 'user',
-          text: row.text ?? '',
-          source: normalizeChatSource(row.source, row.role),
-          ...(row.error ? { error: row.error } : {}),
-          ...(meta ? { meta } : {}),
-          at: row.at,
-        };
-      }),
+    const page = await fetchChatMessagesPage(c.env.DB, user.id, {
+      limit,
+      ...(typeof before === 'number' && Number.isFinite(before) ? { before } : {}),
+      ...(beforeId ? { beforeId } : {}),
     });
+    return c.json(page);
   } catch {
-    return c.json({ messages: [] });
+    return c.json({ messages: [], hasMore: false });
   }
 });
 
@@ -3121,49 +3270,52 @@ app.post('/webhooks/imessage', handleInkboxWebhook);
 app.post('/api/webhooks/imessage', handleInkboxWebhook);
 
 // Authenticated user management for Eevee iMessage channel.
-app.get('/v1/imessage/status', async (c) => {
-  const user = c.get('user');
-  const row = await c.env.DB.prepare(
-    `select identity_id as identityId, allowed_phone as allowedPhone, conversation_id as conversationId,
-            sandbox_id as sandboxId, model, enabled, updated_at as updatedAt
-     from imessage_channels where user_id = ?`,
-  )
-    .bind(user.id)
-    .first<{
-      identityId: string;
-      allowedPhone: string;
-      conversationId: string | null;
-      sandboxId: string | null;
-      model: string | null;
-      enabled: number;
-      updatedAt: number;
-    }>();
-
-  const [hasApiKey, hasWebhookSecret] = await Promise.all([
-    getSecret(c.env, user.id, 'INKBOX_API_KEY').then((v) => Boolean(v?.trim())).catch(() => false),
-    getSecret(c.env, user.id, 'INKBOX_WEBHOOK_SECRET').then((v) => Boolean(v?.trim())).catch(() => false),
+async function loadUserImessageStatus(env: Env, userId: string) {
+  const [row, hasApiKey, hasWebhookSecret] = await Promise.all([
+    env.DB.prepare(
+      `select identity_id as identityId, allowed_phone as allowedPhone, conversation_id as conversationId,
+              sandbox_id as sandboxId, model, enabled, updated_at as updatedAt
+       from imessage_channels where user_id = ?`,
+    )
+      .bind(userId)
+      .first<{
+        identityId: string;
+        allowedPhone: string;
+        conversationId: string | null;
+        sandboxId: string | null;
+        model: string | null;
+        enabled: number;
+        updatedAt: number;
+      }>(),
+    getSecret(env, userId, 'INKBOX_API_KEY').then((v) => Boolean(v?.trim())).catch(() => false),
+    getSecret(env, userId, 'INKBOX_WEBHOOK_SECRET').then((v) => Boolean(v?.trim())).catch(() => false),
   ]);
 
   let runtime: Record<string, unknown> = { state: 'sleeping' };
   if (row) {
-    const res = await textSessionStub(c.env, user.id).fetch('https://text-session/status');
+    const res = await textSessionStub(env, userId).fetch('https://text-session/status');
     runtime = (await res.json().catch(() => ({ state: 'sleeping' }))) as Record<string, unknown>;
   }
 
-  return c.json({
+  return {
     configured: Boolean(row),
     enabled: row?.enabled === 1,
-    identityId: row?.identityId ?? c.env.INKBOX_DEFAULT_IDENTITY_ID?.trim() ?? null,
-    agentHandle: c.env.INKBOX_AGENT_HANDLE?.trim() || 'eeveeai',
+    identityId: row?.identityId ?? env.INKBOX_DEFAULT_IDENTITY_ID?.trim() ?? null,
+    agentHandle: env.INKBOX_AGENT_HANDLE?.trim() || 'eeveeai',
     allowedPhone: row?.allowedPhone ?? null,
     conversationId: row?.conversationId ?? null,
     sandboxId: row?.sandboxId ?? null,
     model: row?.model ?? null,
-    hasApiKey: hasApiKey || Boolean(c.env.INKBOX_API_KEY?.trim()),
-    hasWebhookSecret: hasWebhookSecret || Boolean(c.env.INKBOX_WEBHOOK_SECRET?.trim()),
-    webhookUrl: `${(c.env.BETTER_AUTH_URL ?? 'https://eevee.work').replace(/\/+$/, '')}/webhooks/imessage`,
+    hasApiKey: hasApiKey || Boolean(env.INKBOX_API_KEY?.trim()),
+    hasWebhookSecret: hasWebhookSecret || Boolean(env.INKBOX_WEBHOOK_SECRET?.trim()),
+    webhookUrl: `${(env.BETTER_AUTH_URL ?? 'https://eevee.work').replace(/\/+$/, '')}/webhooks/imessage`,
     runtime,
-  });
+  };
+}
+
+app.get('/v1/imessage/status', async (c) => {
+  const user = c.get('user');
+  return c.json(await loadUserImessageStatus(c.env, user.id));
 });
 
 app.put('/v1/imessage/config', async (c) => {
