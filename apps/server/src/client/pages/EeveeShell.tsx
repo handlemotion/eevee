@@ -2296,7 +2296,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                     ? `Downloading Eevee v${updateStatus.version} (${updateStatus.percent}%)`
                     : `Updating Eevee to v${updateStatus.version}…`
                 }
-                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[var(--sidebar-item-active)] px-2.5 text-[12px] font-medium text-[var(--muted)] tabular-nums"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--sidebar-item-active)] px-3 text-[12px] font-medium text-[var(--muted)] tabular-nums"
               >
                 <IconArrowRotateClockwise size={13} aria-hidden="true" className="animate-spin" />
                 {updateStatus.phase === 'downloading' && updateStatus.percent > 0
@@ -2312,7 +2312,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                     ? `Restart to update to v${updateStatus.version}`
                     : `Update to v${updateStatus.version}`
                 }
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-[#007AFF] px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-[#0066E5] active:scale-[0.97]"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-[#007AFF] px-3 text-[12px] font-medium text-white transition-colors hover:bg-[#0066E5] active:scale-[0.97]"
               >
                 <IconArrowDown size={13} aria-hidden="true" />
                 Update
