@@ -38,31 +38,77 @@ const VIRTUAL_OR_CONTINUITY_INPUT_RE = /\b(virtual|teams|zoom|blackhole|loopback
 const BUILTIN_MAC_INPUT_RE = /\b(macbook|built[- ]?in|internal|studio display|imac)\b/i;
 
 /**
- * Picks the cleanest microphone deviceId for wake-word / voice capture.
+ * Creates a Web Audio `AudioContext` that never opens an OS audio output
+ * stream (`sinkId: { type: 'none' }` in Chromium 110+ / Electron).
  *
- * When the OS default input is a Bluetooth headset (e.g. AirPods Pro), macOS
- * forces the headset into low-bandwidth HFP/SCO mode with aggressive onboard
- * noise gating that degrades wake-word recall. If a built-in Mac microphone is
- * available, prefer it instead; otherwise return `undefined` to use OS default.
+ * Without `sinkId: { type: 'none' }`, a running `AudioContext` on macOS holds
+ * a live CoreAudio output unit on the system default output device even when
+ * routed to a zero-gain node, which triggers Apple's AirPods Auto-Switch to
+ * steal AirPods away from the user's iPhone.
+ */
+export function createSilentAudioContext(options: AudioContextOptions = {}): AudioContext {
+  const silentOptions = { ...options, sinkId: { type: 'none' } } as AudioContextOptions;
+  try {
+    return new AudioContext(silentOptions);
+  } catch {
+    return new AudioContext(options);
+  }
+}
+
+function stripDefaultPrefix(label: string): string {
+  return label.replace(/^(?:default|communications)\s*-\s*/i, '').trim().toLowerCase();
+}
+
+/**
+ * Picks the cleanest physical microphone `deviceId` for wake-word / voice capture.
+ *
+ * Always prefers an explicit physical `deviceId` over the virtual `'default'`
+ * device so macOS cannot silently reroute an already-open capture stream onto
+ * Bluetooth AirPods (HFP/SCO) or an iPhone Continuity Microphone when they
+ * connect nearby.
+ *
+ * Priority:
+ * 1. If the OS default is already a clean non-Bluetooth, non-virtual/Continuity
+ *    physical mic (e.g. MacBook Pro Microphone or USB mic), return its exact
+ *    physical `deviceId` (never `'default'`).
+ * 2. Otherwise (OS default is AirPods/Bluetooth or iPhone Continuity/virtual),
+ *    prefer the built-in Mac microphone, then any other clean physical mic.
  */
 export function selectPreferredMicDeviceId(devices: ReadonlyArray<AudioInputDeviceInfo>): string | undefined {
   const inputs = devices.filter((d) => d.kind === 'audioinput' && d.deviceId !== '');
   if (inputs.length === 0) return undefined;
 
+  const isCleanPhysical = (d: AudioInputDeviceInfo): boolean =>
+    d.deviceId !== 'default' &&
+    d.deviceId !== 'communications' &&
+    !BLUETOOTH_INPUT_RE.test(d.label) &&
+    !VIRTUAL_OR_CONTINUITY_INPUT_RE.test(d.label);
+
+  const cleanPhysical = inputs.filter(isCleanPhysical);
+  if (cleanPhysical.length === 0) return undefined;
+
   const defaultInput = inputs.find((d) => d.deviceId === 'default');
-  if (!defaultInput || !BLUETOOTH_INPUT_RE.test(defaultInput.label)) {
+  if (
+    defaultInput !== undefined &&
+    defaultInput.label !== '' &&
+    !BLUETOOTH_INPUT_RE.test(defaultInput.label) &&
+    !VIRTUAL_OR_CONTINUITY_INPUT_RE.test(defaultInput.label)
+  ) {
+    // Pin to the exact physical device backing the clean OS default so future
+    // Bluetooth/AirPods connections cannot hijack the virtual 'default' stream.
+    const defaultNorm = stripDefaultPrefix(defaultInput.label);
+    const matchedPhysical =
+      (defaultInput.groupId
+        ? cleanPhysical.find((d) => d.groupId !== undefined && d.groupId === defaultInput.groupId)
+        : undefined) ?? cleanPhysical.find((d) => stripDefaultPrefix(d.label) === defaultNorm);
+    if (matchedPhysical !== undefined) {
+      return matchedPhysical.deviceId;
+    }
     return undefined;
   }
 
-  const builtIn = inputs.find(
-    (d) =>
-      d.deviceId !== 'default' &&
-      d.deviceId !== 'communications' &&
-      !BLUETOOTH_INPUT_RE.test(d.label) &&
-      !VIRTUAL_OR_CONTINUITY_INPUT_RE.test(d.label) &&
-      BUILTIN_MAC_INPUT_RE.test(d.label),
-  );
-  return builtIn?.deviceId;
+  const builtIn = cleanPhysical.find((d) => BUILTIN_MAC_INPUT_RE.test(d.label));
+  return builtIn?.deviceId ?? cleanPhysical[0]?.deviceId;
 }
 
 export interface MicStream {
@@ -182,9 +228,42 @@ export function downsampleTo16k(input: Float32Array, inputSampleRate: number): F
   return out;
 }
 
+async function acquireAudioStream(
+  options: MicOptions,
+  preferredDeviceId: string | undefined,
+): Promise<MediaStream> {
+  const baseConstraints = {
+    echoCancellation: options.echoCancellation,
+    noiseSuppression: options.noiseSuppression,
+    autoGainControl: options.autoGainControl,
+    channelCount: 1,
+  };
+
+  if (preferredDeviceId !== undefined) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: { ...baseConstraints, deviceId: { exact: preferredDeviceId } },
+        video: false,
+      });
+    } catch {
+      // Fall back to ideal constraint if the exact device disappeared mid-open.
+      return navigator.mediaDevices.getUserMedia({
+        audio: { ...baseConstraints, deviceId: { ideal: preferredDeviceId } },
+        video: false,
+      });
+    }
+  }
+
+  return navigator.mediaDevices.getUserMedia({
+    audio: baseConstraints,
+    video: false,
+  });
+}
+
 export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS): Promise<MicStream> {
+  const avoidBluetooth = options.preferBuiltInOverBluetooth !== false;
   let preferredDeviceId: string | undefined;
-  if (options.preferBuiltInOverBluetooth !== false && navigator.mediaDevices?.enumerateDevices) {
+  if (avoidBluetooth && navigator.mediaDevices?.enumerateDevices) {
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       preferredDeviceId = selectPreferredMicDeviceId(devices);
@@ -193,26 +272,39 @@ export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS):
     }
   }
 
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      ...(preferredDeviceId !== undefined ? { deviceId: { ideal: preferredDeviceId } } : {}),
-      echoCancellation: options.echoCancellation,
-      noiseSuppression: options.noiseSuppression,
-      autoGainControl: options.autoGainControl,
-      channelCount: 1,
-    },
-    video: false,
-  });
+  let stream = await acquireAudioStream(options, preferredDeviceId);
 
-  // Use 16 kHz + playback latency hint for this local monitoring/wake-word
-  // AudioContext (independent of the raw MediaStream sent to WebRTC) so
-  // CoreAudio / Chromium's Audio Service wakes far less often and avoids JS
-  // resampling in the AudioWorklet.
+  // If device labels were unavailable before permission grant and getUserMedia
+  // landed on a Bluetooth/Continuity mic (e.g. AirPods or iPhone), immediately
+  // re-enumerate now that labels are unlocked and switch to the clean physical mic.
+  const initialLabel = stream.getAudioTracks()[0]?.label ?? '';
+  if (
+    avoidBluetooth &&
+    (BLUETOOTH_INPUT_RE.test(initialLabel) || VIRTUAL_OR_CONTINUITY_INPUT_RE.test(initialLabel)) &&
+    navigator.mediaDevices?.enumerateDevices
+  ) {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const betterId = selectPreferredMicDeviceId(devices);
+      if (betterId !== undefined && betterId !== preferredDeviceId) {
+        const replacement = await acquireAudioStream(options, betterId);
+        for (const track of stream.getTracks()) track.stop();
+        stream = replacement;
+      }
+    } catch {
+      // Keep the opened stream if switching fails.
+    }
+  }
+
+  // Use 16 kHz + playback latency hint + silent sink (`sinkId: { type: 'none' }`)
+  // for this local monitoring/wake-word AudioContext so CoreAudio NEVER opens an
+  // output stream (preventing AirPods Auto-Switch hijacking from iPhone) and
+  // avoids JS resampling in the AudioWorklet.
   let context: AudioContext;
   try {
-    context = new AudioContext({ sampleRate: TARGET_SAMPLE_RATE, latencyHint: 'playback' });
+    context = createSilentAudioContext({ sampleRate: TARGET_SAMPLE_RATE, latencyHint: 'playback' });
   } catch {
-    context = new AudioContext({ latencyHint: 'playback' });
+    context = createSilentAudioContext({ latencyHint: 'playback' });
   }
   const source = context.createMediaStreamSource(stream);
   const analyser = context.createAnalyser();

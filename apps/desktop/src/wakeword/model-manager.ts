@@ -29,12 +29,20 @@ export const DEFAULT_EEVEE_KEYWORDS = [
   '▁O Y E ▁E VI E @Oye_Eevee',
   '▁O Y E ▁I V Y @Oye_Eevee',
   '▁O Y E ▁ V @Oye_Eevee',
-  '▁O ▁ Y E ▁WE @Oye_Eevee',
+  '▁O Y E ▁BE @Oye_Eevee',
+  '▁O Y E ▁B I @Oye_Eevee',
+  '▁O Y E VI E @Oye_Eevee',
+  '▁O Y E B E @Oye_Eevee',
+  '▁O Y E B I @Oye_Eevee',
   '▁O ▁ Y E ▁ V @Oye_Eevee',
+  '▁O ▁ Y E ▁BE @Oye_Eevee',
+  '▁O ▁ Y E ▁B I @Oye_Eevee',
   '▁OH ▁ Y E ▁E VI E @Oye_Eevee',
   '▁OH ▁YEAH ▁E VI E @Oye_Eevee',
   '▁OH ▁YEAH ▁I V Y @Oye_Eevee',
   '▁OH ▁YEAH ▁ V @Oye_Eevee',
+  '▁OH ▁YEAH ▁BE @Oye_Eevee',
+  '▁OH ▁YEAH ▁B I @Oye_Eevee',
 ].join('\n') + '\n';
 
 /** @deprecated Use DEFAULT_EEVEE_KEYWORDS. */

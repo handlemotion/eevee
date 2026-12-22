@@ -46,43 +46,52 @@ export interface SensitivityTuning {
 
 /**
  * Maps a friendly 0.1..0.9 sensitivity slider to sherpa-onnx KWS parameters.
- * Higher sensitivity -> higher boosting score + slightly lower threshold.
+ * Higher sensitivity -> higher boosting score + lower threshold.
  *
- * Tuned empirically against English and Spanish TTS voices on the GigaSpeech
- * Zipformer 3.3M model so default (0.55) lands at score 2.16 / threshold 0.20
- * (0 false positives across English & Spanish negatives while staying forgiving
- * of everyday volume and accents).
+ * Tuned empirically against English and Spanish voices on the GigaSpeech
+ * Zipformer 3.3M model with `maxActivePaths: 12` so default (0.55) lands at
+ * score 2.31 / threshold 0.14 (forgiving of casual, un-enunciated English &
+ * Spanish speech while staying clean on everyday negatives).
  */
 export function sensitivityToKwsTuning(sensitivity: number): SensitivityTuning {
   const clamped = Math.max(0.1, Math.min(0.9, sensitivity));
-  const keywordsScore = Number((1.5 + clamped * 1.2).toFixed(2));
-  const keywordsThreshold = Number((0.36 - clamped * 0.29).toFixed(2));
+  const keywordsScore = Number((1.65 + clamped * 1.2).toFixed(2));
+  const keywordsThreshold = Number((0.28 - clamped * 0.25).toFixed(2));
   return { keywordsScore, keywordsThreshold };
 }
 
 /**
  * Empirically validated GigaSpeech 3.3M BPE token sequences covering English
- * ("Hey Eevee") and Spanish / bilingual ("Oye Eevee", "Hey Ivi" / "Oye Ivi")
- * acoustic paths with 0 false positives across English & Spanish hard negatives
- * (e.g. "heavy", "TV", "evening", "everybody", "Oye dime", "Oye mira",
- * "Oye vive", "Oh yeah we should leave").
+ * ("Hey Eevee") and Spanish / bilingual ("Oye Eevee", "Oye Ivi") acoustic
+ * paths, including Spanish bilabial /b/~/β/ realizations of "v" and sinalefa
+ * (joined vowels without a word-boundary pause between "Oye" and "Eevee").
  */
 const EEVEE_BILINGUAL_KEYWORDS: readonly { tokens: string; tag: 'Hey_Eevee' | 'Oye_Eevee' }[] = [
+  // English "Hey Eevee"
   { tokens: '▁HE Y ▁E E VE E', tag: 'Hey_Eevee' },
   { tokens: '▁HE Y ▁E VI E', tag: 'Hey_Eevee' },
   { tokens: '▁HE Y ▁E V Y', tag: 'Hey_Eevee' },
   { tokens: '▁HE Y ▁I V Y', tag: 'Hey_Eevee' },
   { tokens: '▁HE Y ▁ V', tag: 'Hey_Eevee' },
+  // Spanish "Oye Eevee" (/v/ and Spanish bilabial /b/~/β/, spaced + joined sinalefa)
   { tokens: '▁O Y E ▁E E VE E', tag: 'Oye_Eevee' },
   { tokens: '▁O Y E ▁E VI E', tag: 'Oye_Eevee' },
   { tokens: '▁O Y E ▁I V Y', tag: 'Oye_Eevee' },
   { tokens: '▁O Y E ▁ V', tag: 'Oye_Eevee' },
-  { tokens: '▁O ▁ Y E ▁WE', tag: 'Oye_Eevee' },
+  { tokens: '▁O Y E ▁BE', tag: 'Oye_Eevee' },
+  { tokens: '▁O Y E ▁B I', tag: 'Oye_Eevee' },
+  { tokens: '▁O Y E VI E', tag: 'Oye_Eevee' },
+  { tokens: '▁O Y E B E', tag: 'Oye_Eevee' },
+  { tokens: '▁O Y E B I', tag: 'Oye_Eevee' },
   { tokens: '▁O ▁ Y E ▁ V', tag: 'Oye_Eevee' },
+  { tokens: '▁O ▁ Y E ▁BE', tag: 'Oye_Eevee' },
+  { tokens: '▁O ▁ Y E ▁B I', tag: 'Oye_Eevee' },
   { tokens: '▁OH ▁ Y E ▁E VI E', tag: 'Oye_Eevee' },
   { tokens: '▁OH ▁YEAH ▁E VI E', tag: 'Oye_Eevee' },
   { tokens: '▁OH ▁YEAH ▁I V Y', tag: 'Oye_Eevee' },
   { tokens: '▁OH ▁YEAH ▁ V', tag: 'Oye_Eevee' },
+  { tokens: '▁OH ▁YEAH ▁BE', tag: 'Oye_Eevee' },
+  { tokens: '▁OH ▁YEAH ▁B I', tag: 'Oye_Eevee' },
 ];
 
 const EEVEE_PHRASE_PATTERN = /^(?:(?:hey|hi|ok|okay|oye|hola|ey)\s+)?(?:eevee|evie|evee|ivi|evi)$/i;
@@ -174,6 +183,9 @@ export class HeyGranolaWakeWordEngine {
         provider: 'cpu',
         debug: 0,
       },
+      // Wider beam prevents competing English/Spanish keyword prefixes from
+      // pruning each other out (sherpa-onnx default is 4).
+      maxActivePaths: 12,
       keywordsFile,
       keywordsScore,
       keywordsThreshold,

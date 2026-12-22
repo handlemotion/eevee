@@ -1,3 +1,5 @@
+import { createSilentAudioContext } from './mic.js';
+
 /**
  * Pre-connect speech capture buffer for instant wake-word responsiveness.
  *
@@ -510,7 +512,7 @@ export async function createStartupAudioBuffer(
     };
   }
 
-  const context = new AudioContext();
+  const context = createSilentAudioContext();
   try {
     if (context.state === 'suspended') {
       await context.resume();

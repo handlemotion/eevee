@@ -25,7 +25,7 @@ test('sensitivityToKwsTuning maps 0.1..0.9 monotonically and clamps out-of-range
 
   assert.deepEqual(sensitivityToKwsTuning(-5), sensitivityToKwsTuning(0.1));
   assert.deepEqual(sensitivityToKwsTuning(99), sensitivityToKwsTuning(0.9));
-  assert.deepEqual(balanced, { keywordsScore: 2.16, keywordsThreshold: 0.2 });
+  assert.deepEqual(balanced, { keywordsScore: 2.31, keywordsThreshold: 0.14 });
 });
 
 test('buildKeywordLines emits bilingual English + Spanish Eevee variants and falls back for custom phrases', (t) => {
@@ -39,7 +39,8 @@ test('buildKeywordLines emits bilingual English + Spanish Eevee variants and fal
   assert.ok(eeveeLines.includes('▁HE Y ▁E E VE E @Hey_Eevee'));
   assert.ok(eeveeLines.includes('▁HE Y ▁ V @Hey_Eevee'));
   assert.ok(eeveeLines.includes('▁O Y E ▁E E VE E @Oye_Eevee'));
-  assert.ok(eeveeLines.includes('▁O ▁ Y E ▁WE @Oye_Eevee'));
+  assert.ok(eeveeLines.includes('▁O Y E ▁BE @Oye_Eevee'));
+  assert.ok(eeveeLines.includes('▁O Y E B I @Oye_Eevee'));
   assert.ok(eeveeLines.some((line) => line.endsWith('@Hey_Eevee')));
   assert.ok(eeveeLines.some((line) => line.endsWith('@Oye_Eevee')));
 
@@ -177,7 +178,7 @@ test('shouldReopenWakeMic detects ended tracks, default input device switches, a
   );
 });
 
-test('selectPreferredMicDeviceId prefers built-in Mac mic over AirPods Bluetooth HFP and keeps non-BT defaults', () => {
+test('selectPreferredMicDeviceId pins to physical non-BT/non-Continuity mics and avoids AirPods and iPhone', () => {
   const withAirPodsDefault = [
     { kind: 'audioinput', deviceId: 'default', label: 'Default - AirPods (Bluetooth)' },
     { kind: 'audioinput', deviceId: 'iphone-id', label: 'iPhone de Rodrigo Microphone' },
@@ -187,12 +188,30 @@ test('selectPreferredMicDeviceId prefers built-in Mac mic over AirPods Bluetooth
   ];
   assert.equal(selectPreferredMicDeviceId(withAirPodsDefault), 'mbp-mic-id');
 
-  // When OS default is already built-in or an external USB mic, keep OS default (undefined).
-  const withUsbDefault = [
-    { kind: 'audioinput', deviceId: 'default', label: 'Default - Shure MV7 (USB)' },
+  // When OS default is an iPhone Continuity Microphone, also prefer the built-in Mac mic.
+  const withContinuityDefault = [
+    { kind: 'audioinput', deviceId: 'default', label: 'Default - iPhone de Rodrigo Microphone' },
+    { kind: 'audioinput', deviceId: 'iphone-id', label: 'iPhone de Rodrigo Microphone' },
     { kind: 'audioinput', deviceId: 'mbp-mic-id', label: 'MacBook Pro Microphone (Built-in)' },
   ];
-  assert.equal(selectPreferredMicDeviceId(withUsbDefault), undefined);
+  assert.equal(selectPreferredMicDeviceId(withContinuityDefault), 'mbp-mic-id');
+
+  // When OS default is a clean USB mic, pin to its exact physical deviceId (never virtual 'default')
+  // so AirPods connecting later cannot hijack the open stream.
+  const withUsbDefault = [
+    { kind: 'audioinput', deviceId: 'default', label: 'Default - Shure MV7 (USB)', groupId: 'grp-shure' },
+    { kind: 'audioinput', deviceId: 'shure-id', label: 'Shure MV7 (USB)', groupId: 'grp-shure' },
+    { kind: 'audioinput', deviceId: 'mbp-mic-id', label: 'MacBook Pro Microphone (Built-in)', groupId: 'grp-mbp' },
+  ];
+  assert.equal(selectPreferredMicDeviceId(withUsbDefault), 'shure-id');
+
+  // When OS default is AirPods and there is no built-in Mac mic (e.g. Mac Studio), fall back to USB mic.
+  const macStudioWithUsb = [
+    { kind: 'audioinput', deviceId: 'default', label: 'Default - AirPods Pro (Bluetooth)' },
+    { kind: 'audioinput', deviceId: 'airpods-id', label: 'AirPods Pro (Bluetooth)' },
+    { kind: 'audioinput', deviceId: 'shure-id', label: 'Shure MV7 (USB)' },
+  ];
+  assert.equal(selectPreferredMicDeviceId(macStudioWithUsb), 'shure-id');
 });
 
 test('SentencePiece Viterbi tokenizer matches GigaSpeech BPE tokens and formats Hey Eevee', (t) => {

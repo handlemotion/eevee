@@ -503,6 +503,7 @@ async function boot(): Promise<void> {
   let liveStartedAt = 0;
   let liveTimer: number | undefined;
   let mic: MicStream | undefined;
+  let micMode: 'wake' | 'call' | undefined;
   let micOpenInFlight: Promise<MicStream | undefined> | undefined;
   let unsubscribeMicEnded: (() => void) | undefined;
   let wakeMicStartedAt = 0;
@@ -1210,28 +1211,41 @@ async function boot(): Promise<void> {
     syncMicLevelMeter();
   });
 
-  async function ensureMicrophone(): Promise<MicStream | undefined> {
-    if (mic !== undefined && mic.isAlive()) return mic;
-    if (mic !== undefined && !mic.isAlive()) {
+  async function ensureMicrophone(mode: 'wake' | 'call' = 'wake'): Promise<MicStream | undefined> {
+    if (mic !== undefined && mic.isAlive() && micMode === mode) return mic;
+    if (micOpenInFlight !== undefined) {
+      await micOpenInFlight;
+      if (mic !== undefined && mic.isAlive() && micMode === mode) return mic;
+    }
+    if (mic !== undefined) {
+      wakeBridge?.pauseStreaming();
       releaseMicrophone();
     }
-    if (micOpenInFlight !== undefined) return micOpenInFlight;
 
     micOpenInFlight = (async (): Promise<MicStream | undefined> => {
       try {
+        // Keep idle wake-word capture free of WebRTC AEC/NS/AGC so macOS does
+        // not activate VoiceProcessingIO (which touches the default output
+        // device and steals AirPods from iPhone) and does not mangle quiet or
+        // accented wake-word speech. Enable full WebRTC AEC only during live calls.
+        const isCall = mode === 'call';
         const opened = await openMicrophone({
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+          echoCancellation: isCall,
+          noiseSuppression: isCall,
+          autoGainControl: isCall,
+          preferBuiltInOverBluetooth: true,
         });
         mic = opened;
+        micMode = mode;
         unsubscribeMicEnded?.();
         unsubscribeMicEnded = opened.onEnded(() => {
           addLog('Microphone track ended — recovering default audio input…');
           void recoverWakeMicrophone('track_ended');
         });
         syncMicLevelMeter();
-        addLog(`Microphone ready (${opened.inputLabel || 'default input'}, WebRTC AEC enabled).`);
+        addLog(
+          `Microphone ready (${opened.inputLabel || 'default input'}, ${isCall ? 'WebRTC AEC enabled' : 'raw wake capture'}).`,
+        );
         return opened;
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
@@ -1255,6 +1269,7 @@ async function boot(): Promise<void> {
     unsubscribeMicLevel = undefined;
     mic?.stop();
     mic = undefined;
+    micMode = undefined;
     wakeMicStartedAt = 0;
     renderVisualizer(0, phase, false);
   }
@@ -1332,7 +1347,7 @@ async function boot(): Promise<void> {
       }
       return;
     }
-    const opened = await ensureMicrophone();
+    const opened = await ensureMicrophone('wake');
     if (opened === undefined) return;
     if (wakeBridge === undefined) {
       wakeBridge = new WakeWordBridge({
@@ -1372,7 +1387,7 @@ async function boot(): Promise<void> {
     showMainError(null);
     if (currentView !== 'main') setView('main');
 
-    const opened = await ensureMicrophone();
+    const opened = await ensureMicrophone('call');
     if (opened === undefined) {
       startingSession = false;
       return;

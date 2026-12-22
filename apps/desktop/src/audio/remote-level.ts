@@ -1,3 +1,5 @@
+import { createSilentAudioContext } from './mic.js';
+
 /**
  * Measures real-time remote AI speech amplitude (0..1) from the WebRTC
  * `<audio>` element's `MediaStream` without interfering with playback.
@@ -85,7 +87,7 @@ export class RemoteAudioMonitor {
     if (typeof AudioContext === 'undefined') return;
     try {
       if (this.ctx === undefined || this.ctx.state === 'closed') {
-        this.ctx = new AudioContext();
+        this.ctx = createSilentAudioContext();
       }
       if (this.ctx.state === 'suspended') {
         void this.ctx.resume().catch(() => undefined);

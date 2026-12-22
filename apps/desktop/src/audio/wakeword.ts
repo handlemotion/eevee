@@ -48,8 +48,9 @@ export class WakeAudioNormalizer {
 
     const desiredGain =
       rms >= noiseFloorRms ? Math.min(maxGain, Math.max(0.5, targetRms / rms)) : 1;
-    // Fast attack for 160 ms chunks so the first syllable ("Hey"/"Oye") reaches target RMS immediately.
-    const alpha = desiredGain < this.gain ? 0.55 : 0.5;
+    // Fast upward attack for 160 ms chunks so the first syllable ("Hey"/"Oye")
+    // of quiet or casual speech reaches target RMS immediately.
+    const alpha = desiredGain > this.gain ? 0.78 : 0.45;
     this.gain += (desiredGain - this.gain) * alpha;
 
     const out = new Float32Array(input.length);
