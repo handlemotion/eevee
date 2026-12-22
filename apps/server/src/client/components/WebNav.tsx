@@ -102,9 +102,7 @@ export function WebNav({
       aria-label={user ? `${user.name || user.email} settings` : 'Account and settings'}
       aria-current={current === 'general' ? 'page' : undefined}
       className={`inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full p-0 transition-[transform,box-shadow] active:scale-[0.96] ${
-        isRail
-          ? 'h-7 w-7 border-0 bg-transparent'
-          : 'h-9 w-9 border-0 bg-transparent'
+        isRail ? 'h-7 w-7 border-0 bg-transparent' : 'h-9 w-9 border-0 bg-transparent'
       }`}
     >
       <span
@@ -120,7 +118,12 @@ export function WebNav({
   const items = (
     <>
       <Pill variant={variant} label="Chat" active={current === 'chat'} onClick={() => onSelect('chat')}>
-        <MiniOrb size="2xs" live={orbLive} />
+        {/* Fit the 18px orb into the same 14px slot as the other tab icons so padding and labels line up. */}
+        <span className={`inline-flex shrink-0 items-center justify-center ${isRail ? 'h-3.5 w-3.5' : 'h-4 w-4'}`}>
+          <span className={`inline-flex ${isRail ? 'scale-[0.78]' : 'scale-[0.89]'}`}>
+            <MiniOrb size="2xs" live={orbLive} />
+          </span>
+        </span>
       </Pill>
       <Pill
         variant={variant}
@@ -147,9 +150,7 @@ export function WebNav({
         active={current === 'connections'}
         onClick={() => onSelect('connections')}
         badge={
-          connectionsAttention ? (
-            <span className={`${dotCorner} h-1.5 w-1.5 rounded-full bg-[var(--warn)]`} />
-          ) : null
+          connectionsAttention ? <span className={`${dotCorner} h-1.5 w-1.5 rounded-full bg-[var(--warn)]`} /> : null
         }
       >
         {icon(IconPuzzle, current === 'connections', variant)}
@@ -165,15 +166,17 @@ export function WebNav({
 
   if (isRail) {
     return (
-      <nav
-        aria-label="Primary"
-        className="pointer-events-none fixed top-1/2 left-3 z-20 hidden -translate-y-1/2 flex-col items-start gap-1 pl-[env(safe-area-inset-left)] select-none md:flex"
-      >
-        <div className="pointer-events-auto flex flex-col items-start gap-1">
-          {items}
-          <div className="mt-2">{avatar}</div>
+      <>
+        <nav
+          aria-label="Primary"
+          className="pointer-events-none fixed top-1/2 left-3 z-20 hidden -translate-y-1/2 flex-col items-start gap-1 pl-[env(safe-area-inset-left)] select-none md:flex"
+        >
+          <div className="pointer-events-auto flex flex-col items-start gap-1">{items}</div>
+        </nav>
+        <div className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-20 hidden md:flex">
+          {avatar}
         </div>
-      </nav>
+      </>
     );
   }
 
