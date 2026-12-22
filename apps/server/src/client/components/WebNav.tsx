@@ -34,24 +34,26 @@ interface PillProps {
   children: ReactNode;
   /** Badge rendered over the icon corner (and inline after the label on wide rails). */
   badge?: ReactNode;
+  /** Never show the label (the Eevee orb, like the desktop top rail). */
+  iconOnly?: boolean;
 }
 
-function Pill({ variant, label, title, active, onClick, children, badge }: PillProps) {
+function Pill({ variant, label, title, active, onClick, children, badge, iconOnly }: PillProps) {
   const base =
     'relative inline-flex cursor-pointer items-center justify-center gap-2 rounded-full whitespace-nowrap text-[13px] font-normal leading-none transition-[background-color,color,transform] active:scale-[0.96]';
   const look =
     variant === 'rail'
-      ? `h-10 w-10 border border-[var(--canvas-border)] shadow-[0_1px_2px_rgba(0,0,0,0.06),0_4px_14px_rgba(0,0,0,0.06)] xl:w-auto xl:px-3.5 ${
+      ? `h-7 border-0 ${iconOnly ? 'w-7' : 'w-7 lg:w-auto lg:px-2.5'} ${
           active
             ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
-            : 'bg-[var(--canvas-bg)] text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
+            : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
         }`
       : `h-9 min-w-9 border-0 px-2.5 sm:h-8 ${
           active
             ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
             : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
         }`;
-  const labelClass = variant === 'rail' ? 'hidden xl:inline' : 'hidden sm:inline';
+  const labelClass = iconOnly ? 'sr-only' : variant === 'rail' ? 'hidden lg:inline' : 'hidden sm:inline';
   return (
     <button
       type="button"
@@ -71,7 +73,7 @@ function Pill({ variant, label, title, active, onClick, children, badge }: PillP
 function icon(Icon: typeof IconBrain, active: boolean, variant: WebNavProps['variant']) {
   return (
     <Icon
-      size={16}
+      size={variant === 'rail' ? 14 : 16}
       aria-hidden="true"
       className={`shrink-0 transition-colors ${variant === 'bar' ? 'sm:h-3.5 sm:w-3.5' : ''} ${
         active ? 'text-[var(--sidebar-nav-icon-active)]' : 'text-[var(--sidebar-nav-icon)]'
@@ -91,8 +93,8 @@ export function WebNav({
   onSelect,
 }: WebNavProps) {
   const isRail = variant === 'rail';
-  const dotCorner = isRail ? 'absolute top-1.5 right-1.5 xl:hidden' : 'absolute top-1.5 right-1.5 sm:hidden';
-  const dotInline = isRail ? 'hidden xl:inline-flex' : 'hidden sm:inline-flex';
+  const dotCorner = isRail ? 'absolute top-0.5 right-0.5 lg:hidden' : 'absolute top-1.5 right-1.5 sm:hidden';
+  const dotInline = isRail ? 'hidden lg:inline-flex' : 'hidden sm:inline-flex';
 
   const avatar = (
     <button
@@ -103,7 +105,7 @@ export function WebNav({
       aria-current={current === 'general' ? 'page' : undefined}
       className={`inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full p-0 transition-[transform,box-shadow] active:scale-[0.96] ${
         isRail
-          ? 'h-10 w-10 border border-[var(--canvas-border)] bg-[var(--canvas-bg)] shadow-[0_1px_2px_rgba(0,0,0,0.06),0_4px_14px_rgba(0,0,0,0.06)]'
+          ? 'h-7 w-7 border-0 bg-transparent'
           : 'h-9 w-9 border-0 bg-transparent'
       }`}
     >
@@ -119,10 +121,8 @@ export function WebNav({
 
   const items = (
     <>
-      <Pill variant={variant} label="Eevee" active={current === 'chat'} onClick={() => onSelect('chat')}>
-        <span className="inline-flex h-5 w-5 items-center justify-center">
-          <MiniOrb size="2xs" live={orbLive} />
-        </span>
+      <Pill variant={variant} label="Chat" active={current === 'chat'} onClick={() => onSelect('chat')}>
+        <MiniOrb size="2xs" live={orbLive} />
       </Pill>
       <Pill
         variant={variant}
@@ -169,9 +169,9 @@ export function WebNav({
     return (
       <nav
         aria-label="Primary"
-        className="pointer-events-none fixed top-1/2 left-3 z-20 hidden -translate-y-1/2 flex-col items-start gap-2 pl-[env(safe-area-inset-left)] select-none md:flex xl:left-5"
+        className="pointer-events-none fixed top-1/2 left-3 z-20 hidden -translate-y-1/2 flex-col items-start gap-1 pl-[env(safe-area-inset-left)] select-none md:flex lg:left-4"
       >
-        <div className="pointer-events-auto flex flex-col items-start gap-2">
+        <div className="pointer-events-auto flex flex-col items-start gap-1">
           {items}
           <div className="mt-2">{avatar}</div>
         </div>
