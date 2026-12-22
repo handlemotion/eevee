@@ -22,7 +22,7 @@ import { getBoatAuthStatus, userBoatKey } from '../boat/auth.js';
 import { BOAT_READY_STATES, BoatClient } from '../boat/client.js';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
-import { createInputRequest, InputError, listAvailableInputNames } from '../inputs/store.js';
+import { createInputRequest, InputError } from '../inputs/store.js';
 import { mintBridgeToken } from '../imessage/bridge-auth.js';
 import { buildChatBridgeLaunchScript, EEVEE_BRIDGE_DRAIN_SCRIPT } from '../imessage/bridge-script.js';
 import {
@@ -47,15 +47,26 @@ import {
   buildTaskMcpConfig,
   callCloudMcpTool,
   createMcpTurnExecutor,
-  getCloudMcpLiveToolset,
   listConnectedMcpSources,
 } from '../mcp/store.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
-import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
 import { MemoryEngine } from '../memory/engine.js';
-import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS } from '../memory/tools.js';
+import {
+  CLARIFICATION_GUIDANCE_INSTRUCTION,
+  executeMemoryTool,
+  isMemoryToolName,
+  MEMORY_LIVE_TOOLS,
+  SOFT_MEMORY_GUIDANCE_INSTRUCTION,
+} from '../memory/tools.js';
 import { evaluateInlineDelegationRedirect, selectAdaptiveThinkingLevel } from '../chat/routing.js';
+import {
+  assemblePromptSections,
+  buildEeveeTurnContext,
+  captureObviousEntitiesFromTurn,
+  formatActiveTasksContext,
+  formatVaultMetadataContext,
+} from '../chat/turn-context.js';
 import { computeNextCheckDelayMs, runProactiveCheck } from '../proactive/engine.js';
 import { isReadOnlyCandidate } from '../proactive/mcp-generic.js';
 import { resolveProactiveModelAdapter } from '../proactive/model.js';
@@ -71,7 +82,6 @@ import type { ProactiveAlertStatus, ProactiveDeliveryPayload, ProactiveRunSummar
 import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { broadcastInputRequestUpdated } from '../tasks/notify.js';
-import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
 
 export { COALESCE_MS, DEFAULT_CHAT_MODEL };
 export const IDLE_STOP_MS = 10 * 60_000; // 10 minutes
@@ -981,86 +991,32 @@ export class TextSession extends DurableObject<Env> {
     });
 
     try {
-      const locationAndWeatherPromise = (async () => {
-        const loc = await loadUserLocation(this.env.DB, userId).catch(() => null);
-        const wx = loc
-          ? await fetchFastWeather(loc, {
-              timeoutMs: 300,
-              waitUntil: (p) => this.ctx.waitUntil(p),
-            }).catch(() => null)
-          : null;
-        return { location: loc, weather: wx };
-      })();
+      const turnContext = await buildEeveeTurnContext({
+        env: this.env,
+        userId,
+        channel: 'imessage',
+        memoryEngine,
+        queryText: userText,
+        maxRecentItems: 10,
+        weatherTimeoutMs: 300,
+        maxRunningTasks: 5,
+        onlineDesktopOnly: true,
+        waitUntil: (p) => this.ctx.waitUntil(p),
+      });
 
-      const runningTasksWithRuntimePromise = (async () => {
-        const tasks = await this.env.DB.prepare(
-          "select id, description, status from tasks where user_id = ? and status in ('queued', 'provisioning', 'running', 'paused') order by updated_at desc limit 5",
-        )
-          .bind(userId)
-          .all<{ id: string; description: string; status: string }>()
-          .then((r) => r.results)
-          .catch(() => []);
-        if (tasks.length === 0) {
-          return { runningTasks: tasks, rtByTask: new Map() };
-        }
-        const rtByTask = await listTaskRuntimeStatesByTaskIds(
-          this.env,
-          userId,
-          tasks.map((t) => t.id),
-        ).catch(() => new Map());
-        return { runningTasks: tasks, rtByTask };
-      })();
-
-      const [
-        memoryContext,
-        continuityContext,
+      const {
         mcpToolset,
-        { runningTasks, rtByTask },
+        memorySeed,
+        crossChannelContinuity,
+        timeContext,
+        ambientContext,
+        desktopComputer: onlineDesktopCua,
+        runningTasks,
+        runtimeByTask,
         availableInputs,
-        { location, weather },
-        onlineDesktopCua,
-      ] = await Promise.all([
-        memoryEngine.buildSessionMemoryContext({ maxRecentItems: 10, queryText: userText }).catch(() => ''),
-        buildCrossChannelContinuityContext(this.env.DB, userId, { currentChannel: 'imessage' }).catch(() => ''),
-        getCloudMcpLiveToolset(this.env, userId).catch(() => ({
-          declarations: [],
-          contextHint: '',
-          connectedServerCount: 0,
-          enabledToolCount: 0,
-        })),
-        runningTasksWithRuntimePromise,
-        listAvailableInputNames(this.env, userId).catch(() => []),
-        locationAndWeatherPromise,
-        this.env.DB.prepare(
-          "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' and last_seen_at > ? order by last_seen_at desc limit 5",
-        )
-          .bind(userId, Date.now() - 5 * 60_000)
-          .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
-          .then(
-            (res) =>
-              (res.results ?? []).find((row) => {
-                try {
-                  const caps = JSON.parse(row.capabilities) as unknown;
-                  return Array.isArray(caps) && (caps.includes('cua') || caps.includes('computer-tasks'));
-                } catch {
-                  return false;
-                }
-              }) ?? null,
-          )
-          .catch(() => null),
-      ]);
+        vaultItems,
+      } = turnContext;
 
-      const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
-      const activeTasksSummary = runningTasks
-        .map((t) => {
-          const rt = rtByTask.get(t.id);
-          const effStatus = resolveEffectiveTaskStatus(t.status, rt);
-          if (effStatus === 'paused') {
-            return `- [PAUSED, internal id: ${t.id}] ${t.description} — waiting on user: "${rt?.pauseMessage ?? 'paused'}"`;
-          }
-          return `- [${effStatus}] ${t.description} (internal id: ${t.id})`;
-        })
-        .join('\n');
       const secureInputsHint =
         availableInputs.length > 0
           ? `Sealed secure inputs ready to pass to workers: ${availableInputs.map((i) => i.name).join(', ')}.`
@@ -1084,25 +1040,32 @@ export class TextSession extends DurableObject<Env> {
         }
       }
 
-      const systemSections = [
-        EEVEE_TEXT_SYSTEM_INSTRUCTION,
-        PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
-        timeContext.trim(),
-        ambientContext ? ambientContext.trim() : '',
-        memoryContext.trim() ? `Relevant memory:\n${memoryContext.trim()}` : '',
-        continuityContext.trim() ? continuityContext.trim() : '',
-        mcpToolset.contextHint ? mcpToolset.contextHint.trim() : '',
-        desktopCuaHint,
-        secureInputsHint,
-        activeWatchesHint,
-        recentProactiveHint,
-        leadingModelReplies.length > 0
-          ? `Recent message you just sent the user (they may be replying directly to this):\n${leadingModelReplies.join('\n')}`
-          : '',
-        activeTasksSummary
-          ? `Internal in-progress/paused work (hidden from user — never mention tasks, sandboxes, or IDs; if PAUSED and user confirms they did the step, call resume_task immediately):\n${activeTasksSummary}`
-          : '',
-      ].filter(Boolean);
+      const systemInstruction = assemblePromptSections({
+        staticSections: [
+          EEVEE_TEXT_SYSTEM_INSTRUCTION,
+          PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
+          CLARIFICATION_GUIDANCE_INSTRUCTION,
+          memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
+        ],
+        semiStaticSections: [
+          mcpToolset.contextHint,
+          desktopCuaHint,
+          formatVaultMetadataContext(vaultItems),
+          secureInputsHint,
+        ],
+        volatileSections: [
+          timeContext,
+          ambientContext,
+          memorySeed.enabled && memorySeed.context.trim() ? `Relevant memory:\n${memorySeed.context.trim()}` : '',
+          crossChannelContinuity,
+          activeWatchesHint,
+          recentProactiveHint,
+          leadingModelReplies.length > 0
+            ? `Recent message you just sent the user (they may be replying directly to this):\n${leadingModelReplies.join('\n')}`
+            : '',
+          formatActiveTasksContext(runningTasks, runtimeByTask, 'imessage'),
+        ],
+      });
 
       const resolvedModel = resolveEdgeGeminiModel(channel.model);
       const effectiveThinkingLevel =
@@ -1111,6 +1074,7 @@ export class TextSession extends DurableObject<Env> {
           : selectAdaptiveThinkingLevel('auto', [{ role: 'user', text: userText }]);
       const functionDeclarations = this.buildEdgeFunctionDeclarations(mcpToolset.declarations);
       const availableToolNames = functionDeclarations.map((d) => d.name);
+      const toolNamesUsed = new Set<string>();
       let delegationRedirectedOnce = false;
       const contents = buildGeminiContents(recentHistory, userText, {
         ...(lastMessageId ? { messageId: lastMessageId } : {}),
@@ -1129,6 +1093,7 @@ export class TextSession extends DurableObject<Env> {
       };
 
       const executeTool = async (name: string, args: Record<string, unknown>) => {
+          toolNamesUsed.add(name);
           if (name === 'web_search') {
             if (!apiKey) return { error: 'web_search is handled natively by ChatGPT.' };
             const query = typeof args.query === 'string' ? args.query : '';
@@ -1397,7 +1362,7 @@ export class TextSession extends DurableObject<Env> {
             accessToken: chatgptAccessToken,
             model: chatgptModel?.trim() || this.env.CHATGPT_MODEL?.trim() || DEFAULT_CHATGPT_MODEL,
             thinkingLevel: effectiveThinkingLevel,
-            systemInstruction: systemSections.join('\n\n'),
+            systemInstruction,
             contents,
             functionDeclarations,
             onBeforeRound,
@@ -1408,7 +1373,7 @@ export class TextSession extends DurableObject<Env> {
             model: resolvedModel.model,
             thinkingLevel: effectiveThinkingLevel,
             fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
-            systemInstruction: systemSections.join('\n\n'),
+            systemInstruction,
             contents,
             functionDeclarations,
             onBeforeRound,
@@ -1425,19 +1390,22 @@ export class TextSession extends DurableObject<Env> {
         this.appendConversationMessage('model', replyText);
 
         this.ctx.waitUntil(
-          memoryEngine
-            .ingestSession({
-              deviceId: 'imessage',
-              ...(chatgptAccessToken ? { chatgptAccessToken } : {}),
-              ...(chatgptModel ? { chatgptModel } : {}),
-              ...(apiKey ? { apiKey } : {}),
-              ...(this.env.MEMORY_MODEL?.trim() ? { model: this.env.MEMORY_MODEL.trim() } : {}),
-              turns: [
-                { source: 'user', text: userText },
-                { source: 'model', text: replyText },
-              ],
-            })
-            .catch(() => {}),
+          Promise.all([
+            captureObviousEntitiesFromTurn(this.env.DB, userId, userText, toolNamesUsed).catch(() => {}),
+            memoryEngine
+              .ingestSession({
+                deviceId: 'imessage',
+                ...(chatgptAccessToken ? { chatgptAccessToken } : {}),
+                ...(chatgptModel ? { chatgptModel } : {}),
+                ...(apiKey ? { apiKey } : {}),
+                ...(this.env.MEMORY_MODEL?.trim() ? { model: this.env.MEMORY_MODEL.trim() } : {}),
+                turns: [
+                  { source: 'user', text: userText },
+                  { source: 'model', text: replyText },
+                ],
+              })
+              .catch(() => {}),
+          ]),
         );
       } else if (result.ok && result.suppressed && lastReactionSent) {
         this.appendConversationMessage('model', `[reacted with ${lastReactionSent}]`);

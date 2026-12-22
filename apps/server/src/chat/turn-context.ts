@@ -1,0 +1,591 @@
+/**
+ * Unified per-turn context builder, prompt-cache-friendly prompt assembler,
+ * and zero-LLM deterministic entity capture fallback shared across Chat, iMessage, and Voice.
+ *
+ * Kept strictly free of `cloudflare:workers` imports so Node unit tests can import it directly.
+ */
+
+import type { AmbientWeather, UserLocation } from '@eevee/shared';
+import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
+import type { Env } from '../env.js';
+import { listAvailableInputNames } from '../inputs/store.js';
+import { getCloudMcpLiveToolset } from '../mcp/store.js';
+import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
+import { MemoryEngine } from '../memory/engine.js';
+import { upsertPerson, type PersonRecord } from '../memory/people.js';
+import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
+import { listVault } from '../vault/store.js';
+
+export type EeveeTurnChannel = 'chat' | 'imessage' | 'voice';
+
+export interface DesktopComputerSummary {
+  id: string;
+  name: string;
+  capabilities: string[];
+  lastSeenAt: number;
+}
+
+export interface ActiveTaskRow {
+  id: string;
+  title: string | null;
+  description: string;
+  status: string;
+  target: string;
+}
+
+export type CloudMcpToolset = Awaited<ReturnType<typeof getCloudMcpLiveToolset>>;
+export type TaskRuntimeStateMap = Awaited<ReturnType<typeof listTaskRuntimeStatesByTaskIds>>;
+export type AvailableInputList = Awaited<ReturnType<typeof listAvailableInputNames>>;
+export type VaultItemList = Awaited<ReturnType<typeof listVault>>;
+
+export interface BuildEeveeTurnContextOptions {
+  env: Env;
+  userId: string;
+  channel: EeveeTurnChannel;
+  memoryEngine?: MemoryEngine;
+  queryText?: string;
+  maxRecentItems?: number;
+  timeZone?: string;
+  /** Optional pre-resolved location (e.g. from Cloudflare `request.cf` or settings) to skip a D1 round-trip. */
+  location?: UserLocation | null;
+  weatherTimeoutMs?: number;
+  memoryTimeoutMs?: number;
+  includeTasks?: boolean;
+  includeAvailableInputs?: boolean;
+  includeVault?: boolean;
+  /** When true, only return a desktop computer seen within the last 5 minutes with CUA capabilities. */
+  onlineDesktopOnly?: boolean;
+  maxRunningTasks?: number;
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+export interface EeveeTurnContext {
+  mcpToolset: CloudMcpToolset;
+  memorySeed: { enabled: boolean; context: string };
+  crossChannelContinuity: string;
+  location: UserLocation | null;
+  weather: AmbientWeather | null;
+  timeContext: string;
+  ambientContext: string;
+  desktopComputer: DesktopComputerSummary | null;
+  runningTasks: ActiveTaskRow[];
+  runtimeByTask: TaskRuntimeStateMap;
+  availableInputs: AvailableInputList;
+  vaultItems: VaultItemList;
+}
+
+export interface AssemblePromptSectionsInput {
+  staticSections: ReadonlyArray<string | null | undefined | false>;
+  semiStaticSections?: ReadonlyArray<string | null | undefined | false>;
+  volatileSections?: ReadonlyArray<string | null | undefined | false>;
+  separator?: string;
+}
+
+/**
+ * Assembles system prompt sections in strict prompt-cache-friendly order:
+ * 1. Static rules (persona, proactivity, clarification policy, memory guidance)
+ * 2. Semi-static context (MCP hints, desktop availability, Vault metadata, sealed inputs)
+ * 3. Volatile per-turn context (time, weather, memory seed, continuity, watches, active tasks)
+ */
+export function assemblePromptSections(input: AssemblePromptSectionsInput): string {
+  const separator = input.separator ?? '\n\n';
+  const ordered = [
+    ...input.staticSections,
+    ...(input.semiStaticSections ?? []),
+    ...(input.volatileSections ?? []),
+  ];
+  const cleaned: string[] = [];
+  for (const section of ordered) {
+    if (typeof section !== 'string') continue;
+    const trimmed = section.trim();
+    if (trimmed) cleaned.push(trimmed);
+  }
+  return cleaned.join(separator);
+}
+
+export function formatVaultMetadataContext(vaultItems: VaultItemList): string {
+  if (vaultItems.length === 0) return '';
+  const vaultLines = vaultItems
+    .slice(0, 20)
+    .map((v) => `- ${v.title} (${v.kind}, ref: ${v.name}${v.url ? `, ${v.url}` : ''})`)
+    .join('\n');
+  return `Saved Vault items available to delegated work (metadata only, never ask the user for these again unless missing):\n${vaultLines}`;
+}
+
+export function formatActiveTasksContext(
+  runningTasks: ActiveTaskRow[],
+  runtimeByTask: TaskRuntimeStateMap,
+  channel: 'chat' | 'imessage',
+): string {
+  if (runningTasks.length === 0) return '';
+  const taskLines = runningTasks
+    .map((t) => {
+      const rt = runtimeByTask.get(t.id);
+      const effStatus = resolveEffectiveTaskStatus(t.status, rt);
+      if (channel === 'imessage') {
+        if (effStatus === 'paused') {
+          return `- [PAUSED, internal id: ${t.id}] ${t.description} — waiting on user: "${rt?.pauseMessage ?? 'paused'}"`;
+        }
+        return `- [${effStatus}] ${t.description} (internal id: ${t.id})`;
+      }
+      const label = t.title || t.description.slice(0, 80);
+      if (effStatus === 'paused') {
+        return `- [PAUSED, id=${t.id}] ${label} — waiting on user: "${rt?.pauseMessage ?? 'paused'}"`;
+      }
+      return `- [${effStatus}, id=${t.id}] ${label}`;
+    })
+    .join('\n');
+
+  if (channel === 'imessage') {
+    return `Internal in-progress/paused work (hidden from user — never mention tasks, sandboxes, or IDs; if PAUSED and user confirms they did the step, call resume_task immediately):\n${taskLines}`;
+  }
+  return `Active/paused background work (internal only — never cite raw IDs or sandbox jargon to the user; if a task is PAUSED and the user says they completed the action, call resume_task immediately):\n${taskLines}`;
+}
+
+async function resolveDesktopComputer(
+  db: D1Database,
+  userId: string,
+  onlineOnly: boolean,
+): Promise<DesktopComputerSummary | null> {
+  const { results } = await db
+    .prepare(
+      "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' order by last_seen_at desc limit 5",
+    )
+    .bind(userId)
+    .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
+    .catch(() => ({ results: [] }));
+
+  const rows: DesktopComputerSummary[] = (results ?? []).map((r) => {
+    let capabilities: string[] = [];
+    try {
+      const parsed = JSON.parse(r.capabilities) as unknown;
+      if (Array.isArray(parsed)) capabilities = parsed.filter((x): x is string => typeof x === 'string');
+    } catch {
+      // Ignore malformed capabilities
+    }
+    return { id: r.id, name: r.name, capabilities, lastSeenAt: r.lastSeenAt };
+  });
+  if (rows.length === 0) return null;
+
+  const onlineThreshold = Date.now() - 5 * 60_000;
+  const onlineCua = rows.find(
+    (r) => r.lastSeenAt > onlineThreshold && (r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks')),
+  );
+  if (onlineCua) return onlineCua;
+  if (onlineOnly) return null;
+
+  const anyCua = rows.find((r) => r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks'));
+  if (anyCua) return anyCua;
+  return rows[0] ?? null;
+}
+
+/**
+ * Fetches all per-turn context for Chat, iMessage, or Voice in a single parallel wave
+ * (zero sequential waterfalls) with bounded timeouts on weather and memory seeding.
+ */
+export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions): Promise<EeveeTurnContext> {
+  const { env, userId, channel } = opts;
+  const memoryEngine = opts.memoryEngine ?? new MemoryEngine(env.DB, userId);
+  const weatherTimeoutMs = opts.weatherTimeoutMs ?? 280;
+  const memoryTimeoutMs = opts.memoryTimeoutMs ?? 350;
+  const includeTasks = opts.includeTasks ?? channel !== 'voice';
+  const includeAvailableInputs = opts.includeAvailableInputs ?? channel !== 'voice';
+  const includeVault = opts.includeVault ?? channel !== 'voice';
+  const onlineDesktopOnly = opts.onlineDesktopOnly ?? channel !== 'chat';
+  const maxRunningTasks = opts.maxRunningTasks ?? 6;
+
+  const locationAndWeatherPromise = (async () => {
+    const loc =
+      opts.location !== undefined
+        ? opts.location
+        : await loadUserLocation(env.DB, userId).catch(() => null);
+    const wx = loc
+      ? await fetchFastWeather(loc, {
+          timeoutMs: weatherTimeoutMs,
+          ...(opts.waitUntil ? { waitUntil: opts.waitUntil } : {}),
+        }).catch(() => null)
+      : null;
+    return { location: loc, weather: wx };
+  })();
+
+  const runningTasksWithRuntimePromise = includeTasks
+    ? (async () => {
+        const runningTasks = await env.DB.prepare(
+          "select id, title, description, status, target from tasks where user_id = ? and status in ('queued', 'provisioning', 'running', 'paused') order by updated_at desc limit ?",
+        )
+          .bind(userId, maxRunningTasks)
+          .all<ActiveTaskRow>()
+          .then((r) => r.results ?? [])
+          .catch(() => []);
+        if (runningTasks.length === 0) {
+          return { runningTasks, runtimeByTask: new Map() as TaskRuntimeStateMap };
+        }
+        const runtimeByTask = await listTaskRuntimeStatesByTaskIds(
+          env,
+          userId,
+          runningTasks.map((t) => t.id),
+        ).catch(() => new Map() as TaskRuntimeStateMap);
+        return { runningTasks, runtimeByTask };
+      })()
+    : Promise.resolve({ runningTasks: [] as ActiveTaskRow[], runtimeByTask: new Map() as TaskRuntimeStateMap });
+
+  const [
+    mcpToolset,
+    memorySeed,
+    crossChannelContinuity,
+    { location, weather },
+    desktopComputer,
+    { runningTasks, runtimeByTask },
+    availableInputs,
+    vaultItems,
+  ] = await Promise.all([
+    getCloudMcpLiveToolset(env, userId).catch(
+      (): CloudMcpToolset => ({
+        declarations: [],
+        contextHint: '',
+        connectedServerCount: 0,
+        enabledToolCount: 0,
+      }),
+    ),
+    Promise.race([
+      memoryEngine
+        .loadSessionMemorySeed({
+          ...(opts.queryText?.trim() ? { queryText: opts.queryText.trim() } : {}),
+          ...(typeof opts.maxRecentItems === 'number' ? { maxRecentItems: opts.maxRecentItems } : {}),
+        })
+        .catch(() => ({ enabled: false, context: '' })),
+      new Promise<{ enabled: boolean; context: string }>((resolve) =>
+        setTimeout(() => resolve({ enabled: true, context: '' }), memoryTimeoutMs),
+      ),
+    ]),
+    buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: channel }).catch(() => ''),
+    locationAndWeatherPromise,
+    resolveDesktopComputer(env.DB, userId, onlineDesktopOnly).catch(() => null),
+    runningTasksWithRuntimePromise,
+    includeAvailableInputs ? listAvailableInputNames(env, userId).catch(() => []) : Promise.resolve([]),
+    includeVault ? listVault(env, userId).catch(() => []) : Promise.resolve([]),
+  ]);
+
+  const { timeContext, ambientContext } = buildAmbientContextStrings({
+    location,
+    weather,
+    ...(opts.timeZone?.trim() ? { timeZone: opts.timeZone.trim() } : {}),
+  });
+
+  return {
+    mcpToolset,
+    memorySeed,
+    crossChannelContinuity,
+    location,
+    weather,
+    timeContext,
+    ambientContext,
+    desktopComputer,
+    runningTasks,
+    runtimeByTask,
+    availableInputs,
+    vaultItems,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Zero-LLM Deterministic Post-Turn Contact / Entity Capture Fallback
+// ---------------------------------------------------------------------------
+
+const RELATIONSHIP_CANONICAL: Record<string, string> = {
+  mom: 'mom',
+  mother: 'mom',
+  mama: 'mom',
+  mamá: 'mom',
+  dad: 'dad',
+  father: 'dad',
+  papa: 'dad',
+  papá: 'dad',
+  wife: 'wife',
+  esposa: 'wife',
+  husband: 'husband',
+  esposo: 'husband',
+  partner: 'partner',
+  girlfriend: 'girlfriend',
+  novia: 'girlfriend',
+  boyfriend: 'boyfriend',
+  novio: 'boyfriend',
+  sister: 'sister',
+  hermana: 'sister',
+  brother: 'brother',
+  hermano: 'brother',
+  son: 'son',
+  hijo: 'son',
+  daughter: 'daughter',
+  hija: 'daughter',
+  boss: 'boss',
+  jefe: 'boss',
+  manager: 'manager',
+  'co-founder': 'co-founder',
+  cofounder: 'co-founder',
+  assistant: 'assistant',
+  dentist: 'dentist',
+  dentista: 'dentist',
+  doctor: 'doctor',
+  lawyer: 'lawyer',
+  accountant: 'accountant',
+  therapist: 'therapist',
+  landlord: 'landlord',
+};
+
+const RELATIONSHIP_PATTERN = Object.keys(RELATIONSHIP_CANONICAL)
+  .sort((a, b) => b.length - a.length)
+  .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('|');
+
+const GENERIC_EMAIL_LOCAL_PARTS = new Set([
+  'noreply',
+  'no-reply',
+  'donotreply',
+  'do-not-reply',
+  'notifications',
+  'notification',
+  'mailer-daemon',
+  'support',
+  'help',
+  'info',
+  'sales',
+  'billing',
+  'admin',
+  'contact',
+  'team',
+  'hello',
+  'office',
+  'privacy',
+  'security',
+  'postmaster',
+]);
+
+const NON_NAME_WORDS = new Set([
+  'my',
+  'her',
+  'his',
+  'their',
+  'the',
+  'this',
+  'that',
+  'our',
+  'your',
+  'email',
+  'mail',
+  'phone',
+  'number',
+  'cell',
+  'mobile',
+  'contact',
+  'whatsapp',
+  'text',
+  'call',
+  'order',
+  'tracking',
+  'invoice',
+  'account',
+  'ticket',
+  'flight',
+  'confirmation',
+  'code',
+  'pin',
+  'otp',
+  'password',
+  'here',
+  'there',
+  'yes',
+  'yeah',
+  'yep',
+  'sure',
+  'ok',
+  'okay',
+  'thanks',
+  'please',
+  'el',
+  'la',
+  'su',
+  'mi',
+  'correo',
+  'numero',
+  'número',
+  'telefono',
+  'teléfono',
+  'cel',
+  'celular',
+]);
+
+const CONTACT_CUE_RE =
+  /\b(email|e-mail|mail|phone|number|cell|mobile|tel|whatsapp|contact|correo|tel[eé]fono|n[uú]mero|cel|celular)\b/i;
+
+const EMAIL_RE = /\b([a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,120}\.[a-zA-Z]{2,12})\b/;
+
+// International phone (+CC ...) or clearly formatted phone with separators/parens (never bare 10-digit order IDs).
+const INTL_PHONE_RE = /(?<!\w)(\+\d{1,3}[\s.-]?(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{2,4})(?!\w)/;
+const FORMATTED_PHONE_RE = /(?<!\w)(\(\d{2,4}\)\s*\d{3,4}[\s.-]\d{4}|\d{2,3}[\s.-]\d{3,4}[\s.-]\d{4})(?!\w)/;
+const DATE_LIKE_RE = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$|^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/;
+
+function titleCase(word: string): string {
+  if (!word) return '';
+  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+}
+
+function cleanPhoneCandidate(raw: string): string | null {
+  const trimmed = raw.trim().replace(/[.,;:!?]+$/, '');
+  if (!trimmed || DATE_LIKE_RE.test(trimmed)) return null;
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 15) return null;
+  return trimmed;
+}
+
+function extractHumanNameFromEmail(email: string): string | null {
+  const local = (email.split('@')[0] ?? '').toLowerCase();
+  if (!local || GENERIC_EMAIL_LOCAL_PARTS.has(local)) return null;
+  // Only infer a name when the local part is clean alphabetic tokens like "maria" or "alex.rivera".
+  if (!/^[a-z]{2,20}([._-][a-z]{2,20})?$/.test(local)) return null;
+  const parts = local.split(/[._-]/).filter(Boolean);
+  if (parts.length === 0 || parts.some((p) => GENERIC_EMAIL_LOCAL_PARTS.has(p) || NON_NAME_WORDS.has(p))) {
+    return null;
+  }
+  return parts.map(titleCase).join(' ');
+}
+
+function isPlausiblePersonName(candidate: string): boolean {
+  const cleaned = candidate.trim();
+  if (cleaned.length < 2 || cleaned.length > 60) return false;
+  const words = cleaned.split(/\s+/);
+  if (words.length > 3) return false;
+  for (const w of words) {
+    const bare = w.replace(/\.$/, '').toLowerCase();
+    if (!bare || NON_NAME_WORDS.has(bare) || RELATIONSHIP_CANONICAL[bare]) return false;
+    if (!/^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'.-]*$/.test(w)) return false;
+  }
+  return true;
+}
+
+export interface ExtractedContactEntity {
+  name: string;
+  relationship?: string;
+  aliases?: string[];
+  email?: string;
+  phone?: string;
+}
+
+export function extractObviousContactEntity(userText: string): ExtractedContactEntity | null {
+  const raw = userText.trim();
+  if (!raw || raw.length > 600) return null;
+
+  // Strip URLs so numeric IDs or tokens inside links never trigger false positives.
+  const withoutUrls = raw.replace(/https?:\/\/\S+/gi, ' ').trim();
+  if (!withoutUrls) return null;
+
+  const emailMatch = EMAIL_RE.exec(withoutUrls);
+  const rawEmail = emailMatch?.[1]?.toLowerCase() ?? null;
+  const emailLocal = rawEmail ? rawEmail.split('@')[0] ?? '' : '';
+  const email = rawEmail && !GENERIC_EMAIL_LOCAL_PARTS.has(emailLocal) ? rawEmail : null;
+
+  const intlPhoneMatch = INTL_PHONE_RE.exec(withoutUrls);
+  const formattedPhoneMatch = intlPhoneMatch ? null : FORMATTED_PHONE_RE.exec(withoutUrls);
+  const rawPhone = intlPhoneMatch?.[1] ?? formattedPhoneMatch?.[1] ?? null;
+  const phone = rawPhone ? cleanPhoneCandidate(rawPhone) : null;
+
+  if (!email && !phone) return null;
+
+  const hasContactCue = CONTACT_CUE_RE.test(withoutUrls);
+
+  // 1. Check for a known relationship keyword (e.g. "mom", "my dentist", "co-founder", "mamá").
+  const relRe = new RegExp(`\\b(${RELATIONSHIP_PATTERN})\\b`, 'i');
+  const relMatch = relRe.exec(withoutUrls);
+  if (relMatch) {
+    const rawRel = relMatch[1]!.toLowerCase();
+    const relationship = RELATIONSHIP_CANONICAL[rawRel] ?? rawRel;
+
+    // Look for an explicit proper name paired with the relationship:
+    // e.g. "mom is Maria, +52...", "my mom Maria's email is...", "my dentist Dr. Morales is..."
+    let explicitName: string | null = null;
+    const afterRelPatterns = [
+      new RegExp(
+        `\\b${rawRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+(?:is|es|se llama)\\s+((?:Dr\\.?\\s+)?[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'-]+(?:\\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'-]+)?)`,
+      ),
+      new RegExp(
+        `\\b${rawRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+((?:Dr\\.?\\s+)?[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'-]+(?:\\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'-]+)?)(?:'s|\\b)`,
+      ),
+    ];
+    for (const pat of afterRelPatterns) {
+      const m = pat.exec(withoutUrls);
+      if (m?.[1] && isPlausiblePersonName(m[1])) {
+        explicitName = m[1].trim();
+        break;
+      }
+    }
+
+    const name = explicitName ?? titleCase(relationship);
+    const aliases = explicitName ? [relationship] : undefined;
+    return {
+      name,
+      relationship,
+      ...(aliases ? { aliases } : {}),
+      ...(email ? { email } : {}),
+      ...(phone ? { phone } : {}),
+    };
+  }
+
+  // 2. Explicit person name + contact cue:
+  // e.g. "Alex's email is alex@acme.co", "Maria's number is +52...", "email for Alex is ...", "el correo de Maria es ..."
+  const explicitNamePatterns = [
+    /\b((?:Dr\.?\s+)?[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'-]+(?:\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'-]+)?)'s\s+(?:email|e-mail|phone|number|cell|mobile|whatsapp|contact)\b/,
+    /\b(?:email|e-mail|phone|number|cell|mobile|contact)\s+(?:for|of)\s+((?:Dr\.?\s+)?[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'-]+(?:\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'-]+)?)\b/i,
+    /\b(?:correo|tel[eé]fono|n[uú]mero|cel(?:ular)?)\s+de\s+((?:Dr\.?\s+)?[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'-]+(?:\s+[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'-]+)?)\b/i,
+  ];
+  for (const pat of explicitNamePatterns) {
+    const m = pat.exec(withoutUrls);
+    if (m?.[1] && isPlausiblePersonName(m[1])) {
+      return {
+        name: m[1].trim(),
+        ...(email ? { email } : {}),
+        ...(phone ? { phone } : {}),
+      };
+    }
+  }
+
+  // 3. Casual clarifying answer with possessive pronoun + contact cue + human-looking email:
+  // e.g. "her email is maria@example.com", "his email is alex.rivera@acme.com", "su correo es maria@example.com"
+  if (email && hasContactCue && /\b(her|his|their|su)\s+(?:email|e-mail|mail|correo)\b/i.test(withoutUrls)) {
+    const inferredName = extractHumanNameFromEmail(email);
+    if (inferredName) {
+      return {
+        name: inferredName,
+        email,
+        ...(phone ? { phone } : {}),
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Lightweight, zero-LLM post-turn fallback that saves obvious contact details
+ * supplied by the user when the model forgot to call `save_person`.
+ */
+export async function captureObviousEntitiesFromTurn(
+  db: D1Database,
+  userId: string,
+  userText: string,
+  toolNamesUsed: Iterable<string>,
+): Promise<PersonRecord | null> {
+  for (const name of toolNamesUsed) {
+    if (name === 'save_person') return null;
+  }
+
+  const entity = extractObviousContactEntity(userText);
+  if (!entity) return null;
+
+  return upsertPerson(db, userId, {
+    name: entity.name,
+    ...(entity.relationship ? { relationship: entity.relationship } : {}),
+    ...(entity.aliases ? { aliases: entity.aliases } : {}),
+    ...(entity.email ? { email: entity.email } : {}),
+    ...(entity.phone ? { phone: entity.phone } : {}),
+  });
+}

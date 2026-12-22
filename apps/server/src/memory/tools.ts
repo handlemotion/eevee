@@ -2,13 +2,20 @@ import { MemoryEngine, normalizeMemoryKind } from './engine.js';
 import { lookupPeople, upsertPerson } from './people.js';
 import { MEMORY_ITEM_KINDS, type MemoryItemKind } from './types.js';
 
+export const CLARIFICATION_GUIDANCE_INSTRUCTION =
+  'Resolve first, ask once, save forever: ' +
+  'Before asking the user for a name, email, phone number, or past detail, silently check lookup_person, recall_memory, and connected tools (such as email or contacts). ' +
+  'For reversible or low-stakes requests, act on sensible defaults without asking unnecessary follow-ups or multi-question checklists. ' +
+  'Ask ONE short, natural question only when a single missing detail genuinely blocks the action or is risky to guess (for example, texting mom when she is not in known people or contacts). ' +
+  'As soon as the user supplies the missing person or fact, silently call save_person or remember right away so you never have to ask again.';
+
 export const SOFT_MEMORY_GUIDANCE_INSTRUCTION =
   'You have a cross-device memory of the user provided silently at session start and searchable with recall_memory and lookup_person. ' +
   'Treat memories as quiet background awareness — never rigid rules. ' +
   'Weave recalled context in naturally without saying "according to my memory" or reciting stored notes. ' +
   'Always follow the user’s current tone, mood, and request over past habits, and if a memory feels outdated, check lightly rather than assuming. ' +
-  'Proactively call remember (for facts/preferences/open loops) or save_person (when you learn someone’s name, relationship, email, phone, or handle) silently without announcing it or slowing down your answer. ' +
-  'Use lookup_person before asking the user for someone’s email or phone number, recall_memory when they refer to something from the past not in your current awareness, and forget_memory if they ask you to forget something.';
+  'Proactively call remember (for durable facts, preferences, or open loops) or save_person (when you learn someone’s name, relationship, email, phone, or handle) silently without announcing it or slowing down your answer. ' +
+  'Use lookup_person before asking for someone’s contact info, recall_memory when they refer to something from the past not in current awareness, and forget_memory if they ask you to forget something.';
 
 export const MEMORY_TOOL_NAMES = [
   'recall_memory',

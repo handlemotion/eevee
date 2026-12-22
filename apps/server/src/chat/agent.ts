@@ -22,9 +22,8 @@ import {
   type InputRequestView,
   type UserLocation,
 } from '@eevee/shared';
-import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
-import { createInputRequest, InputError, listAvailableInputNames } from '../inputs/store.js';
+import { createInputRequest, InputError } from '../inputs/store.js';
 import {
   DEFAULT_EDGE_CHAT_MODEL,
   FALLBACK_EDGE_CHAT_MODEL,
@@ -40,10 +39,15 @@ import {
   type GeminiFunctionDeclaration,
   type ThinkingLevel,
 } from '../imessage/edge-chat.js';
-import { createMcpTurnExecutor, getCloudMcpLiveToolset } from '../mcp/store.js';
-import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
+import { createMcpTurnExecutor } from '../mcp/store.js';
 import { MemoryEngine } from '../memory/engine.js';
-import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
+import {
+  CLARIFICATION_GUIDANCE_INSTRUCTION,
+  executeMemoryTool,
+  isMemoryToolName,
+  MEMORY_LIVE_TOOLS,
+  SOFT_MEMORY_GUIDANCE_INSTRUCTION,
+} from '../memory/tools.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
 import {
   formatActiveWatchesContext,
@@ -57,12 +61,18 @@ import { executePlacesTool } from '../reflex/places.js';
 import { executeServerTimerTool } from '../reflex/timers.js';
 import { broadcastInputRequestUpdated } from '../tasks/notify.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
-import { listVault } from '../vault/store.js';
 import {
   evaluateInlineDelegationRedirect,
   selectAdaptiveThinkingLevel,
   StreamingMarkdownCleaner,
 } from './routing.js';
+import {
+  assemblePromptSections,
+  buildEeveeTurnContext,
+  captureObviousEntitiesFromTurn,
+  formatActiveTasksContext,
+  formatVaultMetadataContext,
+} from './turn-context.js';
 
 export interface UnifiedChatInputMessage {
   role: 'user' | 'model';
@@ -172,40 +182,6 @@ export function buildMultimodalGeminiContents(messages: UnifiedChatInputMessage[
   return normalized;
 }
 
-async function resolveOnlineDesktopComputer(
-  db: D1Database,
-  userId: string,
-): Promise<{ id: string; name: string; capabilities: string[]; lastSeenAt: number } | null> {
-  const { results } = await db
-    .prepare(
-      "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' order by last_seen_at desc limit 5",
-    )
-    .bind(userId)
-    .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
-    .catch(() => ({ results: [] }));
-
-  const rows = (results ?? []).map((r) => {
-    let capabilities: string[] = [];
-    try {
-      const parsed = JSON.parse(r.capabilities) as unknown;
-      if (Array.isArray(parsed)) capabilities = parsed.filter((x): x is string => typeof x === 'string');
-    } catch {
-      // Ignore malformed capabilities
-    }
-    return { id: r.id, name: r.name, capabilities, lastSeenAt: r.lastSeenAt };
-  });
-  if (rows.length === 0) return null;
-
-  const onlineThreshold = Date.now() - 5 * 60_000;
-  const onlineCua = rows.find(
-    (r) => r.lastSeenAt > onlineThreshold && (r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks')),
-  );
-  if (onlineCua) return onlineCua;
-  const anyCua = rows.find((r) => r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks'));
-  if (anyCua) return anyCua;
-  return rows[0] ?? null;
-}
-
 export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<UnifiedChatResult> {
   const { env, userId, apiKey } = input;
   const thinkingLevel = resolveChatThinkingLevel(input.mode, input.messages);
@@ -224,74 +200,19 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const latestUserQuery =
     [...input.messages].reverse().find((m) => m.role === 'user' && m.text.trim())?.text.trim() ?? '';
 
-  // Single-wave parallel context fetch: chain weather off location and runtime states
-  // off active tasks so zero sequential D1/network waterfalls delay the first token.
-  const locationAndWeatherPromise = (async () => {
-    const loc =
-      input.location !== undefined
-        ? input.location
-        : await loadUserLocation(env.DB, userId).catch(() => null);
-    const wx = loc
-      ? await fetchFastWeather(loc, {
-          timeoutMs: 280,
-          ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
-        }).catch(() => null)
-      : null;
-    return { location: loc, weather: wx };
-  })();
-
-  const recentTasksWithRuntimePromise = (async () => {
-    const recentTasks = await env.DB.prepare(
-      "select id, title, description, status, target from tasks where user_id = ? and status in ('queued', 'provisioning', 'running', 'paused') order by updated_at desc limit 6",
-    )
-      .bind(userId)
-      .all<{ id: string; title: string | null; description: string; status: string; target: string }>()
-      .then((r) => r.results ?? [])
-      .catch(() => []);
-    if (recentTasks.length === 0) {
-      return { recentTasksRaw: recentTasks, runtimeByTask: new Map() };
-    }
-    const runtimeByTask = await listTaskRuntimeStatesByTaskIds(
+  // Single-wave parallel context fetch via shared turn-context builder + proactive DO context.
+  const [turnContext, proactiveCtx] = await Promise.all([
+    buildEeveeTurnContext({
       env,
       userId,
-      recentTasks.map((t) => t.id),
-    ).catch(() => new Map());
-    return { recentTasksRaw: recentTasks, runtimeByTask };
-  })();
-
-  const [
-    mcpToolset,
-    memorySeed,
-    voiceContinuity,
-    { location, weather },
-    desktopComputer,
-    { recentTasksRaw, runtimeByTask },
-    availableInputs,
-    vaultItems,
-    proactiveCtx,
-  ] = await Promise.all([
-    getCloudMcpLiveToolset(env, userId).catch(() => ({
-      declarations: [],
-      contextHint: '',
-      connectedServerCount: 0,
-      enabledToolCount: 0,
-    })),
-    Promise.race([
-      memoryEngine
-        .loadSessionMemorySeed({
-          ...(latestUserQuery ? { queryText: latestUserQuery } : {}),
-        })
-        .catch(() => ({ enabled: false, context: '' })),
-      new Promise<{ enabled: boolean; context: string }>((resolve) =>
-        setTimeout(() => resolve({ enabled: true, context: '' }), 350),
-      ),
-    ]),
-    buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: 'chat' }).catch(() => ''),
-    locationAndWeatherPromise,
-    resolveOnlineDesktopComputer(env.DB, userId).catch(() => null),
-    recentTasksWithRuntimePromise,
-    listAvailableInputNames(env, userId).catch(() => []),
-    listVault(env, userId).catch(() => []),
+      channel: 'chat',
+      memoryEngine,
+      ...(latestUserQuery ? { queryText: latestUserQuery } : {}),
+      ...(input.timeZone?.trim() ? { timeZone: input.timeZone.trim() } : {}),
+      ...(input.location !== undefined ? { location: input.location } : {}),
+      ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+      onlineDesktopOnly: false,
+    }),
     env.TEXT_SESSIONS
       ? Promise.race([
           env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`))
@@ -309,28 +230,23 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       : Promise.resolve({ watches: [] as ProactiveWatchRecord[], recentAlerts: [] as ProactiveAlertRecord[] }),
   ]);
 
-  const { timeContext, ambientContext } = buildAmbientContextStrings({
+  const {
+    mcpToolset,
+    memorySeed,
+    crossChannelContinuity,
     location,
-    weather,
-    ...(input.timeZone?.trim() ? { timeZone: input.timeZone.trim() } : {}),
-  });
-
-  const systemParts: string[] = [
-    resolveUnifiedChatSystemInstruction(input.systemInstruction),
-    PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
     timeContext,
-  ];
-  if (ambientContext.trim()) {
-    systemParts.push(ambientContext.trim());
-  }
+    ambientContext,
+    desktopComputer,
+    runningTasks,
+    runtimeByTask,
+    availableInputs,
+    vaultItems,
+  } = turnContext;
+
   const activeWatchesHint = formatActiveWatchesContext(proactiveCtx.watches ?? []);
-  if (activeWatchesHint) {
-    systemParts.push(activeWatchesHint);
-  }
   const recentProactiveHint = formatRecentProactiveContext(proactiveCtx.recentAlerts ?? []);
-  if (recentProactiveHint) {
-    systemParts.push(recentProactiveHint);
-  }
+
   // Preserve leading model message(s) (e.g. a proactive nudge at the start of the window)
   // before buildMultimodalGeminiContents trims leading orphan model turns.
   const leadingModelTurns: string[] = [];
@@ -341,58 +257,37 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       break;
     }
   }
-  if (leadingModelTurns.length > 0) {
-    systemParts.push(
-      `Recent message you just sent the user (they are replying directly to this):\n${leadingModelTurns.join('\n')}`,
-    );
-  }
-  if (memorySeed.enabled) {
-    systemParts.push(SOFT_MEMORY_GUIDANCE_INSTRUCTION);
-    if (memorySeed.context.trim()) {
-      systemParts.push(`Relevant user memory:\n${memorySeed.context.trim()}`);
-    }
-  }
-  if (voiceContinuity.trim()) {
-    systemParts.push(voiceContinuity.trim());
-  }
-  if (mcpToolset.contextHint) {
-    systemParts.push(mcpToolset.contextHint);
-  }
-  if (desktopComputer) {
-    systemParts.push(
-      `Connected desktop available: "${desktopComputer.name}" (use delegate_task with target: "computer" when the user wants actions performed on their Mac).`,
-    );
-  }
-  if (vaultItems.length > 0) {
-    const vaultLines = vaultItems
-      .slice(0, 20)
-      .map((v) => `- ${v.title} (${v.kind}, ref: ${v.name}${v.url ? `, ${v.url}` : ''})`)
-      .join('\n');
-    systemParts.push(
-      `Saved Vault items available to delegated work (metadata only, never ask the user for these again unless missing):\n${vaultLines}`,
-    );
-  }
-  if (availableInputs.length > 0) {
-    systemParts.push(
-      `Sealed secure inputs already provided by the user (pass via delegate_task inputNames or resume_task; raw values are never in chat): ${availableInputs.map((i) => i.name).join(', ')}.`,
-    );
-  }
-  if (recentTasksRaw.length > 0) {
-    const taskLines = recentTasksRaw
-      .map((t) => {
-        const rt = runtimeByTask.get(t.id);
-        const effStatus = resolveEffectiveTaskStatus(t.status, rt);
-        const label = t.title || t.description.slice(0, 80);
-        if (effStatus === 'paused') {
-          return `- [PAUSED, id=${t.id}] ${label} — waiting on user: "${rt?.pauseMessage ?? 'paused'}"`;
-        }
-        return `- [${effStatus}, id=${t.id}] ${label}`;
-      })
-      .join('\n');
-    systemParts.push(
-      `Active/paused background work (internal only — never cite raw IDs or sandbox jargon to the user; if a task is PAUSED and the user says they completed the action, call resume_task immediately):\n${taskLines}`,
-    );
-  }
+
+  const systemInstruction = assemblePromptSections({
+    staticSections: [
+      resolveUnifiedChatSystemInstruction(input.systemInstruction),
+      PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
+      CLARIFICATION_GUIDANCE_INSTRUCTION,
+      memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
+    ],
+    semiStaticSections: [
+      mcpToolset.contextHint,
+      desktopComputer
+        ? `Connected desktop available: "${desktopComputer.name}" (use delegate_task with target: "computer" when the user wants actions performed on their Mac).`
+        : '',
+      formatVaultMetadataContext(vaultItems),
+      availableInputs.length > 0
+        ? `Sealed secure inputs already provided by the user (pass via delegate_task inputNames or resume_task; raw values are never in chat): ${availableInputs.map((i) => i.name).join(', ')}.`
+        : '',
+    ],
+    volatileSections: [
+      timeContext,
+      ambientContext,
+      memorySeed.enabled && memorySeed.context.trim() ? `Relevant user memory:\n${memorySeed.context.trim()}` : '',
+      crossChannelContinuity,
+      activeWatchesHint,
+      recentProactiveHint,
+      leadingModelTurns.length > 0
+        ? `Recent message you just sent the user (they are replying directly to this):\n${leadingModelTurns.join('\n')}`
+        : '',
+      formatActiveTasksContext(runningTasks, runtimeByTask, 'chat'),
+    ],
+  });
 
   // Build unified function declarations: web_search, delegate_task, pause/resume/cancel, secure inputs, confirmation, memory, Cloud MCP.
   const declarations: GeminiFunctionDeclaration[] = [
@@ -599,6 +494,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const sessionId = input.sessionId?.trim() || 'web-chat';
   const useChatGpt = Boolean(input.chatgptAccessToken);
   const availableToolNames = declarations.map((d) => d.name);
+  const toolNamesUsed = new Set<string>();
   let delegationRedirectedOnce = false;
   const mcpExecutor = createMcpTurnExecutor(env, userId, {
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
@@ -606,6 +502,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   });
 
   const executeTool = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      toolNamesUsed.add(name);
       if (name === 'web_search') {
         const query = typeof args.query === 'string' ? args.query.trim() : '';
         if (!query) return { error: 'query is required' };
@@ -882,7 +779,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         accessToken: input.chatgptAccessToken,
         model: cgModel,
         thinkingLevel,
-        systemInstruction: systemParts.join('\n\n'),
+        systemInstruction,
         contents,
         functionDeclarations: declarations,
         executeTool,
@@ -890,6 +787,11 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
       });
       flushStreamCleaner();
+      if (cgResult.ok && latestUserQuery && input.waitUntil) {
+        input.waitUntil(
+          captureObviousEntitiesFromTurn(env.DB, userId, latestUserQuery, toolNamesUsed).catch(() => {}),
+        );
+      }
       for (const q of cgResult.searchQueries) {
         if (!searchQueries.includes(q)) searchQueries.push(q);
       }
@@ -927,7 +829,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       model,
       thinkingLevel,
       fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
-      systemInstruction: systemParts.join('\n\n'),
+      systemInstruction,
       contents,
       functionDeclarations: declarations,
       ...(emitStreamDelta ? { onTextDelta: emitStreamDelta } : {}),
@@ -935,6 +837,11 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       executeTool,
     });
     flushStreamCleaner();
+    if (result.ok && latestUserQuery && input.waitUntil) {
+      input.waitUntil(
+        captureObviousEntitiesFromTurn(env.DB, userId, latestUserQuery, toolNamesUsed).catch(() => {}),
+      );
+    }
 
     return {
       ok: result.ok,

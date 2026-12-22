@@ -21,16 +21,14 @@ import {
   type ThinkingLevel,
   type UserLocation,
 } from '@eevee/shared';
-import {
-  buildAmbientContextStrings,
-  fetchFastWeather,
-  loadUserLocation,
-} from '../context/ambient.js';
+import { assemblePromptSections, buildEeveeTurnContext } from '../chat/turn-context.js';
 import type { Env } from '../env.js';
-import { getCloudMcpLiveToolset } from '../mcp/store.js';
-import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
 import { MemoryEngine } from '../memory/engine.js';
-import { MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
+import {
+  CLARIFICATION_GUIDANCE_INSTRUCTION,
+  MEMORY_LIVE_TOOLS,
+  SOFT_MEMORY_GUIDANCE_INSTRUCTION,
+} from '../memory/tools.js';
 import { DEFAULT_CHATGPT_MODEL } from '../openai/responses-chat.js';
 import { PROACTIVE_FOLLOW_THROUGH_GUIDANCE, PROACTIVE_LIVE_TOOLS } from '../proactive/tools.js';
 import { getSecret } from '../secrets.js';
@@ -183,61 +181,34 @@ export async function createCloudLiveInteraction(
 
   const memoryEngine = new MemoryEngine(env.DB, userId);
 
-  // Single-wave parallel startup: resolve provider key, MCP tools, memory seed,
-  // cross-channel continuity, location + weather, and desktop computer status simultaneously.
-  const locationAndWeatherPromise = (async () => {
-    const loc =
-      input.location !== undefined
-        ? input.location
-        : await loadUserLocation(env.DB, userId).catch(() => null);
-    const wx = loc
-      ? await fetchFastWeather(loc, {
-          timeoutMs: 280,
-          ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
-        }).catch(() => null)
-      : null;
-    return { resolvedLocation: loc, weather: wx };
-  })();
-
-  const [providerKey, mcpToolset, memorySeed, continuityContext, { resolvedLocation, weather }, onlineDesktopCua] =
-    await Promise.all([
-      useOpenAi
-        ? resolveOpenAiApiKey(env, userId).catch(() => undefined)
-        : resolveVoiceKey(env, userId),
-      getCloudMcpLiveToolset(env, userId).catch(() => ({
-        declarations: [],
-        contextHint: '',
-        connectedServerCount: 0,
-        enabledToolCount: 0,
-      })),
-      Promise.race([
-        memoryEngine.loadSessionMemorySeed().catch(() => ({ enabled: false, context: '' })),
-        new Promise<{ enabled: boolean; context: string }>((resolve) =>
-          setTimeout(() => resolve({ enabled: true, context: '' }), 350),
-        ),
-      ]),
-      buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: 'voice' }).catch(() => ''),
-      locationAndWeatherPromise,
-    env.DB.prepare(
-      "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' and last_seen_at > ? order by last_seen_at desc limit 5",
-    )
-      .bind(userId, Date.now() - 5 * 60_000)
-      .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
-      .then((res) =>
-        (res.results ?? []).find((row) => {
-          try {
-            const caps = JSON.parse(row.capabilities) as unknown;
-            return (
-              Array.isArray(caps) &&
-              (caps.includes('cua') || caps.includes('computer-tasks'))
-            );
-          } catch {
-            return false;
-          }
-        }) ?? null,
-      )
-      .catch(() => null),
+  // Single-wave parallel startup: resolve provider key and unified turn context simultaneously.
+  const [providerKey, turnContext] = await Promise.all([
+    useOpenAi
+      ? resolveOpenAiApiKey(env, userId).catch(() => undefined)
+      : resolveVoiceKey(env, userId),
+    buildEeveeTurnContext({
+      env,
+      userId,
+      channel: 'voice',
+      memoryEngine,
+      ...(input.location !== undefined ? { location: input.location } : {}),
+      ...(input.timeZone ? { timeZone: input.timeZone } : {}),
+      ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+      includeTasks: false,
+      includeAvailableInputs: false,
+      includeVault: false,
+      onlineDesktopOnly: true,
+    }),
   ]);
+
+  const {
+    mcpToolset,
+    memorySeed,
+    crossChannelContinuity: continuityContext,
+    timeContext,
+    ambientContext,
+    desktopComputer: onlineDesktopCua,
+  } = turnContext;
 
   const openAiKey = useOpenAi ? providerKey : undefined;
   const geminiKey = useOpenAi ? '' : (providerKey ?? '');
@@ -309,17 +280,16 @@ export async function createCloudLiveInteraction(
   const desktopCuaHint = onlineDesktopCua
     ? `The user's desktop computer ("${onlineDesktopCua.name}") is online with Cua Driver GUI & browser automation. Pass target="computer" to delegate_task when asked to open or control native apps, windows, browser tabs, or UI on their computer.`
     : '';
-  const toolContextHint = [baseToolContextHint, desktopCuaHint, PROACTIVE_FOLLOW_THROUGH_GUIDANCE].filter(Boolean).join(' ');
-  const { timeContext, ambientContext } = buildAmbientContextStrings({
-    location: resolvedLocation,
-    weather,
-    ...(input.timeZone ? { timeZone: input.timeZone } : {}),
-  });
-  const effectiveSystemInstruction = buildEffectiveVoiceSystemInstruction(baseInstruction, mergedTools, {
-    timeContext,
-    ...(ambientContext ? { ambientContext } : {}),
-    ...(memorySeed.enabled ? { memoryGuidance: SOFT_MEMORY_GUIDANCE_INSTRUCTION } : {}),
-    toolContextHint,
+  const staticVoiceInstruction = buildEffectiveVoiceSystemInstruction(baseInstruction, mergedTools);
+  const effectiveSystemInstruction = assemblePromptSections({
+    staticSections: [
+      staticVoiceInstruction,
+      PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
+      CLARIFICATION_GUIDANCE_INSTRUCTION,
+      memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
+    ],
+    semiStaticSections: [baseToolContextHint, desktopCuaHint],
+    volatileSections: [timeContext, ambientContext],
   });
 
   const combinedMemoryContext = [

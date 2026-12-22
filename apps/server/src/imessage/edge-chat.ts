@@ -82,6 +82,8 @@ export interface EdgeChatTurnInput {
   executeTool: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
   maxRounds?: number;
   timeoutMs?: number;
+  toolTimeoutMs?: number;
+  maxToolResultChars?: number;
   onBeforeRound?: () => Promise<void> | void;
   /** Optional incremental plain-text delta callback for real-time SSE streaming. */
   onTextDelta?: (delta: string) => void;
@@ -100,6 +102,8 @@ export interface EdgeChatTurnResult {
 
 const DEFAULT_MAX_ROUNDS = 8;
 const DEFAULT_TIMEOUT_MS = 45_000;
+const DEFAULT_TOOL_TIMEOUT_MS = 10_000;
+const DEFAULT_MAX_TOOL_RESULT_CHARS = 12_000;
 const WEB_SEARCH_TIMEOUT_MS = 10_000;
 const WEB_SEARCH_CACHE_TTL_MS = 60_000;
 const MAX_WEB_SEARCH_CACHE_ENTRIES = 128;
@@ -323,6 +327,126 @@ function wrapToolResponse(result: unknown): Record<string, unknown> {
     return result as Record<string, unknown>;
   }
   return { result };
+}
+
+const TOOL_TRUNCATION_NOTE =
+  'Tool output truncated for latency; request a narrower query if you need more detail.';
+
+/**
+ * Caps oversized tool payloads so a single verbose MCP response cannot blow up
+ * token latency or context budgets while preserving key top-level status fields.
+ */
+export function truncateToolResult(
+  result: Record<string, unknown>,
+  maxChars: number = DEFAULT_MAX_TOOL_RESULT_CHARS,
+): Record<string, unknown> {
+  const limit = Math.max(1, Math.floor(maxChars));
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(result);
+  } catch {
+    return {
+      truncated: true,
+      originalChars: -1,
+      preview: String(result).slice(0, Math.max(0, limit - 200)),
+      note: TOOL_TRUNCATION_NOTE,
+    };
+  }
+
+  if (serialized.length <= limit) {
+    return result;
+  }
+
+  const preserved: Record<string, unknown> = {};
+  for (const key of ['ok', 'status', 'id', 'error'] as const) {
+    const value = result[key];
+    if (
+      typeof value === 'boolean' ||
+      typeof value === 'number' ||
+      (typeof value === 'string' && value.length <= 160)
+    ) {
+      preserved[key] = value;
+    }
+  }
+
+  const basePayload: Record<string, unknown> = {
+    ...preserved,
+    truncated: true,
+    originalChars: serialized.length,
+    preview: '',
+    note: TOOL_TRUNCATION_NOTE,
+  };
+
+  const overhead = JSON.stringify(basePayload).length;
+  const previewBudget = Math.max(0, limit - overhead);
+  let preview = serialized.slice(0, previewBudget);
+
+  while (preview.length > 0) {
+    basePayload.preview = preview;
+    const encodedLen = JSON.stringify(basePayload).length;
+    if (encodedLen <= limit) break;
+    const excess = encodedLen - limit;
+    preview = preview.slice(0, Math.max(0, preview.length - excess));
+  }
+  basePayload.preview = preview;
+
+  return basePayload;
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item));
+  }
+  if (typeof value === 'object' && value !== null) {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const val = (value as Record<string, unknown>)[key];
+      if (val !== undefined) {
+        sorted[key] = canonicalizeValue(val);
+      }
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function makeToolCallKey(name: string, args: Record<string, unknown>): string {
+  try {
+    return `${name}:${JSON.stringify(canonicalizeValue(args))}`;
+  } catch {
+    return `${name}:${String(args)}`;
+  }
+}
+
+async function executeToolWithTimeout(
+  executeTool: EdgeChatTurnInput['executeTool'],
+  name: string,
+  args: Record<string, unknown>,
+  toolTimeoutMs: number,
+): Promise<Record<string, unknown>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const toolPromise = Promise.resolve()
+      .then(() => executeTool(name, args))
+      .then((res) => wrapToolResponse(res))
+      .catch((err): Record<string, unknown> => ({
+        error: err instanceof Error ? err.message : String(err),
+      }));
+
+    const timeoutPromise = new Promise<Record<string, unknown>>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({
+          error: `Tool "${name}" timed out after ${toolTimeoutMs}ms. Try another approach or answer with what you have.`,
+        });
+      }, toolTimeoutMs);
+    });
+
+    return await Promise.race([toolPromise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 function extractVisibleText(parts: GeminiContentPart[]): string {
@@ -567,6 +691,14 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
   const fetchImpl = input.fetchImpl;
   const maxRounds = Math.max(1, Math.min(input.maxRounds ?? DEFAULT_MAX_ROUNDS, 12));
   const timeoutMs = Math.max(3_000, input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const toolTimeoutMs =
+    typeof input.toolTimeoutMs === 'number' && input.toolTimeoutMs > 0
+      ? input.toolTimeoutMs
+      : DEFAULT_TOOL_TIMEOUT_MS;
+  const maxToolResultChars =
+    typeof input.maxToolResultChars === 'number' && input.maxToolResultChars > 0
+      ? input.maxToolResultChars
+      : DEFAULT_MAX_TOOL_RESULT_CHARS;
   const fallbackModel = input.fallbackModel ?? FALLBACK_EDGE_CHAT_MODEL;
 
   let activeModel = input.model?.trim() || DEFAULT_EDGE_CHAT_MODEL;
@@ -590,6 +722,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
 
   let roundsUsed = 0;
   let toolCallsUsed = 0;
+  const executedToolCalls = new Set<string>();
 
   const invokeModel = (
     modelName: string,
@@ -692,17 +825,19 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
             typeof call.args === 'object' && call.args !== null && !Array.isArray(call.args)
               ? call.args
               : {};
-          try {
-            const raw = await input.executeTool(call.name, args);
-            return { call, response: wrapToolResponse(raw) };
-          } catch (err) {
+          const callKey = makeToolCallKey(call.name, args);
+          if (executedToolCalls.has(callKey)) {
             return {
               call,
               response: {
-                error: err instanceof Error ? err.message : String(err),
+                error:
+                  'Duplicate tool call already executed with identical arguments in this turn. Use the earlier result, try different arguments/tools, or ask the user one brief clarifying question.',
               },
             };
           }
+          executedToolCalls.add(callKey);
+          const raw = await executeToolWithTimeout(input.executeTool, call.name, args, toolTimeoutMs);
+          return { call, response: truncateToolResult(raw, maxToolResultChars) };
         }),
       );
 
