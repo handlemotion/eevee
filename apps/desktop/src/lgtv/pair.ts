@@ -34,7 +34,7 @@ const REGISTER_PERMISSIONS = [
   'READ_INSTALLED_APPS',
 ];
 
-const REGISTER_MANIFEST = {
+export const REGISTER_MANIFEST = {
   manifestVersion: 1,
   appVersion: '1.1',
   signed: {
@@ -64,7 +64,7 @@ interface SsapMessage {
  * Compact zero-dependency RFC 6455 WebSocket client supporting LG webOS
  * self-signed TLS certificates on port 3001 (`wss://`) and plaintext port 3000 (`ws://`).
  */
-class MinimalWebSocket extends EventEmitter {
+export class MinimalWebSocket extends EventEmitter {
   private socket: net.Socket | tls.TLSSocket | null = null;
   private buffer = Buffer.alloc(0);
   private handshakeDone = false;
@@ -390,24 +390,33 @@ export async function pairLgTv(
   const tvName = input.name?.trim().slice(0, 80) || 'LG webOS TV';
   const timeoutMs = options.timeoutMs ?? 30_000;
 
-  const candidateUrls = [`wss://${ip}:3001`, `ws://${ip}:3000`];
+  const candidates = [`wss://${ip}:3001`, `ws://${ip}:3000`].map(
+    (url) =>
+      new MinimalWebSocket({
+        url,
+        timeoutMs: 4_000,
+        rejectUnauthorized: false,
+      }),
+  );
+
   let ws: MinimalWebSocket | null = null;
   let lastError: Error | null = null;
-
-  for (const url of candidateUrls) {
-    const candidate = new MinimalWebSocket({
-      url,
-      timeoutMs: 4_000,
-      rejectUnauthorized: false,
-    });
-    try {
-      await candidate.connect();
-      ws = candidate;
-      break;
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
+  try {
+    ws = await Promise.any(
+      candidates.map(async (candidate) => {
+        await candidate.connect();
+        return candidate;
+      }),
+    );
+    for (const candidate of candidates) {
+      if (candidate !== ws) candidate.close();
+    }
+  } catch (err) {
+    for (const candidate of candidates) {
       candidate.close();
     }
+    const firstErr = err instanceof AggregateError && err.errors.length > 0 ? err.errors[0] : err;
+    lastError = firstErr instanceof Error ? firstErr : new Error(String(firstErr));
   }
 
   if (!ws) {

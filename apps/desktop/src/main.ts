@@ -48,6 +48,11 @@ import {
   type CuaDriverStatus,
 } from './cua/driver.js';
 import { ComputerTaskRunner } from './cua/task-runner.js';
+import {
+  DESKTOP_TV_CONTROL_TOOL,
+  DESKTOP_TV_CONTROL_TOOL_NAME,
+  DesktopLgTvController,
+} from './lgtv/control.js';
 import { discoverLgTvs } from './lgtv/discover.js';
 import { LocalBridgeServer } from './local-bridge.js';
 import {
@@ -114,6 +119,7 @@ let backend: BackendClient;
 let tray: TrayController;
 let updater: UpdateController | undefined;
 let localBridge: LocalBridgeServer | undefined;
+let desktopTvController: DesktopLgTvController | undefined;
 let computerTaskRunner: ComputerTaskRunner | undefined;
 let cuaStatus: CuaDriverStatus = {
   installed: false,
@@ -1160,7 +1166,19 @@ function registerIpcHandlers(): void {
   ipcMain.handle('granola:create-live-session', async (_event, opts?: { sdpOffer?: string }) => {
     const settings = store.getSettings();
     const mcpToolset = mcpManager.getGeminiFunctionTools();
-    const tools = [...DEFAULT_LIVE_TOOLS, ...mcpToolset.declarations];
+    const hasMcpTvTool = mcpToolset.declarations.some(
+      (t) => typeof t.name === 'string' && /(^|_)tv_control$/i.test(t.name),
+    );
+    const localTvReady = Boolean(desktopTvController?.isConfigured()) && !hasMcpTvTool;
+    const tools = [
+      ...DEFAULT_LIVE_TOOLS,
+      ...(localTvReady ? [DESKTOP_TV_CONTROL_TOOL] : []),
+      ...mcpToolset.declarations,
+    ];
+    const localTvHint = localTvReady
+      ? 'You have direct local LAN LG TV control via tv_control — call it directly for TV power, apps, HDMI inputs, volume, mute, and playback without using delegate_task.'
+      : '';
+    const combinedContextHint = [mcpToolset.contextHint, localTvHint].filter(Boolean).join(' ');
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
     // Primary path: mint the ephemeral voice grant from the cloud server so no Gemini API key is needed locally.
@@ -1174,7 +1192,7 @@ function registerIpcHandlers(): void {
         systemInstruction: buildEffectiveSystemInstruction(
           settings.systemInstruction,
           tools,
-          mcpToolset.contextHint,
+          combinedContextHint,
         ),
         tools,
         ...(opts?.sdpOffer ? { sdpOffer: opts.sdpOffer } : {}),
@@ -1195,7 +1213,7 @@ function registerIpcHandlers(): void {
       thinkingLevel: settings.thinkingLevel,
       systemInstruction: settings.systemInstruction,
       tools,
-      ...(mcpToolset.contextHint !== '' ? { toolContextHint: mcpToolset.contextHint } : {}),
+      ...(combinedContextHint !== '' ? { toolContextHint: combinedContextHint } : {}),
       ...(memoryContext !== undefined ? { memoryContext } : {}),
     });
   });
@@ -1237,6 +1255,9 @@ function registerIpcHandlers(): void {
       input: { callId: string; name: string; arguments: Record<string, unknown>; sessionId: string },
     ) => {
       try {
+        if (input.name === DESKTOP_TV_CONTROL_TOOL_NAME && desktopTvController?.isConfigured()) {
+          return await desktopTvController.execute(input.arguments);
+        }
         if (mcpManager.hasQualifiedTool(input.name)) {
           return await mcpManager.callQualifiedTool(input.name, input.arguments);
         }
@@ -1949,6 +1970,7 @@ if (!gotSingleInstanceLock) {
     startCloudSyncPolling();
     updater.start();
 
+    desktopTvController = new DesktopLgTvController();
     localBridge = new LocalBridgeServer({
       getAllowedOrigins: () => buildAllowedBridgeOrigins(),
       getDeviceId: () => store.getOrCreateDeviceId(),
@@ -2043,6 +2065,7 @@ if (!gotSingleInstanceLock) {
     if (tvDiscoveryInitialTimer !== undefined) clearTimeout(tvDiscoveryInitialTimer);
     if (tvDiscoveryTimer !== undefined) clearInterval(tvDiscoveryTimer);
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
+    desktopTvController?.close();
     void localBridge?.close();
     computerTaskRunner?.dispose();
     chatService?.dispose();

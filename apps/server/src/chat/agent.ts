@@ -16,13 +16,13 @@ import {
   secretRef,
   stripChatMarkdown,
   type InputRequestView,
+  type UserLocation,
 } from '@eevee/shared';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
 import { createInputRequest, InputError, listAvailableInputNames } from '../inputs/store.js';
 import {
   DEFAULT_EDGE_CHAT_MODEL,
-  DEFAULT_EDGE_THINKING_LEVEL,
   FALLBACK_EDGE_CHAT_MODEL,
 } from '../imessage/constants.js';
 import {
@@ -36,7 +36,7 @@ import {
   type GeminiFunctionDeclaration,
   type ThinkingLevel,
 } from '../imessage/edge-chat.js';
-import { callCloudMcpTool, getCloudMcpLiveToolset } from '../mcp/store.js';
+import { createMcpTurnExecutor, getCloudMcpLiveToolset } from '../mcp/store.js';
 import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
@@ -47,10 +47,16 @@ import {
   PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
   PROACTIVE_LIVE_TOOLS,
 } from '../proactive/tools.js';
+import { executeCheckInTool, isCheckInToolName } from '../proactive/check-in-tools.js';
 import type { ProactiveAlertRecord, ProactiveWatchRecord } from '../proactive/types.js';
 import { broadcastInputRequestUpdated } from '../tasks/notify.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
 import { listVault } from '../vault/store.js';
+import {
+  evaluateInlineDelegationRedirect,
+  selectAdaptiveThinkingLevel,
+  StreamingMarkdownCleaner,
+} from './routing.js';
 
 export interface UnifiedChatInputMessage {
   role: 'user' | 'model';
@@ -68,8 +74,12 @@ export interface UnifiedChatInput {
   mode?: 'auto' | 'fast' | 'deep';
   systemInstruction?: string;
   timeZone?: string;
+  /** Optional pre-resolved location (e.g. from Cloudflare `request.cf` or already-loaded settings) to skip a D1 round-trip. */
+  location?: UserLocation | null;
   sessionId?: string;
   serverOrigin?: string;
+  /** Optional incremental plain-text delta callback for live SSE streaming. */
+  onTextDelta?: (delta: string) => void;
   waitUntil?: (promise: Promise<unknown>) => void;
   fetchImpl?: typeof fetch;
 }
@@ -102,10 +112,11 @@ export function resolveUnifiedChatSystemInstruction(override?: string): string {
   return trimmed;
 }
 
-export function resolveChatThinkingLevel(mode?: 'auto' | 'fast' | 'deep'): ThinkingLevel {
-  if (mode === 'deep') return 'high';
-  if (mode === 'fast') return 'low';
-  return DEFAULT_EDGE_THINKING_LEVEL;
+export function resolveChatThinkingLevel(
+  mode?: 'auto' | 'fast' | 'deep',
+  messages?: UnifiedChatInputMessage[],
+): ThinkingLevel {
+  return selectAdaptiveThinkingLevel(mode, messages);
 }
 
 /**
@@ -191,7 +202,7 @@ async function resolveOnlineDesktopComputer(
 
 export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<UnifiedChatResult> {
   const { env, userId, apiKey } = input;
-  const thinkingLevel = resolveChatThinkingLevel(input.mode);
+  const thinkingLevel = resolveChatThinkingLevel(input.mode, input.messages);
   const resolved = resolveEdgeGeminiModel(env.CHAT_MODEL ?? DEFAULT_EDGE_CHAT_MODEL, DEFAULT_EDGE_CHAT_MODEL);
   const model = resolved.model;
   const memoryEngine = new MemoryEngine(env.DB, userId, {
@@ -207,68 +218,90 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const latestUserQuery =
     [...input.messages].reverse().find((m) => m.role === 'user' && m.text.trim())?.text.trim() ?? '';
 
-  const [mcpToolset, memorySeed, voiceContinuity, location, desktopComputer, recentTasksRaw, availableInputs, vaultItems, proactiveCtx] =
-    await Promise.all([
-      getCloudMcpLiveToolset(env, userId).catch(() => ({
-        declarations: [],
-        contextHint: '',
-        connectedServerCount: 0,
-        enabledToolCount: 0,
-      })),
-      Promise.race([
-        (async () => {
-          const profile = await memoryEngine.getProfile();
-          if (!profile.enabled) return { enabled: false, context: '' };
-          const context = await memoryEngine.buildSessionMemoryContext({
-            ...(latestUserQuery ? { queryText: latestUserQuery } : {}),
-          });
-          return { enabled: true, context };
-        })().catch(() => ({ enabled: false, context: '' })),
-        new Promise<{ enabled: boolean; context: string }>((resolve) =>
-          setTimeout(() => resolve({ enabled: true, context: '' }), 350),
-        ),
-      ]),
-      buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: 'chat' }).catch(() => ''),
-      loadUserLocation(env.DB, userId).catch(() => null),
-      resolveOnlineDesktopComputer(env.DB, userId).catch(() => null),
-      env.DB.prepare(
-        "select id, title, description, status, target from tasks where user_id = ? and status in ('queued', 'provisioning', 'running', 'paused') order by updated_at desc limit 6",
-      )
-        .bind(userId)
-        .all<{ id: string; title: string | null; description: string; status: string; target: string }>()
-        .then((r) => r.results ?? [])
-        .catch(() => []),
-      listAvailableInputNames(env, userId).catch(() => []),
-      listVault(env, userId).catch(() => []),
-      env.TEXT_SESSIONS
-        ? Promise.race([
-            env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`))
-              .fetch('https://text-session/proactive/context')
-              .then((res) =>
-                res.ok
-                  ? (res.json() as Promise<{ watches?: ProactiveWatchRecord[]; recentAlerts?: ProactiveAlertRecord[] }>)
-                  : { watches: [], recentAlerts: [] },
-              )
-              .catch(() => ({ watches: [], recentAlerts: [] })),
-            new Promise<{ watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[] }>((resolve) =>
-              setTimeout(() => resolve({ watches: [], recentAlerts: [] }), 250),
-            ),
-          ])
-        : Promise.resolve({ watches: [] as ProactiveWatchRecord[], recentAlerts: [] as ProactiveAlertRecord[] }),
-    ]);
+  // Single-wave parallel context fetch: chain weather off location and runtime states
+  // off active tasks so zero sequential D1/network waterfalls delay the first token.
+  const locationAndWeatherPromise = (async () => {
+    const loc =
+      input.location !== undefined
+        ? input.location
+        : await loadUserLocation(env.DB, userId).catch(() => null);
+    const wx = loc
+      ? await fetchFastWeather(loc, {
+          timeoutMs: 280,
+          ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+        }).catch(() => null)
+      : null;
+    return { location: loc, weather: wx };
+  })();
 
-  const runtimeByTask = await listTaskRuntimeStatesByTaskIds(
-    env,
-    userId,
-    recentTasksRaw.map((t) => t.id),
-  ).catch(() => new Map());
+  const recentTasksWithRuntimePromise = (async () => {
+    const recentTasks = await env.DB.prepare(
+      "select id, title, description, status, target from tasks where user_id = ? and status in ('queued', 'provisioning', 'running', 'paused') order by updated_at desc limit 6",
+    )
+      .bind(userId)
+      .all<{ id: string; title: string | null; description: string; status: string; target: string }>()
+      .then((r) => r.results ?? [])
+      .catch(() => []);
+    if (recentTasks.length === 0) {
+      return { recentTasksRaw: recentTasks, runtimeByTask: new Map() };
+    }
+    const runtimeByTask = await listTaskRuntimeStatesByTaskIds(
+      env,
+      userId,
+      recentTasks.map((t) => t.id),
+    ).catch(() => new Map());
+    return { recentTasksRaw: recentTasks, runtimeByTask };
+  })();
 
-  const weather = location
-    ? await fetchFastWeather(location, {
-        timeoutMs: 280,
-        ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
-      }).catch(() => null)
-    : null;
+  const [
+    mcpToolset,
+    memorySeed,
+    voiceContinuity,
+    { location, weather },
+    desktopComputer,
+    { recentTasksRaw, runtimeByTask },
+    availableInputs,
+    vaultItems,
+    proactiveCtx,
+  ] = await Promise.all([
+    getCloudMcpLiveToolset(env, userId).catch(() => ({
+      declarations: [],
+      contextHint: '',
+      connectedServerCount: 0,
+      enabledToolCount: 0,
+    })),
+    Promise.race([
+      memoryEngine
+        .loadSessionMemorySeed({
+          ...(latestUserQuery ? { queryText: latestUserQuery } : {}),
+        })
+        .catch(() => ({ enabled: false, context: '' })),
+      new Promise<{ enabled: boolean; context: string }>((resolve) =>
+        setTimeout(() => resolve({ enabled: true, context: '' }), 350),
+      ),
+    ]),
+    buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: 'chat' }).catch(() => ''),
+    locationAndWeatherPromise,
+    resolveOnlineDesktopComputer(env.DB, userId).catch(() => null),
+    recentTasksWithRuntimePromise,
+    listAvailableInputNames(env, userId).catch(() => []),
+    listVault(env, userId).catch(() => []),
+    env.TEXT_SESSIONS
+      ? Promise.race([
+          env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`))
+            .fetch('https://text-session/proactive/context')
+            .then((res) =>
+              res.ok
+                ? (res.json() as Promise<{ watches?: ProactiveWatchRecord[]; recentAlerts?: ProactiveAlertRecord[] }>)
+                : { watches: [], recentAlerts: [] },
+            )
+            .catch(() => ({ watches: [], recentAlerts: [] })),
+          new Promise<{ watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[] }>((resolve) =>
+            setTimeout(() => resolve({ watches: [], recentAlerts: [] }), 250),
+          ),
+        ])
+      : Promise.resolve({ watches: [] as ProactiveWatchRecord[], recentAlerts: [] as ProactiveAlertRecord[] }),
+  ]);
 
   const { timeContext, ambientContext } = buildAmbientContextStrings({
     location,
@@ -410,15 +443,15 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'delegate_task',
       description:
-        'Delegate heavy, multi-step, or action-oriented work to the user\'s dedicated cloud/desktop agent (browser, shell, Vault/1Password, secure inputs, or connected Mac desktop GUI). Use for subscribing to plans, opening support tickets, requesting refunds, cancelling subscriptions, filling forms, browsing sites, coding, deployments, bookings, checkouts, or desktop control. Do NOT use for quick lookups your MCP tools or web_search can answer directly.',
+        'Hidden backend worker STRICTLY for genuinely heavy, long-running, or multi-step autonomous work: coding, shell workflows, deploys, complex multi-site browser automation (opening support tickets, requesting refunds, cancelling subscriptions, filling forms, bookings, checkouts, deep research), Vault/1Password credentialed web flows, or desktop GUI control via target="computer". NEVER use for quick lookups, web_search, weather/time, memory, timers/reminders (schedule_check_in), home/TV/music control, or connected MCP reads/simple writes (email, calendar, docs, notes) — even across multiple sequential or parallel tool calls.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
           task: { type: 'string', description: 'Clear, self-contained instruction for the agent.' },
           target: {
             type: 'string',
-            enum: ['cloud', 'computer'],
-            description: 'Use "cloud" for isolated cloud sandbox work (default) or "computer" to control the user\'s Mac.',
+            enum: ['auto', 'cloud', 'computer'],
+            description: 'Use "cloud" for isolated cloud work, "computer" to control the user\'s Mac, or "auto" (default).',
           },
           inputNames: {
             type: 'array',
@@ -549,6 +582,12 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const inputRequests: InputRequestView[] = [];
   const sessionId = input.sessionId?.trim() || 'web-chat';
   const useChatGpt = Boolean(input.chatgptAccessToken);
+  const availableToolNames = declarations.map((d) => d.name);
+  let delegationRedirectedOnce = false;
+  const mcpExecutor = createMcpTurnExecutor(env, userId, {
+    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+  });
 
   const executeTool = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
       if (name === 'web_search') {
@@ -560,6 +599,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         }
         return runEdgeWebSearch(apiKey, query, {
           model,
+          thinkingLevel: 'low',
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         });
       }
@@ -593,11 +633,32 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       if (name === 'delegate_task') {
         const description = typeof args.task === 'string' ? args.task.trim() : '';
         if (!description) return { error: 'task description is required' };
-        const requestedTarget = args.target === 'computer' ? 'computer' : 'cloud';
-        const computerId = requestedTarget === 'computer' ? desktopComputer?.id : undefined;
+        const rawTarget: 'auto' | 'cloud' | 'computer' =
+          args.target === 'computer' ? 'computer' : args.target === 'cloud' ? 'cloud' : 'auto';
         const inputNames = Array.isArray(args.inputNames)
           ? args.inputNames.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
           : undefined;
+
+        if (!delegationRedirectedOnce) {
+          const guard = evaluateInlineDelegationRedirect({
+            task: description,
+            target: rawTarget,
+            inputNames,
+            availableToolNames,
+          });
+          if (guard.shouldRedirectInline) {
+            delegationRedirectedOnce = true;
+            return {
+              ok: false,
+              redirected: true,
+              suggestedTools: guard.suggestedTools,
+              hint: guard.hint,
+            };
+          }
+        }
+
+        const requestedTarget = rawTarget === 'computer' ? 'computer' : 'cloud';
+        const computerId = requestedTarget === 'computer' ? desktopComputer?.id : undefined;
 
         const taskStub = env.TASKS.get(env.TASKS.idFromName(`user:${userId}`));
         const taskRes = await taskStub.fetch('https://task-coordinator/tasks', {
@@ -745,49 +806,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         return { ok: res.ok, ...data };
       }
 
-      if (name === 'schedule_check_in') {
-        if (!env.TEXT_SESSIONS) return { error: 'Scheduled check-ins are unavailable.' };
-        const tsStub = env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
-        const res = await tsStub.fetch('https://text-session/proactive/watches', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            userId,
-            title: args.title,
-            details: args.details,
-            dueAtIso: args.dueAtIso,
-            ...(args.condition !== undefined ? { condition: args.condition } : {}),
-            ...(args.kind !== undefined ? { kind: args.kind } : {}),
-            ...(args.repeatEveryMinutes !== undefined ? { repeatEveryMinutes: args.repeatEveryMinutes } : {}),
-            ...(args.repeatEveryHours !== undefined ? { repeatEveryHours: args.repeatEveryHours } : {}),
-            ...(args.expiresAtIso !== undefined ? { expiresAtIso: args.expiresAtIso } : {}),
-            ...(args.resolveOnTrigger !== undefined ? { resolveOnTrigger: args.resolveOnTrigger } : {}),
-            ...(args.notifyOnExpiry !== undefined ? { notifyOnExpiry: args.notifyOnExpiry } : {}),
-            ...(args.sourceRef !== undefined ? { sourceRef: args.sourceRef } : {}),
-          }),
-        });
-        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-        return { ok: res.ok, ...data };
-      }
-
-      if (name === 'list_check_ins') {
-        if (!env.TEXT_SESSIONS) return { watches: [] };
-        const tsStub = env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
-        const res = await tsStub.fetch('https://text-session/proactive/watches');
-        const data = (await res.json().catch(() => ({ watches: [] }))) as Record<string, unknown>;
-        return data;
-      }
-
-      if (name === 'cancel_check_in') {
-        const checkInId = typeof args.checkInId === 'string' ? args.checkInId.trim() : '';
-        if (!checkInId) return { error: 'checkInId is required' };
-        if (!env.TEXT_SESSIONS) return { error: 'Scheduled check-ins are unavailable.' };
-        const tsStub = env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
-        const url = new URL(`https://text-session/proactive/watches/${encodeURIComponent(checkInId)}`);
-        url.searchParams.set('userId', userId);
-        const res = await tsStub.fetch(url.toString(), { method: 'DELETE' });
-        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-        return { ok: res.ok, ...data };
+      if (isCheckInToolName(name)) {
+        return executeCheckInTool(env, userId, name, args);
       }
 
       if (isMemoryToolName(name)) {
@@ -799,7 +819,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         return outcome.isError ? { error: 'Memory tool error', ...resObj } : resObj;
       }
 
-      const mcpResult = await callCloudMcpTool(env, userId, name, args);
+      const mcpResult = await mcpExecutor.callTool(name, args);
       if (mcpResult !== null) {
         const payload =
           typeof mcpResult.result === 'object' && mcpResult.result !== null && !Array.isArray(mcpResult.result)
@@ -811,72 +831,95 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       return { error: `Unknown tool: ${name}` };
   };
 
-  if (useChatGpt && input.chatgptAccessToken) {
-    const cgModel = input.chatgptModel?.trim() || env.CHATGPT_MODEL?.trim() || DEFAULT_CHATGPT_MODEL;
-    const cgResult = await runChatGptResponsesTurn({
-      accessToken: input.chatgptAccessToken,
-      model: cgModel,
+  const markdownCleaner = input.onTextDelta ? new StreamingMarkdownCleaner() : null;
+  const emitStreamDelta = input.onTextDelta
+    ? (rawDelta: string) => {
+        const cleaned = markdownCleaner!.push(rawDelta);
+        if (cleaned) input.onTextDelta!(cleaned);
+      }
+    : undefined;
+
+  const flushStreamCleaner = () => {
+    if (markdownCleaner && input.onTextDelta) {
+      const tail = markdownCleaner.flush();
+      if (tail) input.onTextDelta(tail);
+    }
+  };
+
+  try {
+    if (useChatGpt && input.chatgptAccessToken) {
+      const cgModel = input.chatgptModel?.trim() || env.CHATGPT_MODEL?.trim() || DEFAULT_CHATGPT_MODEL;
+      const cgResult = await runChatGptResponsesTurn({
+        accessToken: input.chatgptAccessToken,
+        model: cgModel,
+        thinkingLevel,
+        systemInstruction: systemParts.join('\n\n'),
+        contents,
+        functionDeclarations: declarations,
+        executeTool,
+        ...(emitStreamDelta ? { onTextDelta: emitStreamDelta } : {}),
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+      });
+      flushStreamCleaner();
+      for (const q of cgResult.searchQueries) {
+        if (!searchQueries.includes(q)) searchQueries.push(q);
+      }
+      return {
+        ok: cgResult.ok,
+        reply: stripChatMarkdown(cgResult.reply, { preserveLinks: true }),
+        modelUsed: cgResult.modelUsed,
+        thinkingLevel,
+        searchQueries,
+        startedTasks,
+        inputRequests,
+        roundsUsed: cgResult.roundsUsed,
+        toolCallsUsed: cgResult.toolCallsUsed,
+        ...(cgResult.error ? { error: cgResult.error } : {}),
+      };
+    }
+
+    if (!apiKey) {
+      return {
+        ok: false,
+        reply: '',
+        modelUsed: model,
+        thinkingLevel,
+        searchQueries: [],
+        startedTasks: [],
+        inputRequests: [],
+        roundsUsed: 0,
+        toolCallsUsed: 0,
+        error: 'Connect Sign in with ChatGPT or configure a Gemini API key in Settings.',
+      };
+    }
+
+    const result = await runEdgeChatTurn({
+      apiKey,
+      model,
       thinkingLevel,
+      fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
       systemInstruction: systemParts.join('\n\n'),
       contents,
       functionDeclarations: declarations,
-      executeTool,
+      ...(emitStreamDelta ? { onTextDelta: emitStreamDelta } : {}),
       ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+      executeTool,
     });
-    for (const q of cgResult.searchQueries) {
-      if (!searchQueries.includes(q)) searchQueries.push(q);
-    }
+    flushStreamCleaner();
+
     return {
-      ok: cgResult.ok,
-      reply: stripChatMarkdown(cgResult.reply, { preserveLinks: true }),
-      modelUsed: cgResult.modelUsed,
+      ok: result.ok,
+      reply: stripChatMarkdown(result.reply, { preserveLinks: true }),
+      modelUsed: result.modelUsed,
       thinkingLevel,
       searchQueries,
       startedTasks,
       inputRequests,
-      roundsUsed: cgResult.roundsUsed,
-      toolCallsUsed: cgResult.toolCallsUsed,
-      ...(cgResult.error ? { error: cgResult.error } : {}),
+      roundsUsed: result.roundsUsed,
+      toolCallsUsed: result.toolCallsUsed,
+      ...(result.error ? { error: result.error } : {}),
     };
+  } finally {
+    await mcpExecutor.close().catch(() => undefined);
   }
-
-  if (!apiKey) {
-    return {
-      ok: false,
-      reply: '',
-      modelUsed: model,
-      thinkingLevel,
-      searchQueries: [],
-      startedTasks: [],
-      inputRequests: [],
-      roundsUsed: 0,
-      toolCallsUsed: 0,
-      error: 'Connect Sign in with ChatGPT or configure a Gemini API key in Settings.',
-    };
-  }
-
-  const result = await runEdgeChatTurn({
-    apiKey,
-    model,
-    thinkingLevel,
-    fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
-    systemInstruction: systemParts.join('\n\n'),
-    contents,
-    functionDeclarations: declarations,
-    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-    executeTool,
-  });
-
-  return {
-    ok: result.ok,
-    reply: stripChatMarkdown(result.reply, { preserveLinks: true }),
-    modelUsed: result.modelUsed,
-    thinkingLevel,
-    searchQueries,
-    startedTasks,
-    inputRequests,
-    roundsUsed: result.roundsUsed,
-    toolCallsUsed: result.toolCallsUsed,
-    ...(result.error ? { error: result.error } : {}),
-  };
 }

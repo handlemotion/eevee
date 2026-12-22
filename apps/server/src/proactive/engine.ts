@@ -60,6 +60,8 @@ const MAX_PLAN_FAILURES_BEFORE_REPLAN = 3;
 const FAILED_WATCH_RETRY_MS = 30 * MINUTE_MS;
 
 const DIRECT_WATCH_KINDS = new Set([
+  'timer',
+  'reminder',
   'check_in',
   'watch',
   'reply',
@@ -189,6 +191,10 @@ export function isDirectWatch(watch: ProactiveWatchRecord): boolean {
   return DIRECT_WATCH_KINDS.has(watch.kind) || Boolean(watch.condition && watch.condition.trim());
 }
 
+function isDirectReminderKind(kind: string): boolean {
+  return kind === 'reminder' || kind === 'timer';
+}
+
 export function getWatchRepeatMs(watch: ProactiveWatchRecord): number | null {
   if (typeof watch.repeatEveryMinutes === 'number' && Number.isFinite(watch.repeatEveryMinutes) && watch.repeatEveryMinutes >= 15) {
     return Math.round(watch.repeatEveryMinutes) * MINUTE_MS;
@@ -206,18 +212,21 @@ export function computeNextCheckDelayMs(
   timeZone?: string,
 ): number {
   const upcomingDirectDelays: number[] = [];
+  let hasUpcomingTimerOrReminder = false;
   for (const w of activeWatches) {
     if (!isDirectWatch(w)) continue;
     if (w.dueAt > nowMs) {
       upcomingDirectDelays.push(w.dueAt - nowMs);
+      if (isDirectReminderKind(w.kind)) hasUpcomingTimerOrReminder = true;
     } else if (w.notifyOnExpiry && w.expiresAt && w.expiresAt > nowMs) {
       upcomingDirectDelays.push(w.expiresAt - nowMs);
     }
   }
   const earliestDirect = upcomingDirectDelays.length > 0 ? Math.min(...upcomingDirectDelays) : null;
+  const minDelayMs = hasUpcomingTimerOrReminder ? 10_000 : 30_000;
 
   if (!settings.enabled) {
-    return earliestDirect !== null ? Math.max(30_000, earliestDirect) : 0;
+    return earliestDirect !== null ? Math.max(minDelayMs, earliestDirect) : 0;
   }
 
   const hasImminentWatch = activeWatches.some(
@@ -233,7 +242,7 @@ export function computeNextCheckDelayMs(
   }
 
   if (earliestDirect !== null) {
-    return Math.max(30_000, Math.min(baseDelay, earliestDirect));
+    return Math.max(minDelayMs, Math.min(baseDelay, earliestDirect));
   }
   return baseDelay;
 }
@@ -606,10 +615,58 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
 
   let recentAlerts = input.storage.listRecentAlerts(now - 3 * DAY_MS, 20);
 
-  // 1. Run due direct watches & scheduled follow-ups immediately (works even with 0 MCPs or while passive polling is paused).
+  // 1. Run due direct watches, timers, reminders & scheduled follow-ups immediately
+  //    (works even with 0 MCPs or while passive polling is paused).
   for (const watch of dueDirectWatches.slice(0, MAX_DUE_WATCHES_PER_RUN)) {
     const repeatMs = getWatchRepeatMs(watch);
     const isExpiryCheck = typeof watch.expiresAt === 'number' && watch.expiresAt <= now;
+
+    // Fast-path unconditional timers & direct reminders with zero LLM latency.
+    if (isDirectReminderKind(watch.kind) && !watch.condition?.trim()) {
+      const nextDueAt = repeatMs ? now + repeatMs : null;
+      if (nextDueAt && (!watch.expiresAt || nextDueAt <= watch.expiresAt)) {
+        input.storage.upsertWatch({ ...watch, dueAt: nextDueAt, lastCheckedAt: now, state: 'active', updatedAt: now });
+      } else {
+        input.storage.markWatchState(watch.id, 'resolved', now);
+      }
+
+      const detail = watch.details.trim();
+      const title = watch.title.trim();
+      const bodyText =
+        watch.kind === 'timer'
+          ? detail && detail.toLowerCase() !== title.toLowerCase()
+            ? `time's up: ${title} (${detail})`
+            : `time's up: ${title}`
+          : detail && detail.toLowerCase() !== title.toLowerCase()
+            ? `reminder: ${title} - ${detail}`
+            : `reminder: ${title}`;
+
+      const alert: ProactiveAlertRecord = {
+        id: `checkin-${crypto.randomUUID()}`,
+        fingerprint: `${watch.kind}:${watch.id}:${Math.floor(now / MINUTE_MS)}`,
+        category: watch.kind,
+        urgency: 'timely',
+        title: watch.title,
+        text: stripChatMarkdown(bodyText, { preserveLinks: true }).trim(),
+        status: 'sent',
+        sentAt: now,
+        expiresAt: watch.expiresAt ?? null,
+      };
+      input.storage.saveAlert(alert);
+      recentAlerts = [alert, ...recentAlerts];
+      await input.onDeliver({
+        alertId: alert.id,
+        text: alert.text,
+        urgency: alert.urgency,
+        category: alert.category,
+        title: alert.title,
+        createdAt: alert.sentAt,
+      });
+      summary.sent += 1;
+      summary.alerts.push(alert);
+      continue;
+    }
+
     let explicitlyResolved = false;
     let updatedObservation: string | null = watch.lastObservation ?? null;
 

@@ -38,7 +38,7 @@ export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
   type: 'function',
   name: 'delegate_task',
   description:
-    'Hidden backend worker strictly for heavy, long-running coding, deploys, shell commands, browser automation, or desktop GUI control (target: "computer"). NEVER use delegate_task for email/inbox checks, thread lookups, Drive docs/sheets/files, calendars, meetings, or anything your connected MCP tools can do directly — even if it takes multiple sequential MCP calls. NEVER mention tasks, background tasks, sandboxes, or delegation to the user.',
+    'Hidden backend worker STRICTLY for heavy, long-running, or multi-step autonomous work: coding, deploys, shell commands, complex multi-site browser automation (form filling, bookings, checkouts, deep research), or desktop GUI control (target: "computer"). NEVER use delegate_task for quick lookups, web searches, weather/time, timers/reminders (schedule_check_in), home/TV/music control (tv_control/media_control/play_music), email/inbox checks, thread lookups, Drive docs/sheets/files, calendars, meetings, notes, or anything your connected MCP tools can do directly — even if it takes multiple sequential or parallel calls. NEVER mention tasks, background tasks, sandboxes, or delegation to the user.',
   parameters: {
     type: 'object',
     properties: {
@@ -174,14 +174,6 @@ export async function createCloudLiveInteraction(
 ): Promise<CloudLiveInteractionGrant> {
   const model = input.model?.trim() || env.LIVE_MODEL?.trim() || DEFAULT_LIVE_MODEL;
   const useOpenAi = isOpenAiLiveModel(model);
-  const openAiKey = useOpenAi ? await resolveOpenAiApiKey(env, userId) : undefined;
-  const geminiKey = useOpenAi ? '' : await resolveVoiceKey(env, userId);
-  if (useOpenAi && !openAiKey) {
-    throw new TokenNotConfiguredError(
-      'OPENAI_API_KEY is not configured. Add your OpenAI API key in Settings.',
-      'openai_key_not_configured',
-    );
-  }
   const voice = input.voice?.trim() || (useOpenAi ? DEFAULT_OPENAI_VOICE : DEFAULT_VOICE);
   const thinkingLevel = input.thinkingLevel ?? DEFAULT_THINKING_LEVEL;
   const ttlSeconds = Math.min(Math.max(input.tokenTtlSeconds ?? DEFAULT_AUTH_TOKEN_TTL_SECONDS, 60), 1800);
@@ -189,28 +181,41 @@ export async function createCloudLiveInteraction(
 
   const memoryEngine = new MemoryEngine(env.DB, userId);
 
-  const [mcpToolset, memorySeed, continuityContext, resolvedLocation, onlineDesktopCua] = await Promise.all([
-    getCloudMcpLiveToolset(env, userId).catch(() => ({
-      declarations: [],
-      contextHint: '',
-      connectedServerCount: 0,
-      enabledToolCount: 0,
-    })),
-    Promise.race([
-      (async () => {
-        const profile = await memoryEngine.getProfile();
-        if (!profile.enabled) return { enabled: false, context: '' };
-        const context = await memoryEngine.buildSessionMemoryContext();
-        return { enabled: true, context };
-      })().catch(() => ({ enabled: false, context: '' })),
-      new Promise<{ enabled: boolean; context: string }>((resolve) =>
-        setTimeout(() => resolve({ enabled: true, context: '' }), 350),
-      ),
-    ]),
-    buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: 'voice' }).catch(() => ''),
-    input.location !== undefined
-      ? Promise.resolve(input.location)
-      : loadUserLocation(env.DB, userId).catch(() => null),
+  // Single-wave parallel startup: resolve provider key, MCP tools, memory seed,
+  // cross-channel continuity, location + weather, and desktop computer status simultaneously.
+  const locationAndWeatherPromise = (async () => {
+    const loc =
+      input.location !== undefined
+        ? input.location
+        : await loadUserLocation(env.DB, userId).catch(() => null);
+    const wx = loc
+      ? await fetchFastWeather(loc, {
+          timeoutMs: 280,
+          ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+        }).catch(() => null)
+      : null;
+    return { resolvedLocation: loc, weather: wx };
+  })();
+
+  const [providerKey, mcpToolset, memorySeed, continuityContext, { resolvedLocation, weather }, onlineDesktopCua] =
+    await Promise.all([
+      useOpenAi
+        ? resolveOpenAiApiKey(env, userId).catch(() => undefined)
+        : resolveVoiceKey(env, userId),
+      getCloudMcpLiveToolset(env, userId).catch(() => ({
+        declarations: [],
+        contextHint: '',
+        connectedServerCount: 0,
+        enabledToolCount: 0,
+      })),
+      Promise.race([
+        memoryEngine.loadSessionMemorySeed().catch(() => ({ enabled: false, context: '' })),
+        new Promise<{ enabled: boolean; context: string }>((resolve) =>
+          setTimeout(() => resolve({ enabled: true, context: '' }), 350),
+        ),
+      ]),
+      buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: 'voice' }).catch(() => ''),
+      locationAndWeatherPromise,
     env.DB.prepare(
       "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' and last_seen_at > ? order by last_seen_at desc limit 5",
     )
@@ -232,12 +237,14 @@ export async function createCloudLiveInteraction(
       .catch(() => null),
   ]);
 
-  const weather = resolvedLocation
-    ? await fetchFastWeather(resolvedLocation, {
-        timeoutMs: 280,
-        ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
-      }).catch(() => null)
-    : null;
+  const openAiKey = useOpenAi ? providerKey : undefined;
+  const geminiKey = useOpenAi ? '' : (providerKey ?? '');
+  if (useOpenAi && !openAiKey) {
+    throw new TokenNotConfiguredError(
+      'OPENAI_API_KEY is not configured. Add your OpenAI API key in Settings.',
+      'openai_key_not_configured',
+    );
+  }
 
   const mergedTools: Array<Record<string, unknown>> = [];
   const seenNames = new Set<string>();

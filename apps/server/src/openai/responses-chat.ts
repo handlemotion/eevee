@@ -35,6 +35,8 @@ export interface ChatGptResponsesTurnInput {
   maxRounds?: number;
   timeoutMs?: number;
   onBeforeRound?: () => Promise<void> | void;
+  /** Optional incremental text delta callback for real-time SSE streaming. */
+  onTextDelta?: (delta: string) => void;
   fetchImpl?: typeof fetch;
 }
 
@@ -107,41 +109,81 @@ function toResponsesTools(declarations: GeminiFunctionDeclaration[]): Array<Reco
   return tools;
 }
 
-export function parseResponsesSseStream(rawSse: string): ParsedSseResponse {
-  let deltaText = '';
-  let fallbackText = '';
-  const callsById = new Map<string, ResponsesFunctionCallItem>();
-  const searchQueries: string[] = [];
-  let error: string | undefined;
+function applyResponsesSseLine(
+  line: string,
+  state: {
+    deltaText: string;
+    fallbackText: string;
+    callsById: Map<string, ResponsesFunctionCallItem>;
+    searchQueries: string[];
+    error?: string;
+  },
+  onTextDelta?: (delta: string) => void,
+): void {
+  if (!line.startsWith('data:')) return;
+  const data = line.slice(5).trim();
+  if (!data || data === '[DONE]') return;
 
-  const lines = rawSse.split(/\r?\n/);
-  for (const line of lines) {
-    if (!line.startsWith('data:')) continue;
-    const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') continue;
+  let event: Record<string, unknown>;
+  try {
+    event = JSON.parse(data) as Record<string, unknown>;
+  } catch {
+    return;
+  }
 
-    let event: Record<string, unknown>;
-    try {
-      event = JSON.parse(data) as Record<string, unknown>;
-    } catch {
-      continue;
+  const type = typeof event.type === 'string' ? event.type : '';
+
+  if (type === 'response.output_text.delta' && typeof event.delta === 'string') {
+    state.deltaText += event.delta;
+    if (onTextDelta && event.delta.length > 0 && state.callsById.size === 0) {
+      onTextDelta(event.delta);
     }
+    return;
+  }
 
-    const type = typeof event.type === 'string' ? event.type : '';
-
-    if (type === 'response.output_text.delta' && typeof event.delta === 'string') {
-      deltaText += event.delta;
-      continue;
+  if (type === 'response.output_item.done' && event.item && typeof event.item === 'object') {
+    const item = event.item as Record<string, unknown>;
+    if (item.type === 'function_call') {
+      const callId = typeof item.call_id === 'string' ? item.call_id : typeof item.id === 'string' ? item.id : '';
+      const name = typeof item.name === 'string' ? item.name : '';
+      const args = typeof item.arguments === 'string' ? item.arguments : '{}';
+      if (callId && name) {
+        state.callsById.set(callId, {
+          type: 'function_call',
+          ...(typeof item.id === 'string' ? { id: item.id } : {}),
+          call_id: callId,
+          name,
+          arguments: args,
+        });
+      }
+    } else if (item.type === 'web_search_call' && item.action && typeof item.action === 'object') {
+      const query = (item.action as Record<string, unknown>).query;
+      if (typeof query === 'string' && query.trim() && !state.searchQueries.includes(query.trim())) {
+        state.searchQueries.push(query.trim());
+      }
     }
+    return;
+  }
 
-    if (type === 'response.output_item.done' && event.item && typeof event.item === 'object') {
-      const item = event.item as Record<string, unknown>;
-      if (item.type === 'function_call') {
+  if (type === 'response.completed' && event.response && typeof event.response === 'object') {
+    const resp = event.response as Record<string, unknown>;
+    const output = Array.isArray(resp.output) ? resp.output : [];
+    for (const rawItem of output) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const item = rawItem as Record<string, unknown>;
+      if (item.type === 'message' && Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if (part && typeof part === 'object' && (part as Record<string, unknown>).type === 'output_text') {
+            const t = (part as Record<string, unknown>).text;
+            if (typeof t === 'string') state.fallbackText += t;
+          }
+        }
+      } else if (item.type === 'function_call') {
         const callId = typeof item.call_id === 'string' ? item.call_id : typeof item.id === 'string' ? item.id : '';
         const name = typeof item.name === 'string' ? item.name : '';
         const args = typeof item.arguments === 'string' ? item.arguments : '{}';
-        if (callId && name) {
-          callsById.set(callId, {
+        if (callId && name && !state.callsById.has(callId)) {
+          state.callsById.set(callId, {
             type: 'function_call',
             ...(typeof item.id === 'string' ? { id: item.id } : {}),
             call_id: callId,
@@ -151,66 +193,44 @@ export function parseResponsesSseStream(rawSse: string): ParsedSseResponse {
         }
       } else if (item.type === 'web_search_call' && item.action && typeof item.action === 'object') {
         const query = (item.action as Record<string, unknown>).query;
-        if (typeof query === 'string' && query.trim() && !searchQueries.includes(query.trim())) {
-          searchQueries.push(query.trim());
+        if (typeof query === 'string' && query.trim() && !state.searchQueries.includes(query.trim())) {
+          state.searchQueries.push(query.trim());
         }
       }
-      continue;
     }
+    return;
+  }
 
-    if (type === 'response.completed' && event.response && typeof event.response === 'object') {
-      const resp = event.response as Record<string, unknown>;
-      const output = Array.isArray(resp.output) ? resp.output : [];
-      for (const rawItem of output) {
-        if (!rawItem || typeof rawItem !== 'object') continue;
-        const item = rawItem as Record<string, unknown>;
-        if (item.type === 'message' && Array.isArray(item.content)) {
-          for (const part of item.content) {
-            if (part && typeof part === 'object' && (part as Record<string, unknown>).type === 'output_text') {
-              const t = (part as Record<string, unknown>).text;
-              if (typeof t === 'string') fallbackText += t;
-            }
-          }
-        } else if (item.type === 'function_call') {
-          const callId = typeof item.call_id === 'string' ? item.call_id : typeof item.id === 'string' ? item.id : '';
-          const name = typeof item.name === 'string' ? item.name : '';
-          const args = typeof item.arguments === 'string' ? item.arguments : '{}';
-          if (callId && name && !callsById.has(callId)) {
-            callsById.set(callId, {
-              type: 'function_call',
-              ...(typeof item.id === 'string' ? { id: item.id } : {}),
-              call_id: callId,
-              name,
-              arguments: args,
-            });
-          }
-        } else if (item.type === 'web_search_call' && item.action && typeof item.action === 'object') {
-          const query = (item.action as Record<string, unknown>).query;
-          if (typeof query === 'string' && query.trim() && !searchQueries.includes(query.trim())) {
-            searchQueries.push(query.trim());
-          }
-        }
-      }
-      continue;
+  if (type === 'response.failed' || type === 'error') {
+    const errObj = (event.response as Record<string, unknown> | undefined)?.error ?? event.error;
+    if (errObj && typeof errObj === 'object' && typeof (errObj as Record<string, unknown>).message === 'string') {
+      state.error = (errObj as Record<string, unknown>).message as string;
+    } else if (typeof event.message === 'string') {
+      state.error = event.message;
+    } else {
+      state.error = 'ChatGPT response failed.';
     }
+  }
+}
 
-    if (type === 'response.failed' || type === 'error') {
-      const errObj = (event.response as Record<string, unknown> | undefined)?.error ?? event.error;
-      if (errObj && typeof errObj === 'object' && typeof (errObj as Record<string, unknown>).message === 'string') {
-        error = (errObj as Record<string, unknown>).message as string;
-      } else if (typeof event.message === 'string') {
-        error = event.message;
-      } else {
-        error = 'ChatGPT response failed.';
-      }
-    }
+export function parseResponsesSseStream(rawSse: string): ParsedSseResponse {
+  const state = {
+    deltaText: '',
+    fallbackText: '',
+    callsById: new Map<string, ResponsesFunctionCallItem>(),
+    searchQueries: [] as string[],
+    error: undefined as string | undefined,
+  };
+
+  for (const line of rawSse.split(/\r?\n/)) {
+    applyResponsesSseLine(line, state);
   }
 
   return {
-    text: deltaText || fallbackText,
-    functionCalls: [...callsById.values()],
-    searchQueries,
-    ...(error ? { error } : {}),
+    text: state.deltaText || state.fallbackText,
+    functionCalls: [...state.callsById.values()],
+    searchQueries: state.searchQueries,
+    ...(state.error ? { error: state.error } : {}),
   };
 }
 
@@ -219,6 +239,7 @@ async function callResponsesEndpoint(
   body: Record<string, unknown>,
   timeoutMs: number,
   fetchImpl: typeof fetch,
+  onTextDelta?: (delta: string) => void,
 ): Promise<ParsedSseResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -246,8 +267,53 @@ async function callResponsesEndpoint(
       return { text: '', functionCalls: [], searchQueries: [], error: msg };
     }
 
+    if (onTextDelta && res.body) {
+      const state = {
+        deltaText: '',
+        fallbackText: '',
+        callsById: new Map<string, ResponsesFunctionCallItem>(),
+        searchQueries: [] as string[],
+        error: undefined as string | undefined,
+      };
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const normalized = buffer.replace(/\r\n/g, '\n');
+          const lines = normalized.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            applyResponsesSseLine(line, state, onTextDelta);
+          }
+        }
+        buffer += decoder.decode();
+        for (const line of buffer.replace(/\r\n/g, '\n').split('\n')) {
+          applyResponsesSseLine(line, state, onTextDelta);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (!state.deltaText && state.fallbackText && state.callsById.size === 0) {
+        onTextDelta(state.fallbackText);
+      }
+      return {
+        text: state.deltaText || state.fallbackText,
+        functionCalls: [...state.callsById.values()],
+        searchQueries: state.searchQueries,
+        ...(state.error ? { error: state.error } : {}),
+      };
+    }
+
     const rawSse = await res.text();
-    return parseResponsesSseStream(rawSse);
+    const parsed = parseResponsesSseStream(rawSse);
+    if (onTextDelta && parsed.text && parsed.functionCalls.length === 0) {
+      onTextDelta(parsed.text);
+    }
+    return parsed;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { text: '', functionCalls: [], searchQueries: [], error: message };
@@ -284,7 +350,13 @@ export async function runChatGptResponsesTurn(
       ...(input.thinkingLevel ? { reasoning: { effort: input.thinkingLevel } } : {}),
     };
 
-    const parsed = await callResponsesEndpoint(input.accessToken, requestBody, timeoutMs, fetchImpl);
+    const parsed = await callResponsesEndpoint(
+      input.accessToken,
+      requestBody,
+      timeoutMs,
+      fetchImpl,
+      input.onTextDelta,
+    );
     for (const q of parsed.searchQueries) {
       if (!allSearchQueries.includes(q)) allSearchQueries.push(q);
     }

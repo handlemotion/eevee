@@ -89,6 +89,7 @@ import { createDeviceCode, DeviceFlowError, exchangeDeviceCode } from './auth/de
 import {
   extractLocationFromRequest,
   fetchFastWeather,
+  parseStoredLocation,
   saveUserLocation,
 } from './context/ambient.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
@@ -1947,6 +1948,8 @@ app.post('/v1/tools/call', async (c) => {
           title: toolInput.title,
           details: toolInput.details,
           dueAtIso: toolInput.dueAtIso,
+          ...(toolInput.inMinutes !== undefined ? { inMinutes: toolInput.inMinutes } : {}),
+          ...(toolInput.inSeconds !== undefined ? { inSeconds: toolInput.inSeconds } : {}),
           ...(toolInput.condition !== undefined ? { condition: toolInput.condition } : {}),
           ...(toolInput.kind !== undefined ? { kind: toolInput.kind } : {}),
           ...(toolInput.repeatEveryMinutes !== undefined ? { repeatEveryMinutes: toolInput.repeatEveryMinutes } : {}),
@@ -2044,7 +2047,9 @@ app.post('/v1/tools/call', async (c) => {
     });
   }
 
-  const mcpResult = await callCloudMcpTool(c.env, user.id, toolName, toolInput);
+  const mcpResult = await callCloudMcpTool(c.env, user.id, toolName, toolInput, {
+    waitUntil: (p) => scheduleWaitUntil(c, p),
+  });
   if (mcpResult !== null) {
     if (mcpResult.isError) {
       const errMsg =
@@ -2328,16 +2333,24 @@ app.post('/v1/chat/stream', async (c) => {
     return c.json({ error: 'invalid_request', message: 'messages array is required' }, 400);
   }
 
-  const [settingsRow, chatgptOAuthToken, openAiApiKey] = await Promise.all([
+  const cfLocation = extractLocationFromRequest(c.req.raw);
+  if (cfLocation) {
+    scheduleWaitUntil(c, saveUserLocation(c.env.DB, user.id, cfLocation));
+  }
+
+  // Resolve settings + provider credentials in one parallel wave (no sequential resolveVoiceKey RTT).
+  const [settingsRow, chatgptOAuthToken, openAiApiKey, resolvedGeminiKey] = await Promise.all([
     c.env.DB.prepare('select settings_json from user_settings where user_id = ?')
       .bind(user.id)
       .first<{ settings_json: string }>()
       .catch(() => null),
     userChatGptAccessToken(c.env, user.id).catch(() => undefined),
     resolveOpenAiApiKey(c.env, user.id).catch(() => undefined),
+    resolveVoiceKey(c.env, user.id).catch(() => undefined),
   ]);
   const chatgptAccessToken = chatgptOAuthToken || openAiApiKey;
-  const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
+  const parsedSettings = parseSettingsJson(settingsRow?.settings_json);
+  const accountSettings = normalizeAccountSettings(parsedSettings);
   const useChatGpt =
     Boolean(chatgptAccessToken) &&
     (accountSettings.chatEngine === 'chatgpt' || accountSettings.chatEngine === 'auto');
@@ -2346,59 +2359,98 @@ app.post('/v1/chat/stream', async (c) => {
     ? undefined
     : accountSettings.chatEngine === 'chatgpt'
       ? undefined
-      : await resolveVoiceKey(c.env, user.id);
-  const mode = body.mode === 'deep' ? 'deep' : body.mode === 'fast' ? 'fast' : 'auto';
+      : resolvedGeminiKey;
 
-  const result = await runUnifiedChatTurn({
-    env: c.env,
-    userId: user.id,
-    ...(apiKey ? { apiKey } : {}),
-    ...(useChatGpt && chatgptAccessToken ? { chatgptAccessToken } : {}),
-    ...(accountSettings.chatgptModel ? { chatgptModel: accountSettings.chatgptModel } : {}),
-    messages: rawMessages,
-    mode,
-    ...(typeof body.systemInstruction === 'string' ? { systemInstruction: body.systemInstruction } : {}),
-    ...(typeof body.timeZone === 'string' ? { timeZone: body.timeZone } : {}),
-    ...(typeof body.sessionId === 'string' ? { sessionId: body.sessionId } : {}),
-    serverOrigin: new URL(c.req.url).origin,
-    waitUntil: (p) => {
+  if (!useChatGpt && accountSettings.chatEngine !== 'chatgpt' && !apiKey) {
+    throw new TokenNotConfiguredError();
+  }
+
+  const mode = body.mode === 'deep' ? 'deep' : body.mode === 'fast' ? 'fast' : 'auto';
+  const resolvedLocation = cfLocation ?? parseStoredLocation(parsedSettings.lastLocation);
+  const serverOrigin = new URL(c.req.url).origin;
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let streamedChars = 0;
+      const sendData = (obj: Record<string, unknown>) => {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+      };
+
       try {
-        c.executionCtx.waitUntil(p);
-      } catch {
-        // Ignore in unit tests without executionCtx
+        const result = await runUnifiedChatTurn({
+          env: c.env,
+          userId: user.id,
+          ...(apiKey ? { apiKey } : {}),
+          ...(useChatGpt && chatgptAccessToken ? { chatgptAccessToken } : {}),
+          ...(accountSettings.chatgptModel ? { chatgptModel: accountSettings.chatgptModel } : {}),
+          messages: rawMessages,
+          mode,
+          location: resolvedLocation,
+          ...(typeof body.systemInstruction === 'string' ? { systemInstruction: body.systemInstruction } : {}),
+          ...(typeof body.timeZone === 'string' ? { timeZone: body.timeZone } : {}),
+          ...(typeof body.sessionId === 'string' ? { sessionId: body.sessionId } : {}),
+          serverOrigin,
+          onTextDelta: (delta) => {
+            if (!delta) return;
+            streamedChars += delta.length;
+            sendData({
+              candidates: [{ content: { role: 'model', parts: [{ text: delta }] } }],
+            });
+          },
+          waitUntil: (p) => scheduleWaitUntil(c, p),
+        });
+
+        if (!result.ok) {
+          sendData({
+            error: 'upstream_error',
+            message: result.error ?? 'Chat agent failed.',
+            candidates:
+              streamedChars === 0 && result.error
+                ? [{ content: { role: 'model', parts: [{ text: '' }] } }]
+                : [],
+          });
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+          return;
+        }
+
+        const finalPayload: Record<string, unknown> = {
+          ...(streamedChars === 0 && result.reply
+            ? {
+                candidates: [
+                  {
+                    content: {
+                      role: 'model',
+                      parts: [{ text: result.reply }],
+                    },
+                  },
+                ],
+              }
+            : {}),
+          ...(result.searchQueries.length > 0
+            ? { groundingMetadata: { webSearchQueries: result.searchQueries } }
+            : {}),
+          eeveeMeta: {
+            modelUsed: result.modelUsed,
+            thinkingLevel: result.thinkingLevel,
+            startedTasks: result.startedTasks,
+            ...(result.inputRequests.length > 0 ? { inputRequests: result.inputRequests } : {}),
+          },
+        };
+        sendData(finalPayload);
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Chat stream failed.';
+        sendData({ error: 'upstream_error', message: msg });
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
       }
     },
   });
 
-  if (!result.ok) {
-    return c.json(
-      { error: 'upstream_error', message: result.error ?? 'Chat agent failed.' },
-      502,
-    );
-  }
-
-  const payload: Record<string, unknown> = {
-    candidates: [
-      {
-        content: {
-          role: 'model',
-          parts: [{ text: result.reply }],
-        },
-      },
-    ],
-    ...(result.searchQueries.length > 0
-      ? { groundingMetadata: { webSearchQueries: result.searchQueries } }
-      : {}),
-    eeveeMeta: {
-      modelUsed: result.modelUsed,
-      thinkingLevel: result.thinkingLevel,
-      startedTasks: result.startedTasks,
-      ...(result.inputRequests.length > 0 ? { inputRequests: result.inputRequests } : {}),
-    },
-  };
-
-  const sseBody = `data: ${JSON.stringify(payload)}\n\ndata: [DONE]\n\n`;
-  return new Response(sseBody, {
+  return new Response(stream, {
     status: 200,
     headers: {
       'content-type': 'text/event-stream; charset=utf-8',
