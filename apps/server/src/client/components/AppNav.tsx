@@ -45,19 +45,19 @@ export function AppNav({ current, user, connectionsAttention, onSelect, windowCh
         title={inChat ? (name ? `${name} · Settings` : 'Settings') : 'Back to chat'}
         aria-label={inChat ? 'Open settings' : 'Back to chat'}
         aria-expanded={!inChat}
-        className="relative inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-transform active:scale-[0.96]"
+        className="relative inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-transform active:scale-[0.96]"
       >
         <span
-          className={`inline-flex h-6 w-6 items-center justify-center overflow-hidden rounded-full transition-shadow ${
+          className={`inline-flex h-9 w-9 items-center justify-center overflow-hidden rounded-full transition-shadow ${
             inChat ? 'hover:opacity-90' : 'ring-2 ring-[var(--composer-border-focus)]'
           }`}
         >
-          <UserAvatar src={user?.image} name={user?.name} email={user?.email} size="xs" />
+          <UserAvatar src={user?.image} name={user?.name} email={user?.email} size="xs" className="!h-9 !w-9 !text-[14px]" />
         </span>
         {connectionsAttention && inChat ? (
           <span
             title={connectionsAttention}
-            className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-[var(--warn)] ring-2 ring-[var(--canvas-bg)]"
+            className="absolute top-0 right-0 h-2.5 w-2.5 rounded-full bg-[var(--warn)] ring-2 ring-[var(--canvas-bg)]"
           />
         ) : null}
       </button>
@@ -123,7 +123,7 @@ export function SectionTabs({
   windowChrome?: boolean;
 }) {
   return (
-    <header className="flex h-16 shrink-0 items-center pr-14 pl-3 select-none sm:px-16">
+    <header className="flex h-[68px] shrink-0 items-center pr-16 pl-3 select-none sm:px-16">
       {/* Phones keep the row left of the avatar; wider screens center it. */}
       <nav
         aria-label="Settings sections"
