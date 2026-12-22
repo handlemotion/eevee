@@ -67,7 +67,12 @@ import {
   formatActiveTasksContext,
   formatVaultMetadataContext,
 } from '../chat/turn-context.js';
-import { computeNextCheckDelayMs, runProactiveCheck } from '../proactive/engine.js';
+import {
+  computeNextCheckDelayMs,
+  deliverDueDirectReminders,
+  isZeroLlmReminder,
+  runProactiveCheck,
+} from '../proactive/engine.js';
 import { isReadOnlyCandidate } from '../proactive/mcp-generic.js';
 import { resolveProactiveModelAdapter } from '../proactive/model.js';
 import { DurableObjectProactiveStorage } from '../proactive/sql-storage.js';
@@ -2302,9 +2307,23 @@ export class TextSession extends DurableObject<Env> {
       ]);
 
       if (!adapter) {
+        // Timers and plain reminders need no model: ring them anyway, and wake for the next one on time.
+        const rung = await deliverDueDirectReminders({
+          storage,
+          now,
+          onDeliver: (payload) => this.deliverProactiveWebMessage(userId, payload),
+        });
+        const nextReminderAt = storage
+          .listActiveWatches(Date.now())
+          .filter((w) => isZeroLlmReminder(w))
+          .reduce<number | null>((min, w) => (min === null || w.dueAt < min ? w.dueAt : min), null);
+        const candidates = [
+          ...(nextReminderAt !== null ? [nextReminderAt] : []),
+          ...(accountSettings.proactive.enabled ? [now + 30 * 60_000] : []),
+        ];
         const updated = this.upsertState(userId, {
           lastProactiveCheckAt: now,
-          proactiveNextCheckAt: accountSettings.proactive.enabled ? now + 30 * 60_000 : null,
+          proactiveNextCheckAt: candidates.length > 0 ? Math.max(Date.now() + 1_000, Math.min(...candidates)) : null,
         });
         await this.scheduleNextAlarm(updated);
         return {
@@ -2313,11 +2332,11 @@ export class TextSession extends DurableObject<Env> {
           checkedSources: 0,
           plannedSources: 0,
           newDeltas: 0,
-          dueWatches: 0,
+          dueWatches: rung.length,
           triaged: false,
           candidates: 0,
-          sent: 0,
-          alerts: [],
+          sent: rung.length,
+          alerts: rung,
           errors: [],
         };
       }

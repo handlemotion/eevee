@@ -483,6 +483,82 @@ export interface RunProactiveCheckInput {
   now?: number;
 }
 
+/** True for plain timers and reminders, which ring at their time without any model call. */
+export function isZeroLlmReminder(watch: ProactiveWatchRecord): boolean {
+  return isDirectReminderKind(watch.kind) && !watch.condition?.trim();
+}
+
+/**
+ * Delivers one due timer or plain reminder ("time's up: pasta") with zero LLM
+ * latency, then retires it or schedules its next repeat.
+ */
+export async function deliverDirectReminder(
+  watch: ProactiveWatchRecord,
+  ctx: Pick<RunProactiveCheckInput, 'storage' | 'onDeliver'> & { now: number },
+): Promise<ProactiveAlertRecord> {
+  const { now } = ctx;
+  const repeatMs = getWatchRepeatMs(watch);
+  const nextDueAt = repeatMs ? now + repeatMs : null;
+  if (nextDueAt && (!watch.expiresAt || nextDueAt <= watch.expiresAt)) {
+    ctx.storage.upsertWatch({ ...watch, dueAt: nextDueAt, lastCheckedAt: now, state: 'active', updatedAt: now });
+  } else {
+    ctx.storage.markWatchState(watch.id, 'resolved', now);
+  }
+
+  const detail = watch.details.trim();
+  const title = watch.title.trim();
+  const bodyText =
+    watch.kind === 'timer'
+      ? // Timer details only restate the label and duration; the title says it all.
+        `time's up: ${title}`
+      : detail && detail.toLowerCase() !== title.toLowerCase()
+        ? `reminder: ${title} - ${detail}`
+        : `reminder: ${title}`;
+
+  const alert: ProactiveAlertRecord = {
+    id: `checkin-${crypto.randomUUID()}`,
+    fingerprint: `${watch.kind}:${watch.id}:${Math.floor(now / MINUTE_MS)}`,
+    category: watch.kind,
+    urgency: 'timely',
+    title: watch.title,
+    text: stripChatMarkdown(bodyText, { preserveLinks: true }).trim(),
+    status: 'sent',
+    sentAt: now,
+    expiresAt: watch.expiresAt ?? null,
+  };
+  ctx.storage.saveAlert(alert);
+  await ctx.onDeliver({
+    alertId: alert.id,
+    text: alert.text,
+    urgency: alert.urgency,
+    category: alert.category,
+    title: alert.title,
+    createdAt: alert.sentAt,
+  });
+
+  return alert;
+}
+
+/**
+ * Rings every due timer and plain reminder. Used when no model key is available,
+ * so timers never depend on the proactive model.
+ */
+export async function deliverDueDirectReminders(
+  ctx: Pick<RunProactiveCheckInput, 'storage' | 'onDeliver'> & { now?: number; limit?: number },
+): Promise<ProactiveAlertRecord[]> {
+  const now = ctx.now ?? Date.now();
+  const due = ctx.storage
+    .listActiveWatches(now)
+    .filter((w) => isZeroLlmReminder(w) && w.dueAt <= now)
+    .sort((a, b) => a.dueAt - b.dueAt)
+    .slice(0, ctx.limit ?? 10);
+  const delivered: ProactiveAlertRecord[] = [];
+  for (const watch of due) {
+    delivered.push(await deliverDirectReminder(watch, { storage: ctx.storage, onDeliver: ctx.onDeliver, now }));
+  }
+  return delivered;
+}
+
 export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<ProactiveRunSummary> {
   const now = input.now ?? Date.now();
   const summary: ProactiveRunSummary = {
@@ -647,45 +723,8 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
 
     // Fast-path unconditional timers & direct reminders with zero LLM latency.
     if (isDirectReminderKind(watch.kind) && !watch.condition?.trim()) {
-      const nextDueAt = repeatMs ? now + repeatMs : null;
-      if (nextDueAt && (!watch.expiresAt || nextDueAt <= watch.expiresAt)) {
-        input.storage.upsertWatch({ ...watch, dueAt: nextDueAt, lastCheckedAt: now, state: 'active', updatedAt: now });
-      } else {
-        input.storage.markWatchState(watch.id, 'resolved', now);
-      }
-
-      const detail = watch.details.trim();
-      const title = watch.title.trim();
-      const bodyText =
-        watch.kind === 'timer'
-          ? detail && detail.toLowerCase() !== title.toLowerCase()
-            ? `time's up: ${title} (${detail})`
-            : `time's up: ${title}`
-          : detail && detail.toLowerCase() !== title.toLowerCase()
-            ? `reminder: ${title} - ${detail}`
-            : `reminder: ${title}`;
-
-      const alert: ProactiveAlertRecord = {
-        id: `checkin-${crypto.randomUUID()}`,
-        fingerprint: `${watch.kind}:${watch.id}:${Math.floor(now / MINUTE_MS)}`,
-        category: watch.kind,
-        urgency: 'timely',
-        title: watch.title,
-        text: stripChatMarkdown(bodyText, { preserveLinks: true }).trim(),
-        status: 'sent',
-        sentAt: now,
-        expiresAt: watch.expiresAt ?? null,
-      };
-      input.storage.saveAlert(alert);
+      const alert = await deliverDirectReminder(watch, { storage: input.storage, now, onDeliver: input.onDeliver });
       recentAlerts = [alert, ...recentAlerts];
-      await input.onDeliver({
-        alertId: alert.id,
-        text: alert.text,
-        urgency: alert.urgency,
-        category: alert.category,
-        title: alert.title,
-        createdAt: alert.sentAt,
-      });
       summary.sent += 1;
       summary.alerts.push(alert);
       continue;
