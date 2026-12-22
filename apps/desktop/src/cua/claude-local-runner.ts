@@ -441,7 +441,7 @@ export async function runLocalClaudeComputerTask(
             // ignore
           }
         }, killGraceMs);
-        killGraceTimer.unref?.();
+        // Keep this one ref'd: once we've sent SIGTERM the SIGKILL must fire even if nothing else holds the loop open.
       };
 
       const onAbort = () => {
