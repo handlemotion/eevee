@@ -11,7 +11,7 @@ export type AppNavSection = 'chat' | 'tasks' | 'connections' | 'vault' | 'memory
 
 export interface AppNavProps {
   /**
-   * `rail`: floating tabs down the left edge (wide screens: web and desktop).
+   * `rail`: floating tabs in the top-left corner (wide screens: web and desktop).
    * `bar`: compact row under the content island (mobile web).
    */
   variant: 'rail' | 'bar';
@@ -42,15 +42,15 @@ interface PillProps {
 
 function Pill({ variant, label, title, active, onClick, children, badge }: PillProps) {
   const base =
-    'relative inline-flex cursor-pointer items-center justify-center gap-2 rounded-full whitespace-nowrap text-[13px] font-normal leading-none transition-[background-color,color,transform] active:scale-[0.96]';
+    'relative inline-flex cursor-pointer items-center justify-center gap-2 rounded-full whitespace-nowrap font-normal leading-none transition-[background-color,color,transform] active:scale-[0.96]';
   const look =
     variant === 'rail'
-      ? `h-7 border-0 px-2.5 ${
+      ? `h-8 border-0 px-3 text-[14px] ${
           active
             ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
             : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
         }`
-      : `h-9 min-w-9 border-0 px-2.5 sm:h-8 ${
+      : `h-9 min-w-9 border-0 px-2.5 text-[13px] sm:h-8 ${
           active
             ? 'bg-[var(--sidebar-item-active)] text-[var(--ink)]'
             : 'bg-transparent text-[var(--muted)] hover:bg-[var(--sidebar-item-hover)] hover:text-[var(--ink)]'
@@ -75,7 +75,7 @@ function Pill({ variant, label, title, active, onClick, children, badge }: PillP
 function icon(Icon: typeof IconBrain, active: boolean, variant: AppNavProps['variant']) {
   return (
     <Icon
-      size={variant === 'rail' ? 14 : 16}
+      size={16}
       aria-hidden="true"
       className={`shrink-0 transition-colors ${variant === 'bar' ? 'sm:h-3.5 sm:w-3.5' : ''} ${
         active ? 'text-[var(--sidebar-nav-icon-active)]' : 'text-[var(--sidebar-nav-icon)]'
@@ -108,7 +108,7 @@ export function AppNav({
       aria-label={user ? `${user.name || user.email} settings` : 'Account and settings'}
       aria-current={current === 'general' ? 'page' : undefined}
       className={`inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full p-0 transition-[transform,box-shadow] active:scale-[0.96] ${
-        isRail ? 'h-7 w-7 border-0 bg-transparent' : 'h-9 w-9 border-0 bg-transparent'
+        isRail ? 'h-8 w-8 border-0 bg-transparent' : 'h-9 w-9 border-0 bg-transparent'
       }`}
     >
       <span
@@ -124,9 +124,9 @@ export function AppNav({
   const items = (
     <>
       <Pill variant={variant} label="Chat" active={current === 'chat'} onClick={() => onSelect('chat')}>
-        {/* Fit the 18px orb into the same 14px slot as the other tab icons so padding and labels line up. */}
-        <span className={`inline-flex shrink-0 items-center justify-center ${isRail ? 'h-3.5 w-3.5' : 'h-4 w-4'}`}>
-          <span className={`inline-flex ${isRail ? 'scale-[0.78]' : 'scale-[0.89]'}`}>
+        {/* Fit the 18px orb into the same 16px slot as the other tab icons so padding and labels line up. */}
+        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
+          <span className="inline-flex scale-[0.89]">
             <MiniOrb size="2xs" live={orbLive} />
           </span>
         </span>
@@ -175,7 +175,13 @@ export function AppNav({
       <>
         <nav
           aria-label="Primary"
-          className="pointer-events-none fixed top-1/2 left-3 z-20 hidden -translate-y-1/2 flex-col items-start gap-1 pl-[env(safe-area-inset-left)] select-none md:flex"
+          className={`pointer-events-none fixed z-20 hidden flex-col items-start select-none md:flex ${
+            windowChrome
+              ? // Desktop: start below the macOS traffic lights.
+                'app-no-drag top-12 left-4'
+              : // Web: first tab lines up with the avatar on the right.
+                'top-[max(1rem,env(safe-area-inset-top))] left-[max(1rem,env(safe-area-inset-left))]'
+          }`}
         >
           <div className="pointer-events-auto flex flex-col items-start gap-1">{items}</div>
         </nav>

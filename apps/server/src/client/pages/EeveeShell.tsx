@@ -1631,7 +1631,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       ) : null}
 
       {/* Content canvas: full page on wide screens, rounded island on mobile web */}
-      <main className={`flex min-h-0 min-w-0 flex-1 ${isMobileWeb ? '' : 'md:pl-[148px] lg:pl-0'}`}>
+      <main className={`flex min-h-0 min-w-0 flex-1 ${isMobileWeb ? '' : 'md:pl-[160px] lg:pl-0'}`}>
         <div
           className={`relative flex h-full w-full flex-col overflow-hidden bg-[var(--canvas-bg)] ${
             isMobileWeb
