@@ -300,7 +300,6 @@
 .ui-panel {
   background: var(--surface-elevated);
   border: 1px solid var(--canvas-border);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px -12px rgb(0 0 0 / 0.12);
 }
 .ui-popup[data-starting-style],
 .ui-popup[data-ending-style] {
