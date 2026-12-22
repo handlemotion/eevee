@@ -83,6 +83,8 @@ export interface EdgeChatTurnInput {
   maxRounds?: number;
   timeoutMs?: number;
   onBeforeRound?: () => Promise<void> | void;
+  /** Optional incremental plain-text delta callback for real-time SSE streaming. */
+  onTextDelta?: (delta: string) => void;
   fetchImpl?: typeof fetch;
 }
 
@@ -98,8 +100,22 @@ export interface EdgeChatTurnResult {
 
 const DEFAULT_MAX_ROUNDS = 8;
 const DEFAULT_TIMEOUT_MS = 45_000;
-const WEB_SEARCH_TIMEOUT_MS = 15_000;
+const WEB_SEARCH_TIMEOUT_MS = 10_000;
+const WEB_SEARCH_CACHE_TTL_MS = 60_000;
+const MAX_WEB_SEARCH_CACHE_ENTRIES = 128;
 const SYNTHESIS_TIMEOUT_MS = 15_000;
+
+interface CachedWebSearchEntry {
+  result: Record<string, unknown>;
+  expiresAt: number;
+}
+
+const webSearchCache = new Map<string, CachedWebSearchEntry>();
+
+/** Clears the in-isolate edge web search cache (primarily for deterministic tests). */
+export function clearEdgeWebSearchCache(): void {
+  webSearchCache.clear();
+}
 
 const ALLOWED_REST_SCHEMA_KEYS = new Set([
   'type',
@@ -398,9 +414,154 @@ async function callGenerateContent(opts: {
   return { ok: true, data: parsed };
 }
 
+async function callGenerateContentStream(opts: {
+  fetchImpl?: typeof fetch;
+  apiKey: string;
+  model: string;
+  thinkingLevel?: ThinkingLevel;
+  systemInstruction: string;
+  contents: GeminiContent[];
+  tools?: Array<Record<string, unknown>>;
+  temperature?: number;
+  maxOutputTokens?: number;
+  onTextDelta: (delta: string) => void;
+  signal: AbortSignal;
+}): Promise<{ ok: true; data: GenerateContentResponse } | { ok: false; status: number; message: string }> {
+  const generationConfig: Record<string, unknown> = {};
+  if (opts.temperature !== undefined) generationConfig.temperature = opts.temperature;
+  if (opts.maxOutputTokens !== undefined) generationConfig.maxOutputTokens = opts.maxOutputTokens;
+  if (opts.thinkingLevel && supportsThinkingLevel(opts.model)) {
+    generationConfig.thinkingConfig = { thinkingLevel: opts.thinkingLevel };
+  }
+
+  const body: Record<string, unknown> = {
+    systemInstruction: {
+      parts: [{ text: opts.systemInstruction }],
+    },
+    contents: opts.contents,
+    ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
+    ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+  };
+
+  const res = await invokeFetch(
+    opts.fetchImpl,
+    `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(opts.model)}:streamGenerateContent?alt=sse`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'text/event-stream',
+        'x-goog-api-key': opts.apiKey,
+      },
+      body: JSON.stringify(body),
+      signal: opts.signal,
+    },
+  );
+
+  if (!res.ok) {
+    const rawText = await res.text().catch(() => '');
+    let parsed: GenerateContentResponse = {};
+    if (rawText.trim()) {
+      try {
+        parsed = JSON.parse(rawText) as GenerateContentResponse;
+      } catch {
+        parsed = {};
+      }
+    }
+    const errMsg = parsed.error?.message || rawText.slice(0, 260) || `HTTP ${res.status}`;
+    return { ok: false, status: res.status, message: errMsg };
+  }
+
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (!res.body || contentType.includes('application/json')) {
+    const rawText = await res.text().catch(() => '');
+    let parsed: GenerateContentResponse = {};
+    if (rawText.trim()) {
+      try {
+        parsed = JSON.parse(rawText) as GenerateContentResponse;
+      } catch {
+        parsed = {};
+      }
+    }
+    const parts = parsed.candidates?.[0]?.content?.parts ?? [];
+    const hasToolCalls = parts.some((p) => Boolean(p.functionCall?.name));
+    if (!hasToolCalls) {
+      const visible = extractVisibleText(parts);
+      if (visible) opts.onTextDelta(visible);
+    }
+    return { ok: true, data: parsed };
+  }
+
+  const accumulatedParts: GeminiContentPart[] = [];
+  let finishReason: string | undefined;
+  let sawFunctionCall = false;
+
+  const processDataLine = (data: string): void => {
+    if (!data || data === '[DONE]') return;
+    let chunk: GenerateContentResponse;
+    try {
+      chunk = JSON.parse(data) as GenerateContentResponse;
+    } catch {
+      return;
+    }
+    const candidate = chunk.candidates?.[0];
+    if (candidate?.finishReason) finishReason = candidate.finishReason;
+    const parts = candidate?.content?.parts;
+    if (!Array.isArray(parts)) return;
+    for (const part of parts) {
+      accumulatedParts.push(part);
+      if (part.functionCall?.name) {
+        sawFunctionCall = true;
+      } else if (!sawFunctionCall && part.thought !== true && typeof part.text === 'string' && part.text.length > 0) {
+        opts.onTextDelta(part.text);
+      }
+    }
+  };
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const normalized = buffer.replace(/\r\n/g, '\n');
+      const lines = normalized.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        processDataLine(line.slice(5).trim());
+      }
+    }
+    buffer += decoder.decode();
+    for (const rawLine of buffer.replace(/\r\n/g, '\n').split('\n')) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      processDataLine(line.slice(5).trim());
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return {
+    ok: true,
+    data: {
+      candidates: [
+        {
+          content: { role: 'model', parts: accumulatedParts },
+          ...(finishReason ? { finishReason } : {}),
+        },
+      ],
+    },
+  };
+}
+
 /**
  * Executes a multi-round Gemini `:generateContent` tool-calling loop directly on the edge.
  * Automatically falls back from the primary model to `fallbackModel` on HTTP 400/404.
+ * When `onTextDelta` is supplied, uses `:streamGenerateContent?alt=sse` for instant TTFT.
  */
 export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeChatTurnResult> {
   const fetchImpl = input.fetchImpl;
@@ -430,6 +591,35 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
   let roundsUsed = 0;
   let toolCallsUsed = 0;
 
+  const invokeModel = (
+    modelName: string,
+    thinking: ThinkingLevel | undefined,
+    roundContents: GeminiContent[],
+    roundTools?: Array<Record<string, unknown>>,
+  ) =>
+    input.onTextDelta
+      ? callGenerateContentStream({
+          fetchImpl,
+          apiKey: input.apiKey,
+          model: modelName,
+          thinkingLevel: thinking,
+          systemInstruction: input.systemInstruction,
+          contents: roundContents,
+          tools: roundTools,
+          onTextDelta: input.onTextDelta,
+          signal: controller.signal,
+        })
+      : callGenerateContent({
+          fetchImpl,
+          apiKey: input.apiKey,
+          model: modelName,
+          thinkingLevel: thinking,
+          systemInstruction: input.systemInstruction,
+          contents: roundContents,
+          tools: roundTools,
+          signal: controller.signal,
+        });
+
   try {
     for (let round = 1; round <= maxRounds; round += 1) {
       roundsUsed = round;
@@ -437,31 +627,13 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
         await input.onBeforeRound();
       }
 
-      let apiRes = await callGenerateContent({
-        fetchImpl,
-        apiKey: input.apiKey,
-        model: activeModel,
-        thinkingLevel: activeThinkingLevel,
-        systemInstruction: input.systemInstruction,
-        contents: conversationContents,
-        tools,
-        signal: controller.signal,
-      });
+      let apiRes = await invokeModel(activeModel, activeThinkingLevel, conversationContents, tools);
 
       if (!apiRes.ok && !triedFallback && (apiRes.status === 400 || apiRes.status === 404)) {
         triedFallback = true;
         activeModel = fallbackModel;
         activeThinkingLevel = undefined;
-        apiRes = await callGenerateContent({
-          fetchImpl,
-          apiKey: input.apiKey,
-          model: activeModel,
-          thinkingLevel: activeThinkingLevel,
-          systemInstruction: input.systemInstruction,
-          contents: conversationContents,
-          tools,
-          signal: controller.signal,
-        });
+        apiRes = await invokeModel(activeModel, activeThinkingLevel, conversationContents, tools);
       }
 
       if (!apiRes.ok) {
@@ -610,6 +782,8 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
 /**
  * Isolated 1-shot Gemini call with Google Search grounding so `functionDeclarations`
  * and `google_search` are never mixed in the same `:generateContent` request.
+ * Always runs at `low` thinking with a compact output budget and short in-isolate
+ * cache so everyday lookups return Alexa-fast.
  */
 export async function runEdgeWebSearch(
   apiKey: string,
@@ -620,15 +794,27 @@ export async function runEdgeWebSearch(
     fallbackModel?: string;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
+    bypassCache?: boolean;
+    now?: number;
   },
 ): Promise<Record<string, unknown>> {
   const cleaned = query.trim();
   if (!cleaned) return { error: 'query is required' };
 
+  const now = opts?.now ?? Date.now();
+  const cacheKey = cleaned.toLowerCase().replace(/\s+/g, ' ');
+  if (!opts?.bypassCache) {
+    const cached = webSearchCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.result;
+    }
+  }
+
   const fetchImpl = opts?.fetchImpl;
   const fallbackModel = opts?.fallbackModel ?? FALLBACK_EDGE_CHAT_MODEL;
   let activeModel = opts?.model?.trim() || DEFAULT_EDGE_CHAT_MODEL;
-  let activeThinkingLevel: ThinkingLevel | undefined = opts?.thinkingLevel;
+  // Grounded lookup summaries should always stay fast (`low` thinking unless explicitly overridden).
+  let activeThinkingLevel: ThinkingLevel | undefined = opts?.thinkingLevel ?? 'low';
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? WEB_SEARCH_TIMEOUT_MS);
@@ -643,6 +829,7 @@ export async function runEdgeWebSearch(
         'Search the web and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Plain text only.',
       contents: [{ role: 'user', parts: [{ text: cleaned }] }],
       tools: [{ google_search: {} }],
+      maxOutputTokens: 320,
       signal: controller.signal,
     });
 
@@ -657,6 +844,7 @@ export async function runEdgeWebSearch(
           'Search the web and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Plain text only.',
         contents: [{ role: 'user', parts: [{ text: cleaned }] }],
         tools: [{ google_search: {} }],
+        maxOutputTokens: 320,
         signal: controller.signal,
       });
     }
@@ -667,10 +855,21 @@ export async function runEdgeWebSearch(
 
     const parts = res.data.candidates?.[0]?.content?.parts ?? [];
     const summary = extractVisibleText(parts);
-    return {
+    const payload: Record<string, unknown> = {
       query: cleaned,
       summary: summary || 'No results found.',
     };
+    if (!opts?.bypassCache && summary) {
+      if (webSearchCache.size >= MAX_WEB_SEARCH_CACHE_ENTRIES) {
+        const oldest = webSearchCache.keys().next().value;
+        if (oldest !== undefined) webSearchCache.delete(oldest);
+      }
+      webSearchCache.set(cacheKey, {
+        result: payload,
+        expiresAt: now + WEB_SEARCH_CACHE_TTL_MS,
+      });
+    }
+    return payload;
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   } finally {

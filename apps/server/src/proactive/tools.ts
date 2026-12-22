@@ -51,13 +51,21 @@ export const PROACTIVE_LIVE_TOOLS: ProactiveLiveToolSpec[] = [
         },
         kind: {
           type: 'string',
-          enum: ['watch', 'check_in', 'reply', 'flight', 'package', 'pr', 'price', 'weather', 'deadline', 'briefing'],
-          description: 'Category of follow-up. Use reply, flight, package, pr, price, weather, deadline, briefing, or watch.',
+          enum: ['timer', 'reminder', 'watch', 'check_in', 'reply', 'flight', 'package', 'pr', 'price', 'weather', 'deadline', 'briefing'],
+          description: 'Category of follow-up. Use timer or reminder for quick countdown timers and direct reminders; use reply, flight, package, pr, price, weather, deadline, briefing, or watch for conditional/live checks.',
+        },
+        inMinutes: {
+          type: 'number',
+          description: 'Optional relative delay in minutes from now (e.g. 5, 15, 0.5). Prefer this over ISO math for relative timers/reminders like "in 10 minutes".',
+        },
+        inSeconds: {
+          type: 'number',
+          description: 'Optional relative delay in seconds from now (minimum 10 seconds) for short timers.',
         },
         dueAtIso: {
           type: 'string',
           description:
-            'ISO-8601 timestamp for when to first check. For conditional waits ("let me know if Alex replies by Thursday"), start checking soon (e.g. 30-60 minutes from now) with repeatEveryMinutes/repeatEveryHours and expiresAtIso set to Thursday. For pre-event checks ("before my 6pm event if it rains"), set dueAtIso 1-2 hours before the event.',
+            'ISO-8601 timestamp for when to first check (omit when using inMinutes/inSeconds). For conditional waits ("let me know if Alex replies by Thursday"), start checking soon (e.g. 30-60 minutes from now) with repeatEveryMinutes/repeatEveryHours and expiresAtIso set to Thursday. For pre-event checks ("before my 6pm event if it rains"), set dueAtIso 1-2 hours before the event.',
         },
         repeatEveryMinutes: {
           type: 'integer',
@@ -86,7 +94,7 @@ export const PROACTIVE_LIVE_TOOLS: ProactiveLiveToolSpec[] = [
           description: 'Optional URL, email thread ID, flight number, PR URL, tracking number, or calendar event reference.',
         },
       },
-      required: ['title', 'details', 'dueAtIso'],
+      required: ['title'],
     },
   },
   {
@@ -125,6 +133,8 @@ export interface WatchCreateRawInput {
   details?: unknown;
   condition?: unknown;
   dueAtIso?: unknown;
+  inMinutes?: unknown;
+  inSeconds?: unknown;
   kind?: unknown;
   repeatEveryMinutes?: unknown;
   repeatEveryHours?: unknown;
@@ -140,10 +150,25 @@ export function buildWatchRecordFromInput(
   idPrefix = 'watch',
 ): { ok: true; watch: ProactiveWatchRecord } | { ok: false; error: string } {
   const title = typeof input.title === 'string' ? input.title.trim().slice(0, 140) : '';
-  const details = typeof input.details === 'string' ? input.details.trim().slice(0, 500) : '';
-  const dueAt = typeof input.dueAtIso === 'string' ? Date.parse(input.dueAtIso.trim()) : NaN;
+  const detailsRaw = typeof input.details === 'string' ? input.details.trim().slice(0, 500) : '';
+  const inSeconds =
+    typeof input.inSeconds === 'number' && Number.isFinite(input.inSeconds) && input.inSeconds > 0
+      ? input.inSeconds
+      : undefined;
+  const inMinutes =
+    typeof input.inMinutes === 'number' && Number.isFinite(input.inMinutes) && input.inMinutes > 0
+      ? input.inMinutes
+      : undefined;
+  const hasRelativeOffset = inSeconds !== undefined || inMinutes !== undefined;
+  const details = detailsRaw || (hasRelativeOffset ? title : '');
+
+  let dueAt = typeof input.dueAtIso === 'string' ? Date.parse(input.dueAtIso.trim()) : NaN;
+  if (hasRelativeOffset) {
+    const offsetMs = Math.max(10_000, Math.round(((inMinutes ?? 0) * 60 + (inSeconds ?? 0)) * 1000));
+    dueAt = now + offsetMs;
+  }
   if (!title || !details || !Number.isFinite(dueAt)) {
-    return { ok: false, error: 'title, details, and a valid ISO-8601 dueAtIso are required.' };
+    return { ok: false, error: 'title, details, and a valid ISO-8601 dueAtIso (or inMinutes/inSeconds) are required.' };
   }
 
   const condition =
@@ -173,7 +198,17 @@ export function buildWatchRecordFromInput(
       ? Math.min(720, Math.round(repeatHourRaw))
       : null;
 
-  const clampedDueAt = Math.max(now + 30_000, Math.trunc(dueAt));
+  const rawKind = typeof input.kind === 'string' ? input.kind.trim().slice(0, 40) : '';
+  const inferredRelativeKind =
+    hasRelativeOffset && !condition
+      ? /\btimer\b/i.test(`${title} ${details}`)
+        ? 'timer'
+        : 'reminder'
+      : '';
+  const kind = rawKind || inferredRelativeKind || (condition ? 'watch' : 'check_in');
+
+  const minDelayMs = kind === 'timer' || kind === 'reminder' ? 10_000 : 30_000;
+  const clampedDueAt = Math.max(now + minDelayMs, Math.trunc(dueAt));
   const expiresParsed =
     typeof input.expiresAtIso === 'string' && input.expiresAtIso.trim()
       ? Date.parse(input.expiresAtIso.trim())
@@ -182,9 +217,6 @@ export function buildWatchRecordFromInput(
     Number.isFinite(expiresParsed) && expiresParsed > now
       ? Math.max(clampedDueAt, Math.trunc(expiresParsed))
       : null;
-
-  const rawKind = typeof input.kind === 'string' ? input.kind.trim().slice(0, 40) : '';
-  const kind = rawKind || (condition ? 'watch' : 'check_in');
 
   const isRecurring = repeatEveryMinutes !== null || repeatEveryHours !== null;
   const defaultResolveOnTrigger = condition !== null || !isRecurring;

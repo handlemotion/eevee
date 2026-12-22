@@ -20,7 +20,48 @@ import { parseSettingsJson } from '../settings.js';
 
 const OPEN_METEO_BASE = 'https://api.open-meteo.com/v1/forecast';
 const WEATHER_CACHE_TTL_SECONDS = 15 * 60; // 15 minutes
+const WEATHER_CACHE_TTL_MS = WEATHER_CACHE_TTL_SECONDS * 1000;
 const LOCATION_SAVE_THROTTLE_MS = 15 * 60_000; // 15 minutes
+const LOCATION_CACHE_TTL_MS = 60_000; // 60 seconds in-isolate hot cache
+const MAX_WEATHER_CACHE_ENTRIES = 200;
+
+interface WeatherCacheEntry {
+  weather: AmbientWeather;
+  expiresAt: number;
+}
+
+interface LocationCacheEntry {
+  location: UserLocation | null;
+  expiresAt: number;
+}
+
+const weatherMemoryCache = new Map<string, WeatherCacheEntry>();
+const locationMemoryCache = new WeakMap<D1Database, Map<string, LocationCacheEntry>>();
+
+/** Clears in-isolate ambient weather & location caches (primarily for deterministic tests). */
+export function clearAmbientCaches(): void {
+  weatherMemoryCache.clear();
+}
+
+function getDbLocationCache(db: D1Database): Map<string, LocationCacheEntry> {
+  let map = locationMemoryCache.get(db);
+  if (!map) {
+    map = new Map();
+    locationMemoryCache.set(db, map);
+  }
+  return map;
+}
+
+function setWeatherMemoryCache(key: string, weather: AmbientWeather, now: number): void {
+  if (weatherMemoryCache.size >= MAX_WEATHER_CACHE_ENTRIES) {
+    const oldestKey = weatherMemoryCache.keys().next().value;
+    if (oldestKey !== undefined) weatherMemoryCache.delete(oldestKey);
+  }
+  weatherMemoryCache.set(key, {
+    weather,
+    expiresAt: now + WEATHER_CACHE_TTL_MS,
+  });
+}
 
 interface CfPropertiesLike {
   city?: unknown;
@@ -98,14 +139,22 @@ export function parseStoredLocation(raw: unknown): UserLocation | null {
 }
 
 /** Loads the user's last-known approximate location from `user_settings.settings_json`. */
-export async function loadUserLocation(db: D1Database, userId: string): Promise<UserLocation | null> {
+export async function loadUserLocation(db: D1Database, userId: string, now = Date.now()): Promise<UserLocation | null> {
+  const dbCache = getDbLocationCache(db);
+  const cached = dbCache.get(userId);
+  if (cached && cached.expiresAt > now) {
+    return cached.location;
+  }
+
   const row = await db
     .prepare('select settings_json as settingsJson from user_settings where user_id = ?')
     .bind(userId)
     .first<{ settingsJson: string }>()
     .catch(() => null);
   const parsed = parseSettingsJson(row?.settingsJson);
-  return parseStoredLocation(parsed.lastLocation);
+  const location = parseStoredLocation(parsed.lastLocation);
+  dbCache.set(userId, { location, expiresAt: now + LOCATION_CACHE_TTL_MS });
+  return location;
 }
 
 /**
@@ -118,6 +167,12 @@ export async function saveUserLocation(
   location: UserLocation,
   now = Date.now(),
 ): Promise<void> {
+  const stampedLocation: UserLocation = { ...location, updatedAt: now };
+  getDbLocationCache(db).set(userId, {
+    location: stampedLocation,
+    expiresAt: now + LOCATION_CACHE_TTL_MS,
+  });
+
   const row = await db
     .prepare('select settings_json as settingsJson from user_settings where user_id = ?')
     .bind(userId)
@@ -139,7 +194,7 @@ export async function saveUserLocation(
 
   const nextJson = JSON.stringify({
     ...parsed,
-    lastLocation: { ...location, updatedAt: now },
+    lastLocation: stampedLocation,
   });
 
   await db
@@ -209,7 +264,15 @@ export async function fetchFastWeather(
 
   const latBucket = gridBucket(location.latitude);
   const lonBucket = gridBucket(location.longitude);
-  const cacheKeyUrl = `https://eevee-ambient-cache.internal/weather/${latBucket}/${lonBucket}`;
+  const bucketKey = `${latBucket}/${lonBucket}`;
+  const cacheKeyUrl = `https://eevee-ambient-cache.internal/weather/${bucketKey}`;
+  const now = opts?.now ?? Date.now();
+
+  const memHit = weatherMemoryCache.get(bucketKey);
+  if (memHit && memHit.expiresAt > now && memHit.weather.fetchedAt <= now) {
+    return memHit.weather;
+  }
+
   const edgeCache = getDefaultEdgeCache();
 
   if (edgeCache) {
@@ -218,6 +281,7 @@ export async function fetchFastWeather(
       if (cached) {
         const data = (await cached.json()) as AmbientWeather;
         if (typeof data?.temperatureC === 'number') {
+          setWeatherMemoryCache(bucketKey, data, now);
           return data;
         }
       }
@@ -227,7 +291,6 @@ export async function fetchFastWeather(
   }
 
   const fetchImpl = opts?.fetchImpl ?? fetch;
-  const now = opts?.now ?? Date.now();
   const url =
     `${OPEN_METEO_BASE}?latitude=${encodeURIComponent(latBucket)}&longitude=${encodeURIComponent(lonBucket)}` +
     '&current=temperature_2m,apparent_temperature,weather_code' +
@@ -268,6 +331,8 @@ export async function fetchFastWeather(
         ...(rainChancePct !== undefined ? { rainChancePct } : {}),
         fetchedAt: now,
       };
+
+      setWeatherMemoryCache(bucketKey, weather, now);
 
       if (edgeCache) {
         try {

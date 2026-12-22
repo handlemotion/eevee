@@ -737,6 +737,29 @@ export class MemoryEngine {
   }
 
   /**
+   * Loads the user's memory profile, active items, and optional query-relevant recall
+   * in a single parallel round-trip (eliminating sequential getProfile + buildSessionMemoryContext calls).
+   */
+  async loadSessionMemorySeed(opts?: {
+    maxRecentItems?: number;
+    queryText?: string;
+    maxRelevantItems?: number;
+    maxOpenLoops?: number;
+  }): Promise<{ enabled: boolean; context: string }> {
+    const maxRelevantItems = Math.min(Math.max(opts?.maxRelevantItems ?? 4, 0), 8);
+    const [profile, active, relevantHits] = await Promise.all([
+      this.getProfile(),
+      this.listActiveItems({ limit: 50 }).catch(() => [] as MemoryItem[]),
+      opts?.queryText?.trim() && maxRelevantItems > 0
+        ? this.searchItems({ text: opts.queryText.trim(), limit: maxRelevantItems }).catch(() => [] as MemoryItemHit[])
+        : Promise.resolve([] as MemoryItemHit[]),
+    ]);
+    if (!profile.enabled) return { enabled: false, context: '' };
+    const context = this.formatSessionMemoryContext(profile, active, relevantHits, opts);
+    return { enabled: true, context };
+  }
+
+  /**
    * Builds a compact, query-aware silent context block for session start or live turns.
    * Combines:
    * - Tier 1 Core Profile (Background awareness)
@@ -749,22 +772,37 @@ export class MemoryEngine {
     queryText?: string;
     maxRelevantItems?: number;
     maxOpenLoops?: number;
+    profile?: MemoryProfile;
   }): Promise<string> {
-    const profile = await this.getProfile();
-    if (!profile.enabled) return '';
+    if (opts?.profile) {
+      if (!opts.profile.enabled) return '';
+      const maxRelevantItems = Math.min(Math.max(opts.maxRelevantItems ?? 4, 0), 8);
+      const [active, relevantHits] = await Promise.all([
+        this.listActiveItems({ limit: 50 }),
+        opts.queryText?.trim() && maxRelevantItems > 0
+          ? this.searchItems({ text: opts.queryText.trim(), limit: maxRelevantItems }).catch(() => [] as MemoryItemHit[])
+          : Promise.resolve([] as MemoryItemHit[]),
+      ]);
+      return this.formatSessionMemoryContext(opts.profile, active, relevantHits, opts);
+    }
+    const seed = await this.loadSessionMemorySeed(opts);
+    return seed.context;
+  }
 
+  private formatSessionMemoryContext(
+    profile: MemoryProfile,
+    active: MemoryItem[],
+    relevantHits: MemoryItemHit[],
+    opts?: {
+      maxRecentItems?: number;
+      maxRelevantItems?: number;
+      maxOpenLoops?: number;
+    },
+  ): string {
     const now = this.now();
     const maxRecentItems = Math.min(Math.max(opts?.maxRecentItems ?? 5, 0), 12);
     const maxRelevantItems = Math.min(Math.max(opts?.maxRelevantItems ?? 4, 0), 8);
     const maxOpenLoops = Math.min(Math.max(opts?.maxOpenLoops ?? 4, 0), 8);
-
-    const [active, relevantHits] = await Promise.all([
-      this.listActiveItems({ limit: 50 }),
-      opts?.queryText?.trim() && maxRelevantItems > 0
-        ? this.searchItems({ text: opts.queryText.trim(), limit: maxRelevantItems }).catch(() => [])
-        : Promise.resolve([] as MemoryItemHit[]),
-    ]);
-
     const profileLower = profile.summary.toLowerCase();
     const seenIds = new Set<string>();
 

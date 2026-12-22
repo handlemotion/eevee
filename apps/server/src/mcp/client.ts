@@ -30,6 +30,8 @@ export interface RemoteMcpClientOptions {
   /** Returns fresh auth headers; called with `forceRefresh=true` once on 401. */
   getAuthHeaders: (forceRefresh: boolean) => Promise<Record<string, string>>;
   fetchImpl?: typeof fetch;
+  /** Optional Workers waitUntil hook so session DELETE teardown does not block tool results. */
+  waitUntil?: (promise: Promise<unknown>) => void;
   connectTimeoutMs?: number;
   callTimeoutMs?: number;
 }
@@ -341,6 +343,9 @@ export class RemoteMcpClient {
   private sseBuffer = '';
   private pending = new Map<number, PendingRpc>();
   private closed = false;
+  private initialized = false;
+  private initPromise: Promise<Record<string, unknown>> | undefined;
+  private cachedAuthHeaders: Record<string, string> | undefined;
 
   private readonly fetchImpl: typeof fetch;
   private readonly connectTimeoutMs: number;
@@ -353,6 +358,33 @@ export class RemoteMcpClient {
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.callTimeoutMs = options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
     this.activeTransport = options.transport;
+  }
+
+  private async resolveAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
+    if (!forceRefresh && this.cachedAuthHeaders !== undefined) {
+      return this.cachedAuthHeaders;
+    }
+    const headers = await this.options.getAuthHeaders(forceRefresh);
+    this.cachedAuthHeaders = headers;
+    return headers;
+  }
+
+  private async ensureInitialized(): Promise<Record<string, unknown>> {
+    if (this.initialized) return {};
+    if (this.initPromise) return this.initPromise;
+    const promise = this.initialize()
+      .then((res) => {
+        this.initialized = true;
+        return res;
+      })
+      .catch((err) => {
+        if (this.initPromise === promise) {
+          this.initPromise = undefined;
+        }
+        throw err;
+      });
+    this.initPromise = promise;
+    return promise;
   }
 
   private async initialize(): Promise<Record<string, unknown>> {
@@ -440,19 +472,36 @@ export class RemoteMcpClient {
     }
   }
 
+  /**
+   * Executes a tool call on a persistent session, lazily initializing once and
+   * deduplicating concurrent `initialize` handshakes across parallel tool calls.
+   * Caller must call `close()` when the turn finishes.
+   */
+  async callTool(name: string, args: Record<string, unknown>): Promise<CloudMcpToolExecutionResult> {
+    await this.ensureInitialized();
+    const raw = await this.request('tools/call', { name, arguments: args }, this.callTimeoutMs);
+    return normalizeMcpToolResult(raw);
+  }
+
   async callToolOnce(name: string, args: Record<string, unknown>): Promise<CloudMcpToolExecutionResult> {
     try {
-      await this.initialize();
+      await this.ensureInitialized();
       const raw = await this.request('tools/call', { name, arguments: args }, this.callTimeoutMs);
       return normalizeMcpToolResult(raw);
     } finally {
-      await this.close();
+      if (this.options.waitUntil) {
+        this.options.waitUntil(this.close());
+      } else {
+        await this.close();
+      }
     }
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.initialized = false;
+    this.initPromise = undefined;
     this.failAllPending(new Error('MCP client closed.'));
 
     if (this.sseAbort !== undefined) {
@@ -468,7 +517,7 @@ export class RemoteMcpClient {
     if (this.activeTransport === 'http' && this.sessionId !== undefined) {
       const sessionId = this.sessionId;
       this.sessionId = undefined;
-      const authHeaders = await this.options.getAuthHeaders(false).catch(() => ({}));
+      const authHeaders = this.cachedAuthHeaders ?? (await this.options.getAuthHeaders(false).catch(() => ({})));
       await this.fetchImpl(this.options.url, {
         method: 'DELETE',
         headers: {
@@ -479,6 +528,7 @@ export class RemoteMcpClient {
         signal: AbortSignal.timeout(4_000),
       }).catch(() => undefined);
     }
+    this.cachedAuthHeaders = undefined;
   }
 
   private async performInitialize(): Promise<Record<string, unknown>> {
@@ -512,7 +562,7 @@ export class RemoteMcpClient {
 
   private async notify(method: string): Promise<void> {
     const payload = { jsonrpc: '2.0', method };
-    const authHeaders = await this.options.getAuthHeaders(false);
+    const authHeaders = await this.resolveAuthHeaders(false);
     const targetUrl = this.activeTransport === 'sse' ? this.sseEndpointUrl : this.options.url;
     if (!targetUrl) return;
     await this.fetchImpl(targetUrl, {
@@ -536,7 +586,7 @@ export class RemoteMcpClient {
     hasRetriedAuth: boolean,
     overrideHeaders?: Record<string, string>,
   ): Promise<Record<string, unknown>> {
-    const authHeaders = overrideHeaders ?? (await this.options.getAuthHeaders(false));
+    const authHeaders = overrideHeaders ?? (await this.resolveAuthHeaders(false));
     const res = await this.fetchImpl(this.options.url, {
       method: 'POST',
       headers: {
@@ -558,7 +608,7 @@ export class RemoteMcpClient {
     if (res.status === 401 || res.status === 403) {
       const challenge = parseWwwAuthenticate(res.headers.get('www-authenticate'));
       if (res.status === 401 && !hasRetriedAuth) {
-        const refreshedHeaders = await this.options.getAuthHeaders(true);
+        const refreshedHeaders = await this.resolveAuthHeaders(true);
         if (Object.keys(refreshedHeaders).length > 0 && JSON.stringify(refreshedHeaders) !== JSON.stringify(authHeaders)) {
           return this.requestHttp(id, payload, timeoutMs, true, refreshedHeaders);
         }
@@ -615,7 +665,7 @@ export class RemoteMcpClient {
       }
     }, this.connectTimeoutMs);
 
-    const authHeaders = overrideHeaders ?? (await this.options.getAuthHeaders(false));
+    const authHeaders = overrideHeaders ?? (await this.resolveAuthHeaders(false));
     let res: Response;
     try {
       res = await this.fetchImpl(url, {
@@ -636,7 +686,7 @@ export class RemoteMcpClient {
       clearTimeout(connectTimer);
       const challenge = parseWwwAuthenticate(res.headers.get('www-authenticate'));
       if (res.status === 401 && !hasRetriedAuth) {
-        const refreshedHeaders = await this.options.getAuthHeaders(true);
+        const refreshedHeaders = await this.resolveAuthHeaders(true);
         if (Object.keys(refreshedHeaders).length > 0 && JSON.stringify(refreshedHeaders) !== JSON.stringify(authHeaders)) {
           await this.openSseTransport(url, true, refreshedHeaders);
           return;
@@ -773,7 +823,7 @@ export class RemoteMcpClient {
       this.pending.set(id, { resolve, reject, timer });
     });
 
-    const authHeaders = await this.options.getAuthHeaders(false);
+    const authHeaders = await this.resolveAuthHeaders(false);
     const res = await this.fetchImpl(this.sseEndpointUrl, {
       method: 'POST',
       headers: {

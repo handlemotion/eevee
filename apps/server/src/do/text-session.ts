@@ -43,11 +43,18 @@ import {
 import { InkboxClient, normalizeInkboxReaction } from '../imessage/inkbox.js';
 import { buildChatTurnPrompt, resolveBridgeReply } from '../imessage/persona.js';
 import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
-import { buildTaskMcpConfig, callCloudMcpTool, getCloudMcpLiveToolset, listConnectedMcpSources } from '../mcp/store.js';
+import {
+  buildTaskMcpConfig,
+  callCloudMcpTool,
+  createMcpTurnExecutor,
+  getCloudMcpLiveToolset,
+  listConnectedMcpSources,
+} from '../mcp/store.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS } from '../memory/tools.js';
+import { evaluateInlineDelegationRedirect, selectAdaptiveThinkingLevel } from '../chat/routing.js';
 import { computeNextCheckDelayMs, runProactiveCheck } from '../proactive/engine.js';
 import { isReadOnlyCandidate } from '../proactive/mcp-generic.js';
 import { resolveProactiveModelAdapter } from '../proactive/model.js';
@@ -968,55 +975,71 @@ export class TextSession extends DurableObject<Env> {
     const inkbox = await this.makeInkboxClient(userId, channel.identityId);
     const memoryEngine = new MemoryEngine(this.env.DB, userId);
 
+    const mcpExecutor = createMcpTurnExecutor(this.env, userId, {
+      waitUntil: (p) => this.ctx.waitUntil(p),
+    });
+
     try {
-      const [memoryContext, mcpToolset, runningTasks, availableInputs, location, onlineDesktopCua] = await Promise.all([
-        memoryEngine.buildSessionMemoryContext({ maxRecentItems: 10 }).catch(() => ''),
-        getCloudMcpLiveToolset(this.env, userId).catch(() => ({
-          declarations: [],
-          contextHint: '',
-          connectedServerCount: 0,
-          enabledToolCount: 0,
-        })),
-        this.env.DB.prepare(
+      const locationAndWeatherPromise = (async () => {
+        const loc = await loadUserLocation(this.env.DB, userId).catch(() => null);
+        const wx = loc
+          ? await fetchFastWeather(loc, {
+              timeoutMs: 300,
+              waitUntil: (p) => this.ctx.waitUntil(p),
+            }).catch(() => null)
+          : null;
+        return { location: loc, weather: wx };
+      })();
+
+      const runningTasksWithRuntimePromise = (async () => {
+        const tasks = await this.env.DB.prepare(
           "select id, description, status from tasks where user_id = ? and status in ('queued', 'provisioning', 'running', 'paused') order by updated_at desc limit 5",
         )
           .bind(userId)
           .all<{ id: string; description: string; status: string }>()
           .then((r) => r.results)
-          .catch(() => []),
-        listAvailableInputNames(this.env, userId).catch(() => []),
-        loadUserLocation(this.env.DB, userId).catch(() => null),
-        this.env.DB.prepare(
-          "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' and last_seen_at > ? order by last_seen_at desc limit 5",
-        )
-          .bind(userId, Date.now() - 5 * 60_000)
-          .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
-          .then(
-            (res) =>
-              (res.results ?? []).find((row) => {
-                try {
-                  const caps = JSON.parse(row.capabilities) as unknown;
-                  return Array.isArray(caps) && (caps.includes('cua') || caps.includes('computer-tasks'));
-                } catch {
-                  return false;
-                }
-              }) ?? null,
+          .catch(() => []);
+        if (tasks.length === 0) {
+          return { runningTasks: tasks, rtByTask: new Map() };
+        }
+        const rtByTask = await listTaskRuntimeStatesByTaskIds(
+          this.env,
+          userId,
+          tasks.map((t) => t.id),
+        ).catch(() => new Map());
+        return { runningTasks: tasks, rtByTask };
+      })();
+
+      const [memoryContext, mcpToolset, { runningTasks, rtByTask }, availableInputs, { location, weather }, onlineDesktopCua] =
+        await Promise.all([
+          memoryEngine.buildSessionMemoryContext({ maxRecentItems: 10 }).catch(() => ''),
+          getCloudMcpLiveToolset(this.env, userId).catch(() => ({
+            declarations: [],
+            contextHint: '',
+            connectedServerCount: 0,
+            enabledToolCount: 0,
+          })),
+          runningTasksWithRuntimePromise,
+          listAvailableInputNames(this.env, userId).catch(() => []),
+          locationAndWeatherPromise,
+          this.env.DB.prepare(
+            "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' and last_seen_at > ? order by last_seen_at desc limit 5",
           )
-          .catch(() => null),
-      ]);
-
-      const rtByTask = await listTaskRuntimeStatesByTaskIds(
-        this.env,
-        userId,
-        runningTasks.map((t) => t.id),
-      ).catch(() => new Map());
-
-      const weather = location
-        ? await fetchFastWeather(location, {
-            timeoutMs: 350,
-            waitUntil: (p) => this.ctx.waitUntil(p),
-          }).catch(() => null)
-        : null;
+            .bind(userId, Date.now() - 5 * 60_000)
+            .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
+            .then(
+              (res) =>
+                (res.results ?? []).find((row) => {
+                  try {
+                    const caps = JSON.parse(row.capabilities) as unknown;
+                    return Array.isArray(caps) && (caps.includes('cua') || caps.includes('computer-tasks'));
+                  } catch {
+                    return false;
+                  }
+                }) ?? null,
+            )
+            .catch(() => null),
+        ]);
 
       const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
       const activeTasksSummary = runningTasks
@@ -1072,7 +1095,13 @@ export class TextSession extends DurableObject<Env> {
       ].filter(Boolean);
 
       const resolvedModel = resolveEdgeGeminiModel(channel.model);
+      const effectiveThinkingLevel =
+        resolvedModel.thinkingLevel === 'high'
+          ? 'high'
+          : selectAdaptiveThinkingLevel('auto', [{ role: 'user', text: userText }]);
       const functionDeclarations = this.buildEdgeFunctionDeclarations(mcpToolset.declarations);
+      const availableToolNames = functionDeclarations.map((d) => d.name);
+      let delegationRedirectedOnce = false;
       const contents = buildGeminiContents(recentHistory, userText, {
         ...(lastMessageId ? { messageId: lastMessageId } : {}),
         mediaUrls,
@@ -1095,7 +1124,7 @@ export class TextSession extends DurableObject<Env> {
             const query = typeof args.query === 'string' ? args.query : '';
             return await runEdgeWebSearch(apiKey, query, {
               model: resolvedModel.model,
-              thinkingLevel: resolvedModel.thinkingLevel,
+              thinkingLevel: 'low',
               fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
             });
           }
@@ -1151,6 +1180,24 @@ export class TextSession extends DurableObject<Env> {
                 : args.target === 'cloud' || args.target === 'boat'
                   ? 'cloud'
                   : 'auto';
+
+            if (!delegationRedirectedOnce) {
+              const guard = evaluateInlineDelegationRedirect({
+                task,
+                target: requestedTarget,
+                inputNames,
+                availableToolNames,
+              });
+              if (guard.shouldRedirectInline) {
+                delegationRedirectedOnce = true;
+                return {
+                  ok: false,
+                  redirected: true,
+                  suggestedTools: guard.suggestedTools,
+                  hint: guard.hint,
+                };
+              }
+            }
             let target: 'cloud' | 'computer' = 'cloud';
             let computerId: string | undefined;
 
@@ -1289,6 +1336,8 @@ export class TextSession extends DurableObject<Env> {
               details: typeof args.details === 'string' ? args.details : '',
               condition: typeof args.condition === 'string' ? args.condition : null,
               dueAtIso: typeof args.dueAtIso === 'string' ? args.dueAtIso : '',
+              inMinutes: typeof args.inMinutes === 'number' ? args.inMinutes : undefined,
+              inSeconds: typeof args.inSeconds === 'number' ? args.inSeconds : undefined,
               kind: typeof args.kind === 'string' ? args.kind : undefined,
               repeatEveryMinutes:
                 typeof args.repeatEveryMinutes === 'number' ? args.repeatEveryMinutes : null,
@@ -1321,7 +1370,7 @@ export class TextSession extends DurableObject<Env> {
             return outcome.isError ? { error: 'Memory tool error', ...resObj } : resObj;
           }
 
-          const mcpResult = await callCloudMcpTool(this.env, userId, name, args);
+          const mcpResult = await mcpExecutor.callTool(name, args);
           if (mcpResult !== null) {
             const payload =
               typeof mcpResult.result === 'object' && mcpResult.result !== null && !Array.isArray(mcpResult.result)
@@ -1337,7 +1386,7 @@ export class TextSession extends DurableObject<Env> {
         ? await runChatGptResponsesTurn({
             accessToken: chatgptAccessToken,
             model: chatgptModel?.trim() || this.env.CHATGPT_MODEL?.trim() || DEFAULT_CHATGPT_MODEL,
-            thinkingLevel: resolvedModel.thinkingLevel,
+            thinkingLevel: effectiveThinkingLevel,
             systemInstruction: systemSections.join('\n\n'),
             contents,
             functionDeclarations,
@@ -1347,7 +1396,7 @@ export class TextSession extends DurableObject<Env> {
         : await runEdgeChatTurn({
             apiKey: apiKey ?? '',
             model: resolvedModel.model,
-            thinkingLevel: resolvedModel.thinkingLevel,
+            thinkingLevel: effectiveThinkingLevel,
             fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
             systemInstruction: systemSections.join('\n\n'),
             contents,
@@ -1399,6 +1448,7 @@ export class TextSession extends DurableObject<Env> {
       }
     } finally {
       this.edgeTurnInFlight = false;
+      await mcpExecutor.close().catch(() => undefined);
     }
 
     const bufferedCount =
@@ -2125,7 +2175,7 @@ export class TextSession extends DurableObject<Env> {
       await this.scheduleNextAlarm(updated);
       return { ok: true, nextCheckAt: null };
     }
-    const nextCheckAt = now + Math.max(30_000, delayMs);
+    const nextCheckAt = now + Math.max(10_000, delayMs);
     const updated = this.upsertState(userId, { proactiveNextCheckAt: nextCheckAt });
     await this.scheduleNextAlarm(updated);
     return { ok: true, nextCheckAt };
@@ -2137,6 +2187,8 @@ export class TextSession extends DurableObject<Env> {
     details: string;
     condition?: string | null;
     dueAtIso: string;
+    inMinutes?: number;
+    inSeconds?: number;
     kind?: string;
     repeatEveryMinutes?: number | null;
     repeatEveryHours?: number | null;

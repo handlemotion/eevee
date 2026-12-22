@@ -316,20 +316,46 @@ export async function connectOpenAiRealtime(
   };
 }
 
-async function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 10_000): Promise<void> {
+async function waitForIceGathering(
+  pc: RTCPeerConnection,
+  timeoutMs = 2_500,
+  candidateGraceMs = 450,
+): Promise<void> {
   if (pc.iceGatheringState === 'complete') return;
   await new Promise<void>((resolve) => {
-    const timer = globalThis.setTimeout(() => {
+    let settled = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      globalThis.clearTimeout(maxTimer);
+      if (graceTimer !== undefined) globalThis.clearTimeout(graceTimer);
       pc.removeEventListener('icegatheringstatechange', onState);
+      pc.removeEventListener('icecandidate', onCandidate);
       resolve();
-    }, timeoutMs);
+    };
+
+    const maxTimer = globalThis.setTimeout(finish, timeoutMs);
+
     function onState(): void {
-      if (pc.iceGatheringState !== 'complete') return;
-      globalThis.clearTimeout(timer);
-      pc.removeEventListener('icegatheringstatechange', onState);
-      resolve();
+      if (pc.iceGatheringState === 'complete') {
+        finish();
+      }
     }
+
+    function onCandidate(event: RTCPeerConnectionIceEvent): void {
+      if (!event.candidate) {
+        finish();
+        return;
+      }
+      if (graceTimer === undefined) {
+        graceTimer = globalThis.setTimeout(finish, candidateGraceMs);
+      }
+    }
+
     pc.addEventListener('icegatheringstatechange', onState);
+    pc.addEventListener('icecandidate', onCandidate);
     onState();
   });
 }

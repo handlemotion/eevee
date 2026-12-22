@@ -152,13 +152,16 @@ interface PooledSsapSession {
   closed: boolean;
 }
 
-const SESSION_IDLE_TTL_MS = 60_000;
+const SESSION_IDLE_TTL_MS = 120_000;
+const TV_LIST_CACHE_TTL_MS = 5 * 60_000;
 
 export class LgTvClient {
   private reqCounter = 1;
   private preferredPort: number | undefined;
   private activeSession: PooledSsapSession | null = null;
   private lastConfigMtimeMs = -1;
+  private appsCache: { ip: string; items: TvAppInfo[]; expiresAt: number } | null = null;
+  private inputsCache: { ip: string; items: TvInputInfo[]; expiresAt: number } | null = null;
 
   constructor(private readonly config: LgTvConfig) {
     this.preferredPort = config.port;
@@ -182,6 +185,8 @@ export class LgTvClient {
       cfg.ip = nextIp;
       this.close();
       this.preferredPort = cfg.port;
+      this.appsCache = null;
+      this.inputsCache = null;
     }
     if (!locked.mac && disk.tv.mac?.trim()) cfg.mac = disk.tv.mac.trim();
     if (!locked.port && typeof disk.tv.port === 'number' && disk.tv.port > 0) {
@@ -337,22 +342,38 @@ export class LgTvClient {
     }
   }
 
-  async listApps(): Promise<TvAppInfo[]> {
+  async listApps(opts?: { forceRefresh?: boolean }): Promise<TvAppInfo[]> {
+    this.refreshConfigFromDisk();
+    const ip = this.config.ip ?? '';
+    const now = Date.now();
+    if (!opts?.forceRefresh && this.appsCache && this.appsCache.ip === ip && this.appsCache.expiresAt > now) {
+      return this.appsCache.items;
+    }
     const res = await this.request('ssap://com.webos.applicationManager/listLaunchPoints');
     const points = Array.isArray(res.launchPoints) ? res.launchPoints : [];
-    return points
+    const items = points
       .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
       .map((item) => ({
         id: String(item.id ?? ''),
         title: String(item.title ?? item.id ?? ''),
       }))
       .filter((item) => item.id !== '');
+    if (ip) {
+      this.appsCache = { ip, items, expiresAt: now + TV_LIST_CACHE_TTL_MS };
+    }
+    return items;
   }
 
-  async listInputs(): Promise<TvInputInfo[]> {
+  async listInputs(opts?: { forceRefresh?: boolean }): Promise<TvInputInfo[]> {
+    this.refreshConfigFromDisk();
+    const ip = this.config.ip ?? '';
+    const now = Date.now();
+    if (!opts?.forceRefresh && this.inputsCache && this.inputsCache.ip === ip && this.inputsCache.expiresAt > now) {
+      return this.inputsCache.items;
+    }
     const res = await this.request('ssap://tv/getExternalInputList');
     const devices = Array.isArray(res.devices) ? res.devices : [];
-    return devices
+    const items = devices
       .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
       .map((item) => ({
         id: String(item.id ?? ''),
@@ -360,6 +381,10 @@ export class LgTvClient {
         connected: typeof item.connected === 'boolean' ? item.connected : undefined,
       }))
       .filter((item) => item.id !== '');
+    if (ip) {
+      this.inputsCache = { ip, items, expiresAt: now + TV_LIST_CACHE_TTL_MS };
+    }
+    return items;
   }
 
   async switchInput(inputId: string): Promise<Record<string, unknown>> {

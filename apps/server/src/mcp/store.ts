@@ -49,6 +49,35 @@ const REFRESH_LOCK_TTL_MS = 20_000;
 const REFRESH_WAIT_TIMEOUT_MS = 6_000;
 const REFRESH_POLL_INTERVAL_MS = 150;
 const RESERVED_LIVE_TOOL_NAMES = ['end_call', 'delegate_task'];
+const MCP_HOT_CACHE_TTL_MS = 30_000;
+
+interface CachedUserMcpState {
+  rows: McpConnectionRow[];
+  liveToolset?: CloudMcpLiveToolset;
+  expiresAt: number;
+}
+
+const userMcpCache = new WeakMap<D1Database, Map<string, CachedUserMcpState>>();
+
+function getDbMcpCache(db: D1Database): Map<string, CachedUserMcpState> {
+  let map = userMcpCache.get(db);
+  if (!map) {
+    map = new Map();
+    userMcpCache.set(db, map);
+  }
+  return map;
+}
+
+/** Invalidates the in-isolate MCP rows & live toolset cache for a user (or entire DB). */
+export function invalidateMcpCache(db: D1Database, userId?: string): void {
+  const map = userMcpCache.get(db);
+  if (!map) return;
+  if (userId) {
+    map.delete(userId);
+  } else {
+    map.clear();
+  }
+}
 
 const inFlightOAuthRefreshes = new Map<string, Promise<Record<string, string>>>();
 
@@ -249,12 +278,24 @@ async function rowToView(
   };
 }
 
-async function loadUserRows(env: Env, userId: string): Promise<McpConnectionRow[]> {
+async function loadUserRows(env: Env, userId: string, opts?: { bypassCache?: boolean }): Promise<McpConnectionRow[]> {
+  const now = Date.now();
+  const dbCache = getDbMcpCache(env.DB);
+  if (!opts?.bypassCache) {
+    const cached = dbCache.get(userId);
+    if (cached && cached.expiresAt > now) {
+      return cached.rows;
+    }
+  }
   const { results } = await env.DB.prepare(
     'select * from mcp_connections where user_id = ? order by created_at asc, id asc',
   )
     .bind(userId)
     .all<McpConnectionRow>();
+  dbCache.set(userId, {
+    rows: results,
+    expiresAt: now + MCP_HOT_CACHE_TTL_MS,
+  });
   return results;
 }
 
@@ -430,6 +471,7 @@ async function refreshConnectionOAuthLocked(
 
         if ((updateRes.meta.changes ?? 0) > 0) {
           row.secret_enc = nextEnc;
+          invalidateMcpCache(env.DB, row.user_id);
           return { Authorization: `Bearer ${refreshed.accessToken}` };
         }
 
@@ -480,6 +522,7 @@ async function refreshConnectionOAuthLocked(
                 .run();
           if ((clearRes.meta.changes ?? 0) > 0) {
             row.secret_enc = nextEnc;
+            invalidateMcpCache(env.DB, row.user_id);
           }
           throw error;
         }
@@ -539,7 +582,7 @@ export async function resolveConnectionAuthHeaders(
 }
 
 export async function listMcpConnections(env: Env, userId: string): Promise<CloudMcpConnectionView[]> {
-  const rows = await loadUserRows(env, userId);
+  const rows = await loadUserRows(env, userId, { bypassCache: true });
   const usedNames = new Set<string>(RESERVED_LIVE_TOOL_NAMES);
   const views: CloudMcpConnectionView[] = [];
   for (const row of rows) {
@@ -628,6 +671,9 @@ export async function verifyMcpConnections(
     }),
   );
 
+  if (dueRows.length > 0) {
+    invalidateMcpCache(env.DB, userId);
+  }
   const connections = await listMcpConnections(env, userId);
   const newlyAuthRequired = connections.filter((c) => newlyAuthRequiredIds.has(c.id));
   return { connections, newlyAuthRequired };
@@ -694,6 +740,7 @@ export async function refreshMcpConnection(
     }
   }
 
+  invalidateMcpCache(env.DB, userId);
   const views = await listMcpConnections(env, userId);
   const updated = views.find((v) => v.id === id);
   if (!updated) throw new McpConnectionError(404, 'not_found', 'MCP connection not found.');
@@ -804,6 +851,8 @@ export async function upsertMcpConnection(
       .run();
   }
 
+  invalidateMcpCache(env.DB, userId);
+
   if (enabled === 1) {
     return refreshMcpConnection(env, userId, id, fetchImpl);
   }
@@ -843,6 +892,8 @@ export async function patchMcpConnection(
     .bind(nextName, nextEnabled, JSON.stringify(nextDisabled), nextState, nextError, now, id, userId)
     .run();
 
+  invalidateMcpCache(env.DB, userId);
+
   if (existing.enabled === 0 && nextEnabled === 1) {
     return refreshMcpConnection(env, userId, id, fetchImpl);
   }
@@ -878,6 +929,7 @@ export async function deleteMcpConnection(
   const res = await env.DB.prepare('delete from mcp_connections where id = ? and user_id = ?')
     .bind(id, userId)
     .run();
+  invalidateMcpCache(env.DB, userId);
   return (res.meta.changes ?? 0) > 0;
 }
 
@@ -920,6 +972,7 @@ export async function signOutMcpOAuth(
     .bind(secretEnc, nextState, nextError, Date.now(), id, userId)
     .run();
 
+  invalidateMcpCache(env.DB, userId);
   const views = await listMcpConnections(env, userId);
   return views.find((v) => v.id === id)!;
 }
@@ -1123,6 +1176,7 @@ export async function completeMcpOAuth(
   )
     .bind(secretEnc, Date.now(), row.id, saved.user_id)
     .run();
+  invalidateMcpCache(env.DB, saved.user_id);
 
   const refreshed = await refreshMcpConnection(env, saved.user_id, row.id, fetchImpl);
   return {
@@ -1137,8 +1191,16 @@ export async function completeMcpOAuth(
 /**
  * Builds the Gemini Live tool declarations and concise capability prompt for Eevee
  * from the user's enabled, connected cloud MCP servers.
+ * Hot-cached in-isolate per DB+user for 30s and invalidated on any connection mutation.
  */
 export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<CloudMcpLiveToolset> {
+  const now = Date.now();
+  const dbCache = getDbMcpCache(env.DB);
+  const existing = dbCache.get(userId);
+  if (existing && existing.expiresAt > now && existing.liveToolset) {
+    return existing.liveToolset;
+  }
+
   const rows = await loadUserRows(env, userId);
   const usedNames = new Set<string>(RESERVED_LIVE_TOOL_NAMES);
   const declarations: CloudMcpLiveToolDeclaration[] = [];
@@ -1170,18 +1232,27 @@ export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<
     serverLines.length === 0
       ? ''
       : `You have live connected MCP tools: ${serverLines.join('; ')}. ` +
-        'ALWAYS call these MCP tools directly to answer questions, search/read emails or threads, fetch Drive docs/files, check meetings/calendars, or perform actions — even when it requires multiple sequential tool calls (such as search then fetch). ' +
+        'ALWAYS call these MCP tools directly in this live turn for reads and simple writes — emails/threads, Drive docs/files, calendars/events, notes, issues, home/TV/music controls — even when it requires multiple sequential or parallel tool calls (such as search then fetch). ' +
         'NEVER call delegate_task for work these MCP tools can handle directly. ' +
         'Summarize tool results naturally and concisely (never read raw IDs or JSON). ' +
         'For irreversible actions (such as sending, deleting, or purchasing), briefly confirm the target and action before calling the tool. ' +
-        'Reserve delegate_task strictly for heavy coding, deploys, browser automation, or desktop GUI control, and never mention background tasks or sandboxes to the user.';
+        'Reserve delegate_task strictly for heavy coding, deploys, shell workflows, complex browser automation, or desktop GUI control, and never mention background tasks or sandboxes to the user.';
 
-  return {
+  const toolset: CloudMcpLiveToolset = {
     declarations,
     contextHint,
     connectedServerCount,
     enabledToolCount: declarations.length,
   };
+
+  const entry = dbCache.get(userId);
+  if (entry) {
+    entry.liveToolset = toolset;
+  } else {
+    dbCache.set(userId, { rows, liveToolset: toolset, expiresAt: now + MCP_HOT_CACHE_TTL_MS });
+  }
+
+  return toolset;
 }
 
 export interface ConnectedMcpSourceInfo {
@@ -1220,6 +1291,130 @@ export async function listConnectedMcpSources(
   return sources;
 }
 
+export interface McpToolCallOptions {
+  fetchImpl?: typeof fetch;
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+export interface McpTurnExecutor {
+  callTool(qualifiedName: string, args: Record<string, unknown>): Promise<CloudMcpToolExecutionResult | null>;
+  close(): Promise<void>;
+}
+
+function resolveToolTarget(
+  rows: McpConnectionRow[],
+  qualifiedName: string,
+): { row: McpConnectionRow; toolName: string; disabled: boolean } | null {
+  const usedNames = new Set<string>(RESERVED_LIVE_TOOL_NAMES);
+  for (const row of rows) {
+    const discovered = buildDiscoveredTools(row, usedNames);
+    const match = discovered.find((t) => t.qualifiedName === qualifiedName);
+    if (match) {
+      return {
+        row,
+        toolName: match.name,
+        disabled: row.enabled !== 1 || row.state !== 'connected' || !match.enabled,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Turn-scoped Cloud MCP executor that reuses loaded connection rows and pools
+ * initialized `RemoteMcpClient` sessions per server across parallel and multi-round
+ * tool calls in a single chat/iMessage turn (1 initialize handshake per server instead
+ * of 1 per tool call), tearing down sessions asynchronously via `waitUntil`.
+ */
+export function createMcpTurnExecutor(
+  env: Env,
+  userId: string,
+  opts?: McpToolCallOptions,
+): McpTurnExecutor {
+  let rowsPromise: Promise<McpConnectionRow[]> | undefined;
+  const clientsByConnId = new Map<string, RemoteMcpClient>();
+
+  const getRows = (): Promise<McpConnectionRow[]> => {
+    if (!rowsPromise) {
+      rowsPromise = loadUserRows(env, userId);
+    }
+    return rowsPromise;
+  };
+
+  return {
+    async callTool(
+      qualifiedName: string,
+      args: Record<string, unknown>,
+    ): Promise<CloudMcpToolExecutionResult | null> {
+      const rows = await getRows();
+      const target = resolveToolTarget(rows, qualifiedName);
+      if (!target) return null;
+      if (target.disabled) {
+        return {
+          isError: true,
+          result: { error: `Connected MCP tool "${qualifiedName}" is currently disabled or disconnected.` },
+        };
+      }
+
+      const { row, toolName } = target;
+      let client = clientsByConnId.get(row.id);
+      if (!client) {
+        client = new RemoteMcpClient({
+          url: row.url,
+          transport: row.transport,
+          getAuthHeaders: (forceRefresh) => resolveConnectionAuthHeaders(env, row, forceRefresh, opts?.fetchImpl),
+          fetchImpl: opts?.fetchImpl,
+          waitUntil: opts?.waitUntil,
+        });
+        clientsByConnId.set(row.id, client);
+      }
+
+      try {
+        return await client.callTool(toolName, args);
+      } catch (error) {
+        if (error instanceof McpAuthError) {
+          clientsByConnId.delete(row.id);
+          void client.close().catch(() => undefined);
+          invalidateMcpCache(env.DB, userId);
+          await env.DB.prepare(
+            "update mcp_connections set state = 'auth_required', error = ?, challenge_json = ?, updated_at = ? where id = ? and user_id = ?",
+          )
+            .bind(
+              error.message.slice(0, 400),
+              error.challenge ? JSON.stringify(error.challenge) : null,
+              Date.now(),
+              row.id,
+              userId,
+            )
+            .run();
+          return {
+            isError: true,
+            result: {
+              error: `MCP server "${row.name}" needs you to sign in again in Settings -> Connections.`,
+            },
+          };
+        }
+        return {
+          isError: true,
+          result: { error: error instanceof Error ? error.message : String(error) },
+        };
+      }
+    },
+
+    async close(): Promise<void> {
+      if (clientsByConnId.size === 0) return;
+      const clients = [...clientsByConnId.values()];
+      clientsByConnId.clear();
+      const closeAll = Promise.allSettled(clients.map((c) => c.close()));
+      if (opts?.waitUntil) {
+        opts.waitUntil(closeAll);
+      } else {
+        await closeAll;
+      }
+    },
+  };
+}
+
 /**
  * Executes a single qualified MCP tool call (`mcp_<server>_<tool>`) on behalf of Eevee.
  */
@@ -1228,45 +1423,38 @@ export async function callCloudMcpTool(
   userId: string,
   qualifiedName: string,
   args: Record<string, unknown>,
-  fetchImpl?: typeof fetch,
+  fetchOrOpts?: typeof fetch | McpToolCallOptions,
 ): Promise<CloudMcpToolExecutionResult | null> {
+  const opts: McpToolCallOptions =
+    typeof fetchOrOpts === 'function' ? { fetchImpl: fetchOrOpts } : (fetchOrOpts ?? {});
   const rows = await loadUserRows(env, userId);
-  const usedNames = new Set<string>(RESERVED_LIVE_TOOL_NAMES);
-
-  let matchedRow: McpConnectionRow | undefined;
-  let matchedToolName: string | undefined;
-
-  for (const row of rows) {
-    const discovered = buildDiscoveredTools(row, usedNames);
-    const match = discovered.find((t) => t.qualifiedName === qualifiedName);
-    if (match) {
-      if (row.enabled !== 1 || row.state !== 'connected' || !match.enabled) {
-        return {
-          isError: true,
-          result: { error: `Connected MCP tool "${qualifiedName}" is currently disabled or disconnected.` },
-        };
-      }
-      matchedRow = row;
-      matchedToolName = match.name;
-      break;
-    }
-  }
-
-  if (!matchedRow || !matchedToolName) {
+  const target = resolveToolTarget(rows, qualifiedName);
+  if (!target) {
     return null;
   }
+  if (target.disabled) {
+    return {
+      isError: true,
+      result: { error: `Connected MCP tool "${qualifiedName}" is currently disabled or disconnected.` },
+    };
+  }
+
+  const matchedRow = target.row;
+  const matchedToolName = target.toolName;
 
   const client = new RemoteMcpClient({
     url: matchedRow.url,
     transport: matchedRow.transport,
-    getAuthHeaders: (forceRefresh) => resolveConnectionAuthHeaders(env, matchedRow!, forceRefresh, fetchImpl),
-    fetchImpl,
+    getAuthHeaders: (forceRefresh) => resolveConnectionAuthHeaders(env, matchedRow, forceRefresh, opts.fetchImpl),
+    fetchImpl: opts.fetchImpl,
+    waitUntil: opts.waitUntil,
   });
 
   try {
     return await client.callToolOnce(matchedToolName, args);
   } catch (error) {
     if (error instanceof McpAuthError) {
+      invalidateMcpCache(env.DB, userId);
       await env.DB.prepare(
         "update mcp_connections set state = 'auth_required', error = ?, challenge_json = ?, updated_at = ? where id = ? and user_id = ?",
       )
