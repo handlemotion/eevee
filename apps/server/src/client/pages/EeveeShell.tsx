@@ -334,19 +334,21 @@ function updateEdgeFades(
   viewport: HTMLElement,
   topFadeEl: HTMLElement | null,
   bottomFadeEl: HTMLElement | null,
-  last: { top: string; bottom: string },
+  last: { top: string; bottom: string; topEl?: HTMLElement | null; bottomEl?: HTMLElement | null },
 ) {
   const hiddenAbove = viewport.scrollTop;
   const hiddenBelow = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
   const ramp = (px: number) => Math.min(1, Math.max(0, px / EDGE_FADE_RAMP_PX)).toFixed(2);
   const nextTop = ramp(hiddenAbove);
   const nextBottom = ramp(hiddenBelow);
-  if (topFadeEl && nextTop !== last.top) {
+  if (topFadeEl && (nextTop !== last.top || topFadeEl !== last.topEl)) {
     last.top = nextTop;
+    last.topEl = topFadeEl;
     topFadeEl.style.setProperty('--top-fade', nextTop);
   }
-  if (bottomFadeEl && nextBottom !== last.bottom) {
+  if (bottomFadeEl && (nextBottom !== last.bottom || bottomFadeEl !== last.bottomEl)) {
     last.bottom = nextBottom;
+    last.bottomEl = bottomFadeEl;
     bottomFadeEl.style.setProperty('--bottom-fade', nextBottom);
   }
 }
@@ -582,12 +584,19 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const topFadeRef = useRef<HTMLDivElement | null>(null);
   const bottomFadeRef = useRef<HTMLDivElement | null>(null);
-  const lastFadeRef = useRef({ top: '', bottom: '' });
+  const lastFadeRef = useRef<{
+    top: string;
+    bottom: string;
+    topEl?: HTMLElement | null;
+    bottomEl?: HTMLElement | null;
+  }>({ top: '', bottom: '' });
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const webAbortRef = useRef<AbortController | null>(null);
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
+  const wasChatVisibleRef = useRef(false);
+  const snapToBottomUntilRef = useRef(0);
   const [hasMoreMessages, setHasMoreMessages] = useState(
     () => Boolean(initialBootstrap?.hasMoreMessages),
   );
@@ -1338,12 +1347,45 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     }
   }, [conversation]);
 
-  // Keep chat scrolled to bottom when content changes while stickToBottom is active
-  // (reads stickToBottomRef so scrolling back into the bottom zone doesn't snap a smooth scroll).
-  useEffect(() => {
+  const snapChatToBottom = useCallback((el: HTMLDivElement) => {
+    // Suppress onScroll from falsely clearing stickToBottom while content-visibility: auto
+    // lays out newly revealed bottom rows or programmatic scroll events settle.
+    snapToBottomUntilRef.current = performance.now() + 250;
+    el.scrollTop = el.scrollHeight;
+    updateEdgeFades(el, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
+  }, []);
+
+  // Keep chat scrolled to bottom before paint when entering chat (e.g. returning from Settings)
+  // or when content changes while stickToBottom is active.
+  useLayoutEffect(() => {
+    const isChatVisible = activeSection === 'chat' && !selectedTask;
+    const justEnteredChat = isChatVisible && !wasChatVisibleRef.current;
+    wasChatVisibleRef.current = isChatVisible;
+
+    if (!isChatVisible) {
+      lastFadeRef.current = { top: '', bottom: '' };
+      return;
+    }
     const el = viewportRef.current;
-    if (activeSection === 'chat' && !selectedTask && stickToBottomRef.current && el) {
-      el.scrollTop = el.scrollHeight;
+    if (!el) return;
+
+    if (justEnteredChat) {
+      stickToBottomRef.current = true;
+      setStickToBottom(true);
+    }
+
+    if (stickToBottomRef.current) {
+      snapChatToBottom(el);
+      if (justEnteredChat) {
+        // Re-snap after the first frame in case content-visibility: auto expands
+        // newly revealed bottom rows on mount.
+        const rafId = requestAnimationFrame(() => {
+          if (viewportRef.current && stickToBottomRef.current) {
+            snapChatToBottom(viewportRef.current);
+          }
+        });
+        return () => cancelAnimationFrame(rafId);
+      }
     }
   }, [
     conversation,
@@ -1353,6 +1395,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     selectedTask,
     composerHeight,
     activeSection,
+    snapChatToBottom,
   ]);
 
   // Observe composer + thread content size for dynamic bottom padding & auto-scroll
@@ -1369,9 +1412,10 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         if (nextHeight > 0) setComposerHeight(nextHeight);
       }
       if (stickToBottomRef.current) {
-        viewport.scrollTop = viewport.scrollHeight;
+        snapChatToBottom(viewport);
+      } else {
+        updateEdgeFades(viewport, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
       }
-      updateEdgeFades(viewport, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
     });
 
     ro.observe(viewport);
@@ -1379,7 +1423,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     if (composerWrap) ro.observe(composerWrap);
 
     return () => ro.disconnect();
-  }, [activeSection, selectedTask]);
+  }, [activeSection, selectedTask, snapChatToBottom]);
 
   const handleStopStream = useCallback(() => {
     if (bridge) {
@@ -2026,13 +2070,22 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
               <div
                 ref={viewportRef}
+                onWheel={() => {
+                  snapToBottomUntilRef.current = 0;
+                }}
+                onTouchStart={() => {
+                  snapToBottomUntilRef.current = 0;
+                }}
                 onScroll={(e) => {
                   const el = e.currentTarget;
+                  updateEdgeFades(el, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
+                  if (performance.now() < snapToBottomUntilRef.current) {
+                    return;
+                  }
                   const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
                   if (nearBottom !== stickToBottomRef.current) {
                     setStickToBottom(nearBottom);
                   }
-                  updateEdgeFades(el, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
                   if (el.scrollTop < 320 && hasMoreMessagesRef.current && !loadingOlderRef.current) {
                     void loadOlderMessages();
                   }
