@@ -26,13 +26,13 @@ import {
 import { ComposerCard } from '../components/ComposerCard.js';
 import { MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../components/ConnectionsSection.js';
 import { InputRequestCard } from '../components/InputRequestCard.js';
+import { MorphBubble } from '../components/MorphBubble.js';
 import { MiniOrb } from '../components/MiniOrb.js';
 import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot } from '../components/SettingsKit.js';
 import { TaskDetailView } from '../components/TaskDetailView.js';
 import { notify } from '../components/Toast.js';
 import { AppNav, type AppNavSection } from '../components/AppNav.js';
-import { OverviewMenu, OverviewPanel } from '../components/OverviewMenu.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { SettingsPage, type SettingsTab } from './SettingsPage.js';
 
@@ -535,7 +535,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
   const [mcpAuthRequired, setMcpAuthRequired] = useState<McpConnection[]>([]);
-  const [mcpConnections, setMcpConnections] = useState<McpConnection[]>([]);
   const [threadScrolled, setThreadScrolled] = useState(false);
   const notifiedMcpAuthIdsRef = useRef<Set<string>>(new Set());
   const lastMcpVerifyAtRef = useRef<number>(0);
@@ -623,7 +622,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   useEffect(() => {
     if (!activeUser) {
       setMcpAuthRequired([]);
-      setMcpConnections([]);
       notifiedMcpAuthIdsRef.current.clear();
       return;
     }
@@ -635,7 +633,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       if (cancelled) return;
       const needingAuth = list.filter((c) => c.enabled && c.state === 'auth_required');
       setMcpAuthRequired(needingAuth);
-      setMcpConnections(list.filter((c) => c.enabled));
 
       for (const conn of list) {
         if (conn.state === 'connected' || !conn.enabled) {
@@ -1539,7 +1536,8 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
       className={`animate-rise-in flex items-end ${afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'}`}
     >
 
-      <div
+      <MorphBubble
+        morphKey={entry.error ? 'error' : entry.streaming && !entry.text ? 'typing' : 'text'}
         data-selectable
         title={formatTimestamp(entry.at)}
         className={`max-w-[86%] break-words rounded-[20px] px-4 py-2 text-[14px] leading-[1.4286] sm:max-w-[80%] ${
@@ -1551,14 +1549,14 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         {entry.error ? (
           entry.error
         ) : entry.streaming && !entry.text ? (
-          <div className="inline-flex items-center gap-1 py-1" aria-label="Thinking">
-            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)]" />
-            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:160ms]" />
-            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:320ms]" />
+          <div className="flex h-5 items-center gap-[5px] px-0.5" role="status" aria-label="Thinking">
+            <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)]" />
+            <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)] [animation-delay:180ms]" />
+            <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)] [animation-delay:360ms]" />
           </div>
         ) : (
           <div
-            className="eevee-md"
+            className="eevee-md animate-text-in"
             onClick={(event) => {
               const a = (event.target as HTMLElement).closest('a[data-external-href]') as HTMLAnchorElement | null;
               if (a?.dataset.externalHref) {
@@ -1584,31 +1582,13 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
             dangerouslySetInnerHTML={{ __html: renderChatText(entry.text) }}
           />
         )}
-      </div>
+      </MorphBubble>
     </div>
   );
 
   const isSettingsView = !selectedTask && activeSection !== 'chat' && activeSection !== 'tasks';
   const navCurrent = selectedTask ? 'tasks' : activeSection;
   const activeTaskCount = useMemo(() => tasks.filter((t) => isTaskActive(t.status)).length, [tasks]);
-  const overviewTasks = useMemo(
-    () =>
-      tasks
-        .filter((t) => isTaskActive(t.status))
-        .map((t) => ({
-          id: t.id,
-          title: deriveTaskTitle(t.description, t.title),
-          status: t.status,
-          createdAt: t.createdAt,
-        })),
-    [tasks],
-  );
-  const overviewProps = {
-    connections: mcpConnections,
-    runningTasks: overviewTasks,
-    onOpenTask: (id: string) => setSelectedTaskId(id),
-    onOpenSection: (section: 'tasks' | 'connections' | 'general') => selectSection(section),
-  };
   const activeFilteredTasks = useMemo(() => filteredTasks.filter((t) => isTaskActive(t.status)), [filteredTasks]);
   const pastFilteredTasks = useMemo(() => filteredTasks.filter((t) => !isTaskActive(t.status)), [filteredTasks]);
   const chatInputCards = useMemo(() => {
@@ -2030,8 +2010,6 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         orbLive={voiceActive && !chatState.voiceMuted}
         onSelect={(section: AppNavSection) => selectSection(section)}
         windowChrome={isDesktop}
-        overview={activeUser ? <OverviewMenu {...overviewProps} /> : undefined}
-        overviewPanel={activeUser ? <OverviewPanel {...overviewProps} /> : undefined}
         accessory={
           <>
             {voiceActive && bridge ? (
