@@ -696,6 +696,29 @@ function positionCallModeWindows(): void {
 let lastOrbState: RendererStateReport | undefined;
 let lastFloatingCallActionAt = 0;
 
+function isCursorOverFloatingCallUI(): boolean {
+  if (!orbVisible) return false;
+  try {
+    const pt = screen.getCursorScreenPoint();
+    const pad = 14;
+    for (const win of [orbWindow, callMuteWindow, callEndWindow]) {
+      if (win === undefined || win.isDestroyed() || !win.isVisible()) continue;
+      const b = win.getBounds();
+      if (
+        pt.x >= b.x - pad &&
+        pt.x <= b.x + b.width + pad &&
+        pt.y >= b.y - pad &&
+        pt.y <= b.y + b.height + pad
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore cursor lookup errors
+  }
+  return false;
+}
+
 function isChatWindowFocused(): boolean {
   if (chatWindow === undefined || chatWindow.isDestroyed()) return false;
   if (!chatWindow.isVisible() || chatWindow.isMinimized()) return false;
@@ -957,6 +980,7 @@ async function createOrbWindow(): Promise<BrowserWindow> {
   const win = new BrowserWindow({
     width: ORB_SIZE,
     height: ORB_SIZE,
+    ...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
     show: false,
     frame: false,
     transparent: true,
@@ -2289,8 +2313,9 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('activate', () => {
-    // Clicking the floating macOS call buttons (mute / hang up) must never auto-open the main window.
-    if (Date.now() - lastFloatingCallActionAt < 750) return;
+    // Clicking the floating macOS call buttons (mute / hang up) fires activate on mousedown
+    // before the renderer click IPC arrives, so guard both by cursor hit-test and timestamp.
+    if (isCursorOverFloatingCallUI() || Date.now() - lastFloatingCallActionAt < 750) return;
     showChatWindow();
   });
 

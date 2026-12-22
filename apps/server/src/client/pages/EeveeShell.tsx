@@ -447,7 +447,10 @@ function buildTimelineItems(entries: AnyChatEntry[]): TimelineItem[] {
   for (const entry of entries) {
     if (entry.kind === 'call') {
       flushLegacy();
-      out.push(entry);
+      // Active calls are already represented by the floating call orb above the composer.
+      if (entry.status !== 'active') {
+        out.push(entry);
+      }
       continue;
     }
     if (entry.kind !== 'user' && entry.kind !== 'assistant') {
@@ -2211,51 +2214,71 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 <div ref={bottomFadeRef} className="chat-bottom-fade" aria-hidden="true">
                   <FadeLayers />
                 </div>
-                {voiceActive ? (
-                  <div className="animate-rise-in relative mb-6 flex items-center justify-center gap-4.5">
-                    <button
-                      type="button"
-                      onClick={handleToggleMute}
-                      title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
-                      aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
-                      aria-pressed={chatState.voiceMuted}
-                      className={`pointer-events-auto inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
-                        chatState.voiceMuted
-                          ? 'bg-[var(--send-bg)] text-[var(--send-fg)] hover:bg-[var(--send-hover)]'
-                          : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
+                <div
+                  aria-hidden={!voiceActive}
+                  className={`relative grid transition-[grid-template-rows,margin-bottom,opacity] duration-250 ease-[var(--ease-out)] motion-reduce:transition-none ${
+                    voiceActive ? 'mb-6 grid-rows-[1fr] opacity-100' : 'mb-0 grid-rows-[0fr] opacity-0'
+                  }`}
+                >
+                  <div className={`min-h-0 ${voiceActive ? 'overflow-visible' : 'overflow-hidden'}`}>
+                    <div
+                      className={`flex items-center justify-center gap-4.5 transition-[transform,opacity] duration-250 ease-[var(--ease-out)] motion-reduce:transition-none ${
+                        voiceActive
+                          ? 'translate-y-0 scale-100 opacity-100'
+                          : 'pointer-events-none translate-y-3 scale-90 opacity-0'
                       }`}
                     >
-                      {chatState.voiceMuted ? (
-                        <IconMicrophoneOff size={16} aria-hidden="true" />
-                      ) : (
-                        <IconMicrophone size={16} aria-hidden="true" />
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={handleToggleMute}
+                        tabIndex={voiceActive ? 0 : -1}
+                        title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                        aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                        aria-pressed={chatState.voiceMuted}
+                        className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
+                          voiceActive ? 'pointer-events-auto' : 'pointer-events-none'
+                        } ${
+                          chatState.voiceMuted
+                            ? 'bg-[var(--send-bg)] text-[var(--send-fg)] hover:bg-[var(--send-hover)]'
+                            : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        {chatState.voiceMuted ? (
+                          <IconMicrophoneOff size={16} aria-hidden="true" />
+                        ) : (
+                          <IconMicrophone size={16} aria-hidden="true" />
+                        )}
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={handleToggleMute}
-                      title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
-                      aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
-                      aria-pressed={chatState.voiceMuted}
-                      className={`pointer-events-auto cursor-pointer rounded-full border-0 bg-transparent p-0 transition-[transform,opacity] duration-200 ease-[var(--ease-out)] active:scale-[0.96] ${
-                        chatState.voiceMuted ? 'opacity-60' : 'opacity-100'
-                      }`}
-                    >
-                      <MiniOrb size="call" live={!chatState.voiceMuted} />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={handleToggleMute}
+                        tabIndex={voiceActive ? 0 : -1}
+                        title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                        aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                        aria-pressed={chatState.voiceMuted}
+                        className={`cursor-pointer rounded-full border-0 bg-transparent p-0 transition-[transform,opacity] duration-200 ease-[var(--ease-out)] active:scale-[0.96] ${
+                          voiceActive ? 'pointer-events-auto' : 'pointer-events-none'
+                        } ${chatState.voiceMuted ? 'opacity-60' : 'opacity-100'}`}
+                      >
+                        <MiniOrb size="call" live={voiceActive && !chatState.voiceMuted} />
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={handleToggleCall}
-                      title="End call"
-                      aria-label="End call"
-                      className="pointer-events-auto inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--danger-bg)] text-[var(--danger-fg)] transition-[background-color,transform] duration-150 hover:bg-[var(--danger-hover)] active:scale-[0.96]"
-                    >
-                      <IconCall size={16} aria-hidden="true" />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={handleToggleCall}
+                        tabIndex={voiceActive ? 0 : -1}
+                        title="End call"
+                        aria-label="End call"
+                        className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--danger-bg)] text-[var(--danger-fg)] transition-[background-color,transform] duration-150 hover:bg-[var(--danger-hover)] active:scale-[0.96] ${
+                          voiceActive ? 'pointer-events-auto' : 'pointer-events-none'
+                        }`}
+                      >
+                        <IconCall size={16} aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
-                ) : null}
+                </div>
                 <div className="pointer-events-auto relative mx-auto w-full max-w-[680px] px-3 sm:px-6">
                   <ComposerCard
                     inputRef={inputRef}
