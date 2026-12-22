@@ -350,10 +350,45 @@ export class BackendClient {
       model: string | null;
       sessionId: string;
       urgency: string;
+      runner?: string | null;
     } | null;
+    prompt?: string;
     mcpConfig?: unknown;
+    claudeMcpConfigJson?: string;
+    resumeSessionId?: string;
+    env?: Record<string, string>;
   }> {
     return this.request(`/v1/computers/${encodeURIComponent(computerId)}/poll`);
+  }
+
+  async reportComputerTaskProgress(
+    computerId: string,
+    taskId: string,
+    body: {
+      stdoutDelta?: string;
+      stderrDelta?: string;
+      stdout?: string;
+      stderr?: string;
+      step?: number;
+      tool?: string;
+      detail?: string;
+      sessionId?: string;
+    },
+  ): Promise<{ ok: boolean; cancelled?: boolean }> {
+    try {
+      return await this.request<{ ok: boolean; cancelled?: boolean }>(
+        `/v1/computers/${encodeURIComponent(computerId)}/tasks/${encodeURIComponent(taskId)}/progress`,
+        {
+          method: 'POST',
+          body: JSON.stringify(body),
+        },
+      );
+    } catch (err) {
+      if (err instanceof BackendHttpError && err.status === 404) {
+        return { ok: false };
+      }
+      throw err;
+    }
   }
 
   completeComputerTask(
@@ -365,6 +400,9 @@ export class BackendClient {
       stderr: string;
       exitCode: number;
       error?: string | null;
+      paused?: boolean;
+      pauseMessage?: string;
+      sessionId?: string;
     },
   ): Promise<{ ok: boolean; taskId: string; status: string }> {
     return this.request(

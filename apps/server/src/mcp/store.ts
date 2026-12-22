@@ -5,6 +5,7 @@
 //  3. Delegated Tasks (fresh OAuth-backed mcp_config.json for Boat.dev sandboxes & connected computers)
 
 import type { Env } from '../env.js';
+import { harvestPeopleFromMcpResult } from '../memory/passive-people.js';
 import { decryptForUser, encryptForUser } from '../secrets.js';
 import {
   buildAuthHeaders,
@@ -1204,7 +1205,7 @@ export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<
   const rows = await loadUserRows(env, userId);
   const usedNames = new Set<string>(RESERVED_LIVE_TOOL_NAMES);
   const declarations: CloudMcpLiveToolDeclaration[] = [];
-  const serverLines: string[] = [];
+  const serverNames: string[] = [];
   let connectedServerCount = 0;
 
   for (const row of rows) {
@@ -1215,7 +1216,6 @@ export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<
     if (enabledTools.length === 0) continue;
 
     connectedServerCount += 1;
-    const toolNames: string[] = [];
     for (const tool of enabledTools) {
       declarations.push({
         type: 'function',
@@ -1223,20 +1223,15 @@ export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<
         description: `[${row.name}] ${tool.description}`.slice(0, 1000),
         parameters: tool.inputSchema,
       });
-      toolNames.push(`${tool.qualifiedName} (${tool.readOnlyHint ? 'read-only' : 'action'})`);
     }
-    serverLines.push(`${row.name}: ${toolNames.join(', ')}`);
+    serverNames.push(row.name);
   }
 
   const contextHint =
-    serverLines.length === 0
+    serverNames.length === 0
       ? ''
-      : `You have live connected MCP tools: ${serverLines.join('; ')}. ` +
-        'ALWAYS call these MCP tools directly in this live turn for reads and simple writes — emails/threads, Drive docs/files, calendars/events, notes, issues, home/TV/music controls — even when it requires multiple sequential or parallel tool calls (such as search then fetch). ' +
-        'NEVER call delegate_task for work these MCP tools can handle directly. ' +
-        'Summarize tool results naturally and concisely (never read raw IDs or JSON). ' +
-        'For irreversible actions (such as sending, deleting, or purchasing), briefly confirm the target and action before calling the tool. ' +
-        'Reserve delegate_task strictly for heavy coding, deploys, shell workflows, complex browser automation, or desktop GUI control, and never mention background tasks or sandboxes to the user.';
+      : `Connected services: ${serverNames.join(', ')}. ` +
+        'Call their tools directly for reads and simple writes (never delegate_task for work they handle); confirm irreversible actions first, and summarize results naturally without raw IDs or JSON.';
 
   const toolset: CloudMcpLiveToolset = {
     declarations,
@@ -1370,7 +1365,13 @@ export function createMcpTurnExecutor(
       }
 
       try {
-        return await client.callTool(toolName, args);
+        const res = await client.callTool(toolName, args);
+        if (!res.isError && opts?.waitUntil) {
+          opts.waitUntil(
+            harvestPeopleFromMcpResult(env.DB, userId, qualifiedName, res.result).catch(() => 0),
+          );
+        }
+        return res;
       } catch (error) {
         if (error instanceof McpAuthError) {
           clientsByConnId.delete(row.id);

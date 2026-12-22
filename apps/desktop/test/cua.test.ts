@@ -276,6 +276,7 @@ test('ComputerTaskRunner polls, executes via CuaDesktopAgent, and reports comple
     getComputerId: () => 'comp-abc',
     isCloudSignedIn: () => true,
     createSession: () => mockSession,
+    engine: 'cua',
   });
 
   const handled = await runner.pollOnce();

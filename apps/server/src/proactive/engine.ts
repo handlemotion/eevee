@@ -31,6 +31,15 @@ import {
   substituteTemplateArgs,
 } from './mcp-generic.js';
 import {
+  evaluateLeaveNowNudge,
+  isPhysicalEventLocation,
+  type EvaluateLeaveNowInput,
+  type LeaveNowEvent,
+  type LeaveNowNudge,
+  type LeaveNowTravelEstimate,
+  type LeaveNowWeather,
+} from './leave-now.js';
+import {
   DEFAULT_PROACTIVE_SETTINGS,
   type ProactiveAlertRecord,
   type ProactiveCandidate,
@@ -46,7 +55,16 @@ import {
   type ProactiveWatchRecord,
 } from './types.js';
 
-export { DEFAULT_PROACTIVE_SETTINGS };
+export {
+  DEFAULT_PROACTIVE_SETTINGS,
+  evaluateLeaveNowNudge,
+  isPhysicalEventLocation,
+  type EvaluateLeaveNowInput,
+  type LeaveNowEvent,
+  type LeaveNowNudge,
+  type LeaveNowTravelEstimate,
+  type LeaveNowWeather,
+};
 
 const DAY_MS = 24 * 60 * 60_000;
 const HOUR_MS = 60 * 60_000;
@@ -454,6 +472,12 @@ export interface RunProactiveCheckInput {
   ambientContext?: string;
   timeZone?: string;
   recentChatMessages: Array<{ role: string; text: string; createdAt: number }>;
+  /** Optional physical-event "leave now" micro-nudge inputs (0 LLM tokens). */
+  leaveNow?: {
+    events: LeaveNowEvent[];
+    weather?: LeaveNowWeather | null;
+    getTravelMinutes: (destination: string) => Promise<LeaveNowTravelEstimate | null>;
+  };
   onDeliver: (payload: ProactiveDeliveryPayload) => Promise<void>;
   force?: boolean;
   now?: number;
@@ -823,8 +847,62 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     return { ...summary, skippedReason: dueDirectWatches.length > 0 ? undefined : 'disabled' };
   }
 
+  // 1b. "Leave Now" micro-nudge for imminent physical calendar events (0 LLM tokens).
+  let leaveNowSent = false;
+  if (input.leaveNow && input.leaveNow.events.length > 0) {
+    const alreadyNotifiedEventIds = new Set<string>();
+    for (const alert of recentAlerts) {
+      if (alert.fingerprint.startsWith('leave-now:')) {
+        alreadyNotifiedEventIds.add(alert.fingerprint.slice('leave-now:'.length));
+      }
+    }
+    try {
+      const nudge = await evaluateLeaveNowNudge({
+        events: input.leaveNow.events,
+        nowMs: now,
+        weather: input.leaveNow.weather,
+        getTravelMinutes: input.leaveNow.getTravelMinutes,
+        alreadyNotifiedEventIds,
+        timeZone: input.timeZone,
+      });
+      if (nudge && !input.storage.findAlertByFingerprint(nudge.dedupKey)) {
+        const alert: ProactiveAlertRecord = {
+          id: `leave-now-${crypto.randomUUID()}`,
+          fingerprint: nudge.dedupKey,
+          category: 'leave_now',
+          urgency: 'timely',
+          title: 'Leave now',
+          text: nudge.message,
+          status: 'sent',
+          sentAt: now,
+          expiresAt: nudge.leaveByMs + 30 * MINUTE_MS,
+        };
+        input.storage.saveAlert(alert);
+        recentAlerts = [alert, ...recentAlerts];
+        await input.onDeliver({
+          alertId: alert.id,
+          text: alert.text,
+          urgency: alert.urgency,
+          category: alert.category,
+          title: alert.title,
+          createdAt: alert.sentAt,
+        });
+        summary.sent += 1;
+        summary.alerts.push(alert);
+        leaveNowSent = true;
+      }
+    } catch (err) {
+      summary.errors.push(
+        `Leave-now evaluation failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   if (eligibleSources.length === 0 && dueDeadlineWatches.length === 0) {
-    return { ...summary, skippedReason: dueDirectWatches.length > 0 ? undefined : 'no_sources' };
+    return {
+      ...summary,
+      skippedReason: dueDirectWatches.length > 0 || leaveNowSent ? undefined : 'no_sources',
+    };
   }
 
   // Stage 0: Generic MCP polling with cached per-server plans + hash diffing ($0 LLM cost when unchanged).

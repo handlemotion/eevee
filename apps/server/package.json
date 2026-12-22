@@ -12,6 +12,7 @@
     "deploy": "cf deploy",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --experimental-sqlite --import tsx --test test/*.test.ts",
+    "eval:harness": "node --experimental-sqlite --import tsx --test test/harness-eval.test.ts",
     "clean": "rm -rf dist .cf"
   },
   "dependencies": {
