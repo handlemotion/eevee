@@ -48,7 +48,7 @@ export function DictationBar({
         onClick={dictation.cancel}
         title="Cancel dictation (Esc)"
         aria-label="Cancel dictation"
-        className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--row-hover)] text-[var(--muted)] transition-colors hover:bg-[var(--btn-bg)] hover:text-[var(--ink)]"
+        className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--row-hover)] text-[var(--muted)] transition-colors hover:bg-[var(--btn-bg)] hover:text-[var(--ink)] sm:h-7 sm:w-7"
       >
         <svg
           width="15"
@@ -74,7 +74,7 @@ export function DictationBar({
         onClick={dictation.accept}
         title="Accept dictation (Enter)"
         aria-label="Accept dictation"
-        className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] text-[var(--send-fg)] transition-[background-color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:opacity-100"
+        className="inline-flex h-8 min-w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:opacity-100 sm:h-7 sm:min-w-[36px]"
       >
         {finishing ? (
           <svg

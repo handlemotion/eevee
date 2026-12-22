@@ -505,10 +505,9 @@
   mask-image: linear-gradient(to bottom, black 0%, black 60%, transparent 100%);
 }
 
-/* Progressive blur + fade where the thread scrolls under the top edge and under the composer.
+/* Progressive blur + fade at the top edge and strictly underneath the floating composer
+   (never extending above the composer, so messages stay razor-sharp until they slide under it).
    Each edge only shows while content is actually passing beneath it, so nothing is cut at rest.
-   Blur is stacked in bands (each blurs harder and covers less), so it ramps smoothly even where
-   the browser ignores masks on backdrop filters; the color wash stays light so the blur reads.
    Note: always keep -webkit-backdrop-filter BEFORE backdrop-filter (or omit the prefix) —
    LightningCSS drops the unprefixed property in production builds if -webkit- comes after it. */
 .chat-top-fade,
@@ -525,11 +524,11 @@
   z-index: 5;
 }
 
-/* Covers the composer area and reaches 28px above the composer wrapper (42px above the card),
-   so messages blur and fade right as they meet the composer without washing out the thread. */
+/* Starts at the composer's midpoint and blurs/fades only the area under the composer to the
+   bottom edge — zero fade or crop above the composer pill. */
 .chat-bottom-fade {
   bottom: 0;
-  height: calc(100% + 28px);
+  height: calc(100% - 16px);
 }
 
 .chat-top-fade::after,
@@ -550,22 +549,19 @@
   );
 }
 
-/* Solid at the very bottom edge, then an eased ramp up past the composer. */
 .chat-bottom-fade::after {
   background: linear-gradient(
     to top,
-    var(--canvas-bg) 0%,
-    color-mix(in srgb, var(--canvas-bg) 92%, transparent) 32%,
-    color-mix(in srgb, var(--canvas-bg) 72%, transparent) 56%,
-    color-mix(in srgb, var(--canvas-bg) 38%, transparent) 76%,
-    color-mix(in srgb, var(--canvas-bg) 12%, transparent) 90%,
+    color-mix(in srgb, var(--canvas-bg) 88%, transparent) 0%,
+    color-mix(in srgb, var(--canvas-bg) 64%, transparent) 30%,
+    color-mix(in srgb, var(--canvas-bg) 32%, transparent) 62%,
     transparent 100%
   );
 }
 
-/* Each edge fades in with the scroll position (--top-fade / --bottom-fade, 0 to 1, set by the
-   thread's scroll handler), so it never snaps on. Opacity goes on each layer, never the wrapper:
-   opacity on a parent would cut its backdrop blurs short. */
+/* Fades in with the scroll position (--top-fade / --bottom-fade, 0 to 1, set by the thread's
+   scroll handler), so it never snaps on. Opacity goes on each layer, never the wrapper: opacity
+   on a parent would cut its backdrop blurs short. */
 .chat-top-fade::after,
 .chat-top-fade .chat-fade-layer {
   opacity: var(--top-fade, 0);

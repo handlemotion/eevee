@@ -542,6 +542,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const [pendingConfirmations, setPendingConfirmations] = useState<ConfirmationRequest[]>([]);
   const [inputRequests, setInputRequests] = useState<InputRequestView[]>([]);
   const [draft, setDraft] = useState('');
+  const [isDictating, setIsDictating] = useState(false);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSection, setActiveSection] = useState<ActiveSection>(getInitialSection);
@@ -1110,7 +1111,17 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     if (activeSection === 'chat' && !selectedTask && stickToBottomRef.current && el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [conversation, pendingConfirmations, inputRequests, tasks, selectedTask, composerHeight, activeSection]);
+  }, [
+    conversation,
+    pendingConfirmations,
+    inputRequests,
+    tasks,
+    selectedTask,
+    composerHeight,
+    activeSection,
+    isDictating,
+    isDictating ? draft : '',
+  ]);
 
   // Observe composer + thread content size for dynamic bottom padding & auto-scroll
   useEffect(() => {
@@ -1880,6 +1891,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                   className="mx-auto flex min-h-full w-full max-w-[680px] shrink-0 flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px]"
                 >
                   {conversation.length === 0 &&
+                  !(isDictating && draft.trim().length > 0) &&
                   pendingConfirmations.length === 0 &&
                   chatInputCards.length === 0 &&
                   chatPausedTasks.length === 0 ? (
@@ -1928,6 +1940,23 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                           row
                         );
                       })}
+
+                      {isDictating && draft.trim().length > 0 ? (
+                        <div
+                          data-testid="dictation-draft-bubble"
+                          className={`animate-rise-in flex flex-col items-end ${
+                            conversation.length === 0
+                              ? 'mt-0'
+                              : conversation[conversation.length - 1]?.kind === 'user'
+                                ? 'mt-1'
+                                : 'mt-5'
+                          }`}
+                        >
+                          <div className="max-w-[86%] whitespace-pre-wrap break-words rounded-[20px] bg-[var(--dork-bubble)] px-4 py-2 text-[14px] leading-[1.4286] text-[var(--dork-bubble-fg)] sm:max-w-[80%]">
+                            {draft}
+                          </div>
+                        </div>
+                      ) : null}
 
                       {chatInputCards.length > 0 ? (
                         <div className="mt-3 flex flex-col gap-1">
@@ -2003,7 +2032,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
               <ScrollToBottomButton
                 active={!stickToBottom && conversation.length > 0}
-                bottomOffset={composerHeight + 16}
+                bottomOffset={composerHeight + 12}
                 onClick={() => {
                   const el = viewportRef.current;
                   if (!el) return;
@@ -2014,7 +2043,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
               <div
                 ref={composerWrapRef}
-                className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 pt-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5`}
+                className="pointer-events-none absolute inset-x-0 bottom-0 z-10 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5"
               >
                 <div className="chat-bottom-fade" aria-hidden="true">
                   <FadeLayers />
@@ -2030,6 +2059,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                     onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
                     onSubmit={() => void handleSubmit()}
                     onStop={handleStopStream}
+                    onDictationChange={setIsDictating}
                     onFallbackVoice={bridge ? () => bridge.toggleTalk() : undefined}
                     isStreaming={chatState.streamingEntryId !== null}
                     autoFocus={!isMobileWeb}

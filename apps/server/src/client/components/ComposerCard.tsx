@@ -15,6 +15,7 @@ export interface ComposerCardProps {
   onStop?: () => void;
   onFallbackVoice?: () => void;
   onEscape?: () => void;
+  onDictationChange?: (recording: boolean) => void;
   isStreaming?: boolean;
   autoFocus?: boolean;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
@@ -37,6 +38,7 @@ export function ComposerCard({
   onSubmit,
   onStop,
   onEscape,
+  onDictationChange,
   isStreaming = false,
   autoFocus = true,
   inputRef: externalRef,
@@ -52,6 +54,10 @@ export function ComposerCard({
     textRef: textareaRef,
     main: true,
   });
+
+  useEffect(() => {
+    onDictationChange?.(dictation.recording);
+  }, [dictation.recording, onDictationChange]);
 
   const hasPayload = value.trim().length > 0 || attachments.length > 0;
 
@@ -69,7 +75,9 @@ export function ComposerCard({
     }
     if (hasPayload) {
       onSubmit();
+      return;
     }
+    dictation.start();
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -138,20 +146,7 @@ export function ComposerCard({
         ) : null}
 
         {dictation.recording ? (
-          <div className="flex flex-col gap-2 px-1 pt-0.5">
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              readOnly
-              value={value}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              placeholder="Listening…"
-              aria-label="Ask Eevee"
-              className="min-h-[28px] max-h-[112px] w-full cursor-default resize-none overflow-y-auto border-0 bg-transparent px-1 py-[4px] text-[14px] leading-[20px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
-            />
-            <DictationBar dictation={dictation} />
-          </div>
+          <DictationBar dictation={dictation} className="min-h-8 sm:min-h-7" />
         ) : (
           <div className="flex items-end gap-1">
             <button
@@ -204,27 +199,16 @@ export function ComposerCard({
 
             <button
               type="button"
-              onClick={dictation.start}
-              title="Dictate (⇧⌘D)"
-              aria-label="Dictate"
-              className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--tab-icon)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--tab-icon-active)] active:scale-[0.96] sm:h-7 sm:w-7"
-            >
-              <IconMicrophone size={15} aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
               onClick={handlePrimary}
-              disabled={!hasPayload && !isStreaming}
-              title={isStreaming && !hasPayload ? 'Stop' : 'Send'}
-              aria-label={isStreaming && !hasPayload ? 'Stop' : 'Send'}
-              className="ml-0.5 inline-flex h-8 min-w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:bg-[var(--send-disabled-bg)] disabled:text-[var(--send-disabled-fg)] sm:h-7 sm:min-w-[36px]"
+              title={isStreaming && !hasPayload ? 'Stop' : hasPayload ? 'Send' : 'Dictate (⇧⌘D)'}
+              aria-label={isStreaming && !hasPayload ? 'Stop' : hasPayload ? 'Send' : 'Dictate'}
+              className="ml-0.5 inline-flex h-8 min-w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,transform] duration-150 hover:bg-[var(--send-hover)] active:scale-[0.96] sm:h-7 sm:min-w-[36px]"
             >
               {isStreaming && !hasPayload ? (
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="4" />
                 </svg>
-              ) : (
+              ) : hasPayload ? (
                 <svg
                   width="15"
                   height="15"
@@ -239,6 +223,8 @@ export function ComposerCard({
                   <line x1="12" y1="19" x2="12" y2="5" />
                   <polyline points="6 11 12 5 18 11" />
                 </svg>
+              ) : (
+                <IconMicrophone size={15} aria-hidden="true" />
               )}
             </button>
           </div>
