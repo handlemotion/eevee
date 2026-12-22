@@ -4,6 +4,10 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  buildCrossChannelContinuityContext,
+  recordVoiceSessionTurns,
+} from '../src/memory/continuity.js';
+import {
   computeDecayScore,
   MemoryEngine,
   parseConsolidationResponse,
@@ -384,5 +388,63 @@ test('MemoryEngine v2: ingestTaskOutcome distills completed tasks with determini
   const items = await engine.listActiveItems();
   assert.equal(items.length, 1);
   assert.match(items[0]!.text, /Monterrey/);
+  db.close();
+});
+
+test('Cross-channel continuity shares recent turns between Voice Calls and Chat immediately', async () => {
+  const db = createTestD1();
+  const now = 1_760_000_000_000;
+
+  // Create chat_messages table as in production and insert a recent chat turn.
+  await db
+    .prepare(
+      `create table if not exists chat_messages (
+        id text primary key,
+        user_id text not null,
+        role text not null,
+        text text not null,
+        source text not null default 'text',
+        error integer not null default 0,
+        created_at integer not null
+      )`,
+    )
+    .run();
+  await db
+    .prepare('insert into chat_messages (id, user_id, role, text, created_at) values (?, ?, ?, ?, ?)')
+    .bind('m-1', 'user-x', 'user', 'Find a good ramen spot in Roma Norte for tonight', now - 120_000)
+    .run();
+  await db
+    .prepare('insert into chat_messages (id, user_id, role, text, created_at) values (?, ?, ?, ?, ?)')
+    .bind('m-2', 'user-x', 'model', 'Kazu Kitchen is open until 11pm tonight.', now - 110_000)
+    .run();
+
+  // Record a voice call right after.
+  const saved = await recordVoiceSessionTurns(
+    db,
+    'user-x',
+    'call-1',
+    [
+      { source: 'user', text: 'Hey book Kazu Kitchen for 8pm for two people', at: now - 40_000 },
+      { source: 'model', text: 'On it, I will check 8pm availability at Kazu Kitchen.', at: now - 35_000 },
+    ],
+    now,
+  );
+  assert.equal(saved, 2);
+
+  // Next chat message immediately sees the voice call transcript!
+  const chatCtx = await buildCrossChannelContinuityContext(db, 'user-x', {
+    currentChannel: 'chat',
+    nowMs: now,
+  });
+  assert.match(chatCtx, /<recent_cross_channel>/);
+  assert.match(chatCtx, /\[voice, .*\] User: Hey book Kazu Kitchen for 8pm/);
+
+  // Next voice call immediately sees BOTH the earlier chat messages AND the previous voice call!
+  const voiceCtx = await buildCrossChannelContinuityContext(db, 'user-x', {
+    currentChannel: 'voice',
+    nowMs: now,
+  });
+  assert.match(voiceCtx, /\[chat, 2m ago\] User: Find a good ramen spot/);
+  assert.match(voiceCtx, /\[voice, .*\] User: Hey book Kazu Kitchen for 8pm/);
   db.close();
 });

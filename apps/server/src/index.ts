@@ -126,6 +126,7 @@ import {
   onePasswordOAuthConfigured,
 } from './onepassword/auth.js';
 import { isMemoryItemKind, MemoryEngine, normalizeMemoryKind } from './memory/engine.js';
+import { recordVoiceSessionTurns } from './memory/continuity.js';
 import { executeMemoryTool, isMemoryToolName } from './memory/tools.js';
 import type { SessionTranscriptTurn } from './memory/types.js';
 import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, listSecretNames, SecretsUnavailable, setSecret } from './secrets.js';
@@ -2674,18 +2675,38 @@ app.post('/v1/memory/ingest', async (c) => {
     return c.json({ accepted: false, reason: 'transcript_too_short' }, 202);
   }
 
-  const engine = memoryFor(c.env, user.id);
+  // Persist raw voice turns immediately so the very next chat message or follow-up call
+  // has instant verbatim awareness without waiting for background LLM consolidation.
+  await recordVoiceSessionTurns(
+    c.env.DB,
+    user.id,
+    typeof body.sessionId === 'string' ? body.sessionId : '',
+    turns,
+  ).catch(() => 0);
+
   const run = async () => {
     try {
-      const chatgptAccessToken =
-        (await userChatGptAccessToken(c.env, user.id).catch(() => undefined)) ||
-        (await resolveOpenAiApiKey(c.env, user.id).catch(() => undefined));
-      const apiKey = chatgptAccessToken ? undefined : await resolveVoiceKey(c.env, user.id).catch(() => undefined);
+      const [chatgptAccessToken, openaiApiKey, geminiKey] = await Promise.all([
+        userChatGptAccessToken(c.env, user.id).catch(() => undefined),
+        resolveOpenAiApiKey(c.env, user.id).catch(() => undefined),
+        resolveVoiceKey(c.env, user.id).catch(() => undefined),
+      ]);
+      const engine = new MemoryEngine(c.env.DB, user.id, {
+        ...(geminiKey || openaiApiKey
+          ? {
+              embeddings: {
+                ...(geminiKey ? { geminiApiKey: geminiKey } : {}),
+                ...(openaiApiKey ? { openaiApiKey } : {}),
+              },
+            }
+          : {}),
+      });
       await engine.ingestSession({
         turns,
         ...(typeof body.deviceId === 'string' && body.deviceId.trim() ? { deviceId: body.deviceId.trim() } : {}),
         ...(chatgptAccessToken ? { chatgptAccessToken } : {}),
-        ...(apiKey ? { apiKey } : {}),
+        ...(geminiKey && !chatgptAccessToken ? { apiKey: geminiKey } : {}),
+        ...(openaiApiKey && !chatgptAccessToken && !geminiKey ? { openaiApiKey } : {}),
         ...(c.env.MEMORY_MODEL?.trim() ? { model: c.env.MEMORY_MODEL.trim() } : {}),
       });
     } catch (err) {

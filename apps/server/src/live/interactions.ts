@@ -26,6 +26,7 @@ import {
 } from '../context/ambient.js';
 import type { Env } from '../env.js';
 import { getCloudMcpLiveToolset } from '../mcp/store.js';
+import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
 import { DEFAULT_CHATGPT_MODEL } from '../openai/responses-chat.js';
@@ -187,7 +188,7 @@ export async function createCloudLiveInteraction(
 
   const memoryEngine = new MemoryEngine(env.DB, userId);
 
-  const [mcpToolset, memorySeed, resolvedLocation, onlineDesktopCua] = await Promise.all([
+  const [mcpToolset, memorySeed, continuityContext, resolvedLocation, onlineDesktopCua] = await Promise.all([
     getCloudMcpLiveToolset(env, userId).catch(() => ({
       declarations: [],
       contextHint: '',
@@ -205,6 +206,7 @@ export async function createCloudLiveInteraction(
         setTimeout(() => resolve({ enabled: true, context: '' }), 350),
       ),
     ]),
+    buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: 'voice' }).catch(() => ''),
     input.location !== undefined
       ? Promise.resolve(input.location)
       : loadUserLocation(env.DB, userId).catch(() => null),
@@ -298,7 +300,11 @@ export async function createCloudLiveInteraction(
     toolContextHint,
   });
 
-  const combinedMemoryContext = [memorySeed.context.trim(), input.memoryContext?.trim() ?? '']
+  const combinedMemoryContext = [
+    memorySeed.context.trim(),
+    continuityContext.trim(),
+    input.memoryContext?.trim() ?? '',
+  ]
     .filter(Boolean)
     .join('\n\n');
 

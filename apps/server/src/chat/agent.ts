@@ -37,6 +37,7 @@ import {
   type ThinkingLevel,
 } from '../imessage/edge-chat.js';
 import { callCloudMcpTool, getCloudMcpLiveToolset } from '../mcp/store.js';
+import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { executeMemoryTool, isMemoryToolName, MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
@@ -199,7 +200,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const latestUserQuery =
     [...input.messages].reverse().find((m) => m.role === 'user' && m.text.trim())?.text.trim() ?? '';
 
-  const [mcpToolset, memorySeed, location, desktopComputer, recentTasksRaw, availableInputs, vaultItems] =
+  const [mcpToolset, memorySeed, voiceContinuity, location, desktopComputer, recentTasksRaw, availableInputs, vaultItems] =
     await Promise.all([
       getCloudMcpLiveToolset(env, userId).catch(() => ({
         declarations: [],
@@ -220,6 +221,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           setTimeout(() => resolve({ enabled: true, context: '' }), 350),
         ),
       ]),
+      buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: 'chat' }).catch(() => ''),
       loadUserLocation(env.DB, userId).catch(() => null),
       resolveOnlineDesktopComputer(env.DB, userId).catch(() => null),
       env.DB.prepare(
@@ -264,6 +266,9 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     if (memorySeed.context.trim()) {
       systemParts.push(`Relevant user memory:\n${memorySeed.context.trim()}`);
     }
+  }
+  if (voiceContinuity.trim()) {
+    systemParts.push(voiceContinuity.trim());
   }
   if (mcpToolset.contextHint) {
     systemParts.push(mcpToolset.contextHint);
