@@ -133,6 +133,8 @@ interface DesktopChatSnapshot {
   activeTaskIds: string[];
   voicePhase: 'idle' | 'connecting' | 'live' | 'error';
   voiceMuted: boolean;
+  /** Desktop only: why the last call failed. */
+  voiceError?: { message: string; at: number };
 }
 
 type DesktopUpdateStatus =
@@ -653,6 +655,16 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     () => (selectedTaskId ? tasks.find((t) => t.id === selectedTaskId) ?? null : null),
     [tasks, selectedTaskId],
   );
+
+  // Desktop calls run in a hidden window, so their failures arrive with the chat state.
+  // Skip old ones so reopening the window does not replay them.
+  const voiceError = chatState.voiceError;
+  const voiceErrorAt = voiceError?.at;
+  useEffect(() => {
+    if (!voiceError || Date.now() - voiceError.at > 60_000) return;
+    notify.error('Voice call error', { id: 'voice-call-error', description: voiceError.message });
+    // Each snapshot is a new object; `at` identifies the error.
+  }, [voiceErrorAt]);
 
   const voiceActive = chatState.voicePhase === 'live' || chatState.voicePhase === 'connecting';
   const webCallRef = useRef<WebVoiceCallHandle | null>(null);

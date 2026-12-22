@@ -417,6 +417,20 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
   const transport = calls[0]!.body.transport as Record<string, unknown>;
   assert.equal(session.model, 'gpt-live-1.2');
   assert.deepEqual(session.audio, { output: { voice: 'marin' } });
+  // Events that echo the session config carry every tool schema and overflow the data channel.
+  const { data_channel: dataChannel } = session.client as {
+    data_channel: { allowed_server_events: Array<{ type: string; response_event?: string }> };
+  };
+  assert.deepEqual(
+    dataChannel.allowed_server_events.map((e) => e.response_event ?? e.type).sort(),
+    [
+      'error',
+      'response.output_item.done',
+      'session.closed',
+      'session.input_transcript.delta',
+      'session.output_transcript.delta',
+    ],
+  );
   const delegation = session.delegation as {
     type: string;
     responses: { tools: Array<Record<string, unknown>> };

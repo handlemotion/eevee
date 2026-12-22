@@ -37,6 +37,7 @@ const bridge: GranolaBridge = {
   ensureWakeModel: () => ipcRenderer.invoke('granola:ensure-wake-model'),
   triggerTestWake: () => ipcRenderer.send('granola:test-wake'),
   reportState: (state) => ipcRenderer.send('granola:state', state),
+  reportVoiceError: (message) => ipcRenderer.send('granola:voice-error', message),
   reportAudioLevel: (level) => ipcRenderer.send('granola:audio-level', level),
   reportMicLevel: (level) => ipcRenderer.send('granola:mic-level', level),
   openExternal: (url) => ipcRenderer.invoke('granola:open-external', url),

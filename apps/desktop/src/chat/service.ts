@@ -243,6 +243,7 @@ export class ChatService {
   private readonly taskTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private voicePhase: VoicePhase = 'idle';
   private voiceMuted = false;
+  private voiceError: { message: string; at: number } | undefined;
   private disposed = false;
   private syncWs: WebSocket | null = null;
   private syncPingTimer: ReturnType<typeof setInterval> | null = null;
@@ -260,6 +261,7 @@ export class ChatService {
       activeTaskIds: Array.from(this.taskTimers.keys()),
       voicePhase: this.voicePhase,
       voiceMuted: this.voiceMuted,
+      ...(this.voiceError ? { voiceError: this.voiceError } : {}),
     };
   }
 
@@ -272,6 +274,7 @@ export class ChatService {
     if (prevPhase === phase && this.voiceMuted === muted) return;
     this.voicePhase = phase;
     this.voiceMuted = muted;
+    if (phase === 'connecting') this.voiceError = undefined;
 
     if (phase === 'live' && prevPhase !== 'live') {
       this.ensureActiveCallEntry();
@@ -279,6 +282,12 @@ export class ChatService {
       this.finalizeActiveCallEntry();
     }
 
+    this.emit();
+  }
+
+  /** Surfaces a failed call in the chat window; the voice renderer itself is hidden. */
+  setVoiceError(message: string): void {
+    this.voiceError = { message, at: Date.now() };
     this.emit();
   }
 

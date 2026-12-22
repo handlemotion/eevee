@@ -418,6 +418,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
     ensureWakeModel: async () => ({ status: 'ready', phrase: settings.wakePhrase }),
     triggerTestWake: () => undefined,
     reportState: () => undefined,
+    reportVoiceError: () => undefined,
     reportAudioLevel: () => undefined,
     reportMicLevel: () => undefined,
     openExternal: async () => undefined,
@@ -516,6 +517,7 @@ async function boot(): Promise<void> {
   let capturedPreConnectSpeech = false;
   let connectingDetailText: string | undefined;
   let startingSession = false;
+  let callErrorShown = false;
   let watchdog: IdleWatchdog | undefined;
   let remoteAudioMonitor: RemoteAudioMonitor | undefined;
   let unsubscribeMicLevel: (() => void) | undefined;
@@ -585,6 +587,13 @@ async function boot(): Promise<void> {
       dom.mainError.textContent = message;
       dom.mainError.classList.remove('hidden');
     }
+  }
+
+  /** Shows a call failure here and in the chat window, which is the one the user sees. */
+  function showCallError(message: string): void {
+    callErrorShown = true;
+    showMainError(message);
+    bridge.reportVoiceError(message);
   }
 
   function updateStatusPill(): void {
@@ -1250,7 +1259,13 @@ async function boot(): Promise<void> {
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         phase = 'error';
-        showMainError(`Microphone access denied: ${msg}. Enable Granola in System Settings → Privacy & Security → Microphone.`);
+        const settingsPath =
+          initial.platform === 'win32'
+            ? 'Settings → Privacy & security → Microphone'
+            : 'System Settings → Privacy & Security → Microphone';
+        const micMessage = `Could not open the microphone: ${msg}. Check that Eevee is allowed in ${settingsPath}.`;
+        if (mode === 'call') showCallError(micMessage);
+        else showMainError(micMessage);
         updateStageUi();
         addLog(`Microphone error: ${msg}`);
         return undefined;
@@ -1384,6 +1399,7 @@ async function boot(): Promise<void> {
     if (session !== undefined || startingSession) return;
     startingSession = true;
 
+    callErrorShown = false;
     showMainError(null);
     if (currentView !== 'main') setView('main');
 
@@ -1506,7 +1522,9 @@ async function boot(): Promise<void> {
             if (settings.soundEffects) playCloseChime();
 
             if (detail !== undefined && detail !== 'sign_off' && detail !== 'silence' && detail !== 'user_request') {
-              showMainError(detail);
+              // A bare 'error' is only the teardown reason; keep the specific message already shown.
+              if (detail !== 'error') showCallError(detail);
+              else if (!callErrorShown) showCallError('The voice call ended unexpectedly.');
             }
             if (!memoryIngested && sessionTurns.length >= 2) {
               memoryIngested = true;
@@ -1554,7 +1572,7 @@ async function boot(): Promise<void> {
       await next.start(buffer.stream);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      showMainError(message);
+      showCallError(message);
       addLog(`Session start failed: ${message}`);
       await next.complete('error');
     }
