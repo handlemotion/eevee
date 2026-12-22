@@ -46,7 +46,9 @@ import {
   type ThinkingLevel,
 } from '../imessage/edge-chat.js';
 import { createMcpTurnExecutor } from '../mcp/store.js';
+import { maybeConsolidateChatTurns } from '../memory/chat-consolidation.js';
 import { MemoryEngine } from '../memory/engine.js';
+import type { SessionTranscriptTurn } from '../memory/types.js';
 import {
   CLARIFICATION_GUIDANCE_INSTRUCTION,
   executeMemoryTool,
@@ -801,6 +803,48 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     }
   };
 
+  const schedulePostTurnTasks = (cleanReply: string, effectiveChatGptModel?: string) => {
+    if (!input.waitUntil) return;
+    const bgTasks: Promise<unknown>[] = [];
+    if (latestUserQuery) {
+      bgTasks.push(
+        captureObviousEntitiesFromTurn(env.DB, userId, latestUserQuery, toolNamesUsed).catch(() => {}),
+      );
+    }
+    if (cleanReply.trim()) {
+      const consolidationTurns: SessionTranscriptTurn[] = [
+        ...input.messages
+          .slice(-24)
+          .filter((m) => typeof m.text === 'string' && m.text.trim() !== '')
+          .map((m) => ({
+            source: (m.role === 'model' ? 'model' : 'user') as 'user' | 'model',
+            text: m.text.trim(),
+          })),
+        { source: 'model', text: cleanReply.trim() },
+      ];
+      bgTasks.push(
+        maybeConsolidateChatTurns({
+          db: env.DB,
+          userId,
+          channel: 'chat',
+          turns: consolidationTurns,
+          ...(apiKey ? { apiKey } : {}),
+          ...(input.chatgptAccessToken ? { chatgptAccessToken: input.chatgptAccessToken } : {}),
+          ...(effectiveChatGptModel
+            ? { chatgptModel: effectiveChatGptModel }
+            : input.chatgptModel
+              ? { chatgptModel: input.chatgptModel }
+              : {}),
+          ...(env.MEMORY_MODEL?.trim() ? { model: env.MEMORY_MODEL.trim() } : {}),
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        }).catch(() => {}),
+      );
+    }
+    if (bgTasks.length > 0) {
+      input.waitUntil(Promise.all(bgTasks));
+    }
+  };
+
   try {
     if (useChatGpt && input.chatgptAccessToken) {
       const cgModel = input.chatgptModel?.trim() || env.CHATGPT_MODEL?.trim() || DEFAULT_CHATGPT_MODEL;
@@ -816,17 +860,16 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
       });
       flushStreamCleaner();
-      if (cgResult.ok && latestUserQuery && input.waitUntil) {
-        input.waitUntil(
-          captureObviousEntitiesFromTurn(env.DB, userId, latestUserQuery, toolNamesUsed).catch(() => {}),
-        );
+      const cleanCgReply = stripChatMarkdown(cgResult.reply, { preserveLinks: true });
+      if (cgResult.ok) {
+        schedulePostTurnTasks(cleanCgReply, cgModel);
       }
       for (const q of cgResult.searchQueries) {
         if (!searchQueries.includes(q)) searchQueries.push(q);
       }
       return {
         ok: cgResult.ok,
-        reply: stripChatMarkdown(cgResult.reply, { preserveLinks: true }),
+        reply: cleanCgReply,
         modelUsed: cgResult.modelUsed,
         thinkingLevel,
         searchQueries,
@@ -867,15 +910,14 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       executeTool,
     });
     flushStreamCleaner();
-    if (result.ok && latestUserQuery && input.waitUntil) {
-      input.waitUntil(
-        captureObviousEntitiesFromTurn(env.DB, userId, latestUserQuery, toolNamesUsed).catch(() => {}),
-      );
+    const cleanReply = stripChatMarkdown(result.reply, { preserveLinks: true });
+    if (result.ok) {
+      schedulePostTurnTasks(cleanReply);
     }
 
     return {
       ok: result.ok,
-      reply: stripChatMarkdown(result.reply, { preserveLinks: true }),
+      reply: cleanReply,
       modelUsed: result.modelUsed,
       thinkingLevel,
       searchQueries,

@@ -38,6 +38,23 @@ import { PROACTIVE_FOLLOW_THROUGH_GUIDANCE, PROACTIVE_LIVE_TOOLS } from '../proa
 import { getSecret } from '../secrets.js';
 import { TokenNotConfiguredError } from '../token.js';
 
+export {
+  VoicePostHangupQueue,
+  createVoiceCallFollowThroughHandler,
+  formatPostHangupConfirmation,
+  persistPostHangupConfirmationToChat,
+  type FlushOnHangupOptions,
+  type FlushOnHangupResult,
+  type VoiceCallFollowThroughHandler,
+  type VoiceCallFollowThroughHandlerOptions,
+  type VoiceCallFollowThroughHangupResult,
+  type VoiceFollowThroughItem,
+  type VoiceFollowThroughKind,
+} from './post-hangup.js';
+
+export const POST_HANGUP_FOLLOW_THROUGH_GUIDANCE =
+  'Queued tasks, emails, and follow-up watches continue seamlessly in the background after end_call and post a short confirmation in chat; never keep the user on the line waiting for background work once they are ready to hang up.';
+
 export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
   type: 'function',
   name: 'delegate_task',
@@ -306,6 +323,7 @@ export async function createCloudLiveInteraction(
     staticSections: [
       staticVoiceInstruction,
       PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
+      POST_HANGUP_FOLLOW_THROUGH_GUIDANCE,
       CLARIFICATION_GUIDANCE_INSTRUCTION,
       memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
     ],

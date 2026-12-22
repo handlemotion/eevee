@@ -31,6 +31,7 @@ import {
   resolveCloudWorkerForUser,
   wakeFlyMachineIfConfigured,
 } from '../tasks/cloud-worker.js';
+import { resolveAutoPauseDecision } from '../tasks/computer-progress.js';
 import {
   broadcastTaskUpdated,
   notifyImessageTaskEvent,
@@ -75,7 +76,20 @@ export interface PauseTaskInput {
   checkpoint?: string;
   nextStep?: string;
   inputRequestId?: string;
+  sessionId?: string;
   notify?: boolean;
+}
+
+export interface CompleteTaskInput {
+  userId: string;
+  taskId: string;
+  status: 'completed' | 'failed';
+  stdout?: string;
+  stderr?: string;
+  error?: string | null;
+  paused?: boolean;
+  pauseMessage?: string;
+  sessionId?: string;
 }
 
 export interface ResumeTaskInput {
@@ -126,6 +140,11 @@ export class TaskCoordinator extends DurableObject<Env> {
       if (request.method === 'POST' && url.pathname === '/cancel') {
         const body = (await request.json()) as { userId: string; taskId: string };
         const result = await this.cancelTask(body.userId, body.taskId);
+        return Response.json(result.body, { status: result.status });
+      }
+      if (request.method === 'POST' && url.pathname === '/complete') {
+        const input = (await request.json()) as CompleteTaskInput;
+        const result = await this.completeTask(input);
         return Response.json(result.body, { status: result.status });
       }
       return Response.json({ error: 'not_found' }, { status: 404 });
@@ -379,8 +398,8 @@ export class TaskCoordinator extends DurableObject<Env> {
 
     const now = Date.now();
     const existingRuntime = await getTaskRuntimeState(this.env, input.userId, input.taskId).catch(() => null);
-    let capturedSessionId: string | null = existingRuntime?.runnerSessionId ?? null;
-    if (taskRow.stdout) {
+    let capturedSessionId: string | null = input.sessionId?.trim() || existingRuntime?.runnerSessionId || null;
+    if (!input.sessionId?.trim() && taskRow.stdout) {
       const parsed = parseTaskStream(taskRow.stdout);
       if (parsed.sessionId) capturedSessionId = parsed.sessionId;
     }
@@ -429,7 +448,8 @@ export class TaskCoordinator extends DurableObject<Env> {
       pauseInputRequestId: input.inputRequestId ?? null,
     });
 
-    if (input.notify !== false && pauseKind !== 'user') {
+    const shouldNotify = input.notify === true || (input.notify !== false && pauseKind !== 'user');
+    if (shouldNotify) {
       const chatText =
         pauseKind === 'input'
           ? `${pauseMessage} Fill in the secure card below and I'll pick up right where I left off.`
@@ -560,6 +580,52 @@ export class TaskCoordinator extends DurableObject<Env> {
         workerMode: 'vps',
         computerId: cloudWorker.id,
         ...(flyWake.configured ? { flyWoke: flyWake.woke } : {}),
+      },
+    };
+  }
+
+  private async completeTask(input: CompleteTaskInput): Promise<{ status: number; body: Record<string, unknown> }> {
+    const existingRuntime = await getTaskRuntimeState(this.env, input.userId, input.taskId).catch(() => null);
+    const decision = resolveAutoPauseDecision({
+      status: input.status,
+      paused: input.paused,
+      pauseMessage: input.pauseMessage,
+      sessionId: input.sessionId,
+      stdout: input.stdout,
+      stderr: input.stderr,
+      error: input.error,
+      existingSessionId: existingRuntime?.runnerSessionId ?? null,
+    });
+
+    if (decision.shouldPause) {
+      const pauseResult = await this.pauseTask({
+        userId: input.userId,
+        taskId: input.taskId,
+        kind: decision.pauseKind ?? 'action',
+        message: decision.pauseMessage,
+        checkpoint: decision.checkpoint,
+        inputRequestId: decision.inputRequestId,
+        sessionId: decision.runnerSessionId ?? undefined,
+        notify: true,
+      });
+      return {
+        status: pauseResult.status,
+        body: {
+          ...pauseResult.body,
+          paused: pauseResult.status === 200,
+          autoPaused: decision.autoPaused,
+          ...(decision.blockerKind ? { blockerKind: decision.blockerKind } : {}),
+        },
+      };
+    }
+
+    return {
+      status: 200,
+      body: {
+        taskId: input.taskId,
+        status: input.status,
+        paused: false,
+        runnerSessionId: decision.runnerSessionId,
       },
     };
   }

@@ -51,7 +51,9 @@ import {
 } from '../mcp/store.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
+import { formatOpenLoopsForPulse, maybeConsolidateChatTurns } from '../memory/chat-consolidation.js';
 import { MemoryEngine } from '../memory/engine.js';
+import type { SessionTranscriptTurn } from '../memory/types.js';
 import {
   CLARIFICATION_GUIDANCE_INSTRUCTION,
   executeMemoryTool,
@@ -70,8 +72,13 @@ import {
 import {
   computeNextCheckDelayMs,
   deliverDueDirectReminders,
+  detectAmbientPulseWindow,
+  isPhysicalEventLocation,
   isZeroLlmReminder,
   runProactiveCheck,
+  type ConnectedMcpSource,
+  type LeaveNowEvent,
+  type LeaveNowTravelEstimate,
 } from '../proactive/engine.js';
 import { isReadOnlyCandidate } from '../proactive/mcp-generic.js';
 import { resolveProactiveModelAdapter } from '../proactive/model.js';
@@ -84,6 +91,7 @@ import {
   PROACTIVE_LIVE_TOOLS,
 } from '../proactive/tools.js';
 import type { ProactiveAlertStatus, ProactiveDeliveryPayload, ProactiveRunSummary } from '../proactive/types.js';
+import { executeGetTravelTime } from '../reflex/places.js';
 import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { broadcastInputRequestUpdated } from '../tasks/notify.js';
@@ -1394,22 +1402,31 @@ export class TextSession extends DurableObject<Env> {
         }
         this.appendConversationMessage('model', replyText);
 
+        const consolidationTurns: SessionTranscriptTurn[] = [
+          ...recentHistory
+            .slice(-22)
+            .filter((m) => typeof m.text === 'string' && m.text.trim() !== '')
+            .map((m) => ({
+              source: (m.role === 'model' ? 'model' : 'user') as 'user' | 'model',
+              text: m.text.trim(),
+            })),
+          { source: 'user', text: userText },
+          { source: 'model', text: replyText },
+        ];
+
         this.ctx.waitUntil(
           Promise.all([
             captureObviousEntitiesFromTurn(this.env.DB, userId, userText, toolNamesUsed).catch(() => {}),
-            memoryEngine
-              .ingestSession({
-                deviceId: 'imessage',
-                ...(chatgptAccessToken ? { chatgptAccessToken } : {}),
-                ...(chatgptModel ? { chatgptModel } : {}),
-                ...(apiKey ? { apiKey } : {}),
-                ...(this.env.MEMORY_MODEL?.trim() ? { model: this.env.MEMORY_MODEL.trim() } : {}),
-                turns: [
-                  { source: 'user', text: userText },
-                  { source: 'model', text: replyText },
-                ],
-              })
-              .catch(() => {}),
+            maybeConsolidateChatTurns({
+              db: this.env.DB,
+              userId,
+              channel: 'imessage',
+              turns: consolidationTurns,
+              ...(chatgptAccessToken ? { chatgptAccessToken } : {}),
+              ...(chatgptModel ? { chatgptModel } : {}),
+              ...(apiKey ? { apiKey } : {}),
+              ...(this.env.MEMORY_MODEL?.trim() ? { model: this.env.MEMORY_MODEL.trim() } : {}),
+            }).catch(() => {}),
           ]),
         );
       } else if (result.ok && result.suppressed && lastReactionSent) {
@@ -2255,6 +2272,132 @@ export class TextSession extends DurableObject<Env> {
     };
   }
 
+  private async loadUpcomingPhysicalCalendarEvents(
+    userId: string,
+    sources: ConnectedMcpSource[],
+    nowMs: number,
+  ): Promise<LeaveNowEvent[]> {
+    const calendarTool = sources
+      .flatMap((source) =>
+        source.readOnlyTools.map((tool) => ({
+          sourceName: source.name,
+          tool,
+        })),
+      )
+      .find(({ sourceName, tool }) => {
+        const hay = `${sourceName} ${tool.name} ${tool.qualifiedName}`.toLowerCase();
+        const isCalendar = /\bcal(?:endar)?\b|gcal|agenda/.test(hay);
+        const isListEvents = /(?:list|get|upcoming|agenda|search|find)[_-]?events?\b|^events?$/.test(
+          tool.name.toLowerCase(),
+        );
+        return isCalendar && isListEvents;
+      })?.tool;
+
+    if (!calendarTool) return [];
+
+    const startIso = new Date(nowMs).toISOString();
+    const endIso = new Date(nowMs + 2 * 60 * 60_000).toISOString();
+    const props =
+      calendarTool.inputSchema &&
+      typeof calendarTool.inputSchema === 'object' &&
+      calendarTool.inputSchema.properties &&
+      typeof calendarTool.inputSchema.properties === 'object'
+        ? (calendarTool.inputSchema.properties as Record<string, unknown>)
+        : {};
+
+    const args: Record<string, unknown> = {};
+    if ('calendarId' in props) args.calendarId = 'primary';
+    if ('timeMin' in props) args.timeMin = startIso;
+    else if ('startTime' in props) args.startTime = startIso;
+    else if ('startDate' in props) args.startDate = startIso;
+    else if ('start' in props) args.start = startIso;
+    if ('timeMax' in props) args.timeMax = endIso;
+    else if ('endTime' in props) args.endTime = endIso;
+    else if ('endDate' in props) args.endDate = endIso;
+    else if ('end' in props) args.end = endIso;
+    if ('singleEvents' in props) args.singleEvents = true;
+    if ('orderBy' in props) args.orderBy = 'startTime';
+    if ('maxResults' in props) args.maxResults = 10;
+    else if ('limit' in props) args.limit = 10;
+
+    try {
+      const res = await Promise.race([
+        callCloudMcpTool(this.env, userId, calendarTool.qualifiedName, args),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_500)),
+      ]);
+      if (!res || res.isError) return [];
+
+      const unwrapItems = (raw: unknown): unknown[] => {
+        if (Array.isArray(raw)) return raw;
+        if (!raw || typeof raw !== 'object') return [];
+        const obj = raw as Record<string, unknown>;
+        if (Array.isArray(obj.items)) return obj.items;
+        if (Array.isArray(obj.events)) return obj.events;
+        if (Array.isArray(obj.data)) return obj.data;
+        if (Array.isArray(obj.content)) {
+          const collected: unknown[] = [];
+          for (const part of obj.content) {
+            if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+              try {
+                collected.push(...unwrapItems(JSON.parse((part as { text: string }).text)));
+              } catch {
+                // Non-JSON text chunk; ignore.
+              }
+            }
+          }
+          return collected;
+        }
+        return [];
+      };
+
+      const rawEvents = unwrapItems(res.result);
+      const events: LeaveNowEvent[] = [];
+      for (const entry of rawEvents) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const ev = entry as Record<string, unknown>;
+        const rawLocation =
+          typeof ev.location === 'string'
+            ? ev.location
+            : typeof ev.where === 'string'
+              ? ev.where
+              : typeof ev.place === 'string'
+                ? ev.place
+                : null;
+        if (!isPhysicalEventLocation(rawLocation)) continue;
+
+        const startObj = ev.start && typeof ev.start === 'object' ? (ev.start as Record<string, unknown>) : null;
+        const rawStart =
+          (typeof startObj?.dateTime === 'string' ? startObj.dateTime : null) ??
+          (typeof ev.startTime === 'string' ? ev.startTime : null) ??
+          (typeof ev.start === 'string' ? ev.start : null);
+        if (!rawStart) continue;
+        const startAtMs = Date.parse(rawStart);
+        if (!Number.isFinite(startAtMs) || startAtMs <= nowMs || startAtMs > nowMs + 2 * 60 * 60_000) continue;
+
+        const title =
+          (typeof ev.summary === 'string' && ev.summary.trim()) ||
+          (typeof ev.title === 'string' && ev.title.trim()) ||
+          (typeof ev.subject === 'string' && ev.subject.trim()) ||
+          'your appointment';
+        const id =
+          (typeof ev.id === 'string' && ev.id.trim()) ||
+          (typeof ev.eventId === 'string' && ev.eventId.trim()) ||
+          (typeof ev.uid === 'string' && ev.uid.trim()) ||
+          `${title.toLowerCase().slice(0, 40)}:${startAtMs}`;
+
+        events.push({
+          id,
+          title,
+          startAtMs,
+          location: rawLocation,
+        });
+      }
+      return events;
+    } catch {
+      return [];
+    }
+  }
+
   private async handleProactiveCheck(userId: string, force = false): Promise<ProactiveRunSummary> {
     if (!userId) {
       return {
@@ -2341,14 +2484,71 @@ export class TextSession extends DurableObject<Env> {
         };
       }
 
-      const weather = location
-        ? await fetchFastWeather(location, {
-            timeoutMs: 800,
-            waitUntil: (p) => this.ctx.waitUntil(p),
-          }).catch(() => null)
-        : null;
-      const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
       const memoryEngine = new MemoryEngine(this.env.DB, userId);
+      const isMorningPulse = detectAmbientPulseWindow(now, location?.timezone) === 'morning';
+      const [weather, activeMemoryItems, upcomingPhysicalEvents] = await Promise.all([
+        location
+          ? fetchFastWeather(location, {
+              timeoutMs: 800,
+              waitUntil: (p) => this.ctx.waitUntil(p),
+            }).catch(() => null)
+          : Promise.resolve(null),
+        isMorningPulse ? memoryEngine.listActiveItems({ limit: 15 }).catch(() => []) : Promise.resolve([]),
+        this.loadUpcomingPhysicalCalendarEvents(userId, sources, now).catch(() => []),
+      ]);
+      const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
+      const openLoopsBlock = isMorningPulse ? formatOpenLoopsForPulse(activeMemoryItems, 5) : '';
+      const effectiveMemoryContext =
+        openLoopsBlock && !memoryContext.includes(openLoopsBlock)
+          ? [memoryContext.trim(), openLoopsBlock].filter(Boolean).join('\n\n')
+          : memoryContext;
+      const leaveNow =
+        upcomingPhysicalEvents.length > 0
+          ? {
+              events: upcomingPhysicalEvents,
+              weather: weather
+                ? {
+                    ...(weather.rainChancePct !== undefined ? { rainChancePct: weather.rainChancePct } : {}),
+                    ...(weather.condition ? { condition: weather.condition } : {}),
+                  }
+                : null,
+              getTravelMinutes: async (destination: string): Promise<LeaveNowTravelEstimate | null> => {
+                try {
+                  const res = await executeGetTravelTime(
+                    this.env,
+                    userId,
+                    { destination, mode: 'driving' },
+                    { location, now },
+                  );
+                  if (!res || res.error) return null;
+                  if (
+                    typeof res.durationSeconds === 'number' &&
+                    Number.isFinite(res.durationSeconds) &&
+                    res.durationSeconds > 0
+                  ) {
+                    const minutes = Math.max(1, Math.round(res.durationSeconds / 60));
+                    const delay = typeof res.trafficDelayMinutes === 'number' ? res.trafficDelayMinutes : 0;
+                    return {
+                      minutes,
+                      ...(delay >= 5 ? { trafficNote: `${delay} min traffic delay` } : {}),
+                    };
+                  }
+                  if (typeof res.summary === 'string') {
+                    const match = /(\d{1,3})\s*(?:min|minute)/i.exec(res.summary);
+                    if (match) {
+                      const minutes = Number(match[1]);
+                      if (Number.isFinite(minutes) && minutes > 0) {
+                        return { minutes };
+                      }
+                    }
+                  }
+                  return null;
+                } catch {
+                  return null;
+                }
+              },
+            }
+          : undefined;
       const readMemoryTools = MEMORY_LIVE_TOOLS.filter((t) => t.name === 'recall_memory').map((t) => ({
         name: String(t.name),
         description: String(t.description ?? ''),
@@ -2387,10 +2587,11 @@ export class TextSession extends DurableObject<Env> {
             ? (outcome.result as Record<string, unknown>)
             : { result: outcome.result };
         },
-        memoryContext,
+        memoryContext: effectiveMemoryContext,
         timeContext,
         ...(ambientContext ? { ambientContext } : {}),
         ...(location?.timezone ? { timeZone: location.timezone } : {}),
+        ...(leaveNow ? { leaveNow } : {}),
         recentChatMessages: mergedRecentChat,
         onDeliver: (payload) => this.deliverProactiveWebMessage(userId, payload),
         force,

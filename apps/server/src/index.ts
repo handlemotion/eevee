@@ -57,6 +57,10 @@ import {
   parseCapabilitiesList,
   resolveCloudWorkerForUser,
 } from './tasks/cloud-worker.js';
+import {
+  handleComputerTaskProgress,
+  type ComputerTaskProgressBody,
+} from './tasks/computer-progress.js';
 import { AntigravityError } from './antigravity/agy.js';
 import {
   disconnectAntigravity,
@@ -1250,100 +1254,12 @@ app.post('/v1/computers/:id/tasks/:taskId/progress', async (c) => {
   const user = c.get('user');
   const computerId = c.req.param('id');
   const taskId = c.req.param('taskId');
-  const body = await readBody<{
-    stdoutDelta?: string;
-    stderrDelta?: string;
-    stdout?: string;
-    stderr?: string;
-  }>(c);
-  const now = Date.now();
-
-  await c.env.DB.prepare('update computers set last_seen_at = ? where id = ? and user_id = ?')
-    .bind(now, computerId, user.id)
-    .run()
-    .catch(() => {});
-
-  const existing = await c.env.DB.prepare(
-    'select status, stdout, stderr, started_at as startedAt from tasks where id = ? and user_id = ?',
-  )
-    .bind(taskId, user.id)
-    .first<{
-      status: string;
-      stdout: string | null;
-      stderr: string | null;
-      startedAt: number | null;
-    }>();
-
-  if (!existing) {
+  const body = await readBody<ComputerTaskProgressBody>(c);
+  const result = await handleComputerTaskProgress(c.env, user.id, computerId, taskId, body);
+  if (result.notFound) {
     return c.json({ error: 'not_found', cancelled: true }, 404);
   }
-  if (existing.status === 'cancelled') {
-    return c.json({ ok: true, cancelled: true });
-  }
-
-  const MAX_OUTPUT_CHARS = 120_000;
-  const nextStdout =
-    typeof body.stdout === 'string'
-      ? body.stdout.slice(-MAX_OUTPUT_CHARS)
-      : ((existing.stdout ?? '') + (typeof body.stdoutDelta === 'string' ? body.stdoutDelta : '')).slice(
-          -MAX_OUTPUT_CHARS,
-        );
-  const nextStderr =
-    typeof body.stderr === 'string'
-      ? body.stderr.slice(-MAX_OUTPUT_CHARS)
-      : ((existing.stderr ?? '') + (typeof body.stderrDelta === 'string' ? body.stderrDelta : '')).slice(
-          -MAX_OUTPUT_CHARS,
-        );
-
-  if (body.stdout !== undefined || body.stderr !== undefined || body.stdoutDelta || body.stderrDelta) {
-    const parsed = parseTaskStream(nextStdout);
-    const nextTitle = parsed.title ? deriveTaskTitle(parsed.title, parsed.title) : null;
-    const durationMs =
-      parsed.durationMs ?? (existing.startedAt ? Math.max(0, now - existing.startedAt) : null);
-
-    try {
-      await c.env.DB.prepare(
-        'update tasks set title = coalesce(?, title), stdout = ?, stderr = ?, result = ?, steps_json = ?, tools_used_json = ?, duration_ms = ?, usage_json = ?, updated_at = ? where id = ? and user_id = ?',
-      )
-        .bind(
-          nextTitle,
-          nextStdout,
-          nextStderr,
-          parsed.result,
-          JSON.stringify(parsed.steps),
-          JSON.stringify(parsed.toolsUsed),
-          durationMs,
-          parsed.usage ? JSON.stringify(parsed.usage) : null,
-          now,
-          taskId,
-          user.id,
-        )
-        .run();
-    } catch {
-      await c.env.DB.prepare(
-        'update tasks set stdout = ?, stderr = ?, updated_at = ? where id = ? and user_id = ?',
-      )
-        .bind(nextStdout, nextStderr, now, taskId, user.id)
-        .run();
-    }
-
-    if (parsed.artifacts.length > 0) {
-      await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts).catch(() => {});
-    }
-    if (parsed.sessionId) {
-      await upsertTaskRuntimeState(c.env, user.id, taskId, {
-        runnerSessionId: parsed.sessionId,
-      }).catch(() => {});
-    }
-  } else {
-    // Heartbeat with no new output: bump updated_at so the DO watchdog knows the worker is alive.
-    await c.env.DB.prepare('update tasks set updated_at = ? where id = ? and user_id = ?')
-      .bind(now, taskId, user.id)
-      .run()
-      .catch(() => {});
-  }
-
-  return c.json({ ok: true, cancelled: false });
+  return c.json({ ok: result.ok, cancelled: result.cancelled });
 });
 
 async function resolveDesktopComputerForTask(
@@ -1390,20 +1306,60 @@ const ALLOWED_AGENT_MODELS = new Set([
 app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   const user = c.get('user');
   const taskId = c.req.param('taskId');
-  const body = await readBody<{ status: 'completed' | 'failed'; stdout: string; stderr: string; exitCode: number; error: string }>(c);
+  const body = await readBody<{
+    status: 'completed' | 'failed';
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+    error: string | null;
+    paused?: boolean;
+    pauseMessage?: string;
+    sessionId?: string;
+  }>(c);
   const requestedStatus = body.status === 'failed' ? 'failed' : 'completed';
   const now = Date.now();
   const stdout = body.stdout ?? '';
   const stderr = body.stderr ?? '';
   const parsed = parseTaskStream(stdout);
+  const effectiveSessionId =
+    (typeof body.sessionId === 'string' && body.sessionId.trim()) || parsed.sessionId || null;
   const existing = await c.env.DB.prepare('select status, started_at as startedAt from tasks where id = ? and user_id = ?')
     .bind(taskId, user.id)
     .first<{ status: string; startedAt: number | null }>()
     .catch(() => null);
   const currentRuntime = await getTaskRuntimeState(c.env, user.id, taskId).catch(() => null);
+
+  let coordinatorPaused = false;
+  if (existing?.status !== 'cancelled' && currentRuntime?.state !== 'paused') {
+    const coordRes = await taskStub(c.env, user.id)
+      .fetch('https://task-coordinator/complete', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          userId: user.id,
+          taskId,
+          status: requestedStatus,
+          stdout,
+          stderr,
+          error: body.error ?? null,
+          ...(body.paused === true ? { paused: true } : {}),
+          ...(typeof body.pauseMessage === 'string' ? { pauseMessage: body.pauseMessage } : {}),
+          ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+        }),
+      })
+      .catch(() => null);
+    if (coordRes?.ok) {
+      const coordBody = (await coordRes.json().catch(() => ({}))) as { paused?: boolean };
+      coordinatorPaused = coordBody.paused === true;
+    }
+  }
+
   const isPaused =
     existing?.status !== 'cancelled' &&
-    (currentRuntime?.state === 'paused' || Boolean(parsed.pauseRequest));
+    (currentRuntime?.state === 'paused' ||
+      coordinatorPaused ||
+      body.paused === true ||
+      Boolean(parsed.pauseRequest));
   const status =
     existing?.status === 'cancelled'
       ? 'cancelled'
@@ -1443,30 +1399,34 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
     if (parsed.artifacts.length > 0) {
       await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts).catch(() => {});
     }
-    if (currentRuntime?.state !== 'paused' && parsed.pauseRequest) {
-      const pauseKind = parsed.pauseRequest.kind ?? 'action';
+    if (!coordinatorPaused && currentRuntime?.state !== 'paused' && (body.paused === true || parsed.pauseRequest)) {
+      const pauseKind = parsed.pauseRequest?.kind ?? 'action';
+      const pauseMessage =
+        (typeof body.pauseMessage === 'string' && body.pauseMessage.trim()) ||
+        parsed.pauseRequest?.message ||
+        'Task paused and waiting for you to continue.';
       await upsertTaskRuntimeState(c.env, user.id, taskId, {
         state: 'paused',
         pauseKind,
-        pauseMessage: parsed.pauseRequest.message,
-        pauseInputRequestId: parsed.pauseRequest.inputRequestId ?? null,
-        checkpoint: parsed.pauseRequest.checkpoint
+        pauseMessage,
+        pauseInputRequestId: parsed.pauseRequest?.inputRequestId ?? null,
+        checkpoint: parsed.pauseRequest?.checkpoint
           ? { summary: parsed.pauseRequest.checkpoint, savedAt: now }
           : currentRuntime?.checkpoint ?? null,
-        runnerSessionId: parsed.sessionId ?? currentRuntime?.runnerSessionId ?? null,
+        runnerSessionId: effectiveSessionId ?? currentRuntime?.runnerSessionId ?? null,
         pausedAt: now,
       }).catch(() => {});
       await trySetTaskPausedStatus(c.env, taskId, now);
       await broadcastTaskUpdated(c.env, user.id, {
         taskId,
         status: 'paused',
-        pauseMessage: parsed.pauseRequest.message,
+        pauseMessage,
         pauseKind,
-        pauseInputRequestId: parsed.pauseRequest.inputRequestId ?? null,
+        pauseInputRequestId: parsed.pauseRequest?.inputRequestId ?? null,
       });
-    } else if (parsed.sessionId && parsed.sessionId !== currentRuntime?.runnerSessionId) {
+    } else if (effectiveSessionId && effectiveSessionId !== currentRuntime?.runnerSessionId) {
       await upsertTaskRuntimeState(c.env, user.id, taskId, {
-        runnerSessionId: parsed.sessionId,
+        runnerSessionId: effectiveSessionId,
       }).catch(() => {});
     }
     return c.json({ ok: true, taskId, status: 'paused' });
