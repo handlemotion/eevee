@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/handlemotion/eevee/compare/desktop-v0.16.0...desktop-v0.16.1) (2026-12-22)
+
+
+### Fixes
+
+* **voice:** keep oversized GPT-Live events off the data channel and show desktop call errors ([#57](https://github.com/handlemotion/eevee/issues/57)) ([d52e698](https://github.com/handlemotion/eevee/commit/d52e69881067ed641220f5593b85445674697200))
+
 ## [0.16.0](https://github.com/handlemotion/eevee/compare/desktop-v0.15.0...desktop-v0.16.0) (2026-12-22)
 
 
