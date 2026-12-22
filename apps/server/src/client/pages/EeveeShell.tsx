@@ -1842,7 +1842,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
 
               {conversation.length > 0 ? (
                 <div
-                  className="pointer-events-none absolute top-3 left-1/2 z-[6] flex h-11 w-11 -translate-x-1/2 items-center justify-center rounded-full ui-panel"
+                  className="pointer-events-none absolute top-3.5 left-1/2 z-[6] flex -translate-x-1/2 items-center justify-center"
                   aria-hidden="true"
                 >
                   <MiniOrb size="sm" live={voiceActive && !chatState.voiceMuted} />
