@@ -1,4 +1,6 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
+import { IconMicrophone } from '@central-icons-react/round-filled-radius-2-stroke-2/IconMicrophone';
+import { IconMicrophoneOff } from '@central-icons-react/round-filled-radius-2-stroke-2/IconMicrophoneOff';
 import { IconArrowDown } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowDown';
 import { IconArrowLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowLeft';
 import { IconArrowRotateClockwise } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowRotateClockwise';
@@ -33,6 +35,7 @@ import { MiniOrb } from '../components/MiniOrb.js';
 import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot } from '../components/Primitives.js';
 import { notify } from '../components/Toast.js';
+import { startWebVoiceCall, type WebVoiceCallHandle } from '../lib/web-voice-call.js';
 import { AppNav, SectionTabs, type AppNavSection } from '../components/AppNav.js';
 import type { SettingsTab } from './SettingsPage.js';
 
@@ -640,31 +643,67 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   );
 
   const voiceActive = chatState.voicePhase === 'live' || chatState.voicePhase === 'connecting';
+  const webCallRef = useRef<WebVoiceCallHandle | null>(null);
+
+  useEffect(() => {
+    return () => {
+      void webCallRef.current?.end();
+      webCallRef.current = null;
+    };
+  }, []);
 
   const handleToggleCall = useCallback(() => {
     if (bridge) {
       bridge.toggleTalk();
       return;
     }
-    if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
-      setChatState((prev) => ({
-        ...prev,
-        voicePhase: prev.voicePhase === 'live' || prev.voicePhase === 'connecting' ? 'idle' : 'live',
-        voiceMuted: false,
-      }));
+    if (webCallRef.current || voiceActive) {
+      const active = webCallRef.current;
+      webCallRef.current = null;
+      if (active) {
+        void active.end();
+      } else {
+        setChatState((prev) => ({ ...prev, voicePhase: 'idle', voiceMuted: false }));
+      }
       return;
     }
-    notify.info('Voice calls are available in the Eevee desktop app.');
-  }, [bridge]);
+
+    void startWebVoiceCall({
+      onPhaseChange: (phase) => {
+        setChatState((prev) => ({
+          ...prev,
+          voicePhase: phase,
+          ...(phase === 'idle' ? { voiceMuted: false } : {}),
+        }));
+        if (phase === 'idle') {
+          webCallRef.current = null;
+        }
+      },
+      onError: (msg) => {
+        notify.error('Voice call error', { description: msg });
+      },
+    })
+      .then((handle) => {
+        webCallRef.current = handle;
+      })
+      .catch((err) => {
+        webCallRef.current = null;
+        setChatState((prev) => ({ ...prev, voicePhase: 'idle', voiceMuted: false }));
+        const msg = err instanceof Error ? err.message : 'Could not start voice call.';
+        notify.error('Could not start call', { description: msg });
+      });
+  }, [bridge, voiceActive]);
 
   const handleToggleMute = useCallback(() => {
     if (bridge) {
       bridge.toggleMute();
       return;
     }
-    if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
-      setChatState((prev) => ({ ...prev, voiceMuted: !prev.voiceMuted }));
-    }
+    setChatState((prev) => {
+      const nextMuted = !prev.voiceMuted;
+      webCallRef.current?.setMuted(nextMuted);
+      return { ...prev, voiceMuted: nextMuted };
+    });
   }, [bridge]);
 
   const selectSection = useCallback(
@@ -2173,7 +2212,26 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                   <FadeLayers />
                 </div>
                 {voiceActive ? (
-                  <div className="animate-rise-in relative mb-6 flex justify-center">
+                  <div className="animate-rise-in relative mb-6 flex items-center justify-center gap-4.5">
+                    <button
+                      type="button"
+                      onClick={handleToggleMute}
+                      title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                      aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                      aria-pressed={chatState.voiceMuted}
+                      className={`pointer-events-auto inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
+                        chatState.voiceMuted
+                          ? 'bg-[var(--send-bg)] text-[var(--send-fg)] hover:bg-[var(--send-hover)]'
+                          : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      {chatState.voiceMuted ? (
+                        <IconMicrophoneOff size={16} aria-hidden="true" />
+                      ) : (
+                        <IconMicrophone size={16} aria-hidden="true" />
+                      )}
+                    </button>
+
                     <button
                       type="button"
                       onClick={handleToggleMute}
@@ -2185,6 +2243,16 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                       }`}
                     >
                       <MiniOrb size="call" live={!chatState.voiceMuted} />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleCall}
+                      title="End call"
+                      aria-label="End call"
+                      className="pointer-events-auto inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--danger-bg)] text-[var(--danger-fg)] transition-[background-color,transform] duration-150 hover:bg-[var(--danger-hover)] active:scale-[0.96]"
+                    >
+                      <IconCall size={16} aria-hidden="true" />
                     </button>
                   </div>
                 ) : null}
@@ -2199,10 +2267,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                     onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
                     onSubmit={() => void handleSubmit()}
                     onStop={handleStopStream}
-                    voiceActive={voiceActive}
-                    voiceMuted={chatState.voiceMuted}
-                    onToggleCall={handleToggleCall}
-                    onToggleMute={handleToggleMute}
                     isStreaming={chatState.streamingEntryId !== null}
                     autoFocus={!isMobileWeb}
                   />

@@ -90,7 +90,6 @@ function ComposerApp() {
         onPickImages={() => void handlePickImages()}
         onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
         onSubmit={() => void handleSubmit()}
-        onToggleCall={() => bridge?.toggleTalk()}
         onEscape={() => bridge?.hideComposerWindow()}
       />
     </div>

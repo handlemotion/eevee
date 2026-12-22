@@ -694,9 +694,12 @@ function positionCallModeWindows(): void {
 }
 
 let lastOrbState: RendererStateReport | undefined;
+let lastFloatingCallActionAt = 0;
 
 function isChatWindowFocused(): boolean {
-  return chatWindow !== undefined && !chatWindow.isDestroyed() && chatWindow.isVisible() && chatWindow.isFocused();
+  if (chatWindow === undefined || chatWindow.isDestroyed()) return false;
+  if (!chatWindow.isVisible() || chatWindow.isMinimized()) return false;
+  return chatWindow.isFocused() || BrowserWindow.getFocusedWindow() === chatWindow;
 }
 
 function syncOrbForState(state: RendererStateReport): void {
@@ -997,6 +1000,7 @@ async function createCallButtonWindow(action: 'mute' | 'end'): Promise<BrowserWi
   const win = new BrowserWindow({
     width: CALL_BTN_SIZE,
     height: CALL_BTN_SIZE,
+    ...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
     show: false,
     frame: false,
     transparent: true,
@@ -1101,6 +1105,8 @@ async function createChatWindow(): Promise<BrowserWindow> {
   win.on('blur', syncOrbOnWindowChange);
   win.on('show', syncOrbOnWindowChange);
   win.on('hide', syncOrbOnWindowChange);
+  win.on('minimize', syncOrbOnWindowChange);
+  win.on('restore', syncOrbOnWindowChange);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
@@ -1766,10 +1772,12 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.on('granola:end-call-req', () => {
+    lastFloatingCallActionAt = Date.now();
     sendToRenderer('granola:end-call');
   });
 
   ipcMain.on('granola:toggle-mute-req', () => {
+    lastFloatingCallActionAt = Date.now();
     sendToRenderer('granola:toggle-mute');
   });
 
@@ -2281,6 +2289,8 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('activate', () => {
+    // Clicking the floating macOS call buttons (mute / hang up) must never auto-open the main window.
+    if (Date.now() - lastFloatingCallActionAt < 750) return;
     showChatWindow();
   });
 
