@@ -96,8 +96,72 @@ const TASKS: SeedTask[] = [
   },
 ];
 
+type SeedDevice = { id: string; name: string; platform: string; ago: number };
+
+/** The first device stays "online": its last-seen time is refreshed on every dev sign-in. */
+const DEVICES: SeedDevice[] = [
+  { id: 'dev-device-macbook', name: 'MacBook Pro', platform: 'darwin-arm64', ago: 0 },
+  { id: 'dev-device-studio', name: 'Mac Studio', platform: 'darwin-arm64', ago: 3 * HOUR },
+];
+
+type SeedServer = { id: string; name: string; url: string; state: 'connected' | 'auth_required'; error?: string };
+
+/** No-auth public servers, so the background health check leaves them connected. */
+const SERVERS: SeedServer[] = [
+  { id: 'dev-mcp-context7', name: 'Context7', url: 'https://mcp.context7.com/mcp', state: 'connected' },
+  { id: 'dev-mcp-cloudflare-docs', name: 'Cloudflare Docs', url: 'https://docs.mcp.cloudflare.com/mcp', state: 'connected' },
+  {
+    id: 'dev-mcp-linear',
+    name: 'Linear',
+    url: 'https://mcp.linear.app/mcp',
+    state: 'auth_required',
+    error: 'Sign in again to keep using Linear.',
+  },
+];
+
+/** Devices and MCP servers, each seeded only when the account has none of its own. */
+async function seedDevicesAndServers(db: D1Database, userId: string, now: number): Promise<void> {
+  const counts = await db
+    .prepare(
+      'select (select count(*) from computers where user_id = ?1) as devices, (select count(*) from mcp_connections where user_id = ?1) as servers',
+    )
+    .bind(userId)
+    .first<{ devices: number; servers: number }>();
+
+  const statements = [];
+  if ((counts?.devices ?? 0) === 0) {
+    for (const d of DEVICES) {
+      statements.push(
+        db
+          .prepare('insert into computers (id, user_id, name, platform, last_seen_at, created_at) values (?, ?, ?, ?, ?, ?)')
+          .bind(`${d.id}-${userId}`, userId, d.name, d.platform, now - d.ago, now - 30 * DAY),
+      );
+    }
+  }
+  if ((counts?.servers ?? 0) === 0) {
+    for (const s of SERVERS) {
+      statements.push(
+        db
+          .prepare(
+            "insert into mcp_connections (id, user_id, name, url, transport, auth_mode, enabled, state, error, last_connected_at, created_at, updated_at) values (?, ?, ?, ?, 'http', 'none', 1, ?, ?, ?, ?, ?)",
+          )
+          .bind(`${s.id}-${userId}`, userId, s.name, s.url, s.state, s.error ?? null, now, now - 7 * DAY, now),
+      );
+    }
+  }
+  // Keep the seeded laptop looking like the machine you're on.
+  statements.push(
+    db
+      .prepare('update computers set last_seen_at = ? where id = ? and user_id = ?')
+      .bind(now, `${DEVICES[0].id}-${userId}`, userId),
+  );
+  await db.batch(statements);
+}
+
 /** Inserts seed rows for `userId` unless they already have chat history or tasks. */
 export async function seedDevData(db: D1Database, userId: string): Promise<void> {
+  await seedDevicesAndServers(db, userId, Date.now());
+
   const existing = await db
     .prepare('select (select count(*) from chat_messages where user_id = ?1) + (select count(*) from tasks where user_id = ?1) as n')
     .bind(userId)

@@ -2,6 +2,7 @@ import { IconBrain } from '@central-icons-react/round-filled-radius-2-stroke-2/I
 import { IconChecklist } from '@central-icons-react/round-filled-radius-2-stroke-2/IconChecklist';
 import { IconKeyhole2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconKeyhole2';
 import { IconPuzzle } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPuzzle';
+import { Menu } from '@base-ui/react/menu';
 import type { ReactNode } from 'react';
 import type { SessionUser } from '../api.js';
 import { MiniOrb } from './MiniOrb.js';
@@ -27,6 +28,12 @@ export interface AppNavProps {
   windowChrome?: boolean;
   /** Extra controls shown left of the avatar (voice status, desktop update). */
   accessory?: ReactNode;
+  /**
+   * Overview of devices, servers and running tasks. Wide screens show `overviewPanel` as a
+   * persistent card under the avatar; narrower screens open `overview` (menu rows) from the avatar.
+   */
+  overview?: ReactNode;
+  overviewPanel?: ReactNode;
 }
 
 interface PillProps {
@@ -95,30 +102,71 @@ export function AppNav({
   onSelect,
   windowChrome = false,
   accessory,
+  overview,
+  overviewPanel,
 }: AppNavProps) {
   const isRail = variant === 'rail';
   const dotCorner = isRail ? 'hidden' : 'absolute top-1.5 right-1.5 sm:hidden';
   const dotInline = isRail ? 'inline-flex' : 'hidden sm:inline-flex';
 
-  const avatar = (
+  const avatarClass = `group shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-transform active:scale-[0.96] ${
+    isRail ? 'h-7 w-7' : 'h-9 w-9'
+  }`;
+  const avatarFace = (
+    <span
+      className={`inline-flex h-6 w-6 items-center justify-center overflow-hidden rounded-full transition-[box-shadow,opacity] group-data-[popup-open]:ring-2 group-data-[popup-open]:ring-[var(--composer-border-focus)] ${
+        current === 'general' ? 'ring-1 ring-[var(--composer-border-focus)]' : 'hover:opacity-90'
+      }`}
+    >
+      <UserAvatar src={user?.image} name={user?.name} email={user?.email} size="xs" />
+    </span>
+  );
+  const settingsAvatar = (className = '') => (
     <button
       type="button"
       onClick={() => onSelect('general')}
       title={user ? `${user.name || user.email} · Settings` : 'Settings'}
       aria-label={user ? `${user.name || user.email} settings` : 'Account and settings'}
       aria-current={current === 'general' ? 'page' : undefined}
-      className={`inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full p-0 transition-[transform,box-shadow] active:scale-[0.96] ${
-        isRail ? 'h-7 w-7 border-0 bg-transparent' : 'h-9 w-9 border-0 bg-transparent'
-      }`}
+      className={`${avatarClass} ${className}`}
     >
-      <span
-        className={`inline-flex h-6 w-6 items-center justify-center overflow-hidden rounded-full transition-shadow ${
-          current === 'general' ? 'ring-1 ring-[var(--composer-border-focus)]' : 'hover:opacity-90'
-        }`}
-      >
-        <UserAvatar src={user?.image} name={user?.name} email={user?.email} size="xs" />
-      </span>
+      {avatarFace}
     </button>
+  );
+  const menuAvatar = (className = '') => (
+    <Menu.Root modal={false}>
+      <Menu.Trigger
+        title={user ? `${user.name || user.email} · Overview` : 'Overview'}
+        aria-label="Overview"
+        className={`${avatarClass} ${className}`}
+      >
+        {avatarFace}
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner
+          side={isRail ? 'bottom' : 'top'}
+          align="end"
+          sideOffset={8}
+          collisionPadding={12}
+          className={`z-50 ${windowChrome ? 'app-no-drag' : ''}`}
+        >
+          <Menu.Popup className="ui-popup w-[264px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[14px] p-1 outline-none">
+            {overview}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+  // Rail: wide screens keep the overview open as a card, so the avatar goes straight to Settings there.
+  const avatar = !overview ? (
+    settingsAvatar('inline-flex')
+  ) : isRail && overviewPanel ? (
+    <>
+      {menuAvatar('inline-flex xl:hidden')}
+      {settingsAvatar('hidden xl:inline-flex')}
+    </>
+  ) : (
+    menuAvatar('inline-flex')
   );
 
   const items = (
@@ -182,13 +230,23 @@ export function AppNav({
         <div
           className={`fixed z-20 hidden items-center gap-2 md:flex ${
             windowChrome
-              ? 'app-no-drag top-0.5 right-2'
-              : 'top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))]'
+              ? 'app-no-drag top-4 right-4'
+              : 'top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))]'
           }`}
         >
           {accessory}
           {avatar}
         </div>
+        {overviewPanel ? (
+          <aside
+            aria-label="Overview"
+            className={`fixed right-4 z-20 hidden w-[248px] overflow-hidden rounded-[14px] p-1 ui-panel xl:block ${
+              windowChrome ? 'app-no-drag top-[60px]' : 'top-[max(3.75rem,calc(env(safe-area-inset-top)+2.75rem))]'
+            }`}
+          >
+            {overviewPanel}
+          </aside>
+        ) : null}
       </>
     );
   }
