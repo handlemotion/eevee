@@ -1,7 +1,6 @@
 import { Menu } from '@base-ui/react/menu';
 import { IconChevronRightSmall } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconChevronRightSmall';
 import { IconMacbook } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconMacbook';
-import { IconSettingsGear1 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconSettingsGear1';
 import { IconTelevision } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconTelevision';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { api, type Computer, type McpConnection } from '../api.js';
@@ -228,15 +227,6 @@ function OverviewBody({ connections, runningTasks, onOpenTask, onOpenSection }: 
           </>
         )}
       </Group>
-
-      <Separator />
-
-      <div className="py-1">
-        <Item onClick={() => onOpenSection('general')}>
-          <IconSettingsGear1 size={16} aria-hidden="true" className="shrink-0 text-[var(--muted)]" />
-          <span className="flex-1">Settings</span>
-        </Item>
-      </div>
     </div>
   );
 }
