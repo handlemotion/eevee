@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.16.0](https://github.com/handlemotion/eevee/compare/desktop-v0.15.0...desktop-v0.16.0) (2026-12-22)
+
+
+### Features
+
+* **chat:** wire tv_control desktop client actions into text chat ([f0cd374](https://github.com/handlemotion/eevee/commit/f0cd374e961e1defbdecdebaae4ee5166643be7f))
+
+
+### Fixes
+
+* **desktop:** stop AirPods hijacking and improve bilingual wake-word recall ([f1f59ce](https://github.com/handlemotion/eevee/commit/f1f59cef911aef982ff162028b46a06205a222cc))
+* **voice:** hide active call row in chat, animate chat call close, and prevent mac call clicks from opening app ([ff60e3d](https://github.com/handlemotion/eevee/commit/ff60e3d08422a8a351592f79c1abbff717cbb6b9))
+
 ## [0.15.0](https://github.com/handlemotion/eevee/compare/desktop-v0.14.0...desktop-v0.15.0) (2026-12-22)
 
 
