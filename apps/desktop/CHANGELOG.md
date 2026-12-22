@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.15.0](https://github.com/handlemotion/eevee/compare/desktop-v0.14.0...desktop-v0.15.0) (2026-12-22)
+
+
+### Features
+
+* add fast everyday reflex tools for timers, places/traffic, and media/home ([ccb6b2b](https://github.com/handlemotion/eevee/commit/ccb6b2bd48d2a0edd0364efa9fdd10625b3b039f))
+* add secure input requests and pausable/resumable tasks ([#41](https://github.com/handlemotion/eevee/issues/41)) ([62e1870](https://github.com/handlemotion/eevee/commit/62e1870233f87fea69039c0da94439b79fd144e5))
+* **desktop:** live situational awareness (active app, clipboard, on-demand screen) ([#54](https://github.com/handlemotion/eevee/issues/54)) ([f6dc7af](https://github.com/handlemotion/eevee/commit/f6dc7af37b355014038ba79d8af52401c593fb45))
+* make chat and voice feel instant and reserve tasks for heavy work ([#52](https://github.com/handlemotion/eevee/issues/52)) ([4eea1f7](https://github.com/handlemotion/eevee/commit/4eea1f7939e8e51565feeb65119affb4e7e1ef81))
+* passive people learning, leave-now nudges, post-hangup queue, harness evals, and local Mac Claude runner ([f78382d](https://github.com/handlemotion/eevee/commit/f78382de63e6cc630d0c334f04026259cfaf1911))
+* **voice:** add web WebRTC call mode, in-chat call orb with side controls, and desktop focus/hangup fixes ([e9c079f](https://github.com/handlemotion/eevee/commit/e9c079f5f06fde058403ba2e847f5bd454dd517a))
+
+
+### Fixes
+
+* **proactive:** ring timers and reminders even without a model key ([#55](https://github.com/handlemotion/eevee/issues/55)) ([d26fc19](https://github.com/handlemotion/eevee/commit/d26fc19335ce3f46ab95d1f9196ed71a7a84f4f5))
+* **voice:** set strict=false and sanitize MCP tool schemas for GPT-Live 1.2 Responses delegation ([43f5081](https://github.com/handlemotion/eevee/commit/43f508196b1eb23a82d7bc6619ce77396984997a))
+
+
+### Performance
+
+* optimize startup, screen loading, pagination, scrolling, and add Cmd+, settings shortcut ([82ba24b](https://github.com/handlemotion/eevee/commit/82ba24bebb1ed6cd259085416709a7d81242066f))
+
 ## [0.14.0](https://github.com/handlemotion/eevee/compare/desktop-v0.13.3...desktop-v0.14.0) (2026-12-21)
 
 
