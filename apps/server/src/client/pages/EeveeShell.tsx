@@ -3,7 +3,7 @@ import { IconArrowDown } from '@central-icons-react/round-outlined-radius-2-stro
 import { IconArrowLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowLeft';
 import { IconArrowRotateClockwise } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowRotateClockwise';
 import { IconMagnifyingGlass2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconMagnifyingGlass2';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   deriveTaskTitle,
   type ConfirmationRequest,
@@ -26,6 +26,7 @@ import {
 import { ComposerCard } from '../components/ComposerCard.js';
 import { MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../components/ConnectionsSection.js';
 import { InputRequestCard } from '../components/InputRequestCard.js';
+import { MorphBubble } from '../components/MorphBubble.js';
 import { MiniOrb } from '../components/MiniOrb.js';
 import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot } from '../components/SettingsKit.js';
@@ -307,6 +308,25 @@ function taskStatusLabel(status: TaskStatus): string {
 }
 
 const TIME_RUN_GAP_MS = 20 * 60_000;
+/** A pause this long between messages starts a new conversation (gets a time divider). */
+const SESSION_GAP_MS = 60 * 60_000;
+
+function timelineItemAt(item: TimelineItem): number {
+  return item.kind === 'call' ? item.startedAt : item.at;
+}
+
+/** "Today 7:53 AM", "Yesterday 4:10 PM", "Monday 9:02 AM", then "Dec 14, 3:00 PM". */
+function formatSessionDivider(ms: number): string {
+  const date = new Date(ms);
+  const time = formatTimestamp(ms);
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startOfDay(new Date()) - startOfDay(date)) / 86_400_000);
+  if (days === 0) return `Today ${time}`;
+  if (days === 1) return `Yesterday ${time}`;
+  if (days > 1 && days < 7) return `${date.toLocaleDateString([], { weekday: 'long' })} ${time}`;
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return `${date.toLocaleDateString([], { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) })}, ${time}`;
+}
 const LEGACY_VOICE_CALL_GAP_MS = 3 * 60_000;
 
 function formatDurationMs(durationMs: number): string {
@@ -515,6 +535,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
   const [mcpAuthRequired, setMcpAuthRequired] = useState<McpConnection[]>([]);
+  const [threadScrolled, setThreadScrolled] = useState(false);
   const notifiedMcpAuthIdsRef = useRef<Set<string>>(new Set());
   const lastMcpVerifyAtRef = useRef<number>(0);
 
@@ -1509,21 +1530,14 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     </div>
   );
 
-  const renderAssistantBubble = (
-    entry: AssistantChatEntry,
-    isRun: boolean,
-    showAvatar: boolean,
-    afterCall: boolean,
-  ) => (
+  const renderAssistantBubble = (entry: AssistantChatEntry, isRun: boolean, afterCall: boolean) => (
     <div
       key={entry.id}
-      className={`animate-rise-in flex items-end gap-2 ${afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'}`}
+      className={`animate-rise-in flex items-end ${afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'}`}
     >
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center">
-        {showAvatar ? <MiniOrb size="xs" live={entry.streaming} /> : null}
-      </div>
 
-      <div
+      <MorphBubble
+        morphKey={entry.error ? 'error' : entry.streaming && !entry.text ? 'typing' : 'text'}
         data-selectable
         title={formatTimestamp(entry.at)}
         className={`max-w-[86%] break-words rounded-[20px] px-4 py-2 text-[14px] leading-[1.4286] sm:max-w-[80%] ${
@@ -1535,14 +1549,14 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         {entry.error ? (
           entry.error
         ) : entry.streaming && !entry.text ? (
-          <div className="inline-flex items-center gap-1 py-1" aria-label="Thinking">
-            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)]" />
-            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:160ms]" />
-            <span className="eevee-typing-dot h-1.5 w-1.5 rounded-full bg-[var(--muted)] [animation-delay:320ms]" />
+          <div className="flex h-5 items-center gap-[5px] px-0.5" role="status" aria-label="Thinking">
+            <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)]" />
+            <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)] [animation-delay:180ms]" />
+            <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)] [animation-delay:360ms]" />
           </div>
         ) : (
           <div
-            className="eevee-md"
+            className="eevee-md animate-text-in"
             onClick={(event) => {
               const a = (event.target as HTMLElement).closest('a[data-external-href]') as HTMLAnchorElement | null;
               if (a?.dataset.externalHref) {
@@ -1568,7 +1582,7 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
             dangerouslySetInnerHTML={{ __html: renderChatText(entry.text) }}
           />
         )}
-      </div>
+      </MorphBubble>
     </div>
   );
 
@@ -1610,11 +1624,14 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
         onChange={handleWebFileChange}
       />
 
-      {/* Desktop: a thin draggable title strip (macOS traffic lights sit in it); otherwise identical to web. */}
-      {isDesktop ? <div className="app-drag h-8 shrink-0 select-none" aria-hidden="true" /> : null}
+      {/* Desktop: a transparent draggable title strip floats over the canvas (macOS traffic lights sit in it),
+          so content scrolls all the way up under the top fade; otherwise identical to web. */}
+      {isDesktop ? (
+        <div className="app-drag fixed inset-x-0 top-0 z-10 h-8 select-none" aria-hidden="true" />
+      ) : null}
 
       {/* Content canvas: full page on wide screens, rounded island on mobile web */}
-      <main className={`flex min-h-0 min-w-0 flex-1 ${isMobileWeb ? '' : 'md:pl-[148px] lg:pl-0'}`}>
+      <main className={`flex min-h-0 min-w-0 flex-1 ${isMobileWeb ? '' : 'md:pl-[160px] lg:pl-0'}`}>
         <div
           className={`relative flex h-full w-full flex-col overflow-hidden bg-[var(--canvas-bg)] ${
             isMobileWeb
@@ -1795,25 +1812,36 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
           {/* Chat view */}
           {!selectedTask && activeSection === 'chat' ? (
             <div className="relative flex min-h-0 flex-1 flex-col">
-              <div className="chat-top-fade" aria-hidden="true">
+              <div className="chat-top-fade" data-visible={threadScrolled ? 'true' : 'false'} aria-hidden="true">
                 <div className="chat-top-fade-layer" data-step="1" />
                 <div className="chat-top-fade-layer" data-step="2" />
                 <div className="chat-top-fade-layer" data-step="3" />
                 <div className="chat-top-fade-layer" data-step="4" />
+                <div className="chat-top-fade-layer" data-step="5" />
               </div>
+
+              {conversation.length > 0 ? (
+                <div
+                  className="pointer-events-none absolute top-3.5 left-1/2 z-[6] flex -translate-x-1/2 items-center justify-center"
+                  aria-hidden="true"
+                >
+                  <MiniOrb size="sm" live={voiceActive && !chatState.voiceMuted} />
+                </div>
+              ) : null}
 
               <div
                 ref={viewportRef}
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   setStickToBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 64);
+                  setThreadScrolled(el.scrollTop > 2);
                 }}
                 className="flex min-h-0 flex-1 flex-col overflow-y-auto"
               >
                 <div
                   ref={threadContentRef}
                   style={{ paddingBottom: composerHeight + 16 }}
-                  className="mx-auto flex min-h-full w-full max-w-[680px] shrink-0 flex-col px-3.5 pt-8 sm:px-6 sm:pt-10"
+                  className="mx-auto flex min-h-full w-full max-w-[680px] shrink-0 flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px]"
                 >
                   {conversation.length === 0 &&
                   pendingConfirmations.length === 0 &&
@@ -1828,22 +1856,42 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                   ) : (
                     <div className="flex flex-col">
                       {conversation.map((entry, idx) => {
-                        if (entry.kind === 'call') {
-                          return renderCallBubble(entry);
-                        }
                         const prev = idx > 0 ? conversation[idx - 1] : undefined;
-                        const next = idx + 1 < conversation.length ? conversation[idx + 1] : undefined;
-                        const prevAt = prev && prev.kind !== 'call' ? prev.at : 0;
-                        const nextAt = next && next.kind !== 'call' ? next.at : 0;
-                        const isRun = prev?.kind === entry.kind && entry.at - prevAt <= TIME_RUN_GAP_MS;
-                        const isLastInRun =
-                          !next || next.kind !== entry.kind || nextAt - entry.at > TIME_RUN_GAP_MS;
+                        const at = timelineItemAt(entry);
+                        // A long pause starts a new conversation: mark it with a centered time divider.
+                        const newSession = !prev || at - timelineItemAt(prev) > SESSION_GAP_MS;
+                        const divider = newSession ? (
+                          <div
+                            key={`divider-${entry.id}`}
+                            className={`flex justify-center pb-3 text-[12px] text-[var(--muted)] tabular-nums select-none ${
+                              prev ? 'pt-8' : 'pt-1'
+                            }`}
+                          >
+                            {formatSessionDivider(at)}
+                          </div>
+                        ) : null;
 
-                        const afterCall = prev?.kind === 'call';
-
-                        return entry.kind === 'user'
-                          ? renderUserBubble(entry, isRun, afterCall)
-                          : renderAssistantBubble(entry, isRun, isLastInRun, afterCall);
+                        let row: ReactNode;
+                        if (entry.kind === 'call') {
+                          row = renderCallBubble(entry);
+                        } else {
+                          const prevAt = prev && prev.kind !== 'call' ? prev.at : 0;
+                          const isRun =
+                            !newSession && prev?.kind === entry.kind && entry.at - prevAt <= TIME_RUN_GAP_MS;
+                          const afterCall = prev?.kind === 'call' || newSession;
+                          row =
+                            entry.kind === 'user'
+                              ? renderUserBubble(entry, isRun, afterCall)
+                              : renderAssistantBubble(entry, isRun, afterCall);
+                        }
+                        return divider ? (
+                          <Fragment key={`session-${entry.id}`}>
+                            {divider}
+                            {row}
+                          </Fragment>
+                        ) : (
+                          row
+                        );
                       })}
 
                       {chatInputCards.length > 0 ? (
