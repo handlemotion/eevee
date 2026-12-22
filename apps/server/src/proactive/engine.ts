@@ -1,14 +1,23 @@
 /**
- * Provider-agnostic, MCP-agnostic proactive assistant engine for Eevee.
+ * Provider-agnostic, MCP-agnostic ambient intelligence engine for Eevee.
  *
- * Cheap 3-stage pipeline:
- * - Stage 0 (0 LLM tokens): poll cached read-only MCP calls, hash/diff results,
- *   skip unchanged payloads and previously seen items.
- * - Stage 1 (`effort: 'low'`, JSON): triage new cross-source deltas + active
- *   watches + user memory + recent alerts/chat to find genuinely important items.
- * - Stage 2 (`effort: 'medium'`, read-only tools): verify facts across any
- *   connected MCP server, skip false alarms (`[NO_REPLY]`), and draft a short,
- *   plain-text warning with clickable source links for web chat.
+ * Cheap, high-signal pipeline:
+ * - Direct Watches & Conditional Follow-Through: evaluates due user/assistant
+ *   watches ("let me know if Alex replies by Thursday", "keep an eye on this
+ *   flight / package / PR / price", "remind me before my 6pm event if it rains")
+ *   with live web search, ambient weather, memory, and connected read-only MCP
+ *   tools; auto-retires once triggered, expired, or explicitly resolved.
+ * - Stage 0 (0 LLM tokens): polls cached read-only MCP calls, hashes/diffs
+ *   results, skips unchanged payloads and previously seen items.
+ * - Stage 1 (`effort: 'low'`, JSON): cross-source triage over new deltas,
+ *   approaching deadlines, ambient weather, user memory, recent alerts, and
+ *   recent chat (web + iMessage) to find genuinely high-signal items.
+ * - Stage 2 (`effort: 'medium'`, read-only tools): verifies facts across any
+ *   connected MCP server, suppresses false alarms or already-handled items
+ *   (`[NO_REPLY]`), and drafts a concise, natural plain-text message.
+ * - Ambient Pulses (once per morning / evening window): crisp optional heads-up
+ *   for today's tight schedule/weather/urgent threads or tomorrow's early prep,
+ *   staying completely silent (`[NO_REPLY]`) whenever nothing warrants interrupting.
  */
 
 import { EEVEE_CORE_STYLE_RULES, stripChatMarkdown } from '@eevee/shared';
@@ -43,10 +52,31 @@ const DAY_MS = 24 * 60 * 60_000;
 const HOUR_MS = 60 * 60_000;
 const MINUTE_MS = 60_000;
 const SOURCE_CALL_TIMEOUT_MS = 8_000;
+const MAX_DUE_WATCHES_PER_RUN = 4;
 const MAX_VERIFY_CANDIDATES_PER_RUN = 2;
 const WATCH_NUDGE_WINDOW_MS = 6 * HOUR_MS;
 const PLAN_FAILURE_BACKOFF_BASE_MS = HOUR_MS;
 const MAX_PLAN_FAILURES_BEFORE_REPLAN = 3;
+const FAILED_WATCH_RETRY_MS = 30 * MINUTE_MS;
+
+const DIRECT_WATCH_KINDS = new Set([
+  'check_in',
+  'watch',
+  'reply',
+  'flight',
+  'package',
+  'pr',
+  'price',
+  'weather',
+  'briefing',
+]);
+
+const DEDUPE_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'your', 'you', 'have', 'has',
+  'was', 'were', 'are', 'not', 'but', 'about', 'into', 'just', 'still', 'want', 'should',
+  'will', 'can', 'could', 'would', 'been', 'being', 'there', 'their', 'they', 'them',
+  'before', 'after', 'today', 'tomorrow', 'now', 'here', 'heads', 'quick', 'update',
+]);
 
 export interface ConnectedMcpSource {
   id: string;
@@ -113,6 +143,36 @@ export function getLocalHour(nowMs: number, timeZone?: string): number {
   return new Date(nowMs).getUTCHours();
 }
 
+export function formatLocalDateYmd(nowMs: number, timeZone?: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      ...(timeZone ? { timeZone } : {}),
+    }).formatToParts(new Date(nowMs));
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fall back to UTC date below.
+  }
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+/**
+ * Identifies natural morning (8-9 AM local) and evening (7-8 PM local) ambient
+ * pulse windows. Each window evaluates at most once per local day and defaults
+ * to silence (`[NO_REPLY]`) when nothing actually warrants interrupting.
+ */
+export function detectAmbientPulseWindow(nowMs: number, timeZone?: string): 'morning' | 'evening' | null {
+  const hour = getLocalHour(nowMs, timeZone);
+  if (hour >= 8 && hour < 10) return 'morning';
+  if (hour >= 19 && hour < 21) return 'evening';
+  return null;
+}
+
 export function isWithinQuietHours(nowMs: number, settings: ProactiveSettings, timeZone?: string): boolean {
   const start = settings.quietHoursStart;
   const end = settings.quietHoursEnd;
@@ -125,22 +185,44 @@ export function isWithinQuietHours(nowMs: number, settings: ProactiveSettings, t
   return hour >= start || hour < end;
 }
 
+export function isDirectWatch(watch: ProactiveWatchRecord): boolean {
+  return DIRECT_WATCH_KINDS.has(watch.kind) || Boolean(watch.condition && watch.condition.trim());
+}
+
+export function getWatchRepeatMs(watch: ProactiveWatchRecord): number | null {
+  if (typeof watch.repeatEveryMinutes === 'number' && Number.isFinite(watch.repeatEveryMinutes) && watch.repeatEveryMinutes >= 15) {
+    return Math.round(watch.repeatEveryMinutes) * MINUTE_MS;
+  }
+  if (typeof watch.repeatEveryHours === 'number' && Number.isFinite(watch.repeatEveryHours) && watch.repeatEveryHours >= 1) {
+    return Math.round(watch.repeatEveryHours) * HOUR_MS;
+  }
+  return null;
+}
+
 export function computeNextCheckDelayMs(
   settings: ProactiveSettings,
   activeWatches: ProactiveWatchRecord[],
   nowMs: number,
   timeZone?: string,
 ): number {
-  const upcomingCheckIns = activeWatches
-    .filter((w) => w.kind === 'check_in' && w.dueAt > nowMs)
-    .map((w) => w.dueAt - nowMs);
-  const earliestCheckIn = upcomingCheckIns.length > 0 ? Math.min(...upcomingCheckIns) : null;
+  const upcomingDirectDelays: number[] = [];
+  for (const w of activeWatches) {
+    if (!isDirectWatch(w)) continue;
+    if (w.dueAt > nowMs) {
+      upcomingDirectDelays.push(w.dueAt - nowMs);
+    } else if (w.notifyOnExpiry && w.expiresAt && w.expiresAt > nowMs) {
+      upcomingDirectDelays.push(w.expiresAt - nowMs);
+    }
+  }
+  const earliestDirect = upcomingDirectDelays.length > 0 ? Math.min(...upcomingDirectDelays) : null;
 
   if (!settings.enabled) {
-    return earliestCheckIn !== null ? Math.max(30_000, earliestCheckIn) : 0;
+    return earliestDirect !== null ? Math.max(30_000, earliestDirect) : 0;
   }
 
-  const hasImminentWatch = activeWatches.some((w) => w.dueAt > nowMs && w.dueAt - nowMs <= WATCH_NUDGE_WINDOW_MS);
+  const hasImminentWatch = activeWatches.some(
+    (w) => !isDirectWatch(w) && w.dueAt > nowMs && w.dueAt - nowMs <= WATCH_NUDGE_WINDOW_MS,
+  );
   let baseDelay: number;
   if (isWithinQuietHours(nowMs, settings, timeZone) && !hasImminentWatch) {
     baseDelay = 2 * HOUR_MS;
@@ -150,10 +232,96 @@ export function computeNextCheckDelayMs(
     baseDelay = settings.pollIntervalMinutes * MINUTE_MS;
   }
 
-  if (earliestCheckIn !== null) {
-    return Math.max(30_000, Math.min(baseDelay, earliestCheckIn));
+  if (earliestDirect !== null) {
+    return Math.max(30_000, Math.min(baseDelay, earliestDirect));
   }
   return baseDelay;
+}
+
+export function normalizeFingerprint(fp: string): string {
+  return fp
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 120);
+}
+
+function extractSignificantTokens(text: string): Set<string> {
+  const cleaned = text
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const tokens = new Set<string>();
+  for (const part of cleaned.split(/\s+/)) {
+    if (part.length < 3 || DEDUPE_STOP_WORDS.has(part)) continue;
+    tokens.add(part);
+  }
+  return tokens;
+}
+
+export function tokenOverlapRatio(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let intersection = 0;
+  for (const tok of a) {
+    if (b.has(tok)) intersection += 1;
+  }
+  const union = a.size + b.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+export function isDuplicateCandidate(
+  candidate: { fingerprint: string; urgency: ProactiveUrgency; title: string; summary: string },
+  recentAlerts: ProactiveAlertRecord[],
+  storage: ProactiveStorage,
+  nowMs: number,
+): boolean {
+  const normFp = normalizeFingerprint(candidate.fingerprint);
+  const existingExact =
+    storage.findAlertByFingerprint(candidate.fingerprint) ??
+    recentAlerts.find((a) => normalizeFingerprint(a.fingerprint) === normFp) ??
+    null;
+
+  if (existingExact) {
+    if (existingExact.status === 'dismissed') return true;
+    if (!(candidate.urgency === 'critical' && existingExact.urgency !== 'critical')) return true;
+  }
+
+  const dayAgo = nowMs - DAY_MS;
+  const candTokens = extractSignificantTokens(`${candidate.title} ${candidate.summary}`);
+  if (candTokens.size < 3) return false;
+
+  for (const alert of recentAlerts) {
+    if (alert.sentAt < dayAgo || alert.status === 'resolved') continue;
+    const alertTokens = extractSignificantTokens(`${alert.title} ${alert.text}`);
+    const overlap = tokenOverlapRatio(candTokens, alertTokens);
+    if (overlap >= 0.6) {
+      if (alert.status === 'dismissed') return true;
+      if (!(candidate.urgency === 'critical' && alert.urgency !== 'critical')) return true;
+    }
+  }
+  return false;
+}
+
+export function isDuplicateDeliveryText(
+  cleanText: string,
+  recentAlerts: ProactiveAlertRecord[],
+  nowMs: number,
+): boolean {
+  const normalized = cleanText.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!normalized) return true;
+  const dayAgo = nowMs - DAY_MS;
+  const tokens = extractSignificantTokens(normalized);
+  for (const alert of recentAlerts) {
+    if (alert.sentAt < dayAgo || alert.status === 'resolved') continue;
+    const prevNorm = alert.text.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (prevNorm === normalized) return true;
+    if (tokens.size >= 4) {
+      const prevTokens = extractSignificantTokens(prevNorm);
+      if (tokenOverlapRatio(tokens, prevTokens) >= 0.78) return true;
+    }
+  }
+  return false;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -186,10 +354,26 @@ function parseOptionalDueAt(raw: unknown): number | null {
   return null;
 }
 
+function formatRecentChatBlock(messages: Array<{ role: string; text: string; createdAt: number }>): string {
+  if (messages.length === 0) return '';
+  return `Recent conversation (do NOT repeat anything the user already saw, acknowledged, or handled):\n${messages
+    .slice(-10)
+    .map((m) => `- ${m.role}: ${m.text.replace(/\s+/g, ' ').trim().slice(0, 220)}`)
+    .join('\n')}`;
+}
+
+function formatRecentAlertsBlock(alerts: ProactiveAlertRecord[]): string {
+  if (alerts.length === 0) return '';
+  return `Recent messages you already sent (do NOT repeat unless something materially changed or escalated):\n${alerts
+    .slice(0, 12)
+    .map((a) => `- [${a.status}/${a.urgency}] ${a.title} (fp: ${a.fingerprint}): ${a.text.replace(/\s+/g, ' ').trim().slice(0, 140)}`)
+    .join('\n')}`;
+}
+
 const WEB_SEARCH_TOOL: ProactiveModelToolDecl = {
   name: 'web_search',
   description:
-    'Search the live web for current prices (trains, flights, hotels, tickets), availability, schedules, statuses, or updates needed to verify an alert or run a scheduled check-in.',
+    'Search the live web for current prices (trains, flights, hotels, tickets), flight/package statuses, weather, availability, schedules, or updates needed to verify an alert or watch.',
   parameters: {
     type: 'object',
     properties: {
@@ -202,18 +386,48 @@ const WEB_SEARCH_TOOL: ProactiveModelToolDecl = {
 const TRACK_WATCH_TOOL: ProactiveModelToolDecl = {
   name: 'track_watch',
   description:
-    'Save a time-sensitive upcoming deadline (such as a 24-hour free cancellation window, payment due date, flight check-in, or reply deadline) or recurring check-in (e.g. price watch) so Eevee checks back automatically.',
+    'Save a time-sensitive upcoming deadline (such as a 24-hour free cancellation window, payment due date, flight check-in, or reply deadline) or conditional watch so Eevee checks back automatically.',
   parameters: {
     type: 'object',
     properties: {
-      kind: { type: 'string', description: 'Short category like check_in, cancellation, flight, deadline, billing, or reply' },
-      title: { type: 'string', description: 'Concise label for the check-in or deadline' },
+      kind: { type: 'string', description: 'Short category like watch, check_in, cancellation, flight, deadline, billing, reply, weather, pr, package, or price' },
+      title: { type: 'string', description: 'Concise label for the follow-up or deadline' },
       details: { type: 'string', description: 'One short sentence explaining what to check' },
+      condition: { type: 'string', description: 'Optional trigger condition (e.g. "flight delayed", "Alex replies")' },
       dueAtIso: { type: 'string', description: 'When to check in ISO-8601 format' },
-      repeatEveryHours: { type: 'integer', description: 'Optional recurring interval in hours (1 to 720) for repeated checks like price watches' },
+      repeatEveryMinutes: { type: 'integer', description: 'Optional repeat interval in minutes (15 to 43200)' },
+      repeatEveryHours: { type: 'integer', description: 'Optional repeat interval in hours (1 to 720)' },
+      expiresAtIso: { type: 'string', description: 'Optional ISO-8601 expiry time' },
+      resolveOnTrigger: { type: 'boolean', description: 'Auto-resolve once triggered (default true)' },
+      notifyOnExpiry: { type: 'boolean', description: 'Notify if expiry arrives without triggering (default false)' },
       sourceRef: { type: 'string', description: 'Optional link or identifier from the tool output' },
     },
     required: ['kind', 'title', 'details', 'dueAtIso'],
+  },
+};
+
+const RESOLVE_WATCH_TOOL: ProactiveModelToolDecl = {
+  name: 'resolve_watch',
+  description:
+    'Retire the current watch immediately when its goal is finished, the user already handled it, the deadline/event passed, or no further checks are needed (you can call this and still reply [NO_REPLY] for silent retirement).',
+  parameters: {
+    type: 'object',
+    properties: {
+      reason: { type: 'string', description: 'Short internal reason for retiring this watch.' },
+    },
+  },
+};
+
+const UPDATE_WATCH_NOTE_TOOL: ProactiveModelToolDecl = {
+  name: 'update_watch_note',
+  description:
+    'Save a concise 1-line factual baseline of what you observed right now (e.g. "Hotel is $195/night", "PR #142 open, CI pending", "Flight UA123 on time, Gate B14") so future checks can detect real status flips and stay silent when unchanged.',
+  parameters: {
+    type: 'object',
+    properties: {
+      observation: { type: 'string', description: 'Short factual snapshot of current status (max 240 chars).' },
+    },
+    required: ['observation'],
   },
 };
 
@@ -227,6 +441,8 @@ export interface RunProactiveCheckInput {
   executeMemoryTool?: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
   memoryContext: string;
   timeContext: string;
+  /** Optional local location + current weather/rain summary (from buildAmbientContextStrings). */
+  ambientContext?: string;
   timeZone?: string;
   recentChatMessages: Array<{ role: string; text: string; createdAt: number }>;
   onDeliver: (payload: ProactiveDeliveryPayload) => Promise<void>;
@@ -243,6 +459,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     plannedSources: 0,
     newDeltas: 0,
     dueWatches: 0,
+    ambientPulse: null,
     triaged: false,
     candidates: 0,
     sent: 0,
@@ -256,11 +473,15 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
   );
 
   const activeWatches = input.storage.listActiveWatches(now);
-  const dueCheckIns = activeWatches.filter((w) => w.kind === 'check_in' && w.dueAt <= now);
-  const dueWatches = activeWatches.filter(
-    (w) => w.kind !== 'check_in' && w.dueAt <= now + WATCH_NUDGE_WINDOW_MS && w.dueAt > now - 2 * HOUR_MS,
+  const dueDirectWatches = activeWatches.filter(
+    (w) =>
+      isDirectWatch(w) &&
+      (w.dueAt <= now || (w.notifyOnExpiry === true && typeof w.expiresAt === 'number' && w.expiresAt <= now)),
   );
-  summary.dueWatches = dueWatches.length + dueCheckIns.length;
+  const dueDeadlineWatches = activeWatches.filter(
+    (w) => !isDirectWatch(w) && w.dueAt <= now + WATCH_NUDGE_WINDOW_MS && w.dueAt > now - 2 * HOUR_MS,
+  );
+  summary.dueWatches = dueDeadlineWatches.length + dueDirectWatches.length;
 
   const allReadOnlyTools = new Map<string, CloudMcpDiscoveredTool>();
   for (const s of eligibleSources) {
@@ -269,7 +490,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     }
   }
 
-  const readOnlyToolDecls: ProactiveModelToolDecl[] = [
+  const baseReadOnlyToolDecls: ProactiveModelToolDecl[] = [
     ...Array.from(allReadOnlyTools.values()).map((t) => ({
       name: t.qualifiedName,
       description: t.description.slice(0, 600),
@@ -279,13 +500,35 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     ...(input.memoryTools ?? []),
     TRACK_WATCH_TOOL,
   ];
+  const watchToolDecls: ProactiveModelToolDecl[] = [
+    ...baseReadOnlyToolDecls,
+    RESOLVE_WATCH_TOOL,
+    UPDATE_WATCH_NOTE_TOOL,
+  ];
   const memoryToolNames = new Set((input.memoryTools ?? []).map((t) => t.name));
 
   const runReadOnlyTool = async (
     name: string,
     args: Record<string, unknown>,
     parentKey: string,
+    watchHooks?: {
+      onResolve: (reason?: string) => void;
+      onUpdateNote: (observation: string) => void;
+    },
   ): Promise<Record<string, unknown>> => {
+    if (name === 'resolve_watch' && watchHooks) {
+      const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0, 180) : undefined;
+      watchHooks.onResolve(reason);
+      return { ok: true, resolved: true };
+    }
+
+    if (name === 'update_watch_note' && watchHooks) {
+      const obs = typeof args.observation === 'string' ? args.observation.trim().slice(0, 240) : '';
+      if (!obs) return { error: 'observation is required' };
+      watchHooks.onUpdateNote(obs);
+      return { ok: true, saved: obs };
+    }
+
     if (name === 'web_search' && input.adapter.webSearch) {
       const query = typeof args.query === 'string' ? args.query.trim() : '';
       if (!query) return { error: 'query is required' };
@@ -299,24 +542,45 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
       const title = typeof args.title === 'string' ? args.title.trim().slice(0, 140) : '';
       const details = typeof args.details === 'string' ? args.details.trim().slice(0, 280) : '';
       if (!dueAt || !title || !details) return { error: 'title, details, and valid dueAtIso are required' };
-      const repeatRaw =
+      const repeatMinRaw =
+        typeof args.repeatEveryMinutes === 'number' ? args.repeatEveryMinutes : Number(args.repeatEveryMinutes);
+      const repeatEveryMinutes =
+        Number.isFinite(repeatMinRaw) && repeatMinRaw >= 15 ? Math.min(43_200, Math.round(repeatMinRaw)) : null;
+      const repeatHourRaw =
         typeof args.repeatEveryHours === 'number' ? args.repeatEveryHours : Number(args.repeatEveryHours);
       const repeatEveryHours =
-        Number.isFinite(repeatRaw) && repeatRaw >= 1 ? Math.min(720, Math.round(repeatRaw)) : null;
+        repeatEveryMinutes === null && Number.isFinite(repeatHourRaw) && repeatHourRaw >= 1
+          ? Math.min(720, Math.round(repeatHourRaw))
+          : null;
+      const condition =
+        typeof args.condition === 'string' && args.condition.trim() ? args.condition.trim().slice(0, 300) : null;
+      const expiresAt = parseOptionalDueAt(args.expiresAtIso);
       const id = `${parentKey}:watch`;
       input.storage.upsertWatch({
         id,
         kind: typeof args.kind === 'string' && args.kind.trim() ? args.kind.trim().slice(0, 40) : 'check_in',
         title,
         details,
+        condition,
         dueAt,
         sourceRef: typeof args.sourceRef === 'string' ? args.sourceRef.trim().slice(0, 300) : null,
+        repeatEveryMinutes,
         repeatEveryHours,
+        expiresAt,
+        resolveOnTrigger: typeof args.resolveOnTrigger === 'boolean' ? args.resolveOnTrigger : true,
+        notifyOnExpiry: typeof args.notifyOnExpiry === 'boolean' ? args.notifyOnExpiry : false,
+        lastObservation: null,
+        lastCheckedAt: null,
         state: 'active',
         createdAt: now,
         updatedAt: now,
       });
-      return { ok: true, trackedUntil: new Date(dueAt).toISOString(), ...(repeatEveryHours ? { repeatEveryHours } : {}) };
+      return {
+        ok: true,
+        trackedUntil: new Date(dueAt).toISOString(),
+        ...(repeatEveryMinutes ? { repeatEveryMinutes } : {}),
+        ...(repeatEveryHours ? { repeatEveryHours } : {}),
+      };
     }
 
     if (memoryToolNames.has(name) && input.executeMemoryTool) {
@@ -340,72 +604,158 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     return res.isError ? { isError: true, ...payload } : payload;
   };
 
-  // Run explicitly scheduled agent check-ins immediately (even with 0 MCPs or while passive polling is paused).
-  for (const checkIn of dueCheckIns.slice(0, MAX_VERIFY_CANDIDATES_PER_RUN)) {
+  let recentAlerts = input.storage.listRecentAlerts(now - 3 * DAY_MS, 20);
+
+  // 1. Run due direct watches & scheduled follow-ups immediately (works even with 0 MCPs or while passive polling is paused).
+  for (const watch of dueDirectWatches.slice(0, MAX_DUE_WATCHES_PER_RUN)) {
+    const repeatMs = getWatchRepeatMs(watch);
+    const isExpiryCheck = typeof watch.expiresAt === 'number' && watch.expiresAt <= now;
+    let explicitlyResolved = false;
+    let updatedObservation: string | null = watch.lastObservation ?? null;
+
     const verifyRes = await input.adapter.runWithTools({
       effort: 'medium',
       maxRounds: 4,
       timeoutMs: 30_000,
-      tools: readOnlyToolDecls,
+      tools: watchToolDecls,
       systemInstruction: [
-        'You are Eevee, running a scheduled check-in that the user asked you to follow up on.',
+        'You are Eevee, quietly following up on something the user asked you to keep an eye on.',
         EEVEE_CORE_STYLE_RULES,
         'Rules (strict):',
-        '- Use web_search and any connected read-only MCP tools to check current facts (prices, availability, status, bookings, replies, etc.).',
-        '- Write 1 short, direct, plain-text message (2 to 4 crisp lines max) with the current finding, exact numbers/prices/dates, and clickable [label](https://...) links ONLY for real URLs returned by tools.',
-        '- No **bold**, *italics*, # headings, or `inline code`.',
-        '- If this is a recurring check and nothing meaningful changed, reply with [NO_REPLY].',
-        '- Finish with one brief offer to act or keep watching if helpful.',
+        '- Use web_search, ambient weather context, and any connected read-only MCP tools to verify the current status.',
+        '- Check the recent conversation first: if the user already handled, replied to, or cancelled this in chat, call resolve_watch and reply with exactly [NO_REPLY].',
+        '- If there is a trigger condition and it is NOT met right now (and this is not a final expiry check), save a brief factual baseline via update_watch_note if helpful and reply with exactly [NO_REPLY].',
+        '- If this is a recurring check and nothing meaningful changed since the previous check observation, reply with exactly [NO_REPLY].',
+        '- If the condition is permanently finished, irrelevant, or already past, call resolve_watch.',
+        '- When you DO message the user, write like a sharp friend texting: 1 to 3 crisp plain-text lines with exact facts (names, times, prices, status) and clickable [label](https://...) links ONLY for real URLs returned by tools.',
+        '- Plain text only: NO **bold**, *italics*, # headings, `inline code`, or em-dashes.',
+        '- NEVER mention "watch", "check-in", "scheduled", "proactive", "alert", "polling", or internal tool names.',
+        '- If there is an obvious next step you can handle, end with a brief natural offer (e.g. "want me to reply?" or "want me to pull it up?").',
       ].join('\n'),
       prompt: [
         input.timeContext,
-        `Scheduled check-in: ${checkIn.title}`,
-        `What to check: ${checkIn.details}`,
-        checkIn.sourceRef ? `Reference: ${checkIn.sourceRef}` : '',
-        checkIn.repeatEveryHours ? `Recurring: every ${checkIn.repeatEveryHours}h` : 'One-shot check-in',
+        input.ambientContext?.trim() ? input.ambientContext.trim() : '',
+        `Item to check: [${watch.kind}] ${watch.title}`,
+        `Details: ${watch.details}`,
+        watch.condition ? `Trigger condition (stay silent with [NO_REPLY] unless met): ${watch.condition}` : '',
+        watch.sourceRef ? `Reference: ${watch.sourceRef}` : '',
+        isExpiryCheck
+          ? 'Status: FINAL EXPIRY CHECK — the deadline arrived. Check one last time: if the condition happened, share it; if it still did not happen and notifyOnExpiry is active, let the user know briefly and offer next steps.'
+          : repeatMs
+            ? `Cadence: recurring check (every ${watch.repeatEveryMinutes ? `${watch.repeatEveryMinutes}m` : `${watch.repeatEveryHours}h`}${watch.expiresAt ? `, until ${new Date(watch.expiresAt).toISOString()}` : ''})`
+            : 'Cadence: one-shot check',
+        watch.lastObservation
+          ? `Previous check observation (${watch.lastCheckedAt ? new Date(watch.lastCheckedAt).toISOString() : 'earlier'}): ${watch.lastObservation}`
+          : '',
         input.memoryContext.trim() ? `User memory:\n${input.memoryContext.trim()}` : '',
+        formatRecentAlertsBlock(recentAlerts),
+        formatRecentChatBlock(input.recentChatMessages),
       ]
         .filter(Boolean)
         .join('\n\n'),
-      executeTool: (name, args) => runReadOnlyTool(name, args, checkIn.id),
+      executeTool: (name, args) =>
+        runReadOnlyTool(name, args, watch.id, {
+          onResolve: () => {
+            explicitlyResolved = true;
+          },
+          onUpdateNote: (obs) => {
+            updatedObservation = obs;
+          },
+        }),
     });
 
-    const repeatMs = checkIn.repeatEveryHours ? checkIn.repeatEveryHours * HOUR_MS : null;
-    const nextDueAt = repeatMs ? now + repeatMs : null;
-    if (nextDueAt && (!checkIn.expiresAt || nextDueAt <= checkIn.expiresAt)) {
-      input.storage.upsertWatch({ ...checkIn, dueAt: nextDueAt, state: 'active', updatedAt: now });
-    } else {
-      input.storage.markWatchState(checkIn.id, 'resolved', now);
+    if (!verifyRes.ok) {
+      summary.errors.push(`Check-in failed for ${watch.title}: ${verifyRes.error ?? 'unknown'}`);
+      // Keep active and retry gently unless already expired so a transient error doesn't drop a user's watch.
+      const retryDueAt = now + FAILED_WATCH_RETRY_MS;
+      if (!isExpiryCheck && (!watch.expiresAt || retryDueAt <= watch.expiresAt)) {
+        input.storage.upsertWatch({
+          ...watch,
+          dueAt: retryDueAt,
+          lastCheckedAt: now,
+          lastObservation: updatedObservation,
+          state: 'active',
+          updatedAt: now,
+        });
+      } else {
+        input.storage.markWatchState(watch.id, 'resolved', now);
+      }
+      continue;
     }
 
-    if (!verifyRes.ok) {
-      summary.errors.push(`Check-in failed for ${checkIn.title}: ${verifyRes.error ?? 'unknown'}`);
+    const suppressed = verifyRes.suppressed || isNoReplySentinel(verifyRes.text);
+    const cleanText = suppressed ? '' : stripChatMarkdown(verifyRes.text, { preserveLinks: true }).trim();
+    const isDuplicateText = cleanText ? isDuplicateDeliveryText(cleanText, recentAlerts, now) : false;
+    const willDeliver = Boolean(cleanText && !isDuplicateText);
+
+    // Decide whether this watch should auto-retire or reschedule cleanly.
+    const shouldResolveOnTrigger =
+      watch.resolveOnTrigger !== false && (Boolean(watch.condition) || !repeatMs);
+
+    if (explicitlyResolved || isExpiryCheck || (willDeliver && shouldResolveOnTrigger) || !repeatMs) {
+      input.storage.upsertWatch({
+        ...watch,
+        lastCheckedAt: now,
+        lastObservation: updatedObservation ?? (willDeliver ? cleanText.slice(0, 220) : watch.lastObservation ?? null),
+        state: 'resolved',
+        updatedAt: now,
+      });
+    } else {
+      const nextDueAt = now + repeatMs;
+      if (!watch.expiresAt || nextDueAt <= watch.expiresAt) {
+        input.storage.upsertWatch({
+          ...watch,
+          dueAt: nextDueAt,
+          lastCheckedAt: now,
+          lastObservation: updatedObservation ?? (willDeliver ? cleanText.slice(0, 220) : watch.lastObservation ?? null),
+          state: 'active',
+          updatedAt: now,
+        });
+      } else if (watch.notifyOnExpiry && watch.expiresAt > now) {
+        input.storage.upsertWatch({
+          ...watch,
+          dueAt: watch.expiresAt,
+          lastCheckedAt: now,
+          lastObservation: updatedObservation,
+          state: 'active',
+          updatedAt: now,
+        });
+      } else {
+        input.storage.upsertWatch({
+          ...watch,
+          lastCheckedAt: now,
+          lastObservation: updatedObservation,
+          state: 'resolved',
+          updatedAt: now,
+        });
+      }
+    }
+
+    if (!willDeliver) {
       continue;
     }
-    if (verifyRes.suppressed || isNoReplySentinel(verifyRes.text)) {
-      continue;
-    }
-    const cleanText = stripChatMarkdown(verifyRes.text, { preserveLinks: true }).trim();
-    if (!cleanText) continue;
 
     const alert: ProactiveAlertRecord = {
       id: `checkin-${crypto.randomUUID()}`,
-      fingerprint: `check_in:${checkIn.id}:${Math.floor(now / MINUTE_MS)}`,
-      category: 'check_in',
+      fingerprint: `watch:${watch.id}:${Math.floor(now / MINUTE_MS)}`,
+      category: watch.kind || 'check_in',
       urgency: 'timely',
-      title: checkIn.title,
+      title: watch.title,
       text: cleanText,
       status: 'sent',
       sentAt: now,
-      expiresAt: checkIn.expiresAt ?? null,
+      expiresAt: watch.expiresAt ?? null,
     };
     input.storage.saveAlert(alert);
+    recentAlerts = [alert, ...recentAlerts];
     await input.onDeliver({
       alertId: alert.id,
       text: alert.text,
       urgency: alert.urgency,
       category: alert.category,
       title: alert.title,
+      sourceRef: watch.sourceRef,
+      watchId: watch.id,
       createdAt: alert.sentAt,
     });
     summary.sent += 1;
@@ -413,11 +763,11 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
   }
 
   if (!input.settings.enabled && !input.force) {
-    return { ...summary, skippedReason: dueCheckIns.length > 0 ? undefined : 'disabled' };
+    return { ...summary, skippedReason: dueDirectWatches.length > 0 ? undefined : 'disabled' };
   }
 
-  if (eligibleSources.length === 0 && dueWatches.length === 0) {
-    return { ...summary, skippedReason: dueCheckIns.length > 0 ? undefined : 'no_sources' };
+  if (eligibleSources.length === 0 && dueDeadlineWatches.length === 0) {
+    return { ...summary, skippedReason: dueDirectWatches.length > 0 ? undefined : 'no_sources' };
   }
 
   // Stage 0: Generic MCP polling with cached per-server plans + hash diffing ($0 LLM cost when unchanged).
@@ -550,193 +900,295 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     input.storage.markItemsSeen(sourceKey, fingerprints, now);
   }
 
-  // Zero-token exit when nothing changed and no deadline watch is approaching.
-  if (newDeltas.length === 0 && dueWatches.length === 0) {
-    return summary;
-  }
-
-  // Stage 1: Cheap cross-source triage (`effort: 'low'`).
-  const recentAlerts = input.storage.listRecentAlerts(now - 3 * DAY_MS, 20);
-
-  const triagePromptParts: string[] = [input.timeContext];
-  if (input.memoryContext.trim()) {
-    triagePromptParts.push(`User memory:\n${input.memoryContext.trim()}`);
-  }
-  if (dueWatches.length > 0) {
-    triagePromptParts.push(
-      `Approaching tracked deadlines:\n${dueWatches
-        .map((w) => `- [${w.kind}] ${w.title} (due ${new Date(w.dueAt).toISOString()}): ${w.details}`)
-        .join('\n')}`,
-    );
-  }
-  if (newDeltas.length > 0) {
-    triagePromptParts.push(
-      `New updates across connected services:\n${newDeltas
-        .slice(0, 24)
-        .map((d) => `- [${d.serverName} / ${d.toolName}] ${d.snippet}`)
-        .join('\n')}`,
-    );
-  }
-  if (recentAlerts.length > 0) {
-    triagePromptParts.push(
-      `Recent alerts already sent or dismissed (do NOT repeat unless materially escalated):\n${recentAlerts
-        .map((a) => `- [${a.status}/${a.urgency}] ${a.title} (fp: ${a.fingerprint})`)
-        .join('\n')}`,
-    );
-  }
-  if (input.recentChatMessages.length > 0) {
-    triagePromptParts.push(
-      `Recent web chat (do NOT warn about anything the user already handled):\n${input.recentChatMessages
-        .slice(-8)
-        .map((m) => `- ${m.role}: ${m.text.replace(/\s+/g, ' ').trim().slice(0, 200)}`)
-        .join('\n')}`,
-    );
-  }
-
-  summary.triaged = true;
-  const triage = await input.adapter.generateJson<ProactiveTriageDecision>({
-    effort: 'low',
-    temperature: 0.1,
-    maxOutputTokens: 1000,
-    systemInstruction: [
-      'You are the quiet triage brain for Eevee, a sharp personal assistant.',
-      'Your job is to decide whether any new update or approaching deadline genuinely deserves interrupting the user right now.',
-      'DEFAULT to {"decision": "silent", "candidates": []} for newsletters, marketing, routine receipts with no issue, normal chatter, spam, automated info emails, or anything the user can safely ignore.',
-      'Interrupt ONLY for genuinely important, actionable, or surprising things:',
-      '- Conflicts or mistakes (double-booked flights/meetings, wrong date, missing leg, overlapping reservations)',
-      '- Expiring deadlines or windows (24h free cancellation ending, overdue bill, failing charge, expiring domain/token/auth)',
-      '- Urgent messages or blockers awaiting the user',
-      '- Broken production deploys, outages, security warnings, or critical CI/PR issues',
-      '- Time-sensitive updates directly connected to the user\'s active memory/threads',
-      'Assign urgency:',
-      '- "critical": imminent loss/risk, conflict with <24h cancel window, outage, security alert, missed flight/deadline',
-      '- "timely": worth flagging today, real consequence if missed',
-      '- "fyi": low urgency (do NOT include unless clearly useful)',
-      'Respond strictly with JSON:',
-      '{"decision": "silent" | "notify", "candidates": [{"fingerprint": "stable-short-key", "urgency": "critical" | "timely", "category": "travel|calendar|email|billing|dev|security|other", "title": "short title", "summary": "1 sentence why it matters", "sourceHints": ["what to double-check"], "dueAt": "ISO timestamp or null"}]}',
-    ].join('\n'),
-    prompt: triagePromptParts.join('\n\n'),
-  });
-
-  if (!triage || triage.decision !== 'notify' || !Array.isArray(triage.candidates) || triage.candidates.length === 0) {
-    return summary;
-  }
-
-  // Dedupe candidates (no quiet-hours or daily-cap blocks — if it matters, let Eevee chat).
-  const filtered: ProactiveCandidate[] = [];
-  for (const raw of triage.candidates) {
-    if (filtered.length >= MAX_VERIFY_CANDIDATES_PER_RUN) break;
-    const title = typeof raw?.title === 'string' ? raw.title.trim().slice(0, 120) : '';
-    const summaryText = typeof raw?.summary === 'string' ? raw.summary.trim().slice(0, 320) : '';
-    const fingerprint =
-      typeof raw?.fingerprint === 'string' && raw.fingerprint.trim()
-        ? raw.fingerprint.trim().slice(0, 120)
-        : '';
-    if (!title || !summaryText || !fingerprint) continue;
-
-    const urgency = normalizeUrgency(raw.urgency);
-    if (urgency === 'fyi') continue;
-
-    const existing = input.storage.findAlertByFingerprint(fingerprint);
-    if (existing) {
-      if (existing.status === 'dismissed') continue;
-      if (!(urgency === 'critical' && existing.urgency !== 'critical')) continue;
+  // Stage 1 + Stage 2: Cross-source triage & verification whenever new deltas or approaching deadline watches exist.
+  if (newDeltas.length > 0 || dueDeadlineWatches.length > 0) {
+    const triagePromptParts: string[] = [input.timeContext];
+    if (input.ambientContext?.trim()) {
+      triagePromptParts.push(input.ambientContext.trim());
     }
+    if (input.memoryContext.trim()) {
+      triagePromptParts.push(`User memory:\n${input.memoryContext.trim()}`);
+    }
+    if (dueDeadlineWatches.length > 0) {
+      triagePromptParts.push(
+        `Approaching tracked deadlines:\n${dueDeadlineWatches
+          .map((w) => `- [id=${w.id}, ${w.kind}] ${w.title} (due ${new Date(w.dueAt).toISOString()}): ${w.details}`)
+          .join('\n')}`,
+      );
+    }
+    if (newDeltas.length > 0) {
+      triagePromptParts.push(
+        `New updates across connected services:\n${newDeltas
+          .slice(0, 24)
+          .map((d) => `- [${d.serverName} / ${d.toolName}] ${d.snippet}`)
+          .join('\n')}`,
+      );
+    }
+    const alertsBlock = formatRecentAlertsBlock(recentAlerts);
+    if (alertsBlock) triagePromptParts.push(alertsBlock);
+    const chatBlock = formatRecentChatBlock(input.recentChatMessages);
+    if (chatBlock) triagePromptParts.push(chatBlock);
 
-    filtered.push({
-      fingerprint,
-      urgency,
-      category: typeof raw.category === 'string' && raw.category.trim() ? raw.category.trim().slice(0, 40) : 'other',
-      title,
-      summary: summaryText,
-      sourceHints: Array.isArray(raw.sourceHints)
-        ? raw.sourceHints.filter((h): h is string => typeof h === 'string' && h.trim() !== '').slice(0, 4)
-        : [],
-      dueAt: parseOptionalDueAt(raw.dueAt),
-    });
-  }
-
-  summary.candidates = filtered.length;
-  if (filtered.length === 0) return summary;
-
-  // Stage 2: Read-only cross-check & draft short plain-text warning (`effort: 'medium'`).
-  for (const candidate of filtered) {
-    const verifyRes = await input.adapter.runWithTools({
-      effort: 'medium',
-      maxRounds: 4,
-      timeoutMs: 30_000,
-      tools: readOnlyToolDecls,
+    summary.triaged = true;
+    const triage = await input.adapter.generateJson<ProactiveTriageDecision>({
+      effort: 'low',
+      temperature: 0.1,
+      maxOutputTokens: 1000,
       systemInstruction: [
-        'You are Eevee, proactively warning the user in their web chat about something important you just noticed.',
-        EEVEE_CORE_STYLE_RULES,
-        'Rules (strict):',
-        '- Read-only verification first: use your connected read-only tools when helpful to double-check dates, conflicts, full email/thread details, or deadlines before warning.',
-        '- If checking reveals this is a false alarm, already handled, or not worth interrupting, reply with exactly [NO_REPLY].',
-        '- Write 1 short, direct, plain-text message (2 to 4 crisp lines max). No **bold**, *italics*, # headings, or `inline code`. At most 2–3 short `- ` lines if flagging two distinct conflicts.',
-        '- Include clickable markdown links like [SAN→DEN](https://...) ONLY when a real URL was returned by a tool. Never invent or guess URLs.',
-        '- Lead with the exact issue + deadline, then finish with one brief offer to handle it (e.g. "free 24h cancel runs until tomorrow morning, want me to pull it up or help cancel?").',
-        '- Never mention polling, watchers, cron, triage, sandboxes, or internal tool names.',
-        '- If there is a concrete upcoming deadline (like a free-cancellation window), call track_watch once so you can check back before expiry.',
+        'You are the quiet ambient triage brain for Eevee, a sharp personal assistant.',
+        'Your job is to decide whether any new update, weather/schedule interaction, or approaching deadline genuinely deserves interrupting the user right now.',
+        'DEFAULT to {"decision": "silent", "candidates": []} for newsletters, marketing, routine receipts with no issue, normal chatter, spam, automated info emails, already-handled items, or anything the user can safely ignore.',
+        'Interrupt ONLY for genuinely high-signal, concrete, actionable changes:',
+        '- Urgent emails or messages from real people waiting on the user',
+        '- Schedule conflicts, double-bookings, last-minute reschedules, or missing travel legs',
+        '- Weather directly impacting an upcoming plan, outdoor event, commute, or flight',
+        '- Expiring deadlines or windows (24h free cancellation ending, overdue bill, failing charge, expiring domain/token/auth)',
+        '- Status flips on tracked items (flight delay/gate change, package delivery exception, PR review/CI failure, broken deploy, outage, security alert)',
+        '- Time-sensitive updates directly connected to the user\'s active memory or recent conversation',
+        'Assign urgency:',
+        '- "critical": imminent loss/risk, conflict with <24h cancel window, outage, security alert, missed flight/deadline',
+        '- "timely": concrete change worth flagging today, real consequence or clear help if surfaced now',
+        '- "fyi": low urgency (do NOT include)',
+        'Respond strictly with JSON:',
+        '{"decision": "silent" | "notify", "candidates": [{"fingerprint": "stable-short-key", "urgency": "critical" | "timely", "category": "travel|calendar|email|weather|billing|dev|security|other", "title": "short title", "summary": "1 sentence why it matters", "sourceHints": ["what to double-check"], "dueAt": "ISO timestamp or null", "watchId": "matching deadline watch id or null"}]}',
       ].join('\n'),
-      prompt: [
-        input.timeContext,
-        `Candidate warning: [${candidate.urgency}] ${candidate.title}`,
-        `Why it stood out: ${candidate.summary}`,
-        candidate.dueAt ? `Possible deadline: ${new Date(candidate.dueAt).toISOString()}` : '',
-        candidate.sourceHints.length > 0 ? `Cross-check hints: ${candidate.sourceHints.join('; ')}` : '',
-        newDeltas.length > 0
-          ? `New snippets:\n${newDeltas
-              .slice(0, 12)
-              .map((d) => `- [${d.serverName}] ${d.snippet}`)
-              .join('\n')}`
-          : '',
-        input.memoryContext.trim() ? `User memory:\n${input.memoryContext.trim()}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n\n'),
-      executeTool: (name, args) => runReadOnlyTool(name, args, candidate.fingerprint),
+      prompt: triagePromptParts.join('\n\n'),
     });
 
-    if (!verifyRes.ok) {
-      summary.errors.push(`Verify failed for ${candidate.title}: ${verifyRes.error ?? 'unknown'}`);
-      continue;
-    }
-    if (verifyRes.suppressed || isNoReplySentinel(verifyRes.text)) {
-      continue;
-    }
-    const cleanText = stripChatMarkdown(verifyRes.text, { preserveLinks: true }).trim();
-    if (!cleanText) continue;
+    if (triage && triage.decision === 'notify' && Array.isArray(triage.candidates) && triage.candidates.length > 0) {
+      // Dedupe candidates (no quiet-hours or daily-cap blocks — if it matters, let Eevee chat).
+      const filtered: ProactiveCandidate[] = [];
+      for (const raw of triage.candidates) {
+        if (filtered.length >= MAX_VERIFY_CANDIDATES_PER_RUN) break;
+        const title = typeof raw?.title === 'string' ? raw.title.trim().slice(0, 120) : '';
+        const summaryText = typeof raw?.summary === 'string' ? raw.summary.trim().slice(0, 320) : '';
+        const fingerprint =
+          typeof raw?.fingerprint === 'string' && raw.fingerprint.trim()
+            ? raw.fingerprint.trim().slice(0, 120)
+            : '';
+        if (!title || !summaryText || !fingerprint) continue;
 
-    const alert: ProactiveAlertRecord = {
-      id: `proactive-${crypto.randomUUID()}`,
-      fingerprint: candidate.fingerprint,
-      category: candidate.category,
-      urgency: candidate.urgency,
-      title: candidate.title,
-      text: cleanText,
-      status: 'sent',
-      sentAt: now,
-      expiresAt: candidate.dueAt,
-    };
+        const urgency = normalizeUrgency(raw.urgency);
+        if (urgency === 'fyi') continue;
 
-    input.storage.saveAlert(alert);
-    for (const w of dueWatches) {
-      if (candidate.fingerprint.includes(w.id) || w.title.toLowerCase() === candidate.title.toLowerCase()) {
-        input.storage.markWatchState(w.id, 'nudged', now);
+        if (isDuplicateCandidate({ fingerprint, urgency, title, summary: summaryText }, recentAlerts, input.storage, now)) {
+          continue;
+        }
+
+        filtered.push({
+          fingerprint,
+          urgency,
+          category: typeof raw.category === 'string' && raw.category.trim() ? raw.category.trim().slice(0, 40) : 'other',
+          title,
+          summary: summaryText,
+          sourceHints: Array.isArray(raw.sourceHints)
+            ? raw.sourceHints.filter((h): h is string => typeof h === 'string' && h.trim() !== '').slice(0, 4)
+            : [],
+          dueAt: parseOptionalDueAt(raw.dueAt),
+          watchId: typeof raw.watchId === 'string' && raw.watchId.trim() ? raw.watchId.trim() : null,
+        });
+      }
+
+      summary.candidates = filtered.length;
+
+      // Stage 2: Read-only cross-check & draft short plain-text message (`effort: 'medium'`).
+      for (const candidate of filtered) {
+        const matchedDeadlineWatch = dueDeadlineWatches.find(
+          (w) =>
+            (candidate.watchId && w.id === candidate.watchId) ||
+            candidate.fingerprint.includes(w.id) ||
+            w.title.toLowerCase() === candidate.title.toLowerCase(),
+        );
+        let explicitlyResolved = false;
+
+        const verifyRes = await input.adapter.runWithTools({
+          effort: 'medium',
+          maxRounds: 4,
+          timeoutMs: 30_000,
+          tools: matchedDeadlineWatch ? watchToolDecls : baseReadOnlyToolDecls,
+          systemInstruction: [
+            'You are Eevee, texting the user proactively about something important you just noticed.',
+            EEVEE_CORE_STYLE_RULES,
+            'Rules (strict):',
+            '- Read-only verification first: use your connected read-only tools when helpful to double-check dates, conflicts, full email/thread details, weather, or deadlines before messaging.',
+            '- Check the recent conversation and recent messages you already sent: if checking reveals this is a false alarm, already handled by the user, or already flagged with no material change, reply with exactly [NO_REPLY] (and call resolve_watch if an approaching deadline is already handled).',
+            '- Sound like a sharp friend texting: 1 to 3 crisp plain-text lines max. NO **bold**, *italics*, # headings, `inline code`, or em-dashes. At most 2–3 short `- ` lines if flagging two distinct issues.',
+            '- Include clickable markdown links like [SAN→DEN](https://...) ONLY when a real URL was returned by a tool. Never invent or guess URLs.',
+            '- Lead directly with the exact issue + deadline/time, then finish with one brief natural offer to handle it (e.g. "free 24h cancel runs until tomorrow morning, want me to pull it up or help cancel?").',
+            '- NEVER mention polling, watchers, watches, check-ins, cron, triage, proactive engine, sandboxes, or internal tool names.',
+            '- If there is a concrete upcoming deadline (like a free-cancellation window), call track_watch once so you can check back before expiry.',
+          ].join('\n'),
+          prompt: [
+            input.timeContext,
+            input.ambientContext?.trim() ? input.ambientContext.trim() : '',
+            `Candidate heads-up: [${candidate.urgency}] ${candidate.title}`,
+            `Why it stood out: ${candidate.summary}`,
+            candidate.dueAt ? `Possible deadline: ${new Date(candidate.dueAt).toISOString()}` : '',
+            candidate.sourceHints.length > 0 ? `Cross-check hints: ${candidate.sourceHints.join('; ')}` : '',
+            newDeltas.length > 0
+              ? `New snippets:\n${newDeltas
+                  .slice(0, 12)
+                  .map((d) => `- [${d.serverName}] ${d.snippet}`)
+                  .join('\n')}`
+              : '',
+            input.memoryContext.trim() ? `User memory:\n${input.memoryContext.trim()}` : '',
+            formatRecentAlertsBlock(recentAlerts),
+            formatRecentChatBlock(input.recentChatMessages),
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          executeTool: (name, args) =>
+            runReadOnlyTool(
+              name,
+              args,
+              candidate.fingerprint,
+              matchedDeadlineWatch
+                ? {
+                    onResolve: () => {
+                      explicitlyResolved = true;
+                    },
+                    onUpdateNote: () => {},
+                  }
+                : undefined,
+            ),
+        });
+
+        if (explicitlyResolved && matchedDeadlineWatch) {
+          input.storage.markWatchState(matchedDeadlineWatch.id, 'resolved', now);
+        }
+
+        if (!verifyRes.ok) {
+          summary.errors.push(`Verify failed for ${candidate.title}: ${verifyRes.error ?? 'unknown'}`);
+          continue;
+        }
+        if (verifyRes.suppressed || isNoReplySentinel(verifyRes.text)) {
+          continue;
+        }
+        const cleanText = stripChatMarkdown(verifyRes.text, { preserveLinks: true }).trim();
+        if (!cleanText || isDuplicateDeliveryText(cleanText, recentAlerts, now)) continue;
+
+        const alert: ProactiveAlertRecord = {
+          id: `proactive-${crypto.randomUUID()}`,
+          fingerprint: candidate.fingerprint,
+          category: candidate.category,
+          urgency: candidate.urgency,
+          title: candidate.title,
+          text: cleanText,
+          status: 'sent',
+          sentAt: now,
+          expiresAt: candidate.dueAt,
+        };
+
+        input.storage.saveAlert(alert);
+        recentAlerts = [alert, ...recentAlerts];
+        if (matchedDeadlineWatch && !explicitlyResolved) {
+          input.storage.markWatchState(matchedDeadlineWatch.id, 'nudged', now);
+        }
+
+        await input.onDeliver({
+          alertId: alert.id,
+          text: alert.text,
+          urgency: alert.urgency,
+          category: alert.category,
+          title: alert.title,
+          watchId: matchedDeadlineWatch?.id ?? null,
+          createdAt: alert.sentAt,
+        });
+
+        summary.sent += 1;
+        summary.alerts.push(alert);
       }
     }
+  }
 
-    await input.onDeliver({
-      alertId: alert.id,
-      text: alert.text,
-      urgency: alert.urgency,
-      category: alert.category,
-      title: alert.title,
-      createdAt: alert.sentAt,
-    });
+  // Stage 3: Natural morning / evening ambient pulse (at most once per window per local day; silent when nothing warrants interrupting).
+  const pulseWindow = detectAmbientPulseWindow(now, input.timeZone);
+  if (
+    pulseWindow &&
+    input.settings.enabled &&
+    (eligibleSources.length > 0 || activeWatches.length > 0)
+  ) {
+    const localDate = formatLocalDateYmd(now, input.timeZone);
+    const pulseCursorKey = `pulse:${pulseWindow}:${localDate}`;
+    const alreadyRan = input.storage.getCursor(pulseCursorKey);
 
-    summary.sent += 1;
-    summary.alerts.push(alert);
+    if (!alreadyRan) {
+      input.storage.saveCursor({
+        sourceKey: pulseCursorKey,
+        lastHash: 'checked',
+        lastPolledAt: now,
+      });
+      summary.ambientPulse = pulseWindow;
+
+      const isMorning = pulseWindow === 'morning';
+      const pulseRes = await input.adapter.runWithTools({
+        effort: 'medium',
+        maxRounds: 4,
+        timeoutMs: 30_000,
+        tools: baseReadOnlyToolDecls,
+        systemInstruction: [
+          isMorning
+            ? 'You are Eevee, doing a quiet morning glance across the user\'s day.'
+            : 'You are Eevee, doing a quiet evening glance at tomorrow and any unresolved open loops from today.',
+          EEVEE_CORE_STYLE_RULES,
+          'Rules (strict):',
+          '- Use connected read-only tools (calendar, email, tasks/issues) and ambient weather context to check if anything genuinely warrants a quick heads-up.',
+          '- DEFAULT TO [NO_REPLY]. Stay completely silent if the schedule is light/routine, there are no urgent messages or conflicts, weather does not disrupt plans, and nothing needs prep.',
+          isMorning
+            ? '- Speak up ONLY if today actually has something worth flagging early: back-to-back crunch or conflicts, an urgent human thread waiting on them, an expiring deadline today, or weather impacting a specific plan.'
+            : '- Speak up ONLY if tomorrow has something that needs prep tonight (early flight, early high-stakes meeting, conflict, deadline) or a genuinely urgent open loop from today.',
+          '- Do NOT repeat anything already sent in recent messages or already handled in recent chat.',
+          '- If speaking up, text like a sharp friend: 2 to 4 crisp plain-text lines, zero fluff or generic "good morning / here is your briefing" intros, no **bold**, *italics*, # headings, `inline code`, or em-dashes.',
+          '- NEVER mention "watches", "check-ins", "briefing", "proactive engine", "polling", or internal tool names.',
+        ].join('\n'),
+        prompt: [
+          input.timeContext,
+          input.ambientContext?.trim() ? input.ambientContext.trim() : '',
+          activeWatches.length > 0
+            ? `Active tracked items:\n${activeWatches
+                .slice(0, 8)
+                .map((w) => `- [${w.kind}] ${w.title} (due ${new Date(w.dueAt).toISOString()}): ${w.details}`)
+                .join('\n')}`
+            : '',
+          input.memoryContext.trim() ? `User memory:\n${input.memoryContext.trim()}` : '',
+          formatRecentAlertsBlock(recentAlerts),
+          formatRecentChatBlock(input.recentChatMessages),
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        executeTool: (name, args) => runReadOnlyTool(name, args, pulseCursorKey),
+      });
+
+      if (!pulseRes.ok) {
+        summary.errors.push(`Ambient ${pulseWindow} pulse failed: ${pulseRes.error ?? 'unknown'}`);
+      } else if (!pulseRes.suppressed && !isNoReplySentinel(pulseRes.text)) {
+        const cleanText = stripChatMarkdown(pulseRes.text, { preserveLinks: true }).trim();
+        if (cleanText && !isDuplicateDeliveryText(cleanText, recentAlerts, now)) {
+          const alert: ProactiveAlertRecord = {
+            id: `pulse-${crypto.randomUUID()}`,
+            fingerprint: pulseCursorKey,
+            category: pulseWindow === 'morning' ? 'morning_pulse' : 'evening_pulse',
+            urgency: 'timely',
+            title: isMorning ? 'Morning heads-up' : 'Evening wrap-up',
+            text: cleanText,
+            status: 'sent',
+            sentAt: now,
+            expiresAt: now + 12 * HOUR_MS,
+          };
+          input.storage.saveAlert(alert);
+          await input.onDeliver({
+            alertId: alert.id,
+            text: alert.text,
+            urgency: alert.urgency,
+            category: alert.category,
+            title: alert.title,
+            createdAt: alert.sentAt,
+          });
+          summary.sent += 1;
+          summary.alerts.push(alert);
+        }
+      }
+    }
   }
 
   return summary;

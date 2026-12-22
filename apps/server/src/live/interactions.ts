@@ -30,6 +30,7 @@ import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { MEMORY_LIVE_TOOLS, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../memory/tools.js';
 import { DEFAULT_CHATGPT_MODEL } from '../openai/responses-chat.js';
+import { PROACTIVE_FOLLOW_THROUGH_GUIDANCE, PROACTIVE_LIVE_TOOLS } from '../proactive/tools.js';
 import { getSecret } from '../secrets.js';
 import { TokenNotConfiguredError } from '../token.js';
 
@@ -264,6 +265,12 @@ export async function createCloudLiveInteraction(
     mergedTools.push(DELEGATE_TASK_TOOL);
     seenNames.add('delegate_task');
   }
+  for (const proactiveTool of PROACTIVE_LIVE_TOOLS) {
+    if (!seenNames.has(proactiveTool.name)) {
+      mergedTools.push(proactiveTool as unknown as Record<string, unknown>);
+      seenNames.add(proactiveTool.name);
+    }
+  }
   if (memorySeed.enabled) {
     for (const memTool of MEMORY_LIVE_TOOLS) {
       const name = typeof memTool.name === 'string' ? memTool.name : undefined;
@@ -287,7 +294,7 @@ export async function createCloudLiveInteraction(
   const desktopCuaHint = onlineDesktopCua
     ? `The user's desktop computer ("${onlineDesktopCua.name}") is online with Cua Driver GUI & browser automation. Pass target="computer" to delegate_task when asked to open or control native apps, windows, browser tabs, or UI on their computer.`
     : '';
-  const toolContextHint = [baseToolContextHint, desktopCuaHint].filter(Boolean).join(' ');
+  const toolContextHint = [baseToolContextHint, desktopCuaHint, PROACTIVE_FOLLOW_THROUGH_GUIDANCE].filter(Boolean).join(' ');
   const { timeContext, ambientContext } = buildAmbientContextStrings({
     location: resolvedLocation,
     weather,

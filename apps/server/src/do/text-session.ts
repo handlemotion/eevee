@@ -52,6 +52,13 @@ import { computeNextCheckDelayMs, runProactiveCheck } from '../proactive/engine.
 import { isReadOnlyCandidate } from '../proactive/mcp-generic.js';
 import { resolveProactiveModelAdapter } from '../proactive/model.js';
 import { DurableObjectProactiveStorage } from '../proactive/sql-storage.js';
+import {
+  buildWatchRecordFromInput,
+  formatActiveWatchesContext,
+  formatRecentProactiveContext,
+  PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
+  PROACTIVE_LIVE_TOOLS,
+} from '../proactive/tools.js';
 import type { ProactiveAlertStatus, ProactiveDeliveryPayload, ProactiveRunSummary } from '../proactive/types.js';
 import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
@@ -468,41 +475,13 @@ export class TextSession extends DurableObject<Env> {
       }),
     });
 
-    add({
-      name: 'schedule_check_in',
-      description:
-        'Schedule a proactive future check-in or recurring watch (e.g. recheck train/flight/hotel prices on a date, follow up on a refund, or check availability). When due, Eevee checks live web search and connected read-only apps and messages the user in web chat.',
-      parameters: toGeminiRestSchema({
-        type: 'object',
-        properties: {
-          title: { type: 'string', description: 'Short label for the check-in.' },
-          details: { type: 'string', description: 'What to check when due.' },
-          dueAtIso: { type: 'string', description: 'ISO-8601 timestamp for when to check first.' },
-          repeatEveryHours: { type: 'integer', description: 'Optional repeat interval in hours (1..720).' },
-          expiresAtIso: { type: 'string', description: 'Optional ISO-8601 end date for recurring watches.' },
-          sourceRef: { type: 'string', description: 'Optional URL or reference.' },
-        },
-        required: ['title', 'details', 'dueAtIso'],
-      }),
-    });
-
-    add({
-      name: 'list_check_ins',
-      description: 'List active scheduled proactive check-ins and deadline watches.',
-      parameters: toGeminiRestSchema({ type: 'object', properties: {} }),
-    });
-
-    add({
-      name: 'cancel_check_in',
-      description: 'Cancel a scheduled proactive check-in by id.',
-      parameters: toGeminiRestSchema({
-        type: 'object',
-        properties: {
-          checkInId: { type: 'string' },
-        },
-        required: ['checkInId'],
-      }),
-    });
+    for (const tool of PROACTIVE_LIVE_TOOLS) {
+      add({
+        name: tool.name,
+        description: tool.description,
+        parameters: toGeminiRestSchema(tool.parameters),
+      });
+    }
 
     return declarations;
   }
@@ -716,6 +695,14 @@ export class TextSession extends DurableObject<Env> {
         };
         return Response.json(await this.handleProactiveFeedback(body));
       }
+      if (request.method === 'GET' && url.pathname === '/proactive/context') {
+        const storage = this.getProactiveStorage();
+        const now = Date.now();
+        return Response.json({
+          watches: storage.listActiveWatches(now),
+          recentAlerts: storage.listRecentAlerts(now - 24 * 60 * 60_000, 8),
+        });
+      }
       if (request.method === 'GET' && url.pathname === '/proactive/watches') {
         const storage = this.getProactiveStorage();
         return Response.json({ watches: storage.listActiveWatches(Date.now()) });
@@ -725,10 +712,14 @@ export class TextSession extends DurableObject<Env> {
           userId: string;
           title: string;
           details: string;
+          condition?: string | null;
           dueAtIso: string;
           kind?: string;
+          repeatEveryMinutes?: number | null;
           repeatEveryHours?: number | null;
           expiresAtIso?: string | null;
+          resolveOnTrigger?: boolean;
+          notifyOnExpiry?: boolean;
           sourceRef?: string | null;
         };
         return Response.json(await this.handleProactiveCreateWatch(body));
@@ -1046,14 +1037,35 @@ export class TextSession extends DurableObject<Env> {
         ? `The user's desktop computer ("${onlineDesktopCua.name}") is online with Cua Driver GUI & browser automation. Pass target="computer" to delegate_task when asked to open or control native apps, windows, browser tabs, or UI on their computer.`
         : '';
 
+      const storage = this.getProactiveStorage();
+      const activeWatchesHint = formatActiveWatchesContext(storage.listActiveWatches(startNow));
+      const recentProactiveHint = formatRecentProactiveContext(
+        storage.listRecentAlerts(startNow - 24 * 60 * 60_000, 8),
+        startNow,
+      );
+      const leadingModelReplies: string[] = [];
+      for (const h of recentHistory) {
+        if (h.role === 'model' && h.text.trim()) {
+          leadingModelReplies.push(h.text.trim());
+        } else if (h.role === 'user' && h.text.trim()) {
+          break;
+        }
+      }
+
       const systemSections = [
         EEVEE_TEXT_SYSTEM_INSTRUCTION,
+        PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
         timeContext.trim(),
         ambientContext ? ambientContext.trim() : '',
         memoryContext.trim() ? `Relevant memory:\n${memoryContext.trim()}` : '',
         mcpToolset.contextHint ? mcpToolset.contextHint.trim() : '',
         desktopCuaHint,
         secureInputsHint,
+        activeWatchesHint,
+        recentProactiveHint,
+        leadingModelReplies.length > 0
+          ? `Recent message you just sent the user (they may be replying directly to this):\n${leadingModelReplies.join('\n')}`
+          : '',
         activeTasksSummary
           ? `Internal in-progress/paused work (hidden from user — never mention tasks, sandboxes, or IDs; if PAUSED and user confirms they did the step, call resume_task immediately):\n${activeTasksSummary}`
           : '',
@@ -1275,10 +1287,17 @@ export class TextSession extends DurableObject<Env> {
               userId,
               title: typeof args.title === 'string' ? args.title : '',
               details: typeof args.details === 'string' ? args.details : '',
+              condition: typeof args.condition === 'string' ? args.condition : null,
               dueAtIso: typeof args.dueAtIso === 'string' ? args.dueAtIso : '',
-              kind: 'check_in',
+              kind: typeof args.kind === 'string' ? args.kind : undefined,
+              repeatEveryMinutes:
+                typeof args.repeatEveryMinutes === 'number' ? args.repeatEveryMinutes : null,
               repeatEveryHours: typeof args.repeatEveryHours === 'number' ? args.repeatEveryHours : null,
               expiresAtIso: typeof args.expiresAtIso === 'string' ? args.expiresAtIso : null,
+              resolveOnTrigger:
+                typeof args.resolveOnTrigger === 'boolean' ? args.resolveOnTrigger : undefined,
+              notifyOnExpiry:
+                typeof args.notifyOnExpiry === 'boolean' ? args.notifyOnExpiry : undefined,
               sourceRef: typeof args.sourceRef === 'string' ? args.sourceRef : null,
             });
           }
@@ -2042,6 +2061,8 @@ export class TextSession extends DurableObject<Env> {
       urgency: payload.urgency,
       category: payload.category,
       title: payload.title,
+      ...(payload.sourceRef ? { sourceRef: payload.sourceRef } : {}),
+      ...(payload.watchId ? { watchId: payload.watchId } : {}),
     };
     const metaJson = JSON.stringify(meta);
 
@@ -2065,6 +2086,23 @@ export class TextSession extends DurableObject<Env> {
         },
       ],
     });
+
+    // Keep iMessage history unified and mirror proactive nudges to iMessage when enabled.
+    this.appendConversationMessage('model', payload.text);
+    const channel = await this.loadChannel(userId).catch(() => null);
+    const st = this.getState();
+    const conversationId = st?.conversationId ?? channel?.conversationId ?? null;
+    if (channel && channel.enabled === 1 && conversationId) {
+      const inkbox = await this.makeInkboxClient(userId, channel.identityId).catch(() => null);
+      if (inkbox) {
+        const plainText = stripChatMarkdown(payload.text, { preserveLinks: false }).trim();
+        if (plainText) {
+          await inkbox.sendMessage(conversationId, plainText).catch((err) => {
+            console.error('proactive_imessage_send_failed', err instanceof Error ? err.message : String(err));
+          });
+        }
+      }
+    }
   }
 
   private async handleProactiveSchedule(userId: string): Promise<{ ok: true; nextCheckAt: number | null }> {
@@ -2097,42 +2135,21 @@ export class TextSession extends DurableObject<Env> {
     userId: string;
     title: string;
     details: string;
+    condition?: string | null;
     dueAtIso: string;
     kind?: string;
+    repeatEveryMinutes?: number | null;
     repeatEveryHours?: number | null;
     expiresAtIso?: string | null;
+    resolveOnTrigger?: boolean;
+    notifyOnExpiry?: boolean;
     sourceRef?: string | null;
   }): Promise<{ ok: boolean; watch?: Record<string, unknown>; error?: string }> {
-    const title = typeof input.title === 'string' ? input.title.trim().slice(0, 140) : '';
-    const details = typeof input.details === 'string' ? input.details.trim().slice(0, 400) : '';
-    const dueAt = typeof input.dueAtIso === 'string' ? Date.parse(input.dueAtIso.trim()) : NaN;
-    if (!title || !details || !Number.isFinite(dueAt)) {
-      return { ok: false, error: 'title, details, and a valid ISO-8601 dueAtIso are required.' };
+    const built = buildWatchRecordFromInput(input, Date.now(), 'checkin');
+    if (!built.ok) {
+      return { ok: false, error: built.error };
     }
-    const now = Date.now();
-    const repeatRaw =
-      typeof input.repeatEveryHours === 'number' ? input.repeatEveryHours : Number(input.repeatEveryHours);
-    const repeatEveryHours =
-      Number.isFinite(repeatRaw) && repeatRaw >= 1 ? Math.min(720, Math.round(repeatRaw)) : null;
-    const expiresParsed =
-      typeof input.expiresAtIso === 'string' && input.expiresAtIso.trim()
-        ? Date.parse(input.expiresAtIso.trim())
-        : NaN;
-    const expiresAt = Number.isFinite(expiresParsed) && expiresParsed > dueAt ? expiresParsed : null;
-
-    const watch = {
-      id: `checkin-${crypto.randomUUID()}`,
-      kind: typeof input.kind === 'string' && input.kind.trim() ? input.kind.trim().slice(0, 40) : 'check_in',
-      title,
-      details,
-      dueAt: Math.max(now + 30_000, Math.trunc(dueAt)),
-      sourceRef: typeof input.sourceRef === 'string' && input.sourceRef.trim() ? input.sourceRef.trim().slice(0, 300) : null,
-      repeatEveryHours,
-      expiresAt,
-      state: 'active' as const,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const { watch } = built;
     this.getProactiveStorage().upsertWatch(watch);
     await this.handleProactiveSchedule(input.userId);
     return {
@@ -2142,9 +2159,14 @@ export class TextSession extends DurableObject<Env> {
         kind: watch.kind,
         title: watch.title,
         details: watch.details,
+        condition: watch.condition ?? null,
         dueAt: watch.dueAt,
-        repeatEveryHours: watch.repeatEveryHours,
-        expiresAt: watch.expiresAt,
+        repeatEveryMinutes: watch.repeatEveryMinutes ?? null,
+        repeatEveryHours: watch.repeatEveryHours ?? null,
+        expiresAt: watch.expiresAt ?? null,
+        resolveOnTrigger: watch.resolveOnTrigger !== false,
+        notifyOnExpiry: watch.notifyOnExpiry === true,
+        sourceRef: watch.sourceRef,
       },
     };
   }
@@ -2186,9 +2208,13 @@ export class TextSession extends DurableObject<Env> {
         kind: w.kind,
         title: w.title,
         details: w.details,
+        condition: w.condition ?? null,
         dueAt: w.dueAt,
+        repeatEveryMinutes: w.repeatEveryMinutes ?? null,
         repeatEveryHours: w.repeatEveryHours ?? null,
         expiresAt: w.expiresAt ?? null,
+        resolveOnTrigger: w.resolveOnTrigger !== false,
+        notifyOnExpiry: w.notifyOnExpiry === true,
       })),
       recentAlerts,
     };
@@ -2266,13 +2292,37 @@ export class TextSession extends DurableObject<Env> {
         };
       }
 
-      const { timeContext } = buildAmbientContextStrings({ location });
+      const weather = location
+        ? await fetchFastWeather(location, {
+            timeoutMs: 800,
+            waitUntil: (p) => this.ctx.waitUntil(p),
+          }).catch(() => null)
+        : null;
+      const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
       const memoryEngine = new MemoryEngine(this.env.DB, userId);
       const readMemoryTools = MEMORY_LIVE_TOOLS.filter((t) => t.name === 'recall_memory').map((t) => ({
         name: String(t.name),
         description: String(t.description ?? ''),
         parameters: (t.parameters as Record<string, unknown>) ?? { type: 'object', properties: {} },
       }));
+
+      // Merge recent web chat + iMessage history so Eevee knows what the user already handled on any surface.
+      const imessageRows = this.loadRecentConversationMessages(8).map((m) => ({
+        role: m.role === 'model' ? 'assistant' : 'user',
+        text: m.text,
+        createdAt: m.createdAt ?? now,
+      }));
+      const mergedChatMap = new Map<string, { role: string; text: string; createdAt: number }>();
+      for (const row of [...recentChatRows, ...imessageRows]) {
+        const key = `${row.role}:${row.text.trim().slice(0, 120)}`;
+        const prev = mergedChatMap.get(key);
+        if (!prev || row.createdAt > prev.createdAt) {
+          mergedChatMap.set(key, row);
+        }
+      }
+      const mergedRecentChat = [...mergedChatMap.values()]
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .slice(-10);
 
       const summary = await runProactiveCheck({
         adapter,
@@ -2290,8 +2340,9 @@ export class TextSession extends DurableObject<Env> {
         },
         memoryContext,
         timeContext,
+        ...(ambientContext ? { ambientContext } : {}),
         ...(location?.timezone ? { timeZone: location.timezone } : {}),
-        recentChatMessages: recentChatRows,
+        recentChatMessages: mergedRecentChat,
         onDeliver: (payload) => this.deliverProactiveWebMessage(userId, payload),
         force,
         now,
