@@ -145,6 +145,8 @@ import {
 import { mintEphemeralToken, TokenNotConfiguredError } from './token.js';
 import { DictationError, mintDictationGrant } from './dictation.js';
 import { authenticateBridgeRequest } from './imessage/bridge-auth.js';
+import { IS_LOCAL_DEV } from './dev/local-dev.js';
+import { devRoutes } from './dev/routes.js';
 import {
   InkboxClient,
   normalizeE164,
@@ -238,6 +240,9 @@ app.get('/health', (c) => {
 app.get('/signin', (c) => c.redirect(`/login${c.req.query('next') ? `?next=${encodeURIComponent(c.req.query('next')!)}` : ''}`));
 
 // ---------------------------------------------------------------- Better Auth & Desktop Device Flow
+
+// Local dev server only (stripped from production builds): one-click sign-in with seeded data.
+if (IS_LOCAL_DEV) app.route('/api/dev', devRoutes);
 
 app.all('/api/auth/*', (c) => getAuth(c.env).handler(c.req.raw));
 

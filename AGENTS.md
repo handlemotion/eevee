@@ -9,6 +9,14 @@
 ## App Shell
 - Web and desktop render the same `EeveeShell` and must look the same. Do not fork the layout on `isDesktop`; desktop may only add window chrome (the draggable title strip and the update pill). Change the shell once, for both.
 
+## Previews: Always Share A Signed-In Link
+- The user opens previews in their own browser and cannot see this box's logs or inbox. Never share a bare preview URL that lands on the sign-in page.
+- `pnpm dev` in `apps/server` (the `server` service, port 5173) builds `@eevee/shared`, applies D1 migrations to the local database, and enables dev-only auth. Production builds compile all of it out (`IS_LOCAL_DEV` in `src/dev/local-dev.ts` becomes `false`).
+- Share and screenshot `<preview-url>/api/dev/sign-in?next=/` (or `?next=/settings`, etc.). It signs the browser in as rodrigo@handlemotion.com, seeds believable chat and task history once, then redirects. Add `&email=other@example.com` for a second account.
+- On the dev server, the sign-in form also accepts code `000000` for any email.
+- Seed data lives in `apps/server/src/dev/seed.ts`. When a change needs data the seed lacks (a new message kind, task state, connection), add it there so every preview shows it.
+- The dev server uses a local D1, never production. Do not point it at the production database.
+
 ## Deployment
 - `apps/server` (`eevee.work`) deploys automatically via **Cloudflare Workers Builds Git integration** on push to `main` (and surfaces as a GitHub check on commits/PRs). Do not assume manual `cf deploy` is required or be oblivious to Cloudflare deploying from Git just because `.github/workflows/` has no deploy job.
 - `apps/desktop` releases are managed via `release-please` (`.github/workflows/release.yml` -> `.github/workflows/desktop-release.yml`).
