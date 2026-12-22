@@ -493,16 +493,18 @@
     color-mix(in srgb, var(--bg) 86%, transparent) 58%,
     transparent 100%
   );
-  backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  mask-image: linear-gradient(to bottom, black 0%, black 60%, transparent 100%);
+  backdrop-filter: blur(14px);
   -webkit-mask-image: linear-gradient(to bottom, black 0%, black 60%, transparent 100%);
+  mask-image: linear-gradient(to bottom, black 0%, black 60%, transparent 100%);
 }
 
 /* Progressive blur + fade where the thread scrolls under the top edge and under the composer.
    Each edge only shows while content is actually passing beneath it, so nothing is cut at rest.
    Blur is stacked in bands (each blurs harder and covers less), so it ramps smoothly even where
-   the browser ignores masks on backdrop filters; the color wash stays light so the blur reads. */
+   the browser ignores masks on backdrop filters; the color wash stays light so the blur reads.
+   Note: always keep -webkit-backdrop-filter BEFORE backdrop-filter (or omit the prefix) —
+   LightningCSS drops the unprefixed property in production builds if -webkit- comes after it. */
 .chat-top-fade,
 .chat-bottom-fade {
   position: absolute;
@@ -513,15 +515,15 @@
 
 .chat-top-fade {
   top: 0;
-  height: 112px;
+  height: 64px;
   z-index: 5;
 }
 
-/* Covers the composer area and reaches 72px up into the thread, so the composer's backdrop
-   and the fade above it ramp in together (no hard edge where the composer area starts). */
+/* Covers the composer area and reaches 28px above the composer wrapper (42px above the card),
+   so messages blur and fade right as they meet the composer without washing out the thread. */
 .chat-bottom-fade {
   bottom: 0;
-  height: calc(100% + 72px);
+  height: calc(100% + 28px);
 }
 
 .chat-top-fade::after,
@@ -529,35 +531,28 @@
   content: "";
   position: absolute;
   inset: 0;
+}
+
+.chat-top-fade::after {
   background: linear-gradient(
-    var(--fade-dir),
-    color-mix(in srgb, var(--canvas-bg) 82%, transparent) 0%,
-    color-mix(in srgb, var(--canvas-bg) 66%, transparent) 16%,
-    color-mix(in srgb, var(--canvas-bg) 46%, transparent) 34%,
-    color-mix(in srgb, var(--canvas-bg) 27%, transparent) 52%,
-    color-mix(in srgb, var(--canvas-bg) 12%, transparent) 70%,
-    color-mix(in srgb, var(--canvas-bg) 4%, transparent) 86%,
+    to bottom,
+    color-mix(in srgb, var(--canvas-bg) 88%, transparent) 0%,
+    color-mix(in srgb, var(--canvas-bg) 68%, transparent) 22%,
+    color-mix(in srgb, var(--canvas-bg) 40%, transparent) 48%,
+    color-mix(in srgb, var(--canvas-bg) 16%, transparent) 74%,
     transparent 100%
   );
 }
 
-.chat-top-fade {
-  --fade-dir: to bottom;
-}
-.chat-bottom-fade {
-  --fade-dir: to top;
-}
-/* Solid behind the composer, then an eased ramp over the 72px above it. */
+/* Solid at the very bottom edge, then an eased ramp up past the composer. */
 .chat-bottom-fade::after {
   background: linear-gradient(
     to top,
     var(--canvas-bg) 0%,
-    var(--canvas-bg) calc(100% - 72px),
-    color-mix(in srgb, var(--canvas-bg) 88%, transparent) calc(100% - 62px),
-    color-mix(in srgb, var(--canvas-bg) 66%, transparent) calc(100% - 49px),
-    color-mix(in srgb, var(--canvas-bg) 40%, transparent) calc(100% - 35px),
-    color-mix(in srgb, var(--canvas-bg) 18%, transparent) calc(100% - 20px),
-    color-mix(in srgb, var(--canvas-bg) 5%, transparent) calc(100% - 9px),
+    color-mix(in srgb, var(--canvas-bg) 92%, transparent) 32%,
+    color-mix(in srgb, var(--canvas-bg) 72%, transparent) 56%,
+    color-mix(in srgb, var(--canvas-bg) 38%, transparent) 76%,
+    color-mix(in srgb, var(--canvas-bg) 12%, transparent) 90%,
     transparent 100%
   );
 }
@@ -581,39 +576,39 @@
 }
 .chat-top-fade .chat-fade-layer {
   top: 0;
-  mask-image: linear-gradient(to bottom, #000 0%, #000 50%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 50%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 50%, transparent 100%);
 }
 .chat-bottom-fade .chat-fade-layer {
   bottom: 0;
-  mask-image: linear-gradient(to top, #000 0%, #000 50%, transparent 100%);
   -webkit-mask-image: linear-gradient(to top, #000 0%, #000 50%, transparent 100%);
+  mask-image: linear-gradient(to top, #000 0%, #000 50%, transparent 100%);
 }
 
 .chat-fade-layer[data-step="1"] {
   height: 100%;
-  backdrop-filter: blur(1.5px);
   -webkit-backdrop-filter: blur(1.5px);
+  backdrop-filter: blur(1.5px);
 }
 .chat-fade-layer[data-step="2"] {
   height: 82%;
-  backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
 }
 .chat-fade-layer[data-step="3"] {
   height: 64%;
-  backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
 }
 .chat-fade-layer[data-step="4"] {
   height: 46%;
-  backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 .chat-fade-layer[data-step="5"] {
   height: 28%;
-  backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
 }
 
 @media (prefers-reduced-motion: reduce) {
