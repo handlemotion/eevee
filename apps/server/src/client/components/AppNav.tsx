@@ -7,11 +7,11 @@ import type { SessionUser } from '../api.js';
 import { MiniOrb } from './MiniOrb.js';
 import { StatusDot, UserAvatar } from './SettingsKit.js';
 
-export type WebNavSection = 'chat' | 'tasks' | 'connections' | 'vault' | 'memory' | 'general';
+export type AppNavSection = 'chat' | 'tasks' | 'connections' | 'vault' | 'memory' | 'general';
 
-export interface WebNavProps {
+export interface AppNavProps {
   /**
-   * `rail`: floating pills down the left edge (wide web).
+   * `rail`: floating tabs down the left edge (wide screens: web and desktop).
    * `bar`: compact row under the content island (mobile web).
    */
   variant: 'rail' | 'bar';
@@ -22,11 +22,15 @@ export interface WebNavProps {
   connectionsAttention: string | null;
   user: SessionUser | null;
   orbLive: boolean;
-  onSelect: (section: WebNavSection) => void;
+  onSelect: (section: AppNavSection) => void;
+  /** Desktop app: keep the top-right cluster inside the draggable title strip and clickable. */
+  windowChrome?: boolean;
+  /** Extra controls shown left of the avatar (voice status, desktop update). */
+  accessory?: ReactNode;
 }
 
 interface PillProps {
-  variant: WebNavProps['variant'];
+  variant: AppNavProps['variant'];
   label: string;
   title?: string;
   active: boolean;
@@ -68,7 +72,7 @@ function Pill({ variant, label, title, active, onClick, children, badge }: PillP
   );
 }
 
-function icon(Icon: typeof IconBrain, active: boolean, variant: WebNavProps['variant']) {
+function icon(Icon: typeof IconBrain, active: boolean, variant: AppNavProps['variant']) {
   return (
     <Icon
       size={variant === 'rail' ? 14 : 16}
@@ -80,8 +84,8 @@ function icon(Icon: typeof IconBrain, active: boolean, variant: WebNavProps['var
   );
 }
 
-/** Web-only navigation (the desktop app keeps its own sidebar/top rail). */
-export function WebNav({
+/** Primary navigation, shared by web and desktop so the two never drift. */
+export function AppNav({
   variant,
   current,
   activeTaskCount,
@@ -89,7 +93,9 @@ export function WebNav({
   user,
   orbLive,
   onSelect,
-}: WebNavProps) {
+  windowChrome = false,
+  accessory,
+}: AppNavProps) {
   const isRail = variant === 'rail';
   const dotCorner = isRail ? 'hidden' : 'absolute top-1.5 right-1.5 sm:hidden';
   const dotInline = isRail ? 'inline-flex' : 'hidden sm:inline-flex';
@@ -173,7 +179,14 @@ export function WebNav({
         >
           <div className="pointer-events-auto flex flex-col items-start gap-1">{items}</div>
         </nav>
-        <div className="fixed top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-20 hidden md:flex">
+        <div
+          className={`fixed z-20 hidden items-center gap-2 md:flex ${
+            windowChrome
+              ? 'app-no-drag top-0.5 right-2'
+              : 'top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))]'
+          }`}
+        >
+          {accessory}
           {avatar}
         </div>
       </>
@@ -186,7 +199,10 @@ export function WebNav({
       className="flex min-h-12 shrink-0 items-center justify-between gap-2 px-2.5 pb-[max(0.25rem,env(safe-area-inset-bottom))] select-none"
     >
       <div className="flex min-w-0 items-center gap-1">{items}</div>
-      {avatar}
+      <div className="flex shrink-0 items-center gap-2">
+        {accessory}
+        {avatar}
+      </div>
     </nav>
   );
 }
