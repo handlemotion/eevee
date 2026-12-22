@@ -2119,6 +2119,27 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                 Update
               </button>
             ) : null}
+            {navCurrent === 'chat' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (bridge) {
+                    bridge.toggleTalk();
+                  } else {
+                    notify.info('Voice calls are available in the Eevee desktop app.');
+                  }
+                }}
+                title={voiceActive ? 'End call' : 'Call Eevee'}
+                aria-label={voiceActive ? 'End call' : 'Call Eevee'}
+                className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
+                  voiceActive
+                    ? 'bg-[var(--danger-bg)] text-[var(--danger-fg)] hover:bg-[var(--danger-hover)]'
+                    : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <IconCall size={16} aria-hidden="true" />
+              </button>
+            ) : null}
           </>
         }
       />
