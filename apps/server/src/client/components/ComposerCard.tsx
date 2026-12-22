@@ -218,7 +218,7 @@ export function ComposerCard({
               disabled={!hasPayload && !isStreaming}
               title={isStreaming && !hasPayload ? 'Stop' : 'Send'}
               aria-label={isStreaming && !hasPayload ? 'Stop' : 'Send'}
-              className="ml-0.5 inline-flex h-8 min-w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:opacity-85 sm:h-7 sm:min-w-[36px]"
+              className="ml-0.5 inline-flex h-8 min-w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:bg-[var(--send-disabled-bg)] disabled:text-[var(--send-disabled-fg)] sm:h-7 sm:min-w-[36px]"
             >
               {isStreaming && !hasPayload ? (
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

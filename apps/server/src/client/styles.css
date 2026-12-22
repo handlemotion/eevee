@@ -65,6 +65,8 @@
   --send-bg: #f4f4f5;
   --send-fg: #141416;
   --send-hover: #e4e4e7;
+  --send-disabled-bg: rgba(255, 255, 255, 0.14);
+  --send-disabled-fg: rgba(255, 255, 255, 0.42);
   --link: #8aabff;
 
   color-scheme: dark;
@@ -128,6 +130,8 @@
     --send-bg: #1c1c1e;
     --send-fg: #ffffff;
     --send-hover: #2f2f32;
+    --send-disabled-bg: #e5e5e7;
+    --send-disabled-fg: #717177;
     --link: #2f5fd6;
     color-scheme: light;
   }
@@ -189,6 +193,8 @@
   --send-bg: #1c1c1e;
   --send-fg: #ffffff;
   --send-hover: #2f2f32;
+  --send-disabled-bg: #e5e5e7;
+  --send-disabled-fg: #717177;
   --link: #2f5fd6;
   color-scheme: light;
 }

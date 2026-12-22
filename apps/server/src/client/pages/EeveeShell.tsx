@@ -24,6 +24,7 @@ import {
   type SyncedChatMessage,
 } from '../api.js';
 import { ComposerCard } from '../components/ComposerCard.js';
+import { ScrollToBottomButton } from '../components/ScrollToBottomButton.js';
 import { MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../components/ConnectionsSection.js';
 import { InputRequestCard } from '../components/InputRequestCard.js';
 import { MorphBubble } from '../components/MorphBubble.js';
@@ -1102,13 +1103,14 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
     };
   }, [bridge, externalUser]);
 
-  // Keep chat scrolled to bottom when stickToBottom is active
+  // Keep chat scrolled to bottom when content changes while stickToBottom is active
+  // (reads stickToBottomRef so scrolling back into the bottom zone doesn't snap a smooth scroll).
   useEffect(() => {
     const el = viewportRef.current;
-    if (activeSection === 'chat' && !selectedTask && stickToBottom && el) {
+    if (activeSection === 'chat' && !selectedTask && stickToBottomRef.current && el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [conversation, pendingConfirmations, inputRequests, tasks, stickToBottom, selectedTask, composerHeight, activeSection]);
+  }, [conversation, pendingConfirmations, inputRequests, tasks, selectedTask, composerHeight, activeSection]);
 
   // Observe composer + thread content size for dynamic bottom padding & auto-scroll
   useEffect(() => {
@@ -1998,6 +2000,17 @@ export function EeveeShell({ user: externalUser, onUserUpdated, onSignedOut }: E
                   )}
                 </div>
               </div>
+
+              <ScrollToBottomButton
+                active={!stickToBottom && conversation.length > 0}
+                bottomOffset={composerHeight + 16}
+                onClick={() => {
+                  const el = viewportRef.current;
+                  if (!el) return;
+                  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+                  el.scrollTo({ top: el.scrollHeight, behavior: reduced ? 'instant' : 'smooth' });
+                }}
+              />
 
               <div
                 ref={composerWrapRef}
