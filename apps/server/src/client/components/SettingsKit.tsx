@@ -299,11 +299,13 @@ export function InlineSelect<T extends string>({
 }
 
 export function ToggleSwitch({
+  id,
   checked,
   onChange,
   ariaLabel,
   disabled = false,
 }: {
+  id?: string;
   checked: boolean;
   onChange: (next: boolean) => void;
   ariaLabel: string;
@@ -311,6 +313,7 @@ export function ToggleSwitch({
 }) {
   return (
     <button
+      id={id}
       type="button"
       role="switch"
       aria-checked={checked}

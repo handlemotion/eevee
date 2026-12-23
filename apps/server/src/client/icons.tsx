@@ -1,6 +1,8 @@
 import { IconBrain1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconBrain1';
 import { IconBubble2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconBubble2';
 import { IconCreditCard1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCreditCard1';
+import { IconEyeOpen } from '@central-icons-react/round-filled-radius-2-stroke-2/IconEyeOpen';
+import { IconEyeSlash } from '@central-icons-react/round-filled-radius-2-stroke-2/IconEyeSlash';
 import { IconKey2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconKey2';
 import { IconLock } from '@central-icons-react/round-filled-radius-2-stroke-2/IconLock';
 import { IconNoteText } from '@central-icons-react/round-filled-radius-2-stroke-2/IconNoteText';
@@ -191,4 +193,12 @@ export function PlusIcon({ className }: { className?: string }) {
 
 export function RefreshIcon({ className }: { className?: string }) {
   return <IconArrowRotateClockwise size={14} aria-hidden="true" className={className} />;
+}
+
+export function EyeOpenIcon({ className }: { className?: string }) {
+  return <IconEyeOpen size={15} aria-hidden="true" className={className} />;
+}
+
+export function EyeSlashIcon({ className }: { className?: string }) {
+  return <IconEyeSlash size={15} aria-hidden="true" className={className} />;
 }

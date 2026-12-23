@@ -1,52 +1,25 @@
 /**
- * Inline Secure Input Request card matching Eevee's MCP connection card anatomy
- * and SettingsKit dialog form cleanliness.
+ * Inline Secure Input Request card matching Eevee's chat card surface
+ * and SettingsKit form cleanliness.
  *
- * Pending: compact header + clean SettingsKit inputs, Save to Vault toggle, and pill actions.
- * Answered/dismissed/expired: smoothly collapses into the same single-row card with a status pill.
+ * Pending: unified card with header + optional service link, clean SettingsKit inputs,
+ * and a single footer row pairing the Save to Vault toggle with pill actions.
+ * Answered/dismissed/expired: smoothly collapses into a compact single-row card with a status pill.
  * Raw values are cleared immediately after submit and never enter chat history.
  */
 
 import { useId, useState } from 'react';
 import type { InputField, InputRequestView } from '@eevee/shared';
 import { api } from '../api.js';
-import { ExternalLinkIcon, KeyIcon, VaultIcon } from '../icons.js';
+import { ExternalLinkIcon, EyeOpenIcon, EyeSlashIcon, KeyIcon, VaultIcon } from '../icons.js';
 import {
   Button,
-  RowDivider,
   ServiceFavicon,
   TextInput,
   ToggleSwitch,
 } from './SettingsKit.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from './SmoothHeight.js';
 import { notify } from './Toast.js';
-
-function EyeIcon({ off }: { off?: boolean }) {
-  if (off) {
-    return (
-      <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
-        <path
-          d="M2.5 2.5L13.5 13.5M6.5 6.6A2.2 2.2 0 0 0 9.4 9.5M4.5 4.7C2.9 5.7 1.8 7.1 1.5 8c.9 2.3 3.4 4.2 6.5 4.2 1.2 0 2.3-.3 3.3-.8M7 3.9c.3-.1.7-.1 1-.1 3.1 0 5.6 1.9 6.5 4.2-.4 1-1.1 1.9-2 2.6"
-          stroke="currentColor"
-          strokeWidth="1.35"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    );
-  }
-  return (
-    <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
-      <path
-        d="M1.5 8C2.4 5.7 4.9 3.8 8 3.8S13.6 5.7 14.5 8c-.9 2.3-3.4 4.2-6.5 4.2S2.4 10.3 1.5 8Z"
-        stroke="currentColor"
-        strokeWidth="1.35"
-        strokeLinejoin="round"
-      />
-      <circle cx="8" cy="8" r="2.1" stroke="currentColor" strokeWidth="1.35" />
-    </svg>
-  );
-}
 
 function hostOf(url: string): string | null {
   try {
@@ -78,6 +51,7 @@ export interface InputRequestCardProps {
 }
 
 export function InputRequestCard({ request, onResolved, onOpenExternal }: InputRequestCardProps) {
+  const vaultSwitchId = useId();
   const [values, setValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -186,8 +160,9 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
         aria-label={request.title}
         data-testid="input-request"
         data-status={request.status}
+        className="px-4 py-3.5"
       >
-        <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+        <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <span
               aria-hidden="true"
@@ -213,17 +188,27 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
             <span className="inline-flex h-[28px] shrink-0 items-center rounded-full bg-[var(--btn-bg)] px-3 text-[13px] leading-none text-[var(--muted)] select-none">
               {statusPill}
             </span>
+          ) : isPending && request.link && linkHost ? (
+            <button
+              type="button"
+              disabled={pending}
+              aria-label={request.link.label}
+              title={`${request.link.label} (${linkHost})`}
+              onClick={() => openUrl(request.link!.url)}
+              className="-mr-1 inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)] disabled:opacity-45"
+            >
+              <ExternalLinkIcon />
+            </button>
           ) : null}
         </div>
 
         {isPending ? (
-          <>
-            <RowDivider />
-            <form
-              autoComplete="off"
-              onSubmit={(e) => void handleSubmit(e)}
-              className="flex flex-col gap-3 px-3.5 py-3"
-            >
+          <form
+            autoComplete="off"
+            onSubmit={(e) => void handleSubmit(e)}
+            className="mt-3.5 flex flex-col gap-3"
+          >
+            <div className="flex flex-col gap-2.5">
               {request.fields.map((field) => (
                 <FieldInput
                   key={field.name}
@@ -238,55 +223,48 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
                   onOpenUrl={openUrl}
                 />
               ))}
+            </div>
 
+            {error ? (
+              <div role="alert" className="text-[12.5px] leading-snug text-[var(--err)]">
+                {error}
+              </div>
+            ) : null}
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5 pt-1">
               {keepable ? (
-                <div className="flex items-center justify-between gap-3 px-0.5 pt-0.5">
-                  <span className="text-[12.5px] text-[var(--muted)]">Save to Vault</span>
+                <div className="inline-flex min-w-0 items-center gap-2">
                   <ToggleSwitch
+                    id={vaultSwitchId}
                     ariaLabel="Save to Vault for future tasks"
                     checked={saveToVault}
                     disabled={pending}
                     onChange={setSaveToVault}
                   />
-                </div>
-              ) : null}
-
-              {error ? (
-                <div role="alert" className="text-[12.5px] leading-snug text-[var(--err)]">
-                  {error}
-                </div>
-              ) : null}
-
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                {request.link && linkHost ? (
-                  <button
-                    type="button"
-                    disabled={pending}
-                    title={linkHost}
-                    onClick={() => openUrl(request.link!.url)}
-                    className="inline-flex min-w-0 cursor-pointer items-center gap-1 border-0 bg-transparent px-0.5 py-0 text-[12px] text-[var(--muted)] transition-colors hover:text-[var(--ink)] disabled:opacity-45"
+                  <label
+                    htmlFor={vaultSwitchId}
+                    className="cursor-pointer select-none text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
                   >
-                    <span className="truncate">{request.link.label}</span>
-                    <ExternalLinkIcon className="shrink-0" />
-                  </button>
-                ) : (
-                  <span className="inline-flex min-w-0 items-center gap-1.5 px-0.5 text-[11.5px] text-[var(--muted)]">
-                    <VaultIcon className="shrink-0 opacity-75" />
-                    <span className="truncate">Never shown in chat</span>
-                  </span>
-                )}
-
-                <div className="flex shrink-0 items-center gap-2">
-                  <Button type="button" disabled={pending} onClick={() => void handleDismiss()}>
-                    Dismiss
-                  </Button>
-                  <Button type="submit" variant="primary" disabled={pending || !ready}>
-                    {pending ? 'Saving…' : 'Continue'}
-                  </Button>
+                    Save to Vault
+                  </label>
                 </div>
+              ) : (
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
+                  <VaultIcon className="shrink-0 opacity-75" />
+                  <span className="truncate">Never shown in chat</span>
+                </span>
+              )}
+
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                <Button type="button" disabled={pending} onClick={() => void handleDismiss()}>
+                  Dismiss
+                </Button>
+                <Button type="submit" variant="ink" disabled={pending || !ready}>
+                  {pending ? 'Saving…' : 'Continue'}
+                </Button>
               </div>
-            </form>
-          </>
+            </div>
+          </form>
         ) : null}
       </div>
     </SmoothHeight>
@@ -362,7 +340,7 @@ function FieldInput({
             onClick={() => setShown((s) => !s)}
             className="absolute right-1 inline-flex size-6 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
           >
-            <EyeIcon off={shown} />
+            {shown ? <EyeSlashIcon /> : <EyeOpenIcon />}
           </button>
         ) : null}
       </div>
