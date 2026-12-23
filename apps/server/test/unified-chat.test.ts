@@ -427,3 +427,119 @@ test('runUnifiedChatTurn forwards conditional watch fields to schedule_check_in 
   assert.match(capturedSystem, /Alex just replied on the Q4 deck thread/);
   assert.match(capturedSystem, /UA123 status/);
 });
+
+test('runUnifiedChatTurn routes delegate_task target=auto to connected desktop when no cloud worker exists', async () => {
+  const { evaluateInlineDelegationRedirect, selectAdaptiveThinkingLevel } = await import('../src/chat/routing.js');
+  const macRow = {
+    id: 'mac-1',
+    name: "Rodrigo's MacBook Pro",
+    platform: 'darwin-arm64',
+    capabilities: JSON.stringify(['cua', 'computer-tasks']),
+    lastSeenAt: Date.now(),
+  };
+
+  // Interactive seat-map check should get medium thinking and never be redirected inline
+  assert.equal(
+    selectAdaptiveThinkingLevel('auto', [
+      { role: 'user', text: 'check seats please are there 3 together? nothing near the screen' },
+    ]),
+    'medium',
+  );
+  assert.equal(
+    selectAdaptiveThinkingLevel('auto', [{ role: 'user', text: "isn't this task worthy?" }]),
+    'medium',
+  );
+  const guard = evaluateInlineDelegationRedirect({
+    task: 'Check the 8 pm and 10 pm live seat maps at Cinemex Manacar for 3 seats together away from the screen',
+    target: 'auto',
+    availableToolNames: ['web_search', 'delegate_task'],
+  });
+  assert.equal(guard.shouldRedirectInline, false);
+
+  // Chat prompt must enforce immediate browser delegation & action integrity
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /live seat maps/i);
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /Action integrity/i);
+
+  const capturedPayloads: Array<Record<string, unknown>> = [];
+  const env = {
+    ...makeStubEnv({
+      onTaskCreate: (payload) => {
+        capturedPayloads.push(payload);
+        return { status: 202, body: { taskId: 'task-mac-1', status: 'queued' } };
+      },
+    }),
+    DB: {
+      prepare: (sql: string) => {
+        const isComputersQuery = /\bfrom\s+computers\b/i.test(sql);
+        const all = async () => ({ results: isComputersQuery ? [macRow] : [] });
+        const first = async () => null;
+        const run = async () => ({ success: true, meta: {} });
+        return {
+          bind: () => ({ all, first, run }),
+          all,
+          first,
+          run,
+        };
+      },
+      batch: async () => [],
+    } as unknown as D1Database,
+  } as unknown as Env;
+
+  let callCount = 0;
+  const fetchImpl: typeof fetch = async () => {
+    callCount++;
+    if (callCount === 1) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  {
+                    functionCall: {
+                      name: 'delegate_task',
+                      args: {
+                        task: 'Check the 8 pm and 10 pm seat maps at Cinemex Manacar for 3 seats together away from the screen',
+                        target: 'auto',
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [{ text: 'on it, checking the 8 pm and 10 pm seat maps now.' }],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const result = await runUnifiedChatTurn({
+    env,
+    userId: 'u1',
+    apiKey: 'test-key',
+    messages: [{ role: 'user', text: 'check seats please are there 3 together? nothing near the screen' }],
+    fetchImpl,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(capturedPayloads.length, 1);
+  assert.equal(capturedPayloads[0]!.target, 'computer');
+  assert.equal(capturedPayloads[0]!.computerId, 'mac-1');
+  assert.equal(result.startedTasks.length, 1);
+  assert.equal(result.startedTasks[0]!.target, 'computer');
+});

@@ -155,16 +155,18 @@ async function resolveDesktopComputer(
     .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
     .catch(() => ({ results: [] }));
 
-  const rows: DesktopComputerSummary[] = (results ?? []).map((r) => {
-    let capabilities: string[] = [];
-    try {
-      const parsed = JSON.parse(r.capabilities) as unknown;
-      if (Array.isArray(parsed)) capabilities = parsed.filter((x): x is string => typeof x === 'string');
-    } catch {
-      // Ignore malformed capabilities
-    }
-    return { id: r.id, name: r.name, capabilities, lastSeenAt: r.lastSeenAt };
-  });
+  const rows: DesktopComputerSummary[] = (results ?? [])
+    .map((r) => {
+      let capabilities: string[] = [];
+      try {
+        const parsed = JSON.parse(r.capabilities) as unknown;
+        if (Array.isArray(parsed)) capabilities = parsed.filter((x): x is string => typeof x === 'string');
+      } catch {
+        // Ignore malformed capabilities
+      }
+      return { id: r.id, name: r.name, capabilities, lastSeenAt: r.lastSeenAt };
+    })
+    .filter((r) => !r.capabilities.includes('cloud-worker'));
   if (rows.length === 0) return null;
 
   const onlineThreshold = Date.now() - 5 * 60_000;

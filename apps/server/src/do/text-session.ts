@@ -43,6 +43,7 @@ import {
 import { InkboxClient, normalizeInkboxReaction } from '../imessage/inkbox.js';
 import { buildChatTurnPrompt, resolveBridgeReply } from '../imessage/persona.js';
 import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
+import { resolveCloudWorkerForUser } from '../tasks/cloud-worker.js';
 import {
   buildTaskMcpConfig,
   callCloudMcpTool,
@@ -1199,8 +1200,8 @@ export class TextSession extends DurableObject<Env> {
               target = 'computer';
               computerId = comp.id;
             } else if (requestedTarget === 'auto') {
-              const boatStatus = await getBoatAuthStatus(this.env, userId).catch(() => ({ connected: false }));
-              if (!boatStatus.connected) {
+              const cloudWorker = await resolveCloudWorkerForUser(this.env.DB, userId).catch(() => null);
+              if (!cloudWorker) {
                 const comp = await this.resolveDesktopComputerForTask(userId);
                 if (comp) {
                   target = 'computer';

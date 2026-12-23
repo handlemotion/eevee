@@ -304,3 +304,13 @@ test("every route reading c.get('user') is protected by requireUser middleware",
 
   assert.deepEqual(uncovered, []);
 });
+
+test('/v1/settings/overview returns listSecretNames directly without double-wrapping { name }', () => {
+  const src = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  const start = src.indexOf("app.get('/v1/settings/overview'");
+  assert.ok(start !== -1, 'expected /v1/settings/overview route');
+  const end = src.indexOf('function scheduleWaitUntil', start);
+  const routeBody = src.slice(start, end);
+  assert.doesNotMatch(routeBody, /secretNames\.map\(\s*\(name\)\s*=>\s*\(\{\s*name\s*\}\)\s*\)/);
+  assert.match(routeBody, /secrets:\s*secretNames,/);
+});

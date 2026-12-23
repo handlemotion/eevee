@@ -943,7 +943,7 @@ app.get('/v1/settings/overview', async (c) => {
       oauthConfigured: onePasswordOAuthConfigured(c.env),
       mode: null,
     })),
-    listSecretNames(c.env, user.id).catch(() => [] as string[]),
+    listSecretNames(c.env, user.id).catch(() => [] as Array<{ name: string; updatedAt: number }>),
     loadUserComputers(c.env, user.id).catch(() => ({ computers: [], autoWakeConfigured: false })),
     loadUserImessageStatus(c.env, user.id).catch(() => null),
   ]);
@@ -955,7 +955,7 @@ app.get('/v1/settings/overview', async (c) => {
     codex,
     claude,
     onePassword,
-    secrets: secretNames.map((name) => ({ name })),
+    secrets: secretNames,
     computers: devicesPayload.computers,
     autoWakeConfigured: devicesPayload.autoWakeConfigured,
     imessage,

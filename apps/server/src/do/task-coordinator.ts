@@ -257,6 +257,7 @@ export class TaskCoordinator extends DurableObject<Env> {
     ).catch(() => [] as string[]);
 
     if (target === 'computer') {
+      await broadcastTaskUpdated(this.env, input.userId, { taskId, status: 'queued' }).catch(() => {});
       return {
         status: 202,
         body: {
@@ -354,6 +355,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       input.userId,
     );
     await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_FIRST_TICK_MS);
+    await broadcastTaskUpdated(this.env, input.userId, { taskId, status: 'queued' }).catch(() => {});
 
     const sandboxMcpNames = taskMcp.serverNames.includes('computer')
       ? taskMcp.serverNames

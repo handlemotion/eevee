@@ -47,8 +47,8 @@ export interface DelegationGuardDecision {
 const HEAVY_WORK_PATTERNS: readonly RegExp[] = [
   // Coding, repos, builds, deployments, shell, git
   /\b(codebase|repo|repository|pull request|commit|branch|refactor|implement|fix the bug|unit test|typecheck|deploy|docker|kubernetes|terraform|migration|sql|script|terminal|shell|bash|ssh|npm|pnpm|pip|cargo|pytest|vitest|webpack|vite)\b/i,
-  // Complex browser automation, forms, bookings, checkouts, refunds, tickets, signups
-  /\b(book\s+(a\s+)?(table|flight|hotel|room|appointment|reservation|ticket)|reserve\s+(a\s+)?(table|room|spot)|checkout|buy|purchase|order\s+from|fill\s+(out\s+)?(the\s+)?form|submit\s+(a\s+)?(form|application|claim|ticket)|open\s+(a\s+)?support\s+ticket|request\s+(a\s+)?refund|cancel\s+(my\s+)?subscription|sign\s+up|subscribe\s+to|log\s*in\s+to|portal|dashboard\s+click|scrape|crawl)\b/i,
+  // Complex browser automation, interactive pages (seat maps, live availability), forms, bookings, checkouts, refunds, tickets, signups
+  /\b(seat\s*maps?|check\s+(the\s+)?seats?|seats?\s+(together|available|availability)|live\s+(seat|availability|inventory|map)|interactive\s+(page|site|map|calendar)|book\s+(a\s+)?(table|flight|hotel|room|appointment|reservation|ticket)|reserve\s+(a\s+)?(table|room|spot)|checkout|buy|purchase|order\s+from|fill\s+(out\s+)?(the\s+)?form|submit\s+(a\s+)?(form|application|claim|ticket)|open\s+(a\s+)?support\s+ticket|request\s+(a\s+)?refund|cancel\s+(my\s+)?subscription|sign\s+up|subscribe\s+to|log\s*in\s+to|portal|dashboard\s+click|scrape|crawl)\b/i,
   // Deep multi-source research or long-form deliverables
   /\b(deep\s+research|comprehensive\s+report|compare\s+all|audit\s+the|benchmark|spreadsheet\s+from\s+scratch|write\s+a\s+(full|detailed)\s+(report|spec|proposal|essay|doc)|multi-?site|across\s+multiple\s+sites)\b/i,
   // Desktop GUI control via Cua Driver
@@ -60,7 +60,7 @@ const HEAVY_WORK_PATTERNS: readonly RegExp[] = [
 /** Signals in a user chat turn that benefit from `medium` thinking in `auto` mode. */
 const COMPLEX_CHAT_PATTERNS: readonly RegExp[] = [
   ...HEAVY_WORK_PATTERNS,
-  /\b(analyze|analysis|architect|architecture|trade-?offs?|compare|pros\s+and\s+cons|strategy|plan\s+out|step[\s-]by[\s-]step|debug|explain\s+why|prove|derive|calculate\s+tax|budget|itinerary|negotiate|draft\s+a\s+detailed|write\s+a\s+long|review\s+this|summarize\s+this\s+long)\b/i,
+  /\b(task\s+worthy|run\s+(a\s+)?task|start\s+(a\s+)?task|on\s+my\s+mac|analyze|analysis|architect|architecture|trade-?offs?|compare|pros\s+and\s+cons|strategy|plan\s+out|step[\s-]by[\s-]step|debug|explain\s+why|prove|derive|calculate\s+tax|budget|itinerary|negotiate|draft\s+a\s+detailed|write\s+a\s+long|review\s+this|summarize\s+this\s+long)\b/i,
   /```/,
 ];
 
