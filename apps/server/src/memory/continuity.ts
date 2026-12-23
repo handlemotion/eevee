@@ -166,7 +166,7 @@ export async function buildCrossChannelContinuityContext(
     try {
       const chatRows = await db
         .prepare(
-          "select role, text, created_at as createdAt from chat_messages where user_id = ? and created_at >= ? and role in ('user', 'model') and (error is null or error = 0) order by created_at desc limit ?",
+          "select role, text, created_at as createdAt from chat_messages where user_id = ? and created_at >= ? and role in ('user', 'assistant', 'model') and (error is null or error = '' or error = 0) order by created_at desc limit ?",
         )
         .bind(userId, cutoff, maxTurns)
         .all<{ role: string; text: string; createdAt: number }>();
@@ -176,7 +176,7 @@ export async function buildCrossChannelContinuityContext(
         if (!text) continue;
         collected.push({
           channel: 'chat',
-          role: r.role === 'model' ? 'model' : 'user',
+          role: r.role === 'model' || r.role === 'assistant' ? 'model' : 'user',
           text: text.slice(0, MAX_TURN_CHARS),
           createdAt: r.createdAt,
         });

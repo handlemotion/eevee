@@ -1,5 +1,6 @@
 import {
   LIVE_INTERACTIONS_API_BASE,
+  SEND_CHAT_MESSAGE_TOOL_NAME,
   deriveTaskTitle,
   formatCurrentTimeContext,
   isPlacesReflexToolName,
@@ -115,6 +116,7 @@ import {
   revokeCloudLiveToken,
   type CloudLiveInteractionInput,
 } from './live/interactions.js';
+import { executeSendChatFromVoice } from './live/send-chat.js';
 import {
   McpConnectionError,
   buildTaskMcpConfig,
@@ -2078,6 +2080,29 @@ app.post('/v1/tools/call', async (c) => {
       toolName: 'unknown',
       status: 'error',
       error: { code: 'invalid_request', message: 'toolName is required' },
+      scheduling: 'WHEN_IDLE',
+    });
+  }
+
+  if (toolName === SEND_CHAT_MESSAGE_TOOL_NAME) {
+    const reqLocation = extractLocationFromRequest(c.req.raw);
+    const output = await executeSendChatFromVoice({
+      env: c.env,
+      userId: user.id,
+      input: toolInput,
+      sessionId,
+      ...(reqLocation ? { location: reqLocation } : {}),
+      serverOrigin: new URL(c.req.url).origin,
+      waitUntil: (p) => scheduleWaitUntil(c, p),
+    });
+    return c.json({
+      callId,
+      toolName,
+      status: output.ok ? 'ok' : 'error',
+      ...(!output.ok
+        ? { error: { code: 'send_chat_failed', message: output.error ?? 'Could not send chat message.' } }
+        : {}),
+      output,
       scheduling: 'WHEN_IDLE',
     });
   }

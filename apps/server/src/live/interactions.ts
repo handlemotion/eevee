@@ -14,6 +14,7 @@ import {
   LIVE_INTERACTIONS_API_BASE,
   OPENAI_VOICES,
   PLACES_REFLEX_TOOLS,
+  SEND_CHAT_MESSAGE_TOOL,
   TIMER_REFLEX_TOOLS,
   DESKTOP_LOCAL_TOOLS_HINT,
   GET_CLIPBOARD_TOOL_NAME,
@@ -55,11 +56,14 @@ export {
 export const POST_HANGUP_FOLLOW_THROUGH_GUIDANCE =
   'Queued tasks, emails, and follow-up watches continue seamlessly in the background after end_call and post a short confirmation in chat; never keep the user on the line waiting for background work once they are ready to hang up.';
 
+export const SEND_CHAT_MESSAGE_GUIDANCE =
+  'You CAN send messages directly into the user\'s Eevee web/desktop chat during a voice call using send_chat_message — never say you cannot send messages to chat. Whenever the user asks you to send, drop, or text something to them in chat ("send it to me through chat", "drop that link in chat", "put it in chat", "mándamelo por el chat"), call send_chat_message immediately with all relevant details/links/facts and confirm briefly once called.';
+
 export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
   type: 'function',
   name: 'delegate_task',
   description:
-    'Hidden backend worker STRICTLY for heavy, long-running, or multi-step autonomous work: coding, deploys, shell commands, complex multi-site browser automation (form filling, bookings, checkouts, deep research), or desktop GUI control (target: "computer"). NEVER use delegate_task for quick lookups, web searches, weather/time, countdown timers (set_timer/list_timers/cancel_timer), places or live travel time (find_places/get_travel_time), reminders (schedule_check_in), home/TV/music/lights control (tv_control/media_control/home_control/play_music), email/inbox checks, thread lookups, Drive docs/sheets/files, calendars, meetings, notes, or anything your connected MCP tools can do directly — even if it takes multiple sequential or parallel calls. NEVER mention tasks, background tasks, sandboxes, or delegation to the user.',
+    'Hidden backend worker STRICTLY for heavy, long-running, or multi-step autonomous work: coding, deploys, shell commands, complex multi-site browser automation (form filling, bookings, checkouts, deep research), or desktop GUI control (target: "computer"). NEVER use delegate_task for sending a message to chat (send_chat_message), quick lookups, web searches, weather/time, countdown timers (set_timer/list_timers/cancel_timer), places or live travel time (find_places/get_travel_time), reminders (schedule_check_in), home/TV/music/lights control (tv_control/media_control/home_control/play_music), email/inbox checks, thread lookups, Drive docs/sheets/files, calendars, meetings, notes, or anything your connected MCP tools can do directly — even if it takes multiple sequential or parallel calls. NEVER mention tasks, background tasks, sandboxes, or delegation to the user.',
   parameters: {
     type: 'object',
     properties: {
@@ -297,7 +301,7 @@ export async function createCloudLiveInteraction(
     mergedTools.push(DELEGATE_TASK_TOOL);
     seenNames.add('delegate_task');
   }
-  for (const reflexTool of [...TIMER_REFLEX_TOOLS, ...PLACES_REFLEX_TOOLS]) {
+  for (const reflexTool of [SEND_CHAT_MESSAGE_TOOL, ...TIMER_REFLEX_TOOLS, ...PLACES_REFLEX_TOOLS]) {
     if (reflexTool.name && !seenNames.has(reflexTool.name)) {
       mergedTools.push(reflexTool as unknown as Record<string, unknown>);
       seenNames.add(reflexTool.name);
@@ -358,6 +362,7 @@ export async function createCloudLiveInteraction(
   const effectiveSystemInstruction = assemblePromptSections({
     staticSections: [
       staticVoiceInstruction,
+      SEND_CHAT_MESSAGE_GUIDANCE,
       PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
       POST_HANGUP_FOLLOW_THROUGH_GUIDANCE,
       CLARIFICATION_GUIDANCE_INSTRUCTION,
@@ -407,7 +412,7 @@ export async function createCloudLiveInteraction(
       }
 
       const gptLiveFrontendHint =
-        'All connected MCP tools, web search, memory tools, task delegation, and end_call are wired through your backend delegation. Whenever the user asks about a connected service/MCP tool, current information, memory, or ending the call, immediately delegate to the backend instead of saying tools are unavailable or not wired.';
+        'All connected MCP tools, sending messages to chat (send_chat_message), web search, memory tools, task delegation, and end_call are wired through your backend delegation. Whenever the user asks about a connected service/MCP tool, sending something to chat, current information, memory, or ending the call, immediately delegate to the backend instead of saying tools are unavailable or not wired.';
       const liveFrontendInstructions = [fullInstructions, gptLiveFrontendHint].filter(Boolean).join('\n\n');
 
       const liveRes = await fetchImpl('https://api.openai.com/v1/live/sessions', {

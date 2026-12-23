@@ -21,6 +21,7 @@ export type ToolName =
   | 'tv_control'
   | 'media_control'
   | 'home_control'
+  | 'send_chat_message'
   | 'delegate_task'
   | 'prepare_order'
   | 'place_order'
@@ -306,6 +307,36 @@ export const MEDIA_CONTROL_TOOL: LiveInteractionTool = {
 };
 
 export const HOME_CONTROL_TOOL_NAME = 'home_control';
+
+export const SEND_CHAT_MESSAGE_TOOL_NAME = 'send_chat_message';
+
+export const SEND_CHAT_MESSAGE_TOOL: LiveInteractionTool = {
+  type: 'function',
+  name: SEND_CHAT_MESSAGE_TOOL_NAME,
+  description:
+    'Send a message directly to the user in their Eevee web/desktop chat during a voice call (e.g. "send it to me through chat", "drop that link in chat", "put those options in chat", "text me that in chat", "mándamelo por el chat"). By default, chat Eevee composes and formats the message using all chat Eevee rules (brief, casual, plain text, clickable links, and access to chat tools if needed) and posts it live into the chat stream. Always call inline — never use delegate_task.',
+  parameters: {
+    type: 'object',
+    properties: {
+      content: {
+        type: 'string',
+        description:
+          'What to send to the user in chat — include all concrete details, URLs, addresses, phone numbers, lists, drafts, or answers from the call (or what the user asked you to look up and send in chat).',
+      },
+      context: {
+        type: 'string',
+        description:
+          'Optional brief context from the voice call (e.g. what the user asked for or what you were discussing) so the chat message reads naturally.',
+      },
+      verbatim: {
+        type: 'boolean',
+        description:
+          'Optional. Set true ONLY when the user wants exact raw copy-paste text (like a single bare URL, code snippet, or exact quote) sent without rewriting. Defaults to false (composed under chat Eevee rules).',
+      },
+    },
+    required: ['content'],
+  },
+};
 
 export const HOME_CONTROL_TOOL: LiveInteractionTool = {
   type: 'function',
