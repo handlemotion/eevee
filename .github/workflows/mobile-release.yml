@@ -32,7 +32,7 @@ env:
 jobs:
   ios:
     name: Build and upload (iOS)
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 90
     permissions:
       contents: write # pushes the mobile-native-vX.Y.Z fingerprint tag
@@ -97,10 +97,10 @@ jobs:
           path: |
             ~/Library/Developer/Xcode/DerivedData/CompilationCache.noindex
             ~/Library/Developer/Xcode/DerivedData/*/CompilationCache.noindex
-          key: mobile-xcode-cas-${{ runner.os }}-${{ steps.fingerprint.outputs.native }}-${{ github.run_id }}
+          key: mobile-xcode-27-cas-${{ runner.os }}-${{ steps.fingerprint.outputs.native }}-${{ github.run_id }}
           restore-keys: |
-            mobile-xcode-cas-${{ runner.os }}-${{ steps.fingerprint.outputs.native }}-
-            mobile-xcode-cas-${{ runner.os }}-
+            mobile-xcode-27-cas-${{ runner.os }}-${{ steps.fingerprint.outputs.native }}-
+            mobile-xcode-27-cas-${{ runner.os }}-
 
       - name: Write the App Store Connect key
         env:
