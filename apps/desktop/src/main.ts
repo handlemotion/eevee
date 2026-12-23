@@ -66,6 +66,7 @@ import type {
 } from './bridge.js';
 import { loadDesktopConfig } from './config.js';
 import { ActiveWindowTracker, type ActiveWindowInfo } from './context/active-window.js';
+import { shouldSuppressFloatingCallActivation, type RectLike } from './floating-call-guard.js';
 import {
   buildDesktopContext,
   buildScreenDescriptionRequest,
@@ -338,6 +339,8 @@ function positionChatAppWindow(win: BrowserWindow): void {
 
 function showComposerWindow(): void {
   if (chatWindow === undefined || chatWindow.isDestroyed()) return;
+  lastExplicitChatShowAt = Date.now();
+  lastFloatingCallActionAt = 0;
   noteSummon();
   if (chatWindow.isMinimized()) {
     chatWindow.restore();
@@ -353,6 +356,8 @@ function showComposerWindow(): void {
 
 function showChatWindow(draft?: ComposerDraftTransfer): void {
   if (chatWindow === undefined || chatWindow.isDestroyed()) return;
+  lastExplicitChatShowAt = Date.now();
+  lastFloatingCallActionAt = 0;
   noteSummon();
   if (chatWindow.isMinimized()) {
     chatWindow.restore();
@@ -942,28 +947,30 @@ function positionCallModeWindows(): void {
 
 let lastOrbState: RendererStateReport | undefined;
 let lastFloatingCallActionAt = 0;
+let lastExplicitChatShowAt = 0;
 
-function isCursorOverFloatingCallUI(): boolean {
-  if (!orbVisible) return false;
-  try {
-    const pt = screen.getCursorScreenPoint();
-    const pad = 14;
-    for (const win of [orbWindow, callMuteWindow, callEndWindow]) {
-      if (win === undefined || win.isDestroyed() || !win.isVisible()) continue;
-      const b = win.getBounds();
-      if (
-        pt.x >= b.x - pad &&
-        pt.x <= b.x + b.width + pad &&
-        pt.y >= b.y - pad &&
-        pt.y <= b.y + b.height + pad
-      ) {
-        return true;
+function isFloatingCallActivationSuppressed(): boolean {
+  let cursor: { x: number; y: number } | null = null;
+  const buttonBounds: RectLike[] = [];
+  if (orbVisible) {
+    try {
+      cursor = screen.getCursorScreenPoint();
+      for (const win of [callMuteWindow, callEndWindow]) {
+        if (win === undefined || win.isDestroyed() || !win.isVisible()) continue;
+        buttonBounds.push(win.getBounds());
       }
+    } catch {
+      // ignore cursor lookup errors
     }
-  } catch {
-    // ignore cursor lookup errors
   }
-  return false;
+  return shouldSuppressFloatingCallActivation({
+    now: Date.now(),
+    orbVisible,
+    lastFloatingCallActionAt,
+    lastExplicitChatShowAt,
+    cursor,
+    buttonBounds,
+  });
 }
 
 function isChatWindowFocused(): boolean {
@@ -1397,6 +1404,7 @@ async function createCallButtonWindow(action: 'mute' | 'end'): Promise<BrowserWi
     width: CALL_BTN_SIZE,
     height: CALL_BTN_SIZE,
     ...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
+    acceptFirstMouse: true,
     show: false,
     frame: false,
     transparent: true,
@@ -1516,7 +1524,16 @@ async function createChatWindow(): Promise<BrowserWindow> {
       syncOrbForState(lastOrbState);
     }
   };
-  win.on('focus', syncOrbOnWindowChange);
+  win.on('focus', () => {
+    // Clicking the floating macOS call buttons (mute / hang up) can activate the Electron
+    // app and raise an unfocused background chat window. Keep it hidden instead of popping open.
+    if (process.platform === 'darwin' && isFloatingCallActivationSuppressed()) {
+      lastFloatingCallActionAt = Date.now();
+      win.hide();
+      return;
+    }
+    syncOrbOnWindowChange();
+  });
   win.on('blur', syncOrbOnWindowChange);
   win.on('show', syncOrbOnWindowChange);
   win.on('hide', syncOrbOnWindowChange);
@@ -3031,7 +3048,7 @@ if (!gotSingleInstanceLock) {
   app.on('activate', () => {
     // Clicking the floating macOS call buttons (mute / hang up) fires activate on mousedown
     // before the renderer click IPC arrives, so guard both by cursor hit-test and timestamp.
-    if (isCursorOverFloatingCallUI() || Date.now() - lastFloatingCallActionAt < 750) return;
+    if (isFloatingCallActivationSuppressed()) return;
     showChatWindow();
   });
 
