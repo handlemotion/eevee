@@ -397,6 +397,46 @@ test('searchUserTasks and buildEeveeTurnContext fall back to parsing stdout when
   assert.match(formatted, /D 4\+5 and 6/);
 });
 
+test('reportTaskCompletionToChat attaches saved image artifacts to chat_messages.meta_json and chat.upsert', async () => {
+  const { sqlite, env, broadcasted } = createTestEnv();
+
+  const out = await reportTaskCompletionToChat({
+    env,
+    userId: 'user-1',
+    taskId: 'task-dune-img',
+    status: 'completed',
+    previousStatus: 'running',
+    description: 'Check Dune 8pm seat map',
+    result: 'The 8:00 pm show in Sala 13 is wide open. Best 3-seat option: D 4+5 and 6.',
+    images: [
+      {
+        id: 'art-seatmap-1',
+        title: 'Cinemex Manacar Sala 13 Seat Map',
+        mimeType: 'image/png',
+        taskId: 'task-dune-img',
+        artifactId: 'art-seatmap-1',
+      },
+    ],
+  });
+
+  assert.equal(out.posted, true);
+  const row = sqlite
+    .prepare("select text, meta_json as metaJson from chat_messages where user_id = 'user-1' and role = 'assistant'")
+    .get() as { text: string; metaJson: string | null } | undefined;
+  assert.ok(row?.metaJson);
+  const meta = JSON.parse(row!.metaJson!) as { images?: Array<{ id: string; taskId: string; artifactId: string }> };
+  assert.equal(meta.images?.length, 1);
+  assert.equal(meta.images![0]!.artifactId, 'art-seatmap-1');
+
+  const upsert = broadcasted.find(
+    (b) => (b.event as Record<string, unknown> | undefined)?.type === 'chat.upsert',
+  );
+  const msgs = ((upsert?.event as Record<string, unknown> | undefined)?.messages ?? []) as Array<{
+    meta?: { images?: Array<{ id: string }> };
+  }>;
+  assert.equal(msgs[0]?.meta?.images?.[0]?.id, 'art-seatmap-1');
+});
+
 test('server index and TaskCoordinator wire reportTaskCompletionToChat on task completion and watchdog timeout', () => {
   const indexSrc = readFileSync(fileURLToPath(new URL('../src/index.ts', import.meta.url)), 'utf8');
   const coordSrc = readFileSync(fileURLToPath(new URL('../src/do/task-coordinator.ts', import.meta.url)), 'utf8');

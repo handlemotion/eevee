@@ -1,9 +1,97 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
-import { memo, useMemo, type MouseEvent } from 'react';
-import type { ChatAttachment, SyncedChatMessage } from '../api.js';
+import { deriveTaskTitle, type TaskStep, type TaskUpdateItem } from '@eevee/shared';
+import { memo, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { MorphBubble } from './MorphBubble.js';
 import { StatusDot } from './Primitives.js';
+
+const artifactImageCache = new Map<string, string>();
+
+function isSafeImageSrc(src: string | undefined): src is string {
+  return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
+}
+
+function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
+  const cacheKey = image.taskId && image.artifactId ? `${image.taskId}:${image.artifactId}` : null;
+  const initialSrc = isSafeImageSrc(image.url)
+    ? image.url
+    : cacheKey
+      ? (artifactImageCache.get(cacheKey) ?? null)
+      : null;
+  const [src, setSrc] = useState<string | null>(initialSrc);
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (src || !cacheKey || !image.taskId || !image.artifactId) return;
+    let cancelled = false;
+    api<{ artifact?: { content?: string } }>(
+      `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`,
+    )
+      .then((res) => {
+        const content = res.artifact?.content;
+        if (cancelled || !isSafeImageSrc(content)) return;
+        artifactImageCache.set(cacheKey, content);
+        setSrc(content);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [src, cacheKey, image.taskId, image.artifactId]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded]);
+
+  if (!src) {
+    return (
+      <div
+        aria-label={image.title || 'Loading image'}
+        className="h-[140px] w-[220px] animate-pulse rounded-[16px] bg-[var(--dork-bubble)]"
+      />
+    );
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setExpanded(true)}
+        className="block cursor-zoom-in overflow-hidden rounded-[16px] border border-[var(--card-border)] bg-[var(--dork-bubble)] p-0 text-left transition-opacity hover:opacity-95"
+      >
+        <img
+          src={src}
+          alt={image.title || 'Attachment'}
+          loading="lazy"
+          decoding="async"
+          className="block max-h-[260px] max-w-[300px] object-contain sm:max-w-[360px]"
+        />
+      </button>
+      {expanded ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={image.title || 'Image preview'}
+          onClick={() => setExpanded(false)}
+          className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <img
+            src={src}
+            alt={image.title || 'Attachment'}
+            className="max-h-[90vh] max-w-[92vw] rounded-[14px] object-contain shadow-2xl"
+          />
+        </div>
+      ) : null}
+    </>
+  );
+}
+import { TaskOrbShader } from './TaskOrbShader.js';
 
 export interface UserBubbleEntry {
   id: string;
@@ -35,6 +123,163 @@ export interface CallBubbleEntry {
   callCount?: number;
   totalDurationMs?: number;
 }
+
+export type TaskBubbleStatus =
+  | 'queued'
+  | 'provisioning'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface TaskBubbleEntry {
+  id: string;
+  kind: 'task';
+  taskId: string;
+  title?: string;
+  description: string;
+  target: 'cloud' | 'computer' | 'boat';
+  status: TaskBubbleStatus;
+  result?: string;
+  error?: string;
+  steps?: TaskStep[];
+  updates?: TaskUpdateItem[];
+  pauseMessage?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+}
+
+export function TaskStatusIcon({
+  status,
+  size = 16,
+}: {
+  status: TaskBubbleStatus;
+  size?: number;
+}) {
+  if (status === 'completed') {
+    return (
+      <svg
+        aria-hidden="true"
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        fill="none"
+        className="shrink-0 text-[#30d158]"
+      >
+        <path
+          d="M3.2 8.4L6.4 11.5L12.8 4.8"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (status === 'paused') {
+    return (
+      <svg
+        aria-hidden="true"
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        fill="none"
+        className="shrink-0 text-[#ff9f0a]"
+      >
+        <rect x="4" y="3.5" width="2.6" height="9" rx="1.1" fill="currentColor" />
+        <rect x="9.4" y="3.5" width="2.6" height="9" rx="1.1" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <svg
+        aria-hidden="true"
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        fill="none"
+        className="shrink-0 text-[#ff453a]"
+      >
+        <path
+          d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  if (status === 'cancelled') {
+    return (
+      <svg
+        aria-hidden="true"
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        fill="none"
+        className="shrink-0 text-white/45"
+      >
+        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.6" />
+        <path d="M5 11L11 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  // Queued / provisioning / running: black sphere with organic, asymmetric internal rim shader.
+  return <TaskOrbShader size={size} />;
+}
+
+export const TaskBubble = memo(function TaskBubble({
+  entry,
+  isRun,
+  afterCall,
+  animate,
+  onClick,
+}: {
+  entry: TaskBubbleEntry;
+  isRun: boolean;
+  afterCall: boolean;
+  animate?: boolean;
+  onClick: (entry: TaskBubbleEntry) => void;
+}) {
+  const isRunning =
+    entry.status === 'queued' || entry.status === 'provisioning' || entry.status === 'running';
+  const label = useMemo(
+    () => deriveTaskTitle(entry.description, entry.title, 72),
+    [entry.description, entry.title],
+  );
+
+  return (
+    <div
+      className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex items-start ${
+        afterCall ? 'mt-0' : isRun ? 'mt-1.5' : 'mt-5'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => onClick(entry)}
+        title={formatTimestamp(entry.createdAt)}
+        data-testid={`task-pill-${entry.taskId}`}
+        className={`eevee-task-pill ${isRunning ? 'eevee-task-pill-active ' : ''}group inline-flex max-w-[86%] cursor-pointer items-center gap-2 rounded-full border border-white/[0.08] px-3.5 py-[8px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[background-color,transform] duration-150 active:scale-[0.985] sm:max-w-[80%]`}
+      >
+        <TaskStatusIcon status={entry.status} size={18} />
+        <span
+          className={`min-w-0 truncate ${
+            isRunning
+              ? 'eevee-task-shimmer'
+              : entry.status === 'cancelled'
+                ? 'text-white/55'
+                : 'text-white/95'
+          }`}
+        >
+          {label}
+        </span>
+      </button>
+    </div>
+  );
+});
 
 function formatTimestamp(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -169,26 +414,39 @@ export const AssistantBubble = memo(function AssistantBubble({
     />
   );
 
+  const images = entry.meta?.images ?? [];
+  const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
+
   return (
     <div
-      className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex items-end ${
+      className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex flex-col items-start ${
         afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'
       }`}
     >
-      {entry.streaming ? (
-        <MorphBubble
-          morphKey={entry.error ? 'error' : !entry.text ? 'typing' : 'text'}
-          data-selectable
-          title={formatTimestamp(entry.at)}
-          className={bubbleClass}
-        >
-          {body}
-        </MorphBubble>
-      ) : (
-        <div data-selectable title={formatTimestamp(entry.at)} className={bubbleClass}>
-          {body}
+      {images.length > 0 ? (
+        <div className={`${hasTextBubble ? 'mb-1.5 ' : ''}flex flex-wrap items-start gap-1.5`}>
+          {images.map((img) => (
+            <AssistantImageAttachment key={img.id} image={img} />
+          ))}
         </div>
-      )}
+      ) : null}
+
+      {hasTextBubble ? (
+        entry.streaming ? (
+          <MorphBubble
+            morphKey={entry.error ? 'error' : !entry.text ? 'typing' : 'text'}
+            data-selectable
+            title={formatTimestamp(entry.at)}
+            className={bubbleClass}
+          >
+            {body}
+          </MorphBubble>
+        ) : (
+          <div data-selectable title={formatTimestamp(entry.at)} className={bubbleClass}>
+            {body}
+          </div>
+        )
+      ) : null}
     </div>
   );
 });

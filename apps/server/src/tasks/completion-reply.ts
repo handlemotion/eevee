@@ -15,7 +15,7 @@ import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptTextCompletion } from '../openai/responses-chat.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
-import { postEeveeChatMessage } from './notify.js';
+import { postEeveeChatMessage, type ChatImageAttachment } from './notify.js';
 
 const SYNTHESIS_TIMEOUT_MS = 12_000;
 const RECENT_CHAT_HISTORY_LIMIT = 8;
@@ -38,6 +38,7 @@ export interface TaskCompletionReplyInput {
   stdout?: string | null;
   stderr?: string | null;
   error?: string | null;
+  images?: ChatImageAttachment[];
   /** Optional dependency injection for deterministic unit tests. */
   fetchImpl?: typeof fetch;
   postMessageImpl?: typeof postEeveeChatMessage;
@@ -141,6 +142,7 @@ function buildCompletionPrompts(input: {
   stdout?: string | null;
   stderr?: string | null;
   error?: string | null;
+  imageCount?: number;
 }): { systemInstruction: string; userPrompt: string } {
   const historyBlock = input.recentHistory
     .slice(-8)
@@ -167,6 +169,9 @@ function buildCompletionPrompts(input: {
     historyBlock ? `Recent conversation:\n${historyBlock}` : '',
     `Work summary: ${input.description.trim().slice(0, 400)}`,
     `Outcome status: ${input.status}`,
+    input.imageCount && input.imageCount > 0
+      ? `Attached images: ${input.imageCount} screenshot/image attachment(s) will be sent with this message, so skip ASCII diagrams and focus on the concise key takeaways.`
+      : '',
     `Outcome details:\n${rawResult}`,
     'Write the chat message to send the user right now:',
   ]
@@ -273,6 +278,7 @@ export async function reportTaskCompletionToChat(
     stdout: input.stdout,
     stderr: input.stderr,
     error: input.error,
+    imageCount: input.images?.length ?? 0,
   });
 
   let reply = '';
@@ -345,7 +351,12 @@ export async function reportTaskCompletionToChat(
     return { posted: false, skippedReason: 'empty' };
   }
 
-  const posted = await postMessage(input.env, input.userId, reply);
+  const posted = await postMessage(
+    input.env,
+    input.userId,
+    reply,
+    input.images && input.images.length > 0 ? { images: input.images } : undefined,
+  );
   return {
     posted: Boolean(posted),
     mode,

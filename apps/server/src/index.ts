@@ -2058,18 +2058,35 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   ) {
     scheduleWaitUntil(
       c,
-      reportTaskCompletionToChat({
-        env: c.env,
-        userId: user.id,
-        taskId,
-        status,
-        previousStatus: existing?.status ?? null,
-        description: existing?.description ?? '',
-        result: parsed.result,
-        stdout,
-        stderr,
-        error: body.error ?? null,
-      }).catch(() => {}),
+      (async () => {
+        const savedArtifacts =
+          status === 'completed'
+            ? await listTaskArtifacts(c.env, user.id, taskId).catch(() => [])
+            : [];
+        const images = savedArtifacts
+          .filter((a) => a.kind === 'image')
+          .slice(0, 4)
+          .map((a) => ({
+            id: a.id,
+            title: a.title,
+            ...(a.mimeType ? { mimeType: a.mimeType } : {}),
+            taskId,
+            artifactId: a.id,
+          }));
+        await reportTaskCompletionToChat({
+          env: c.env,
+          userId: user.id,
+          taskId,
+          status,
+          previousStatus: existing?.status ?? null,
+          description: existing?.description ?? '',
+          result: parsed.result,
+          stdout,
+          stderr,
+          error: body.error ?? null,
+          ...(images.length > 0 ? { images } : {}),
+        });
+      })().catch(() => {}),
     );
   }
 
