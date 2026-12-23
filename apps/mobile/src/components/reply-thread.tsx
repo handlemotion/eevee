@@ -52,16 +52,12 @@ export interface ActiveReplyThread {
 export function ReplyThreadOverlay({
   thread,
   entries,
-  streaming,
   onSend,
-  onStop,
   onClose,
 }: {
   thread: ActiveReplyThread;
   entries: ChatEntry[];
-  streaming: boolean;
   onSend: (text: string, attachments: ChatAttachment[], replyTo: ReplyTo) => void;
-  onStop: () => void;
   onClose: () => void;
 }) {
   const { colors, scheme } = useTheme();
@@ -248,13 +244,11 @@ export function ReplyThreadOverlay({
             }}
           >
             <Composer
-              streaming={streaming}
               placeholder="Reply"
               inputRef={inputRef}
               onSend={(text, attachments) => {
                 onSend(text, attachments, thread.root);
               }}
-              onStop={onStop}
             />
           </View>
         </KeyboardStickyView>

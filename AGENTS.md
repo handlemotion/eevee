@@ -8,6 +8,8 @@
 - Scheduled check-ins and watches are **hidden internal plumbing** managed by Eevee through its tools—never expose them as a separate UI list or dashboard.
 - Phones (the iPhone app and phone browsers) never show the time beside a bubble. Holding a message lifts it and opens a menu with its date and time, Reply and Copy.
 - Inline chat cards (MCP connect, secure inputs, payment approvals, paused tasks, confirmations) stay narrower than full-width message bubbles (`max-w-[380px]` on web/desktop, `82%` / `maxWidth: 380` on iPhone).
+- Eevee is a person you message, not a prompt box: the composer has no Stop button while a reply is on its way, only Send.
+- Dropping images anywhere in the web or desktop window attaches them to the composer on screen (`ImageDropZone`).
 - A reply quotes the message it answers inside its own bubble. The quote is stored in `meta.replyTo` and reaches the model through `withReplyContext` (`packages/shared/src/chat-reply.ts`).
 
 ## App Shell

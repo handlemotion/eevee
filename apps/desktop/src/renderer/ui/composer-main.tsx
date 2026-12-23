@@ -88,7 +88,7 @@ function ComposerApp() {
         attachments={attachments}
         onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
         onPickImages={() => void handlePickImages()}
-        onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
+        onAddImages={(images) => setAttachments((prev) => [...prev, ...images].slice(0, 6))}
         onSubmit={() => void handleSubmit()}
         onEscape={() => bridge?.hideComposerWindow()}
       />

@@ -1,4 +1,4 @@
-import { MESSAGE_TEXT, type ReplyTo } from '@eevee/shared';
+import { COMPOSER_PLACEHOLDER, MESSAGE_TEXT, type ReplyTo } from '@eevee/shared';
 import { Host } from '@expo/ui';
 import { Button as MenuButton, Image as SymbolImage, Menu } from '@expo/ui/swift-ui';
 import { accessibilityLabel, contentShape, frame, shapes } from '@expo/ui/swift-ui/modifiers';
@@ -19,25 +19,21 @@ import { pickChatImages } from '@/utils/pick-images';
 const MAX_ATTACHMENTS = 6;
 
 interface Props {
-  streaming: boolean;
   /** The message being answered, quoted above the text until it is sent or removed. */
   replyTo?: ReplyTo | null;
   onCancelReply?: () => void;
   placeholder?: string;
   inputRef: Ref<ComponentRef<typeof TextInput>>;
   onSend: (text: string, attachments: ChatAttachment[]) => void;
-  onStop: () => void;
 }
 
-export function Composer({ streaming, replyTo = null, onCancelReply, placeholder = 'Ask Eevee', inputRef, onSend, onStop }: Props) {
+export function Composer({ replyTo = null, onCancelReply, placeholder = COMPOSER_PLACEHOLDER, inputRef, onSend }: Props) {
   const { colors, scheme } = useTheme();
   const toast = useToast();
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const hasPayload = text.trim() !== '' || attachments.length > 0;
-  const stops = streaming && !hasPayload;
-  const active = hasPayload || streaming;
 
   const attach = async (source: 'library' | 'camera') => {
     const left = MAX_ATTACHMENTS - attachments.length;
@@ -54,10 +50,6 @@ export function Composer({ streaming, replyTo = null, onCancelReply, placeholder
   };
 
   const submit = () => {
-    if (stops) {
-      onStop();
-      return;
-    }
     if (!hasPayload) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     onSend(text, attachments);
@@ -183,9 +175,9 @@ export function Composer({ streaming, replyTo = null, onCancelReply, placeholder
         />
         <PressableScale
           onPress={submit}
-          disabled={!active}
+          disabled={!hasPayload}
           hitSlop={6}
-          accessibilityLabel={stops ? 'Stop' : 'Send'}
+          accessibilityLabel="Send"
           style={{
             width: 48,
             height: 38,
@@ -194,14 +186,10 @@ export function Composer({ streaming, replyTo = null, onCancelReply, placeholder
             alignItems: 'center',
             justifyContent: 'center',
             borderRadius: 19,
-            backgroundColor: active ? colors.sendBg : colors.sendDisabledBg,
+            backgroundColor: hasPayload ? colors.sendBg : colors.sendDisabledBg,
           }}
         >
-          {stops ? (
-            <View style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: colors.sendFg }} />
-          ) : (
-            <ArrowUpIcon size={20} color={active ? colors.sendFg : colors.sendDisabledFg} />
-          )}
+          <ArrowUpIcon size={20} color={hasPayload ? colors.sendFg : colors.sendDisabledFg} />
         </PressableScale>
       </View>
     </View>

@@ -178,7 +178,6 @@ export interface GranolaBridge {
     attachments?: ChatAttachment[];
     fromComposer?: boolean;
   }): Promise<void>;
-  stopChatStream(): Promise<void>;
   cancelChatTask(entryId: string): Promise<void>;
   deleteChatEntry(entryId: string): Promise<void>;
   insertContextDivider(): Promise<void>;
