@@ -1,11 +1,19 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
-import { deriveTaskTitle, type TaskStep, type TaskUpdateItem } from '@eevee/shared';
-import { memo, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import {
+  deriveTaskTitle,
+  type TaskArtifact,
+  type TaskArtifactSummary,
+  type TaskStep,
+  type TaskUpdateItem,
+} from '@eevee/shared';
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
+import { EeveeOrb } from './Orb.js';
 import { StatusDot } from './Primitives.js';
+import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from './SmoothHeight.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
 import { TaskPillShader } from './TaskPillShader.js';
 
@@ -242,6 +250,169 @@ export function TaskStatusIcon({
   return <TaskOrbShader size={size} />;
 }
 
+function InlineTaskPreviewScreen({
+  entry,
+  onExpandBig,
+}: {
+  entry: TaskBubbleEntry;
+  onExpandBig: () => void;
+}) {
+  const isActive =
+    entry.status === 'queued' ||
+    entry.status === 'provisioning' ||
+    entry.status === 'running' ||
+    entry.status === 'paused';
+  const isCloud = entry.target === 'cloud' || entry.target === 'boat';
+  const showLiveVnc = isActive && isCloud;
+
+  const [vncState, setVncState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
+  const [frameSrc, setFrameSrc] = useState<string | null>(() => {
+    const cached = artifactImageCache.get(`task-frame:${entry.taskId}`);
+    return cached ?? null;
+  });
+  const [frameLoading, setFrameLoading] = useState(!showLiveVnc && !frameSrc);
+  const vncContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Live noVNC stream while task is active on cloud.
+  useEffect(() => {
+    if (!showLiveVnc) return;
+    const container = vncContainerRef.current;
+    if (!container) return;
+
+    let disposed = false;
+    let rfbRef: { disconnect: () => void } | null = null;
+    let disconnected = false;
+    setVncState('connecting');
+
+    void import('@novnc/novnc')
+      .then(({ default: RFB }) => {
+        if (disposed || !vncContainerRef.current) return;
+        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${wsProto}//${window.location.host}/v1/tasks/${encodeURIComponent(entry.taskId)}/vnc/ws`;
+        const rfb = new RFB(vncContainerRef.current, wsUrl, { wsProtocols: ['binary'] });
+        rfb.scaleViewport = true;
+        rfb.resizeSession = false;
+        rfb.viewOnly = true;
+        rfb.background = '#0d0d0f';
+        rfb.qualityLevel = 6;
+        rfb.compressionLevel = 2;
+        rfbRef = rfb;
+        rfb.addEventListener('connect', () => {
+          if (!disposed) setVncState('connected');
+        });
+        rfb.addEventListener('disconnect', () => {
+          disconnected = true;
+          if (!disposed) setVncState('disconnected');
+        });
+      })
+      .catch(() => {
+        if (!disposed) setVncState('disconnected');
+      });
+
+    return () => {
+      disposed = true;
+      if (rfbRef && !disconnected) {
+        try {
+          rfbRef.disconnect();
+        } catch {}
+      }
+    };
+  }, [showLiveVnc, entry.taskId]);
+
+  // Load last captured image frame for completed/inactive tasks.
+  useEffect(() => {
+    if (showLiveVnc) return;
+    if (frameSrc) {
+      setFrameLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setFrameLoading(true);
+    api<{ task?: { artifacts?: TaskArtifactSummary[] } }>(
+      `/v1/tasks/${encodeURIComponent(entry.taskId)}`,
+    )
+      .then(async (res) => {
+        if (cancelled) return;
+        const list = res.task?.artifacts ?? [];
+        let lastImg: TaskArtifactSummary | null = null;
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          if (list[i]!.kind === 'image') {
+            lastImg = list[i]!;
+            break;
+          }
+        }
+        if (!lastImg) return;
+        const artRes = await api<{ artifact?: TaskArtifact }>(
+          `/v1/tasks/${encodeURIComponent(entry.taskId)}/artifacts/${encodeURIComponent(lastImg.id)}`,
+        );
+        if (cancelled) return;
+        const content = artRes.artifact?.content;
+        if (isSafeImageSrc(content)) {
+          artifactImageCache.set(`task-frame:${entry.taskId}`, content);
+          setFrameSrc(content);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setFrameLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showLiveVnc, entry.taskId, frameSrc]);
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label="Open full task preview"
+      onClick={onExpandBig}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onExpandBig();
+        }
+      }}
+      className={`relative aspect-[16/10] w-full cursor-pointer overflow-hidden ${CHAT_CARD_SURFACE_CLASS}`}
+    >
+      {showLiveVnc ? (
+        <div className="relative h-full w-full bg-[#0d0d0f]">
+          <div ref={vncContainerRef} className="pointer-events-none h-full w-full" />
+          {vncState !== 'connected' ? (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0d0d0f] px-4 text-center">
+              <EeveeOrb size="sm" dark />
+              <span className="text-[12px] font-medium text-white/75">
+                {entry.status === 'queued' || entry.status === 'provisioning'
+                  ? "Waking Eevee's Machine…"
+                  : "Connecting to Eevee's Machine…"}
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : frameSrc ? (
+        <img
+          src={frameSrc}
+          alt={entry.title || entry.description}
+          draggable={false}
+          className="h-full w-full object-contain"
+        />
+      ) : frameLoading ? (
+        <div className="flex h-full w-full items-center justify-center bg-[#0d0d0f]">
+          <EeveeOrb size="sm" dark />
+        </div>
+      ) : (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0d0d0f] px-5 text-center text-white/60">
+          <TaskStatusIcon status={entry.status} size={22} />
+          <p className="m-0 line-clamp-2 max-w-[300px] text-[12.5px] leading-snug">
+            {entry.result?.trim() || entry.error || entry.description}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const TaskBubble = memo(function TaskBubble({
   entry,
   isRun,
@@ -255,11 +426,36 @@ export const TaskBubble = memo(function TaskBubble({
   animate?: boolean;
   onClick: (entry: TaskBubbleEntry) => void;
 }) {
+  const [inlineExpanded, setInlineExpanded] = useState(false);
   const isRunning =
     entry.status === 'queued' || entry.status === 'provisioning' || entry.status === 'running';
   const label = useMemo(
     () => deriveTaskTitle(entry.description, entry.title, 72),
     [entry.description, entry.title],
+  );
+
+  const pillContent = (
+    <>
+      {isRunning ? <TaskPillShader /> : null}
+      {isRunning ? (
+        <span className="relative z-10 inline-flex shrink-0 -translate-y-[1px]">
+          <MiniOrb size="2xs" dark />
+        </span>
+      ) : (
+        <TaskStatusIcon status={entry.status} size={15} />
+      )}
+      <span
+        className={`relative z-10 min-w-0 truncate ${
+          isRunning
+            ? 'eevee-task-shimmer'
+            : entry.status === 'cancelled'
+              ? 'text-white/55'
+              : 'text-white/95'
+        }`}
+      >
+        {label}
+      </span>
+    </>
   );
 
   return (
@@ -268,35 +464,64 @@ export const TaskBubble = memo(function TaskBubble({
         afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
-      <button
-        type="button"
-        onClick={() => onClick(entry)}
-        title={formatTimestamp(entry.createdAt)}
-        data-testid={`task-pill-${entry.taskId}`}
-        className={`eevee-task-pill group relative inline-flex max-w-[86%] cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pl-2.5 pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[background-color,transform] duration-150 active:scale-[0.985] sm:max-w-[80%] ${
-          isRunning ? '' : 'border border-white/[0.08]'
-        }`}
-      >
-        {isRunning ? <TaskPillShader /> : null}
-        {isRunning ? (
-          <span className="relative z-10 inline-flex shrink-0 -translate-y-[1px]">
-            <MiniOrb size="2xs" dark />
-          </span>
+      <SmoothHeight className={inlineExpanded ? CHAT_CARD_WIDTH_CLASS : 'max-w-[86%] sm:max-w-[80%]'}>
+        {inlineExpanded ? (
+          <div className="relative" data-testid={`task-inline-card-${entry.taskId}`}>
+            <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
+
+            {/* Floating bottom-center task pill + circular minimize button inside the card */}
+            <div className="pointer-events-none absolute inset-x-3 bottom-2.5 z-10 flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClick(entry);
+                }}
+                data-testid={`task-pill-${entry.taskId}`}
+                className={`eevee-task-pill pointer-events-auto group relative inline-flex max-w-[calc(100%-42px)] cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pl-3 pr-4 py-[8px] text-left text-[13px] leading-[1.3] font-medium text-white transition-[background-color,transform] duration-150 active:scale-[0.985] ${
+                  isRunning ? '' : 'border border-white/[0.1]'
+                }`}
+              >
+                {pillContent}
+              </button>
+
+              <button
+                type="button"
+                aria-label="Minimize preview"
+                title="Minimize"
+                data-testid={`task-minimize-${entry.taskId}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setInlineExpanded(false);
+                }}
+                className="pointer-events-auto inline-flex size-[34px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/[0.1] bg-[#161618]/95 text-white/85 backdrop-blur-md transition-[background-color,transform,color] duration-150 hover:bg-[#222226] hover:text-white active:scale-[0.94]"
+              >
+                <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M6.5 2.5V6.5H2.5M9.5 13.5V9.5H13.5"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            </div>
+          </div>
         ) : (
-          <TaskStatusIcon status={entry.status} size={15} />
+          <button
+            type="button"
+            onClick={() => setInlineExpanded(true)}
+            title={formatTimestamp(entry.createdAt)}
+            data-testid={`task-pill-${entry.taskId}`}
+            className={`eevee-task-pill group relative inline-flex max-w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pl-2.5 pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[background-color,transform] duration-150 active:scale-[0.985] ${
+              isRunning ? '' : 'border border-white/[0.08]'
+            }`}
+          >
+            {pillContent}
+          </button>
         )}
-        <span
-          className={`relative z-10 min-w-0 truncate ${
-            isRunning
-              ? 'eevee-task-shimmer'
-              : entry.status === 'cancelled'
-                ? 'text-white/55'
-                : 'text-white/95'
-          }`}
-        >
-          {label}
-        </span>
-      </button>
+      </SmoothHeight>
     </div>
   );
 });
