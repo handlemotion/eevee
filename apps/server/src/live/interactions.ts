@@ -205,6 +205,19 @@ export function sanitizeParametersForOpenAi(parameters: unknown): Record<string,
   return clean;
 }
 
+/** Reads the provider's own message out of an OpenAI or Google `{ error: { message } }` body. */
+async function readProviderError(res: Response): Promise<string> {
+  const text = await res.text().catch(() => '');
+  let reason = text;
+  try {
+    const parsed = JSON.parse(text) as { error?: { message?: unknown } } | null;
+    if (typeof parsed?.error?.message === 'string') reason = parsed.error.message;
+  } catch {
+    // Not JSON: keep the raw body.
+  }
+  return reason.replace(/\s+/g, ' ').trim().slice(0, 220);
+}
+
 export async function createCloudLiveInteraction(
   env: Env,
   userId: string,
@@ -428,8 +441,8 @@ export async function createCloudLiveInteraction(
       });
 
       if (!liveRes.ok) {
-        const text = await liveRes.text().catch(() => '');
-        throw new Error(`Could not create OpenAI GPT-Live session (${liveRes.status}): ${text.slice(0, 220)}`);
+        const reason = await readProviderError(liveRes);
+        throw new Error(`Could not create OpenAI GPT-Live session (${liveRes.status}): ${reason}`);
       }
 
       const liveData = (await liveRes.json()) as {
@@ -479,8 +492,8 @@ export async function createCloudLiveInteraction(
     });
 
     if (!secretRes.ok) {
-      const text = await secretRes.text().catch(() => '');
-      throw new Error(`Could not create OpenAI Realtime session (${secretRes.status}): ${text.slice(0, 220)}`);
+      const reason = await readProviderError(secretRes);
+      throw new Error(`Could not create OpenAI Realtime session (${secretRes.status}): ${reason}`);
     }
 
     const secretData = (await secretRes.json()) as {
@@ -535,8 +548,8 @@ export async function createCloudLiveInteraction(
   });
 
   if (!createRes.ok) {
-    const text = await createRes.text().catch(() => '');
-    throw new Error(`Could not create Gemini Live session (${createRes.status}): ${text.slice(0, 220)}`);
+    const reason = await readProviderError(createRes);
+    throw new Error(`Could not create Gemini Live session (${createRes.status}): ${reason}`);
   }
 
   const created = (await createRes.json()) as { id?: string };
@@ -552,8 +565,8 @@ export async function createCloudLiveInteraction(
   );
 
   if (!tokenRes.ok) {
-    const text = await tokenRes.text().catch(() => '');
-    throw new Error(`Could not mint ephemeral voice token (${tokenRes.status}): ${text.slice(0, 220)}`);
+    const reason = await readProviderError(tokenRes);
+    throw new Error(`Could not mint ephemeral voice token (${tokenRes.status}): ${reason}`);
   }
 
   const tokenData = (await tokenRes.json()) as { auth_token?: string; expires_at?: string };

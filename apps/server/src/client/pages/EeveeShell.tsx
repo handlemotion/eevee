@@ -36,6 +36,7 @@ import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot } from '../components/Primitives.js';
 import { notify } from '../components/Toast.js';
 import { startWebVoiceCall, type WebVoiceCallHandle } from '../lib/web-voice-call.js';
+import { voiceErrorReason } from '../lib/voice-error.js';
 import { AppNav, SectionTabs, type AppNavSection } from '../components/AppNav.js';
 import type { SettingsTab } from './SettingsPage.js';
 
@@ -668,7 +669,11 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const voiceErrorAt = voiceError?.at;
   useEffect(() => {
     if (!voiceError || Date.now() - voiceError.at > 60_000) return;
-    notify.error('Voice call error', { id: 'voice-call-error', description: voiceError.message });
+    notify.error('Voice call error', {
+      id: 'voice-call-error',
+      description: voiceErrorReason(voiceError.message),
+      duration: 10_000,
+    });
     // Each snapshot is a new object; `at` identifies the error.
   }, [voiceErrorAt]);
 
