@@ -26,8 +26,8 @@ const LINEAR_MCP_REQUEST: Omit<McpConnectRequestView, 'createdAt'> = {
 };
 
 const SEED_TICKET_QR_SVG =
-  'data:image/svg+xml;base64,' +
-  btoa(
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240">` +
       `<rect width="240" height="240" rx="20" fill="#ffffff"/>` +
       `<rect x="24" y="24" width="60" height="60" rx="6" fill="#111111"/>` +
@@ -46,7 +46,7 @@ const SEED_TICKET_QR_SVG =
       `<rect x="184" y="130" width="28" height="28" fill="#111111"/>` +
       `<rect x="108" y="160" width="24" height="24" fill="#111111"/>` +
       `<rect x="148" y="172" width="40" height="20" fill="#111111"/>` +
-      `<text x="120" y="226" font-family="system-ui,sans-serif" font-size="11" font-weight="600" text-anchor="middle" fill="#666666">CINEMEX · F5 F6 F7 · SALA 3</text>` +
+      `<text x="120" y="226" font-family="system-ui,sans-serif" font-size="11" font-weight="600" text-anchor="middle" fill="#666666">UNITED · SFO to EWR · UA-849201</text>` +
       `</svg>`,
   );
 
@@ -57,10 +57,10 @@ const SEED_TICKET_PDF_DATA_URL =
     '%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n' +
       '2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n' +
       '3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 180] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj\n' +
-      '4 0 obj<< /Length 73 >>stream\nBT /F1 14 Tf 24 120 Td (Cinemex Manacar - Dune: Part Two) Tj 0 -24 Td (Sala 3 - 9:45 PM - Seats F5, F6, F7) Tj ET\nendstream\nendobj\n' +
+      '4 0 obj<< /Length 75 >>stream\nBT /F1 14 Tf 24 120 Td (United Airlines - SFO to EWR) Tj 0 -24 Td (Confirmation #UA-849201 - Gate B14) Tj ET\nendstream\nendobj\n' +
       '5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj\n' +
-      'xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000364 00000 n \n' +
-      'trailer<< /Size 6 /Root 1 0 R >>\nstartxref\n434\n%%EOF\n',
+      'xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000366 00000 n \n' +
+      'trailer<< /Size 6 /Root 1 0 R >>\nstartxref\n436\n%%EOF\n',
   );
 
 const CLOUDFLARE_MCP_REQUEST: Omit<McpConnectRequestView, 'createdAt'> = {
