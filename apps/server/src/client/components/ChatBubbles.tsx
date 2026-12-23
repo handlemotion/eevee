@@ -1,6 +1,13 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
 import {
   deriveTaskTitle,
+  formatClock,
+  formatDuration,
+  formatMonthDay,
+  MESSAGE_BUBBLE,
+  MESSAGE_TEXT,
+  MESSAGE_TIME,
+  TASK_PILL,
   type TaskArtifact,
   type TaskArtifactSummary,
   type TaskStep,
@@ -412,6 +419,19 @@ function InlineTaskPreviewScreen({
   );
 }
 
+/** Shared by the pill and the invisible copy that sizes it. The insets include its 1px border. */
+function taskPillStyle(isRunning: boolean) {
+  return {
+    height: TASK_PILL.height,
+    gap: TASK_PILL.gap,
+    paddingLeft: (isRunning ? TASK_PILL.orb : TASK_PILL.icon).inset - 1,
+    paddingRight: TASK_PILL.endInset - 1,
+    border: `1px solid ${TASK_PILL.border}`,
+    fontSize: TASK_PILL.fontSize,
+    lineHeight: `${TASK_PILL.lineHeight}px`,
+  };
+}
+
 export const TaskBubble = memo(function TaskBubble({
   entry,
   isRun,
@@ -455,7 +475,7 @@ export const TaskBubble = memo(function TaskBubble({
           <MiniOrb size="2xs" dark />
         </span>
       ) : (
-        <TaskStatusIcon status={entry.status} size={15} />
+        <TaskStatusIcon status={entry.status} size={TASK_PILL.icon.size} />
       )}
       <span
         className={`min-w-0 truncate ${
@@ -514,16 +534,15 @@ export const TaskBubble = memo(function TaskBubble({
             >
               <button
                 type="button"
-                title={inlineExpanded ? undefined : formatTimestamp(entry.createdAt)}
+                title={inlineExpanded ? undefined : formatClock(entry.createdAt)}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (inlineExpanded) onClick(entry);
                   else handleExpandInline();
                 }}
                 data-testid={`task-pill-${entry.taskId}`}
-                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full border border-white/[0.08] py-[11px] pr-4 text-left text-[15px] leading-[20px] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
-                  isRunning ? 'pl-3' : 'pl-3.5'
-                } ${inlineExpanded ? 'max-w-[calc(100%-52px)]' : 'max-w-full'}`}
+                style={taskPillStyle(isRunning)}
+                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center overflow-hidden rounded-full text-left font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${inlineExpanded ? 'max-w-[calc(100%-52px)]' : 'max-w-full'}`}
               >
                 {pillContent}
               </button>
@@ -566,11 +585,13 @@ export const TaskBubble = memo(function TaskBubble({
         ) : (
           <div
             aria-hidden="true"
-            className={`pointer-events-none invisible inline-flex max-w-full items-center gap-2.5 border border-transparent py-[11px] pr-4 text-[15px] leading-[20px] font-medium ${
-              isRunning ? 'pl-3' : 'pl-3.5'
-            }`}
+            style={taskPillStyle(isRunning)}
+            className="pointer-events-none invisible inline-flex max-w-full items-center font-medium"
           >
-            <span className={`inline-block shrink-0 ${isRunning ? 'size-[18px]' : 'size-[15px]'}`} />
+            <span
+              className="inline-block shrink-0"
+              style={{ width: (isRunning ? TASK_PILL.orb : TASK_PILL.icon).size }}
+            />
             <span className="truncate">{label}</span>
           </div>
         )}
@@ -579,14 +600,16 @@ export const TaskBubble = memo(function TaskBubble({
   );
 });
 
-function formatTimestamp(ms: number): string {
-  return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-}
-
 /** Message rows clip their paint (content-visibility), so they widen into the side gutters to fit the hover time. */
 const MESSAGE_ROW_CLASS = 'chat-row -mx-3.5 px-3.5 md:-mx-24 md:px-24';
 
-const MESSAGE_BUBBLE_CLASS = 'max-w-full break-words rounded-[24px] p-4 text-[15px] leading-[20px]';
+const MESSAGE_BUBBLE_CLASS = 'max-w-full break-words';
+const MESSAGE_BUBBLE_STYLE = {
+  padding: `${MESSAGE_BUBBLE.paddingY}px ${MESSAGE_BUBBLE.paddingX}px`,
+  borderRadius: MESSAGE_BUBBLE.borderRadius,
+  fontSize: MESSAGE_TEXT.desktop.fontSize,
+  lineHeight: `${MESSAGE_TEXT.desktop.lineHeight}px`,
+};
 
 /**
  * A message plus its date and time, revealed on hover: outside the column on the sender's side,
@@ -601,7 +624,6 @@ function MessageWithTime({
   at: number;
   children: ReactNode;
 }) {
-  const date = new Date(at);
   return (
     <div
       className={`group/message relative flex max-w-[86%] flex-col sm:max-w-[80%] ${
@@ -610,28 +632,24 @@ function MessageWithTime({
     >
       {children}
       <div
-        className={`pointer-events-none absolute bottom-0 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 ${
+        style={{
+          bottom: MESSAGE_TIME.bottom.desktop,
+          fontSize: MESSAGE_TIME.fontSize,
+          lineHeight: `${MESSAGE_TIME.lineHeight}px`,
+        }}
+        className={`pointer-events-none absolute whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 ${
           side === 'left'
             ? 'left-full ml-3 text-left md:right-full md:left-auto md:mr-6 md:ml-0 md:text-right'
             : 'right-full mr-3 text-right md:right-auto md:left-full md:mr-0 md:ml-6 md:text-left'
         }`}
       >
         <span className="block opacity-70">
-          {date.toLocaleDateString([], { month: 'short', day: 'numeric' })}
+          {formatMonthDay(at)}
         </span>
-        <span className="block">{formatTimestamp(at)}</span>
+        <span className="block">{formatClock(at)}</span>
       </div>
     </div>
   );
-}
-
-function formatDurationMs(durationMs: number): string {
-  const secs = Math.max(0, Math.round(durationMs / 1000));
-  if (secs < 60) return `${secs} ${secs === 1 ? 'sec' : 'secs'}`;
-  const mins = Math.floor(secs / 60);
-  const rem = secs % 60;
-  const minLabel = `${mins} ${mins === 1 ? 'min' : 'mins'}`;
-  return rem > 0 ? `${minLabel} ${rem}s` : minLabel;
 }
 
 export const CallBubble = memo(function CallBubble({
@@ -647,8 +665,8 @@ export const CallBubble = memo(function CallBubble({
   const callCount = entry.callCount ?? 1;
   const tooltip =
     !isLive && callCount > 1
-      ? `${callCount} calls · ${formatDurationMs(entry.totalDurationMs ?? 0)} total`
-      : formatTimestamp(entry.startedAt);
+      ? `${callCount} calls · ${formatDuration(entry.totalDurationMs ?? 0)} total`
+      : formatClock(entry.startedAt);
 
   return (
     <div
@@ -667,7 +685,7 @@ export const CallBubble = memo(function CallBubble({
           ? 'In a call'
           : callCount > 1
             ? `${callCount} calls`
-            : `Called for ${formatDurationMs((entry.endedAt ?? Date.now()) - entry.startedAt)}`}
+            : `Called for ${formatDuration((entry.endedAt ?? Date.now()) - entry.startedAt)}`}
       </span>
     </div>
   );
@@ -709,6 +727,7 @@ export const UserBubble = memo(function UserBubble({
         {entry.text ? (
           <div
             data-selectable
+            style={MESSAGE_BUBBLE_STYLE}
             className={`${MESSAGE_BUBBLE_CLASS} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
           >
             {entry.text}
@@ -778,12 +797,13 @@ export const AssistantBubble = memo(function AssistantBubble({
             <MorphBubble
               morphKey={entry.error ? 'error' : !entry.text ? 'typing' : 'text'}
               data-selectable
+              style={MESSAGE_BUBBLE_STYLE}
               className={bubbleClass}
             >
               {body}
             </MorphBubble>
           ) : (
-            <div data-selectable className={bubbleClass}>
+            <div data-selectable style={MESSAGE_BUBBLE_STYLE} className={bubbleClass}>
               {body}
             </div>
           )

@@ -3,7 +3,7 @@
 ## Chat UI & Proactivity
 - Eevee's chat is a **chat**, not a dashboard. Keep the conversation stream strictly to **message bubbles and attachments** (plus voice call rows).
 - Do not add inline labels, captions, urgency badges, metadata headers, status text, or dismiss/action buttons above or around message bubbles—proactive alerts and check-ins render as plain assistant chat bubbles.
-- The exceptions: a centered time divider ("Today 7:53 AM") where a new conversation starts after a long pause. Hovering a message also reveals its date and time beside the bubble, on the sender's side. Assistant bubbles carry no per-message avatar; Eevee's orb floats once, top center of the chat.
+- The exceptions: a centered time divider ("Today 7:53 AM") where a new conversation starts after a long pause. Hovering a message also reveals its date and time beside the bubble, on the sender's side (on iPhone, tapping it does). Assistant bubbles carry no per-message avatar; Eevee's orb floats once, top center of the chat.
 - Proactivity is a **core built-in behavior**, not a configurable settings panel: do not add Settings toggles/knobs for it, and do not block valuable messages with quiet-hours gates or artificial daily caps.
 - Scheduled check-ins and watches are **hidden internal plumbing** managed by Eevee through its tools—never expose them as a separate UI list or dashboard.
 
@@ -11,6 +11,13 @@
 - The main page is just the chat: no nav rail or bottom bar. The avatar (top right) opens Settings, whose pages (General, Tasks, Connections, Vault) show as horizontal tabs along the top; the back arrow or the avatar returns to the chat.
 - Memory has no page: Eevee manages it in the background.
 - Web and desktop render the same `EeveeShell` and must look the same. Do not fork the layout on `isDesktop`; desktop may only add window chrome (the draggable title strip and the update pill). Change the shell once, for both.
+
+## Every Surface: Web, Desktop And iPhone
+- A change to how Eevee looks or behaves must land on **all surfaces in the same PR**. Before calling it done, check each one, and say in the PR if one is left out and why.
+- Web and desktop share `apps/server/src/client`. The iPhone app (`apps/mobile`) is React Native with its own components, so a change to the web client never reaches it by itself: port it.
+- Values and logic both need (colors, bubble and pill sizes, time formats, timeline rules) live in `packages/shared` (`ui.ts`, `chat-time.ts`). Change them there, never as a copy in one app. The web's colors are CSS variables, so also update `styles.css`; `apps/server/test/ui-tokens.test.ts` fails when they differ.
+- Hover does not exist on iPhone: give anything behind hover a touch equivalent.
+- iPhone changes reach installed apps over the air on merge, unless they change native code (a new native library, `app.json`, `apps/mobile/modules`). Then raise `version` in `apps/mobile/app.json`.
 
 ## Previews: Always Share A Signed-In Link
 - The user opens previews in their own browser and cannot see this box's logs or inbox. Never share a bare preview URL that lands on the sign-in page.

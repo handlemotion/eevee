@@ -1,10 +1,6 @@
-import type { InputRequestView, McpConnectRequestView } from '@eevee/shared';
+import { LEGACY_VOICE_CALL_GAP_MS, SESSION_GAP_MS, type InputRequestView, type McpConnectRequestView } from '@eevee/shared';
 import type { ChatAttachment, ChatImageAttachment, CloudTask, SyncedChatMessage } from '@/api/types';
 import { isTaskActive } from './tasks';
-
-/** A pause this long between messages starts a new conversation (gets a time divider). */
-const SESSION_GAP_MS = 60 * 60_000;
-const LEGACY_VOICE_CALL_GAP_MS = 3 * 60_000;
 
 export interface UserEntry {
   id: string;

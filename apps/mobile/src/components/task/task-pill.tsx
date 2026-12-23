@@ -1,10 +1,10 @@
-import { deriveTaskTitle } from '@eevee/shared';
+import { deriveTaskTitle, TASK_PILL } from '@eevee/shared';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, useWindowDimensions, View } from 'react-native';
-import Animated, { interpolate, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated';
-import Svg, { Defs, Ellipse, Path, RadialGradient, Stop } from 'react-native-svg';
+import { Pressable, Text, useWindowDimensions, View } from 'react-native';
+import Animated, { interpolate, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import Svg, { Path } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { CloudTask } from '@/api/types';
 import { useArtifactImage } from '@/hooks/use-artifact-image';
@@ -15,18 +15,15 @@ import { isTaskActive, taskStatus } from '@/utils/tasks';
 import { Txt } from '../kit';
 import { Orb } from '../orb';
 import { PressableScale } from '../pressable-scale';
+import { ShimmerText } from '../shimmer-text';
 import { RESIZE_SPRING } from '../smooth-height';
 import { TaskStatusIcon } from './task-status-icon';
 
-/** The pill is dark in both themes, like on the web. */
-const PILL = '#141416';
 const SCREEN = '#0d0d0f';
 const CHAT_PADDING = 14;
-const MINIMIZE = 34;
+const MINIMIZE = TASK_PILL.height;
 
-const shimmer = { from: { opacity: 0.6 }, to: { opacity: 1 } };
-const driftRight = { from: { left: '-20%', opacity: 0.55 }, to: { left: '65%', opacity: 1 } } as const;
-const driftLeft = { from: { left: '65%', opacity: 1 }, to: { left: '-20%', opacity: 0.55 } } as const;
+const PILL_TEXT = { fontFamily: fonts.medium, fontSize: TASK_PILL.fontSize, lineHeight: TASK_PILL.lineHeight } as const;
 
 /** A task in the conversation: a pill that grows into a preview of its screen, then opens the task. */
 export function TaskPill({ task }: { task: CloudTask }) {
@@ -39,7 +36,7 @@ export function TaskPill({ task }: { task: CloudTask }) {
   const [measured, setMeasured] = useState(false);
   const progress = useSharedValue(0);
   const pillWidth = useSharedValue(0);
-  const pillHeight = useSharedValue(36);
+  const pillHeight = useSharedValue<number>(TASK_PILL.height);
 
   const available = windowWidth - CHAT_PADDING * 2;
   const cardWidth = Math.min(440, available);
@@ -76,17 +73,17 @@ export function TaskPill({ task }: { task: CloudTask }) {
 
   const content = (
     <>
-      {running ? <Orb size={18} /> : <TaskStatusIcon status={status} size={15} />}
+      {running ? <Orb size={TASK_PILL.orb.size} /> : <TaskStatusIcon status={status} size={TASK_PILL.icon.size} />}
       <PillTitle title={title} running={running} dimmed={status === 'cancelled'} />
     </>
   );
   const row = {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 9,
-    paddingLeft: running ? 10 : 14,
-    paddingRight: 16,
+    gap: TASK_PILL.gap,
+    paddingVertical: (TASK_PILL.height - TASK_PILL.lineHeight) / 2,
+    paddingLeft: (running ? TASK_PILL.orb : TASK_PILL.icon).inset,
+    paddingRight: TASK_PILL.endInset,
   } as const;
 
   return (
@@ -138,9 +135,9 @@ export function TaskPill({ task }: { task: CloudTask }) {
               hitSlop={expanded ? 0 : 4}
               accessibilityLabel={title}
               accessibilityHint={expanded ? 'Opens the task' : 'Shows a preview'}
-              style={[row, { overflow: 'hidden', borderRadius: 100, backgroundColor: PILL }]}
+              style={[row, { overflow: 'hidden', borderRadius: 100, backgroundColor: TASK_PILL.background }]}
             >
-              {running ? <PillGlow /> : <PillRim />}
+              <PillRim />
               {content}
             </PressableScale>
           </View>
@@ -150,7 +147,7 @@ export function TaskPill({ task }: { task: CloudTask }) {
                 onPress={() => resize(false)}
                 hitSlop={6}
                 accessibilityLabel="Minimize preview"
-                style={{ width: MINIMIZE, height: MINIMIZE, alignItems: 'center', justifyContent: 'center', borderRadius: MINIMIZE / 2, backgroundColor: PILL }}
+                style={{ width: MINIMIZE, height: MINIMIZE, alignItems: 'center', justifyContent: 'center', borderRadius: MINIMIZE / 2, backgroundColor: TASK_PILL.background }}
               >
                 <PillRim />
                 <Svg width={14} height={14} viewBox="0 0 16 16">
@@ -166,25 +163,11 @@ export function TaskPill({ task }: { task: CloudTask }) {
 }
 
 function PillTitle({ title, running, dimmed }: { title: string; running: boolean; dimmed: boolean }) {
-  const reduced = useReducedMotion();
+  if (running) return <ShimmerText text={title} style={PILL_TEXT} />;
   return (
-    <Animated.Text
-      numberOfLines={1}
-      style={[
-        { flexShrink: 1, fontFamily: fonts.medium, fontSize: 14, lineHeight: 18, color: dimmed ? '#949496' : '#f4f4f5' },
-        running && !reduced
-          ? {
-              animationName: shimmer,
-              animationDuration: 1100,
-              animationIterationCount: 'infinite',
-              animationDirection: 'alternate',
-              animationTimingFunction: 'ease-in-out',
-            }
-          : null,
-      ]}
-    >
+    <Text numberOfLines={1} style={[PILL_TEXT, { flexShrink: 1, color: dimmed ? '#949496' : '#f4f4f5' }]}>
       {title}
-    </Animated.Text>
+    </Text>
   );
 }
 
@@ -192,53 +175,8 @@ function PillRim() {
   return (
     <View
       pointerEvents="none"
-      style={{ position: 'absolute', inset: 0, borderRadius: 100, borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' }}
+      style={{ position: 'absolute', inset: 0, borderRadius: 100, borderWidth: 1, borderColor: TASK_PILL.border }}
     />
-  );
-}
-
-/** Warm and cool light drifting along the rim, standing in for the web's shader. */
-function PillGlow() {
-  return (
-    <View pointerEvents="none" style={{ position: 'absolute', inset: 0, borderRadius: 100, overflow: 'hidden' }}>
-      <Glow color="#ff7312" animation={driftRight} seconds={5} />
-      <Glow color="#66dbff" animation={driftLeft} seconds={7} />
-      <View
-        style={{ position: 'absolute', inset: 5, borderRadius: 100, backgroundColor: PILL, boxShadow: `0 0 4px 2px ${PILL}` }}
-      />
-      <PillRim />
-    </View>
-  );
-}
-
-function Glow({ color, animation, seconds }: { color: string; animation: typeof driftRight | typeof driftLeft; seconds: number }) {
-  const reduced = useReducedMotion();
-  const id = `glow${color.slice(1)}`;
-  return (
-    <Animated.View
-      style={[
-        { position: 'absolute', top: 0, bottom: 0, width: '55%', left: animation.from.left },
-        reduced
-          ? null
-          : {
-              animationName: animation,
-              animationDuration: `${seconds}s`,
-              animationIterationCount: 'infinite',
-              animationDirection: 'alternate',
-              animationTimingFunction: 'ease-in-out',
-            },
-      ]}
-    >
-      <Svg width="100%" height="100%" viewBox="0 0 100 40" preserveAspectRatio="none">
-        <Defs>
-          <RadialGradient id={id} cx="50%" cy="50%" r="50%">
-            <Stop offset="0%" stopColor={color} stopOpacity={1} />
-            <Stop offset="100%" stopColor={color} stopOpacity={0} />
-          </RadialGradient>
-        </Defs>
-        <Ellipse cx={50} cy={20} rx={50} ry={36} fill={`url(#${id})`} />
-      </Svg>
-    </Animated.View>
   );
 }
 
@@ -261,7 +199,7 @@ function TaskScreen({ task: summary }: { task: CloudTask }) {
       ? null
       : plainText(task.result?.trim() || task.error || task.description);
   return (
-    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 24, paddingBottom: 44 }}>
+    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 24, paddingBottom: TASK_PILL.height + 10 }}>
       {active || waiting ? <Orb size={32} live /> : <TaskStatusIcon status={status} size={22} />}
       {text ? (
         <Txt size={13} numberOfLines={3} style={{ textAlign: 'center', color: '#a9a9ad' }}>

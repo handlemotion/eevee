@@ -1,4 +1,4 @@
-import { deriveTaskTitle, type TaskArtifact, type TaskArtifactSummary, type TaskStep } from '@eevee/shared';
+import { deriveTaskTitle, formatDuration, type TaskArtifact, type TaskArtifactSummary, type TaskStep } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
 import { Image } from 'expo-image';
 import { useState } from 'react';
@@ -13,7 +13,7 @@ import { useTask } from '@/hooks/use-task';
 import { useAccount } from '@/providers/eevee';
 import { fonts, useTheme } from '@/theme';
 import { parseMarkdown } from '@/utils/chat-text';
-import { formatDuration, formatListDate } from '@/utils/format';
+import { formatListDate } from '@/utils/format';
 import { confirmDestructive } from '@/utils/prompt';
 import { imageSource, TASK_STATUS_LABEL, taskStatus, taskTone } from '@/utils/tasks';
 

@@ -32,7 +32,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { user, tasks, inputs, connections } = useAccount();
   const { overview } = useSettings();
   const list = useRef<FlatList<TimelineRow>>(null);
-  const [footerHeight, setFooterHeight] = useState(64 + insets.bottom);
+  const [footerHeight, setFooterHeight] = useState(70 + insets.bottom);
   const [atEnd, setAtEnd] = useState(true);
   const [mountedAt] = useState(Date.now);
 

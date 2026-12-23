@@ -45,7 +45,7 @@ export function ComposerCard({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 28), 112)}px`;
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 32), 128)}px`;
   }, [value, textareaRef]);
 
   const handlePrimary = () => {
@@ -94,7 +94,7 @@ export function ComposerCard({
           }
         }}
         style={focused ? { borderColor: 'var(--composer-border-focus)' } : undefined}
-        className="relative flex cursor-text flex-col gap-1.5 rounded-[16px] border border-[var(--composer-border)] bg-[var(--composer-bg)] p-1.5 transition-colors duration-150"
+        className="relative flex cursor-text flex-col gap-1.5 rounded-[18px] border border-[var(--composer-border)] bg-[var(--composer-bg)] p-[7px] transition-colors duration-150"
       >
         {attachments.length > 0 ? (
           <div className="flex flex-wrap gap-1.5 px-1.5 pt-1">
@@ -128,11 +128,11 @@ export function ComposerCard({
               onClick={onPickImages}
               title="Attach image"
               aria-label="Attach image"
-              className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--text)] active:scale-[0.96] sm:h-7 sm:w-7"
+              className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--text)] active:scale-[0.96] sm:h-8 sm:w-8"
             >
               <svg
-                width="15"
-                height="15"
+                width="17"
+                height="17"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -168,7 +168,7 @@ export function ComposerCard({
               }}
               placeholder="Ask Eevee"
               aria-label="Ask Eevee"
-              className="min-h-[32px] max-h-[112px] flex-1 cursor-text resize-none overflow-y-auto border-0 bg-transparent px-1 py-[5px] text-[15px] leading-[22px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none sm:min-h-[28px] sm:py-[4px] sm:leading-[20px]"
+              className="min-h-[36px] max-h-[128px] flex-1 cursor-text resize-none overflow-y-auto border-0 bg-transparent px-1 py-[7px] text-[15px] leading-[22px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none sm:min-h-[32px] sm:py-[6px] sm:leading-[20px]"
             />
 
             <button
@@ -177,16 +177,16 @@ export function ComposerCard({
               disabled={!hasPayload && !isStreaming}
               title={isStreaming && !hasPayload ? 'Stop' : 'Send'}
               aria-label={isStreaming && !hasPayload ? 'Stop' : 'Send'}
-              className="ml-0.5 inline-flex h-8 min-w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:bg-[var(--send-disabled-bg)] disabled:text-[var(--send-disabled-fg)] sm:h-7 sm:min-w-[36px]"
+              className="ml-0.5 inline-flex h-9 min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:bg-[var(--send-disabled-bg)] disabled:text-[var(--send-disabled-fg)] sm:h-8 sm:min-w-[41px]"
             >
               {isStreaming && !hasPayload ? (
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="4" />
                 </svg>
               ) : (
                 <svg
-                  width="15"
-                  height="15"
+                  width="17"
+                  height="17"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
