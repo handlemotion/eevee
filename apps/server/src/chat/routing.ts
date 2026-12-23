@@ -402,14 +402,14 @@ export class StreamingMarkdownCleaner {
           break;
         }
 
-        const bulletMatch = /^([ \t]*)\*[ \t]+/.exec(this.buffer);
+        const bulletMatch = /^([ \t]*)[*—][ \t]+/.exec(this.buffer);
         if (bulletMatch) {
           out += `${bulletMatch[1]}- `;
           this.buffer = this.buffer.slice(bulletMatch[0].length);
           this.atLineStart = false;
           continue;
         }
-        if (!final && /^[ \t]*\*$/.test(this.buffer)) {
+        if (!final && /^[ \t]*[*—]$/.test(this.buffer)) {
           break;
         }
       }
@@ -502,7 +502,24 @@ export class StreamingMarkdownCleaner {
         continue;
       }
 
-      // Fast-forward plain characters until next special token or newline.
+      // Hard ban on em-dashes (`—`) outside fenced code blocks.
+      if (/^[ \t]*—/.test(this.buffer)) {
+        if (!final && /^[ \t]*—[ \t]*$/.test(this.buffer)) {
+          break;
+        }
+        const emMatch = /^[ \t]*—[ \t]*/.exec(this.buffer);
+        out = out.replace(/[ \t]+$/, '') + ', ';
+        this.buffer = this.buffer.slice(emMatch ? emMatch[0].length : 1);
+        this.atLineStart = false;
+        continue;
+      }
+
+      // Hold trailing whitespace if it might be followed by `—` in the next chunk.
+      if (!final && /^[ \t]+$/.test(this.buffer)) {
+        break;
+      }
+
+      // Fast-forward plain characters until next special token, trailing whitespace, or newline.
       let nextSpecial = this.buffer.length;
       for (let i = 0; i < this.buffer.length; i += 1) {
         const ch = this.buffer[i];
@@ -510,9 +527,15 @@ export class StreamingMarkdownCleaner {
           nextSpecial = i + 1;
           break;
         }
-        if (ch === '*' || ch === '_' || ch === '`') {
+        if (ch === '*' || ch === '_' || ch === '`' || ch === '—') {
           nextSpecial = i;
           break;
+        }
+        if ((ch === ' ' || ch === '\t') && /^[ \t]+(?:—|$)/.test(this.buffer.slice(i))) {
+          if (!final || /^[ \t]+—/.test(this.buffer.slice(i))) {
+            nextSpecial = i;
+            break;
+          }
         }
       }
 

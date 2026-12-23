@@ -40,7 +40,7 @@ export function classifyRecoverableBlocker(text: string): RecoverableBlocker | n
   if (CAPTCHA_PATTERNS.some((re) => re.test(text))) {
     return {
       kind: 'user',
-      message: 'Hit a human verification check — complete it and let me know to continue.',
+      message: 'Hit a human verification check, complete it and let me know to continue.',
     };
   }
   if (LOGIN_WALL_PATTERNS.some((re) => re.test(text))) {

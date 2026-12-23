@@ -6,7 +6,7 @@
  * ("I need you to click yes on gmail"), requests a secure input, or finishes.
  */
 
-import type { InputRequestView, McpConnectRequestView } from '@eevee/shared';
+import { stripChatMarkdown, type InputRequestView, type McpConnectRequestView } from '@eevee/shared';
 import type { Env } from '../env.js';
 
 export interface ChatImageAttachment {
@@ -74,7 +74,7 @@ export async function postEeveeChatMessage(
   text: string,
   opts?: { id?: string; images?: ChatImageAttachment[] },
 ): Promise<{ id: string; at: number } | null> {
-  const cleaned = text.trim();
+  const cleaned = stripChatMarkdown(text, { preserveLinks: true }).trim();
   const images = (opts?.images ?? []).filter(
     (img) => Boolean(img?.id) && Boolean(img.url || (img.taskId && img.artifactId)),
   );

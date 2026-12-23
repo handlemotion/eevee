@@ -109,15 +109,15 @@ test('classifyRecoverableBlocker detects 2FA, CAPTCHA, and login walls', () => {
 
   assert.deepEqual(classifyRecoverableBlocker('Blocked by Cloudflare Turnstile challenge'), {
     kind: 'user',
-    message: 'Hit a human verification check — complete it and let me know to continue.',
+    message: 'Hit a human verification check, complete it and let me know to continue.',
   });
   assert.deepEqual(classifyRecoverableBlocker('Please verify you are human (reCAPTCHA)'), {
     kind: 'user',
-    message: 'Hit a human verification check — complete it and let me know to continue.',
+    message: 'Hit a human verification check, complete it and let me know to continue.',
   });
   assert.deepEqual(classifyRecoverableBlocker('hCaptcha widget detected on page'), {
     kind: 'user',
-    message: 'Hit a human verification check — complete it and let me know to continue.',
+    message: 'Hit a human verification check, complete it and let me know to continue.',
   });
 
   assert.deepEqual(classifyRecoverableBlocker('Your session expired. Please sign in to continue.'), {

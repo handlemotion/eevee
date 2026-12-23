@@ -594,8 +594,8 @@ export function buildClaudeHookSettingsJson(): string {
 /** Builds prompt instructions describing available secure inputs + pause/update/input CLIs. */
 export function buildSecureInputsAndPausePromptSection(inputNames: string[]): string {
   const lines: string[] = [
-    'Interactive updates, pausing, & secure inputs:',
-    '- Send a brief human update to Eevee (shown in the user\'s chat) at important milestones with: `eevee-task update "<short plain-English status>"`.',
+    'Pausing & secure inputs:',
+    '- Track your step progress quietly with `eevee-todo` (do NOT spam play-by-play narration with `eevee-task update`).',
     '- If you hit a step that requires the user to act outside this sandbox (for example tapping "Yes" on a Google/Gmail sign-in prompt on their phone, approving a 2FA push, or solving a CAPTCHA), DO NOT fail or keep retrying in a loop. Instead, pause cleanly with:',
     '  `eevee-task pause --message "<exact plain-English thing you need them to do, e.g. I need you to click Yes on Gmail (tap 42)>" --checkpoint "<brief summary of what you finished and where you stopped>"`',
     '  Then stop immediately and end your turn cleanly. Your sandbox disk, browser cookies/tabs, and session will be preserved and automatically resumed right here once the user confirms.',

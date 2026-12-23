@@ -8,6 +8,7 @@ import {
   isPlacesReflexToolName,
   isPrivateLanIpv4,
   isTimerReflexToolName,
+  normalizeArtifactKind,
   normalizeDesktopContext,
   normalizeKnownSpeakers,
   normalizeMacAddress,
@@ -37,7 +38,6 @@ import { reportTaskCompletionToChat } from './tasks/completion-reply.js';
 import {
   broadcastInputRequestUpdated,
   broadcastTaskUpdated,
-  postEeveeChatMessage,
 } from './tasks/notify.js';
 import { authenticateTaskRuntimeRequest } from './tasks/runtime-auth.js';
 import { searchUserTasks } from './tasks/search.js';
@@ -865,9 +865,47 @@ app.post('/v1/task-runtime/:taskId/update', async (c) => {
   });
 
   await broadcastTaskUpdated(c.env, auth.userId, { taskId, status: 'running' });
-  await postEeveeChatMessage(c.env, auth.userId, message);
 
   return c.json({ ok: true, update });
+});
+
+app.post('/v1/task-runtime/:taskId/artifacts', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const body = await readBody<{
+    id?: string;
+    kind?: string;
+    title?: string;
+    summary?: string;
+    mimeType?: string;
+    content?: string;
+  }>(c);
+  const title = typeof body.title === 'string' ? body.title.trim() : '';
+  const content = typeof body.content === 'string' ? body.content : '';
+  if (!title || !content) {
+    return c.json({ error: 'invalid_request', message: 'title and content are required' }, 400);
+  }
+
+  const callKey =
+    (typeof body.id === 'string' && body.id.trim()) ||
+    `rt-${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+  const kind = normalizeArtifactKind(body.kind);
+
+  await upsertTaskArtifacts(c.env, auth.userId, taskId, [
+    {
+      callKey,
+      kind,
+      title,
+      summary: typeof body.summary === 'string' ? body.summary : '',
+      ...(typeof body.mimeType === 'string' && body.mimeType.trim() ? { mimeType: body.mimeType.trim() } : {}),
+      content,
+    },
+  ]);
+
+  await broadcastTaskUpdated(c.env, auth.userId, { taskId, status: 'running' });
+  return c.json({ ok: true, callKey, kind, title }, 201);
 });
 
 app.post('/v1/task-runtime/:taskId/pause', async (c) => {
@@ -1878,6 +1916,7 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
     paused?: boolean;
     pauseMessage?: string;
     sessionId?: string;
+    finalFrame?: string;
   }>(c);
   const requestedStatus = body.status === 'failed' ? 'failed' : 'completed';
   const now = Date.now();
@@ -1961,8 +2000,24 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
         .bind(stdout, stderr, now, taskId, user.id)
         .run();
     }
-    if (parsed.artifacts.length > 0) {
-      await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts).catch(() => {});
+    const artifactsToSave = [...parsed.artifacts];
+    const hasImageArtifact = artifactsToSave.some((a) => a.kind === 'image');
+    if (
+      !hasImageArtifact &&
+      typeof body.finalFrame === 'string' &&
+      body.finalFrame.startsWith('data:image/')
+    ) {
+      artifactsToSave.push({
+        callKey: 'final-screen',
+        kind: 'image',
+        title: 'final-screen.jpg',
+        summary: 'Final screen capture',
+        mimeType: body.finalFrame.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
+        content: body.finalFrame,
+      });
+    }
+    if (artifactsToSave.length > 0) {
+      await upsertTaskArtifacts(c.env, user.id, taskId, artifactsToSave).catch(() => {});
     }
     if (!coordinatorPaused && currentRuntime?.state !== 'paused' && (body.paused === true || parsed.pauseRequest)) {
       const pauseKind = parsed.pauseRequest?.kind ?? 'action';

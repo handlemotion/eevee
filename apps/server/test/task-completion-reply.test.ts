@@ -494,12 +494,66 @@ test('upsertTaskArtifacts never corrupts oversized image artifacts by slicing ba
   assert.equal(rows[0]!.len, okBase64.length);
 });
 
-test('server index and TaskCoordinator wire reportTaskCompletionToChat on task completion and watchdog timeout', () => {
+test('reportTaskCompletionToChat bans em-dashes and instructs ultra-short copy when screenshots are attached', async () => {
+  const { sqlite, env } = createTestEnv({ geminiApiKey: 'test-gemini-key' });
+  let seenBody = '';
+  const fakeFetch: typeof fetch = async (_input, init) => {
+    seenBody = String(init?.body ?? '');
+    return Response.json({
+      candidates: [
+        {
+          content: {
+            parts: [{ text: 'no 10pm show — closest is 9:45pm in sala 3 ($121 mxn).' }],
+          },
+        },
+      ],
+    });
+  };
+
+  const out = await reportTaskCompletionToChat({
+    env,
+    userId: 'user-1',
+    taskId: 'task-dune-short',
+    status: 'completed',
+    previousStatus: 'running',
+    description: 'Check 10pm Dune seats at Cinemex Manacar',
+    result: '9:45 pm Sala 3 almost empty (69/71 free).',
+    images: [
+      {
+        id: 'art-seatmap-2',
+        title: 'Sala 3 Seat Map',
+        mimeType: 'image/png',
+        taskId: 'task-dune-short',
+        artifactId: 'art-seatmap-2',
+      },
+    ],
+    fetchImpl: fakeFetch,
+  });
+
+  assert.equal(out.posted, true);
+  assert.match(seenBody, /ULTRA-SHORT WITH SCREENSHOT/);
+  assert.match(seenBody, /HARD BAN on em-dashes/);
+  assert.doesNotMatch(out.text!, /—/);
+  assert.equal(out.text, 'no 10pm show, closest is 9:45pm in sala 3 ($121 mxn).');
+
+  const row = sqlite
+    .prepare("select text from chat_messages where user_id = 'user-1' and id = 'task-complete:task-dune-short'")
+    .get() as { text: string } | undefined;
+  assert.equal(row?.text, 'no 10pm show, closest is 9:45pm in sala 3 ($121 mxn).');
+});
+
+test('server index and TaskCoordinator wire reportTaskCompletionToChat, runtime artifact upload, and silent progress updates', () => {
   const indexSrc = readFileSync(fileURLToPath(new URL('../src/index.ts', import.meta.url)), 'utf8');
   const coordSrc = readFileSync(fileURLToPath(new URL('../src/do/task-coordinator.ts', import.meta.url)), 'utf8');
 
   assert.match(indexSrc, /import \{ reportTaskCompletionToChat \} from '\.\/tasks\/completion-reply\.js';/);
   assert.match(indexSrc, /reportTaskCompletionToChat\(\{/);
+  assert.match(indexSrc, /app\.post\('\/v1\/task-runtime\/:taskId\/artifacts'/);
+  const updateBlock = indexSrc.slice(
+    indexSrc.indexOf("app.post('/v1/task-runtime/:taskId/update'"),
+    indexSrc.indexOf("app.post('/v1/task-runtime/:taskId/artifacts'"),
+  );
+  assert.doesNotMatch(updateBlock, /postEeveeChatMessage/);
   assert.match(coordSrc, /import \{ reportTaskCompletionToChat \} from '\.\.\/tasks\/completion-reply\.js';/);
   assert.match(coordSrc, /reportTaskCompletionToChat\(\{/);
 });

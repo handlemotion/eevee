@@ -169,7 +169,40 @@ const payload = {
   ...(mimeType ? { mimeType } : {}),
   content,
 };
-console.log(${JSON.stringify(TASK_ARTIFACT_MARKER)} + JSON.stringify(payload));
+
+function loadRuntime() {
+  const dir = process.env.EEVEE_TASK_DIR || path.join(process.env.HOME || '/root', '.eevee');
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, 'runtime.json'), 'utf8'));
+  } catch {
+    return {
+      serverUrl: process.env.EEVEE_SERVER_URL || '',
+      taskId: process.env.EEVEE_TASK_ID || '',
+      token: process.env.EEVEE_TASK_TOKEN || '',
+    };
+  }
+}
+
+async function saveArtifact() {
+  const rt = loadRuntime();
+  if (rt && rt.serverUrl && rt.taskId && rt.token) {
+    const url = rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + '/artifacts';
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + rt.token },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        console.log('Saved ' + kind + ' artifact: ' + title + ' (id: ' + payload.id + ')');
+        process.exit(0);
+      }
+    } catch {}
+  }
+  console.log(${JSON.stringify(TASK_ARTIFACT_MARKER)} + JSON.stringify(payload));
+}
+
+saveArtifact();
 `;
 
 /**

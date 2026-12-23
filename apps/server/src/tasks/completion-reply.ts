@@ -69,7 +69,7 @@ function flattenMarkdownTables(raw: string): string {
         .map((c) => c.trim())
         .filter(Boolean);
       if (cells.length > 0) {
-        out.push(`- ${cells.join(' — ')}`);
+        out.push(`- ${cells.join(', ')}`);
         continue;
       }
     }
@@ -154,26 +154,31 @@ function buildCompletionPrompts(input: {
       ? (input.result || input.stdout || '').trim().slice(0, MAX_RAW_RESULT_CHARS) || '(no output returned)'
       : `Failed. Internal detail: ${(input.error || input.stderr || 'unknown').trim().slice(0, 600)}`;
 
+  const hasImages = Boolean(input.imageCount && input.imageCount > 0);
   const systemInstruction = [
-    'You are Eevee following up directly with the user in chat after finishing some work behind the scenes.',
-    'Write a casual, warm, natural plain-text reply giving the user the actual concrete answer or outcome (keep it concise — usually 1 to 4 short lines or a short plain bullet list if there are multiple options, prices, seats, or items).',
+    'You are Eevee texting the user back in chat after finishing some work behind the scenes.',
+    'Write like a sharp, casual personal assistant sending a quick text, NEVER a verbose report or agent summary.',
     'Match the user\'s language and vibe from the recent conversation (e.g. casual lowercase English or Spanish).',
     'STRICT RULES:',
-    '- NEVER mention "task", "background task", "done:", "sandbox", "cloud machine", "agent", exit codes, or echo the internal prompt.',
-    '- Plain text only: NO markdown headings, bold, italics, inline code, code fences, em-dashes, or raw markdown pipe tables (turn any table rows into clean short bullets). Keep URLs clean and clickable.',
-    '- Include the specific key details the user actually asked for (times, seat numbers, prices, links, counts, etc.) — never say "it finished" without giving the findings.',
-    '- If the work failed or returned nothing useful, explain briefly and naturally without exposing technical/internal errors, and offer to try again.',
+    hasImages
+      ? '- ULTRA-SHORT WITH SCREENSHOT: An image screenshot is attached to this message and carries the visual details. Write only 1 to 2 short lines (roughly 15 to 30 words): give the headline answer + key price or checkout link if helpful. Do NOT transcribe or list every row, seat, or item already visible in the screenshot.'
+      : '- KEEP IT SHORT: 1 to 3 quick lines max (roughly 20 to 50 words). Lead with the bottom line, give only the top 1 to 2 specifics the user actually needs (and a clean link if relevant), and skip exhaustive lists or filler closers like "nothing is reserved yet, let me know if you want to grab them".',
+    '- HARD BAN on em-dashes: NEVER use "—". Use commas, periods, or line breaks instead.',
+    '- NEVER mention "task", "background task", "done:", "sandbox", "cloud machine", "agent", exit codes, or narrate what you clicked/opened.',
+    '- Plain text only: NO markdown headings, bold, italics, inline code, code fences, or raw markdown pipe tables (turn any table rows into brief plain lines). Keep URLs clean and clickable.',
+    '- Give the real concrete answer (times, best pick, price, link, etc.), never just "it finished".',
+    '- If the work failed or returned nothing useful, explain in 1 short casual line without exposing technical errors and offer to retry.',
   ].join('\n');
 
   const userPrompt = [
     historyBlock ? `Recent conversation:\n${historyBlock}` : '',
     `Work summary: ${input.description.trim().slice(0, 400)}`,
     `Outcome status: ${input.status}`,
-    input.imageCount && input.imageCount > 0
-      ? `Attached images: ${input.imageCount} screenshot/image attachment(s) will be sent with this message, so skip ASCII diagrams and focus on the concise key takeaways.`
+    hasImages
+      ? `Attached images: ${input.imageCount} screenshot(s) will be sent directly with this bubble. Keep the text super short (1 to 2 lines) since the screenshot shows the details.`
       : '',
     `Outcome details:\n${rawResult}`,
-    'Write the chat message to send the user right now:',
+    'Write the short chat text to send the user right now:',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -193,7 +198,7 @@ async function callGeminiCompletion(input: {
   const doFetch = input.fetchImpl;
   const generationConfig: Record<string, unknown> = {
     temperature: 0.3,
-    maxOutputTokens: 600,
+    maxOutputTokens: 320,
   };
   const lower = input.model.toLowerCase();
   if (input.thinkingLevel && (lower.includes('helium') || lower.includes('gemini-3') || lower.includes('gemini-2.5'))) {
