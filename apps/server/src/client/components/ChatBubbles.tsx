@@ -453,7 +453,7 @@ export const TaskBubble = memo(function TaskBubble({
     <>
       {isRunning ? <TaskPillShader /> : null}
       {isRunning ? (
-        <span className="relative z-10 inline-flex shrink-0 -translate-y-[1px]">
+        <span className="relative z-10 inline-flex shrink-0">
           <MiniOrb size="2xs" dark />
         </span>
       ) : (
@@ -523,9 +523,9 @@ export const TaskBubble = memo(function TaskBubble({
                   else handleExpandInline();
                 }}
                 data-testid={`task-pill-${entry.taskId}`}
-                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pr-4 py-3 text-left text-[15px] leading-[20px] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
-                  isRunning ? 'pl-2.5' : 'pl-3.5 border border-white/[0.08]'
-                } ${inlineExpanded ? 'max-w-[calc(100%-54px)]' : 'max-w-full'}`}
+                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pr-4 text-left text-[15px] leading-[20px] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
+                  isRunning ? 'py-3 pl-[13px]' : 'border border-white/[0.08] py-[11px] pl-3.5'
+                } ${inlineExpanded ? 'max-w-[calc(100%-52px)]' : 'max-w-full'}`}
               >
                 {pillContent}
               </button>
@@ -537,9 +537,9 @@ export const TaskBubble = memo(function TaskBubble({
                   title="Minimize"
                   data-testid={`task-minimize-${entry.taskId}`}
                   onClick={handleMinimizeInline}
-                  className={`pointer-events-auto inline-flex h-[46px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-[#161618]/95 text-white/85 backdrop-blur-md transition-[width,opacity,transform,background-color,color] duration-200 hover:bg-[#222226] hover:text-white active:scale-[0.94] ${
+                  className={`pointer-events-auto inline-flex h-[44px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-[#161618]/95 text-white/85 backdrop-blur-md transition-[width,opacity,transform,background-color,color] duration-200 hover:bg-[#222226] hover:text-white active:scale-[0.94] ${
                     inlineExpanded
-                      ? 'w-[46px] scale-100 border border-white/[0.1] opacity-100'
+                      ? 'w-[44px] scale-100 border border-white/[0.1] opacity-100'
                       : 'pointer-events-none w-0 scale-75 border-0 opacity-0'
                   }`}
                 >
@@ -568,8 +568,8 @@ export const TaskBubble = memo(function TaskBubble({
         ) : (
           <div
             aria-hidden="true"
-            className={`pointer-events-none invisible inline-flex max-w-full items-center gap-2.5 pr-4 py-3 text-[15px] leading-[20px] font-medium ${
-              isRunning ? 'pl-2.5' : 'pl-3.5 border border-transparent'
+            className={`pointer-events-none invisible inline-flex max-w-full items-center gap-2.5 pr-4 text-[15px] leading-[20px] font-medium ${
+              isRunning ? 'py-3 pl-[13px]' : 'border border-transparent py-[11px] pl-3.5'
             }`}
           >
             <span className={`inline-block shrink-0 ${isRunning ? 'size-[18px]' : 'size-[15px]'}`} />
@@ -586,7 +586,7 @@ function formatTimestamp(ms: number): string {
 }
 
 /** Message rows clip their paint (content-visibility), so they widen into the side gutters to fit the hover time. */
-const MESSAGE_ROW_CLASS = 'chat-row -mx-3.5 px-3.5 md:-mx-20 md:px-20';
+const MESSAGE_ROW_CLASS = 'chat-row -mx-3.5 px-3.5 md:-mx-24 md:px-24';
 
 const MESSAGE_BUBBLE_CLASS = 'max-w-full break-words rounded-[24px] p-4 text-[15px] leading-[20px]';
 
@@ -612,10 +612,10 @@ function MessageWithTime({
     >
       {children}
       <div
-        className={`pointer-events-none absolute top-1/2 -translate-y-1/2 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 ${
+        className={`pointer-events-none absolute bottom-0 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 ${
           side === 'left'
-            ? 'left-full ml-3 text-left md:right-full md:left-auto md:mr-4 md:ml-0 md:text-right'
-            : 'right-full mr-3 text-right md:right-auto md:left-full md:mr-0 md:ml-4 md:text-left'
+            ? 'left-full ml-3 text-left md:right-full md:left-auto md:mr-6 md:ml-0 md:text-right'
+            : 'right-full mr-3 text-right md:right-auto md:left-full md:mr-0 md:ml-6 md:text-left'
         }`}
       >
         <span className="block opacity-70">
