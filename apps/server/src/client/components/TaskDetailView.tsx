@@ -243,25 +243,6 @@ function StepIcon({ status }: { status: TaskStep['status'] }) {
   );
 }
 
-function StepProgressBar({ done, total }: { done: number; total: number }) {
-  const pct = Math.round((Math.min(done, total) / Math.max(total, 1)) * 100);
-  return (
-    <div
-      role="progressbar"
-      aria-label={`Completed ${done} of ${total} steps`}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={pct}
-      className="h-1 w-full overflow-hidden rounded-full bg-[var(--row-divider)]"
-    >
-      <div
-        className="h-full rounded-full bg-[var(--ok)] transition-[width] duration-300 ease-out"
-        style={{ width: `${pct}%` }}
-      />
-    </div>
-  );
-}
-
 function MetadataPill({
   children,
   icon,
@@ -274,7 +255,7 @@ function MetadataPill({
   return (
     <span
       title={title}
-      className="inline-flex h-[28px] items-center gap-1.5 rounded-full border border-[var(--card-border)] bg-[var(--card-bg)] px-3 text-[13px] leading-none font-normal text-[var(--text)]"
+      className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--card-border)] bg-[var(--card-bg)] px-3.5 text-[13px] leading-none font-normal text-[var(--text)]"
     >
       {icon}
       <span>{children}</span>
@@ -723,7 +704,7 @@ export function TaskDetailView({
       ) : null}
 
       {/* Metadata pills (left) and action pills (right) on the same row, same height */}
-      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5" data-testid="task-metadata-pills">
           <MetadataPill
             icon={<span className={`size-[7px] rounded-full ${statusDotClass(effectiveTask.status)}`} aria-hidden="true" />}
@@ -768,6 +749,7 @@ export function TaskDetailView({
           <div className="flex shrink-0 items-center gap-1.5">
             {running && onPause ? (
               <Button
+                size="sm"
                 disabled={pausing}
                 onClick={() => {
                   setPausing(true);
@@ -779,7 +761,7 @@ export function TaskDetailView({
               </Button>
             ) : null}
             {active && onCancel ? (
-              <Button variant="danger" onClick={() => onCancel(effectiveTask)}>
+              <Button size="sm" variant="danger" onClick={() => onCancel(effectiveTask)}>
                 Cancel
               </Button>
             ) : null}
@@ -850,30 +832,27 @@ export function TaskDetailView({
                 ) : null}
 
                 {steps.length > 0 ? (
-                  <div className="flex flex-col gap-3">
-                    <StepProgressBar done={completedSteps} total={steps.length} />
-                    <ul className="m-0 flex list-none flex-col gap-1 p-0 pt-0.5">
-                      {steps.map((step, i) => (
-                        <li
-                          key={`${i}-${step.content}`}
-                          data-step-status={step.status}
-                          className="flex min-w-0 items-start gap-2.5 py-1 text-[13.5px] leading-[1.45]"
+                  <ul className="m-0 flex list-none flex-col gap-1 p-0">
+                    {steps.map((step, i) => (
+                      <li
+                        key={`${i}-${step.content}`}
+                        data-step-status={step.status}
+                        className="flex min-w-0 items-start gap-2.5 py-1 text-[13.5px] leading-[1.45]"
+                      >
+                        <StepIcon status={step.status} />
+                        <span
+                          className={[
+                            'min-w-0 break-words',
+                            step.status === 'completed'
+                              ? 'text-[var(--muted)] line-through decoration-[var(--muted)]/50'
+                              : 'text-[var(--text)]',
+                          ].join(' ')}
                         >
-                          <StepIcon status={step.status} />
-                          <span
-                            className={[
-                              'min-w-0 break-words',
-                              step.status === 'completed'
-                                ? 'text-[var(--muted)] line-through decoration-[var(--muted)]/50'
-                                : 'text-[var(--text)]',
-                            ].join(' ')}
-                          >
-                            {step.content}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                          {step.content}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 ) : active && !paused ? (
                   <div className="flex items-center gap-2.5 text-[13px] text-[var(--muted)]">
                     <span className="size-1.5 shrink-0 rounded-full bg-[var(--warn)] animate-pulse" aria-hidden="true" />
