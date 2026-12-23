@@ -58,7 +58,8 @@ export function ReplyThreadOverlay({
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const [footerHeight, setFooterHeight] = useState(70 + insets.bottom);
   const bottomInset = Math.max(insets.bottom, GAP);
-  const threadBackdrop = scheme === 'dark' ? 'rgba(28, 28, 32, 0.72)' : 'rgba(255, 255, 255, 0.78)';
+  const threadBackdrop = scheme === 'dark' ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.90)';
+  const closeButtonBg = scheme === 'dark' ? '#2c2c30' : '#f0f0f2';
 
   const messages = useMemo(() => {
     const chatMessages = entries.filter(
@@ -98,12 +99,13 @@ export function ReplyThreadOverlay({
       >
         <KeyboardChatScrollView
           ref={scrollRef}
-          keyboardLiftBehavior="always"
+          keyboardLiftBehavior="whenAtEnd"
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
           style={{ flex: 1 }}
           contentContainerStyle={{
             flexGrow: 1,
+            justifyContent: 'flex-end',
             paddingHorizontal: 14,
             paddingTop: insets.top + HEADER + 18,
             paddingBottom: footerHeight + 16,
@@ -181,7 +183,7 @@ export function ReplyThreadOverlay({
           <View pointerEvents="none">
             <Orb size={HEADER_BUTTON} />
           </View>
-          <HeaderButton label="Close thread" onPress={dismiss}>
+          <HeaderButton label="Close thread" background={closeButtonBg} onPress={dismiss}>
             <CrossIcon size={18} color={colors.text} />
           </HeaderButton>
         </View>
