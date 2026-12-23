@@ -45,11 +45,17 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --filter @eevee/mobile...
 
       - run: pnpm --filter @eevee/shared build
 
       - run: pnpm typecheck && pnpm test
+
+      - name: Cache EAS CLI (npx)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: mobile-npx-${{ runner.os }}-${{ env.EAS_CLI }}
 
       - name: Check native fingerprint
         id: check

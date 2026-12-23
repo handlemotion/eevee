@@ -62,7 +62,7 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --filter @eevee/mobile...
 
       - run: pnpm --filter @eevee/shared build
 
@@ -74,6 +74,33 @@ jobs:
           version="$(node -p "require('./app.json').expo.version")"
           native="$(npx expo-updates fingerprint:generate --platform ios | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).hash")"
           { echo "tag=mobile-native-v$version"; echo "native=$native"; } >> "$GITHUB_OUTPUT"
+
+      - name: Cache EAS CLI (npx)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: mobile-npx-${{ runner.os }}-${{ env.EAS_CLI }}
+
+      - name: Cache CocoaPods
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: mobile-pods-${{ runner.os }}-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml') }}
+          restore-keys: |
+            mobile-pods-${{ runner.os }}-
+
+      - name: Cache Xcode compilation cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Developer/Xcode/DerivedData/CompilationCache.noindex
+            ~/Library/Developer/Xcode/DerivedData/*/CompilationCache.noindex
+          key: mobile-xcode-cas-${{ runner.os }}-${{ steps.fingerprint.outputs.native }}-${{ github.run_id }}
+          restore-keys: |
+            mobile-xcode-cas-${{ runner.os }}-${{ steps.fingerprint.outputs.native }}-
+            mobile-xcode-cas-${{ runner.os }}-
 
       - name: Write the App Store Connect key
         env:
@@ -96,6 +123,7 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           LANG: en_US.UTF-8
+          EAS_LOCAL_BUILD_WORKINGDIR: ${{ runner.temp }}/eas-build-local
         run: |
           # Ensure @eevee/shared is built inside EAS's isolated build directory, including when
           # rebuilding older tags that predate eas-build-post-install in apps/mobile/package.json.
@@ -107,6 +135,10 @@ jobs:
               fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
             }
           "
+          # Enable Xcode's LLVM CAS compilation cache without modifying the Podfile config plugin
+          # (which would invalidate the native fingerprint for over-the-air updates).
+          printf 'COMPILATION_CACHE_ENABLE_CACHING = YES\n' > "$RUNNER_TEMP/ci.xcconfig"
+          export XCODE_XCCONFIG_FILE="$RUNNER_TEMP/ci.xcconfig"
           npx --yes "$EAS_CLI" build --local --platform ios --profile production --non-interactive \
             --output "$RUNNER_TEMP/eevee.ipa"
 
