@@ -94,6 +94,8 @@ export interface GranolaBridge {
   triggerTestWake(): void;
   reportState(state: RendererStateReport): void;
   reportVoiceError(message: string): void;
+  /** Adds a line to the copyable debug log. Never pass transcripts or other user content. */
+  reportLog(message: string): void;
   reportAudioLevel(level: number): void;
   reportMicLevel(level: number): void;
   openExternal(url: string): Promise<void>;

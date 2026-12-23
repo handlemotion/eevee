@@ -148,7 +148,9 @@ const BAR_WEIGHTS = [0.42, 0.72, 0.94, 1.0, 0.88, 0.65, 0.38];
 
 const logs: string[] = [];
 
-function addLog(message: string): void {
+/** `private` lines hold what the user said or wrote: shown here, kept out of the copyable debug log. */
+function addLog(message: string, opts?: { private: boolean }): void {
+  if (!opts?.private) window.granola?.reportLog(message);
   const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   logs.unshift(`${time}  ${message}`);
   if (logs.length > 40) logs.length = 40;
@@ -419,6 +421,7 @@ function createPreviewBridge(mode: string): GranolaBridge {
     triggerTestWake: () => undefined,
     reportState: () => undefined,
     reportVoiceError: () => undefined,
+    reportLog: () => undefined,
     reportAudioLevel: () => undefined,
     reportMicLevel: () => undefined,
     openExternal: async () => undefined,
@@ -1556,7 +1559,7 @@ async function boot(): Promise<void> {
             sessionTurns.push({ source, text: trimmed, at: Date.now() });
             bridge?.appendVoiceTurn(source, trimmed);
           }
-          addLog(`${source === 'user' ? 'You' : 'Granola'}: ${text}`);
+          addLog(`${source === 'user' ? 'You' : 'Granola'}: ${text}`, { private: true });
         },
         onActivity: () => watchdog?.noteActivity(),
         onToolStart: () => watchdog?.beginBusy(),
@@ -2085,12 +2088,12 @@ async function boot(): Promise<void> {
   });
 
   bridge.onConfirmation((request) => {
-    addLog(`Waiting for confirmation: ${request.summary}`);
+    addLog(`Waiting for confirmation: ${request.summary}`, { private: true });
   });
 
   bridge.onTimerDone?.((timer) => {
     if (settings.soundEffects) playTimerDoneChime();
-    addLog(`Timer done: ${timer.label || `${timer.durationSeconds}s`}`);
+    addLog(`Timer done: ${timer.label || `${timer.durationSeconds}s`}`, { private: true });
   });
 
   window.addEventListener('keydown', (event) => {
