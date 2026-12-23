@@ -496,10 +496,9 @@ export const TaskBubble = memo(function TaskBubble({
             : 'max-w-[86%] rounded-[18px] border border-transparent bg-transparent sm:max-w-[80%]'
         }
         overlay={
-          showExpandedSurface ? (
-            <>
-              {/* Live screen / last frame fills the animating outer box so it visibly resizes
-                  with the container on both grow and shrink rather than being cropped from a fixed box. */}
+          <>
+            {/* Live screen / last frame fills the animating outer box; unmounts silently after settle */}
+            {showExpandedSurface ? (
               <div
                 className={`absolute inset-0 transition-opacity duration-250 ease-out ${
                   inlineExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'
@@ -507,27 +506,31 @@ export const TaskBubble = memo(function TaskBubble({
               >
                 <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
               </div>
+            ) : null}
 
-              {/* Floating bottom-center task pill + circular minimize button ride the live bottom edge */}
-              <div
-                className={`pointer-events-none absolute inset-x-0 z-10 flex items-center justify-center transition-[bottom,gap,padding] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
-                  inlineExpanded ? 'bottom-2.5 gap-2 px-3' : 'bottom-0 gap-0 px-0'
-                }`}
+            {/* Single persistent task pill (never unmounts/remounts across grow, shrink, or settle — zero orb/shader flicker) */}
+            <div
+              className={`pointer-events-none absolute inset-x-0 z-10 flex items-center justify-center transition-[bottom,gap,padding] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                inlineExpanded ? 'bottom-2.5 gap-2 px-3' : 'bottom-0 gap-0 px-0'
+              }`}
+            >
+              <button
+                type="button"
+                title={inlineExpanded ? undefined : formatTimestamp(entry.createdAt)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (inlineExpanded) onClick(entry);
+                  else handleExpandInline();
+                }}
+                data-testid={`task-pill-${entry.taskId}`}
+                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
+                  isRunning ? 'pl-2.5' : 'pl-3.5 border border-white/[0.08]'
+                } ${inlineExpanded ? 'max-w-[calc(100%-42px)]' : 'max-w-full'}`}
               >
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (inlineExpanded) onClick(entry);
-                  }}
-                  data-testid={`task-pill-${entry.taskId}`}
-                  className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pl-2.5 pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
-                    inlineExpanded ? 'max-w-[calc(100%-42px)]' : 'max-w-full'
-                  } ${isRunning ? '' : 'border border-white/[0.1]'}`}
-                >
-                  {pillContent}
-                </button>
+                {pillContent}
+              </button>
 
+              {showExpandedSurface ? (
                 <button
                   type="button"
                   aria-label="Minimize preview"
@@ -550,12 +553,12 @@ export const TaskBubble = memo(function TaskBubble({
                     />
                   </svg>
                 </button>
-              </div>
-            </>
-          ) : null
+              ) : null}
+            </div>
+          </>
         }
       >
-        {/* Inner sizer determines target dimensions for SmoothResize without clipping corners */}
+        {/* Lightweight sizer determines target dimensions for SmoothResize without duplicating orb/shader */}
         {inlineExpanded ? (
           <div
             aria-hidden="true"
@@ -563,17 +566,15 @@ export const TaskBubble = memo(function TaskBubble({
             data-testid={`task-inline-card-${entry.taskId}`}
           />
         ) : (
-          <button
-            type="button"
-            onClick={handleExpandInline}
-            title={formatTimestamp(entry.createdAt)}
-            data-testid={`task-pill-${entry.taskId}`}
-            className={`eevee-task-pill group relative inline-flex max-w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pl-2.5 pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[opacity,background-color,transform] duration-150 active:scale-[0.985] ${
-              isRunning ? '' : 'border border-white/[0.08]'
-            } ${showExpandedSurface ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none invisible inline-flex max-w-full items-center gap-2.5 pr-4 py-[9px] text-[13.5px] leading-[1.3] font-medium ${
+              isRunning ? 'pl-2.5' : 'pl-3.5 border border-transparent'
+            }`}
           >
-            {pillContent}
-          </button>
+            <span className={`inline-block shrink-0 ${isRunning ? 'size-[18px]' : 'size-[15px]'}`} />
+            <span className="truncate">{label}</span>
+          </div>
         )}
       </SmoothResize>
     </div>

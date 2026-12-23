@@ -22,8 +22,8 @@ interface AxisState {
 
 const DEFAULT_STIFFNESS = 195;
 const DEFAULT_DAMPING = 27;
-const SETTLE_POS = 0.2;
-const SETTLE_VEL = 0.2;
+const SETTLE_POS = 0.6;
+const SETTLE_VEL = 0.8;
 
 function prefersReducedMotion(): boolean {
   return (
