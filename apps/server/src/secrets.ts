@@ -28,6 +28,25 @@ export const ALLOWED_USER_SECRETS = [
 
 export type UserSecretName = (typeof ALLOWED_USER_SECRETS)[number];
 
+/**
+ * Explains a key saved under the wrong provider, or returns undefined.
+ * Rejects only prefixes known to belong to another provider, so new key formats still save.
+ */
+export function wrongProviderKeyMessage(name: string, value: string): string | undefined {
+  const expected = name === 'OPENAI_API_KEY' ? 'an OpenAI' : name === 'GEMINI_API_KEY' ? 'a Gemini' : undefined;
+  if (!expected) return undefined;
+  const actual = value.startsWith('sk-ant-oat')
+    ? 'a Claude token'
+    : value.startsWith('sk-ant-')
+      ? 'an Anthropic API key'
+      : value.startsWith('AIza') && name !== 'GEMINI_API_KEY'
+        ? 'a Gemini API key'
+        : value.startsWith('sk-') && name !== 'OPENAI_API_KEY'
+          ? 'an OpenAI API key'
+          : undefined;
+  return actual && `That's ${actual}, not ${expected} API key.`;
+}
+
 export class SecretsUnavailable extends Error {}
 
 const rings = new Map<string, { kek: string; ring: Promise<Keyring> }>();

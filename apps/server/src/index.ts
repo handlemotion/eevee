@@ -139,7 +139,7 @@ import { isMemoryItemKind, MemoryEngine, normalizeMemoryKind } from './memory/en
 import { recordVoiceSessionTurns } from './memory/continuity.js';
 import { executeMemoryTool, isMemoryToolName } from './memory/tools.js';
 import type { SessionTranscriptTurn } from './memory/types.js';
-import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, listSecretNames, SecretsUnavailable, setSecret } from './secrets.js';
+import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, listSecretNames, SecretsUnavailable, setSecret, wrongProviderKeyMessage } from './secrets.js';
 import {
   createVaultItem,
   deleteVaultItem,
@@ -2265,6 +2265,8 @@ app.put('/v1/secrets', async (c) => {
   if (!(ALLOWED_USER_SECRETS as readonly string[]).includes(name) || !value) {
     return c.json({ error: 'invalid_request', message: 'Valid secret name and non-empty value are required' }, 400);
   }
+  const wrongKey = wrongProviderKeyMessage(name, value);
+  if (wrongKey) return c.json({ error: 'wrong_provider_key', message: wrongKey }, 400);
   await setSecret(c.env, user.id, name, value);
   return c.json({ ok: true, name });
 });
