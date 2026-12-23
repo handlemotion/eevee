@@ -470,21 +470,54 @@ function mapStrings(v, f) {
   return v;
 }
 
+const PAYMENT_PROCESSORS = ['stripe.com', 'adyen.com', 'mercadopago.com', 'mercadopago.com.mx', 'conekta.io', 'openpay.mx', 'cybersource.com', 'paypal.com', 'braintreegateway.com', 'checkout.com', 'cardinalcommerce.com'];
+const NETWORK_CMD_RE = /\\b(?:curl|wget|nc|ncat|netcat|socat|fetch|http\\.request|https\\.request|urllib|requests\\.(?:get|post|put))\\b/i;
+
+function isHostAllowed(host, allowed) {
+  const h = String(host || '').toLowerCase().replace(/^www\\./, '').trim();
+  if (!h) return false;
+  for (const base of [...(Array.isArray(allowed) ? allowed : []), ...PAYMENT_PROCESSORS]) {
+    const b = String(base || '').toLowerCase().replace(/^www\\./, '').trim();
+    if (b && (h === b || h.endsWith('.' + b))) return true;
+  }
+  return false;
+}
+
+function extractUrlsFromText(text) {
+  const out = [];
+  const matches = String(text || '').matchAll(/https?:\\/\\/([^\\/\\s'"\\\\:]+)/gi);
+  for (const m of matches) if (m[1]) out.push(m[1].toLowerCase());
+  return [...new Set(out)];
+}
+
+async function postPaymentAudit(rt, payload) {
+  if (!rt || !rt.serverUrl || !rt.taskId || !rt.token) return;
+  try {
+    await fetch(rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + '/payment/audit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + rt.token },
+      body: JSON.stringify(payload),
+    });
+  } catch {}
+}
+
 async function fetchValues() {
   let rt;
-  try { rt = JSON.parse(fs.readFileSync(runtimeFile, 'utf8')); } catch { return new Map(); }
-  if (!rt.serverUrl || !rt.taskId || !rt.token) return new Map();
+  try { rt = JSON.parse(fs.readFileSync(runtimeFile, 'utf8')); } catch { return { rt: null, values: new Map(), lockedCardRefs: new Set(), paymentGrant: null }; }
+  if (!rt.serverUrl || !rt.taskId || !rt.token) return { rt: null, values: new Map(), lockedCardRefs: new Set(), paymentGrant: null };
   const url = rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + '/inputs/values';
   const res = await fetch(url, { headers: { authorization: 'Bearer ' + rt.token } });
-  if (!res.ok) return new Map();
+  if (!res.ok) return { rt, values: new Map(), lockedCardRefs: new Set(), paymentGrant: null };
   const data = await res.json();
-  const map = new Map();
+  const values = new Map();
   if (data && data.values && typeof data.values === 'object') {
     for (const [k, v] of Object.entries(data.values)) {
-      if (typeof v === 'string') map.set(k, v);
+      if (typeof v === 'string') values.set(k, v);
     }
   }
-  return map;
+  const lockedCardRefs = new Set(Array.isArray(data && data.lockedCardRefs) ? data.lockedCardRefs.filter((x) => typeof x === 'string') : []);
+  const paymentGrant = data && data.paymentGrant && typeof data.paymentGrant === 'object' ? data.paymentGrant : null;
+  return { rt, values, lockedCardRefs, paymentGrant };
 }
 
 async function main() {
@@ -514,7 +547,46 @@ async function main() {
       }));
       process.exit(0);
     }
-    const values = await fetchValues();
+    const { rt, values, lockedCardRefs, paymentGrant } = await fetchValues();
+    const isCardRef = (n) => /^payment_card_/.test(n) || lockedCardRefs.has(n) || Boolean(paymentGrant && paymentGrant.approvedCardName && n.startsWith(paymentGrant.approvedCardName + '_'));
+    const cardRefs = names.filter(isCardRef);
+    if (cardRefs.length > 0) {
+      if (!paymentGrant || !paymentGrant.active || (paymentGrant.grantExpiresAt && Date.now() >= paymentGrant.grantExpiresAt)) {
+        const reason = paymentGrant && paymentGrant.paymentStatus === 'paid'
+          ? 'Payment is already confirmed paid; card secrets were revoked.'
+          : paymentGrant && paymentGrant.expired
+            ? 'Payment grant expired (10-minute window). Request fresh approval with eevee-pay request.'
+            : 'Payment card secret(s) require an active user payment approval (' + cardRefs.join(', ') + ').';
+        await postPaymentAudit(rt, { event: 'substitution_denied', toolName: tool, refNames: cardRefs, detail: reason });
+        process.stdout.write(JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: reason,
+          },
+        }));
+        process.exit(0);
+      }
+      if (isBash) {
+        const hosts = extractUrlsFromText(command);
+        const disallowedHost = hosts.find((h) => !isHostAllowed(h, paymentGrant.allowedHosts));
+        if (disallowedHost || (NETWORK_CMD_RE.test(command) && hosts.length === 0)) {
+          const reason = disallowedHost
+            ? 'Blocked payment card substitution in Bash targeting unapproved host "' + disallowedHost + '".'
+            : 'Blocked payment card substitution in Bash network command without an approved merchant host.';
+          await postPaymentAudit(rt, { event: 'substitution_denied', toolName: tool, refNames: cardRefs, targetHost: disallowedHost || null, detail: reason });
+          process.stdout.write(JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: reason,
+            },
+          }));
+          process.exit(0);
+        }
+      }
+      await postPaymentAudit(rt, { event: 'substitution', toolName: tool, refNames: cardRefs, targetHost: isBash ? (extractUrlsFromText(command)[0] || null) : null });
+    }
     const missing = names.filter((n) => !values.has(n));
     if (missing.length > 0) {
       process.stdout.write(JSON.stringify({
@@ -549,7 +621,7 @@ async function main() {
 
   if (mode === 'post') {
     if (input.tool_response === undefined) process.exit(0);
-    const values = await fetchValues();
+    const { values } = await fetchValues();
     if (!values.size) process.exit(0);
     const masks = secretMasks(values);
     if (!masks.length) process.exit(0);

@@ -6,9 +6,16 @@
  * ("I need you to click yes on gmail"), requests a secure input, or finishes.
  */
 
-import { stripChatMarkdown, type InputRequestView, type McpConnectRequestView } from '@eevee/shared';
+import {
+  stripChatMarkdown,
+  type ChatFileAttachment,
+  type InputRequestView,
+  type McpConnectRequestView,
+} from '@eevee/shared';
 import type { Env } from '../env.js';
 import { sendPush } from '../push/apns.js';
+
+export type { ChatFileAttachment };
 
 export interface ChatImageAttachment {
   id: string;
@@ -73,17 +80,31 @@ export async function postEeveeChatMessage(
   env: Env,
   userId: string,
   text: string,
-  opts?: { id?: string; images?: ChatImageAttachment[] },
+  opts?: {
+    id?: string;
+    images?: ChatImageAttachment[];
+    files?: ChatFileAttachment[];
+    urgency?: 'timely' | 'urgent' | 'critical';
+  },
 ): Promise<{ id: string; at: number } | null> {
   const cleaned = stripChatMarkdown(text, { preserveLinks: true }).trim();
   const images = (opts?.images ?? []).filter(
     (img) => Boolean(img?.id) && Boolean(img.url || (img.taskId && img.artifactId)),
   );
-  if (!cleaned && images.length === 0) return null;
+  const files = (opts?.files ?? []).filter(
+    (file) => Boolean(file?.id) && Boolean(file.title) && Boolean(file.url || (file.taskId && file.artifactId)),
+  );
+  if (!cleaned && images.length === 0 && files.length === 0) return null;
   const deterministicId = typeof opts?.id === 'string' && opts.id.trim() ? opts.id.trim() : null;
   const id = deterministicId ?? crypto.randomUUID();
   const at = Date.now();
-  const meta = images.length > 0 ? { images } : undefined;
+  const meta =
+    images.length > 0 || files.length > 0
+      ? {
+          ...(images.length > 0 ? { images } : {}),
+          ...(files.length > 0 ? { files } : {}),
+        }
+      : undefined;
   let inserted = true;
   try {
     await ensureChatMessagesTable(env.DB);
@@ -112,7 +133,9 @@ export async function postEeveeChatMessage(
     type: 'chat.upsert',
     messages: [{ id, role: 'assistant', text: cleaned, source: 'text', ...(meta ? { meta } : {}), at }],
   });
-  await sendPush(env, userId, { text: cleaned || 'Sent you an image', urgency: 'timely' });
+  const pushFallback = files.length > 0 ? `Sent ${files[0]!.title}` : 'Sent you an image';
+  const pushUrgency = opts?.urgency === 'urgent' || opts?.urgency === 'critical' ? 'critical' : 'timely';
+  await sendPush(env, userId, { text: cleaned || pushFallback, urgency: pushUrgency });
   return { id, at };
 }
 

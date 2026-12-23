@@ -20,6 +20,7 @@ import type { Env } from '../env.js';
 import {
   attachChatInputsToTask,
   deleteTaskInputValues,
+  getTaskPaymentGrantState,
   listAvailableInputNames,
 } from '../inputs/store.js';
 import { buildTaskMcpConfig } from '../mcp/store.js';
@@ -53,6 +54,7 @@ const WATCHDOG_INTERVAL_MS = 30_000;
 const QUEUED_RETRY_WAKE_MS = 15_000;
 const QUEUED_TIMEOUT_MS = 180_000;
 const RUNNING_STALE_HEARTBEAT_MS = 120_000;
+const BANK_APPROVAL_STALE_HEARTBEAT_MS = 360_000;
 
 export interface CreateTaskInput {
   userId: string;
@@ -748,7 +750,12 @@ export class TaskCoordinator extends DurableObject<Env> {
           remaining++;
         }
       } else if (row.status === 'running') {
-        if (ageMs >= RUNNING_STALE_HEARTBEAT_MS) {
+        const paymentGrant = await getTaskPaymentGrantState(this.env, userId, row.id, now).catch(() => null);
+        const staleLimitMs =
+          paymentGrant?.paymentStatus === 'awaiting_bank'
+            ? BANK_APPROVAL_STALE_HEARTBEAT_MS
+            : RUNNING_STALE_HEARTBEAT_MS;
+        if (ageMs >= staleLimitMs) {
           const staleMsg = "Eevee's Machine stopped responding mid-task (crash or timeout).";
           await this.failTask(row.id, staleMsg);
           await deleteTaskInputValues(this.env, userId, row.id).catch(() => {});

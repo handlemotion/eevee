@@ -9,7 +9,7 @@ import {
   type ReplyConnectorMode,
   type ReplyTo,
 } from '@eevee/shared';
-import type { ChatAttachment, ChatImageAttachment, CloudTask, SyncedChatMessage } from '@/api/types';
+import type { ChatAttachment, ChatFileAttachment, ChatImageAttachment, CloudTask, SyncedChatMessage } from '@/api/types';
 import { isTaskActive } from './tasks';
 
 export interface UserEntry {
@@ -30,6 +30,7 @@ export interface AssistantEntry {
   voice?: boolean;
   mcpRequest?: McpConnectRequestView;
   images?: ChatImageAttachment[];
+  files?: ChatFileAttachment[];
   replyTo?: ReplyTo;
   streaming?: boolean;
   error?: string;
@@ -106,6 +107,7 @@ export function toEntry(m: SyncedChatMessage): ChatEntry {
     voice,
     ...(m.meta?.mcpRequest ? { mcpRequest: m.meta.mcpRequest } : {}),
     ...(m.meta?.images?.length ? { images: m.meta.images } : {}),
+    ...(m.meta?.files?.length ? { files: m.meta.files } : {}),
     ...(replyTo ? { replyTo } : {}),
     ...(m.error ? { error: m.error } : {}),
   };

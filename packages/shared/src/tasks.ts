@@ -21,7 +21,25 @@ export interface TaskArtifactSummary {
   title: string;
   summary: string;
   mimeType?: string | null;
+  sizeBytes?: number | null;
   createdAt: number;
+}
+
+export interface ChatFileAttachment {
+  id: string;
+  title: string;
+  mimeType: string;
+  sizeBytes?: number;
+  taskId: string;
+  artifactId: string;
+  url?: string;
+}
+
+export function formatFileSize(bytes: number | null | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export interface TaskArtifact extends TaskArtifactSummary {
@@ -100,8 +118,12 @@ function normalizeStepStatus(value: unknown, fallback: TaskStepStatus = 'pending
 }
 
 export function normalizeArtifactKind(value: unknown): TaskArtifactKind {
-  if (typeof value === 'string' && ARTIFACT_KINDS.has(value.trim().toLowerCase())) {
-    return value.trim().toLowerCase() as TaskArtifactKind;
+  if (typeof value === 'string') {
+    const lowered = value.trim().toLowerCase();
+    if (lowered === 'pdf') return 'file';
+    if (ARTIFACT_KINDS.has(lowered)) {
+      return lowered as TaskArtifactKind;
+    }
   }
   return 'doc';
 }
@@ -251,7 +273,7 @@ function applyTaskUpdate(s: TaskFold, input: Record<string, unknown>): TaskFold 
   return s;
 }
 
-const INTERNAL_HELPER_CMD = /^\s*(?:eevee-todo|eevee-artifact|eevee-task|eevee-input|eevee-pay)\b/;
+const INTERNAL_HELPER_CMD = /^\s*(?:eevee-todo|eevee-artifact|eevee-task|eevee-input|eevee-pay|eevee-send)\b/;
 
 function friendlyToolLabel(toolName: string, params?: Record<string, unknown>): string | null {
   if (!toolName) return null;

@@ -87,6 +87,8 @@ import { executePlacesTool } from '../reflex/places.js';
 import { executeServerTimerTool } from '../reflex/timers.js';
 import { broadcastInputRequestUpdated, postMcpConnectCard } from '../tasks/notify.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
+import { listTaskArtifacts } from '../tasks/artifacts.js';
+import { postEeveeChatMessage } from '../tasks/notify.js';
 import { searchUserTasks } from '../tasks/search.js';
 import {
   evaluateInlineDelegationRedirect,
@@ -555,6 +557,21 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           },
           limit: { type: 'integer', description: 'Max items to return (default 10, max 20).' },
         },
+      }),
+    },
+    {
+      name: 'send_task_attachment',
+      description:
+        'Send a saved PDF, ticket, receipt, QR image, or file artifact from a recent task directly into chat as an attachment card or inline image. Call list_tasks first if you need to find the taskId or artifactId.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: 'Task ID from list_tasks.' },
+          artifactId: { type: 'string', description: 'Optional specific artifact ID to send. If omitted, matches by titleQuery or sends the latest PDF/file/image artifact.' },
+          titleQuery: { type: 'string', description: 'Optional keyword to match the artifact title (e.g. "ticket", "pdf", "receipt", "qr").' },
+          caption: { type: 'string', description: 'Optional short caption to include with the attachment.' },
+        },
+        required: ['taskId'],
       }),
     },
     {
@@ -1052,6 +1069,54 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           status: args.status,
           limit: args.limit,
         });
+      }
+
+      if (name === 'send_task_attachment') {
+        const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+        if (!taskId) return { error: 'taskId is required' };
+        const artifacts = await listTaskArtifacts(env, userId, taskId).catch(() => []);
+        if (artifacts.length === 0) {
+          return { error: 'No artifacts found for that task.' };
+        }
+        const artifactId = typeof args.artifactId === 'string' ? args.artifactId.trim() : '';
+        const titleQuery = typeof args.titleQuery === 'string' ? args.titleQuery.trim().toLowerCase() : '';
+        const chosen =
+          (artifactId ? artifacts.find((a) => a.id === artifactId) : undefined) ??
+          (titleQuery ? artifacts.find((a) => a.title.toLowerCase().includes(titleQuery)) : undefined) ??
+          [...artifacts].reverse().find((a) => a.kind === 'file' || a.mimeType === 'application/pdf' || a.kind === 'image') ??
+          artifacts[artifacts.length - 1];
+        if (!chosen) return { error: 'No matching attachment found.' };
+        const caption = typeof args.caption === 'string' ? args.caption.trim() : '';
+        if (chosen.kind === 'image') {
+          await postEeveeChatMessage(env, userId, caption, {
+            images: [
+              {
+                id: chosen.id,
+                title: chosen.title,
+                ...(chosen.mimeType ? { mimeType: chosen.mimeType } : {}),
+                taskId,
+                artifactId: chosen.id,
+              },
+            ],
+          });
+        } else {
+          await postEeveeChatMessage(env, userId, caption, {
+            files: [
+              {
+                id: chosen.id,
+                title: chosen.title,
+                mimeType: chosen.mimeType || 'application/octet-stream',
+                ...(typeof chosen.sizeBytes === 'number' ? { sizeBytes: chosen.sizeBytes } : {}),
+                taskId,
+                artifactId: chosen.id,
+              },
+            ],
+          });
+        }
+        return {
+          ok: true,
+          sent: { id: chosen.id, title: chosen.title, kind: chosen.kind, mimeType: chosen.mimeType ?? null },
+        };
       }
 
       if (name === 'cancel_task') {

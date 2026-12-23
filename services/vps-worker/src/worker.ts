@@ -87,6 +87,29 @@ export class VpsCloudWorker {
   private currentDelayMs: number;
   private readonly startedAt = Date.now();
   private lastActivityAt = Date.now();
+  private holdAliveUntil = 0;
+
+  /** Extends the worker's idle keep-alive lease (capped at 6 minutes from `now`) for live 3DS bank approvals. */
+  extendHoldAlive(durationMs: number, now = Date.now()): number {
+    const clamped = Math.min(Math.max(durationMs, 0), 360_000);
+    this.holdAliveUntil = Math.max(this.holdAliveUntil, now + clamped);
+    return this.holdAliveUntil;
+  }
+
+  private readEffectiveHoldAliveUntil(now: number): number {
+    let until = this.holdAliveUntil;
+    try {
+      const raw = readFileSync(join(this.config.stateDir, 'hold-alive.json'), 'utf8');
+      const parsed = JSON.parse(raw) as { holdAliveUntil?: unknown };
+      if (typeof parsed.holdAliveUntil === 'number' && Number.isFinite(parsed.holdAliveUntil)) {
+        const capped = Math.min(parsed.holdAliveUntil, now + 360_000);
+        if (capped > until) until = capped;
+      }
+    } catch {
+      // No lease file present
+    }
+    return until;
+  }
 
   constructor(opts: VpsCloudWorkerOptions) {
     this.config = opts.config;
@@ -184,10 +207,14 @@ export class VpsCloudWorker {
 
   /** Enforces idle auto-sleep and hard max-uptime cap even if poll requests are failing. */
   checkWatchdogs(now = Date.now()): boolean {
+    const holdAliveUntil = this.readEffectiveHoldAliveUntil(now);
+    const holdingForBank = holdAliveUntil > now;
+
     if (
       this.config.maxUptimeSeconds > 0 &&
       now - this.startedAt >= this.config.maxUptimeSeconds * 1000 &&
-      this.activeTasks.size === 0
+      this.activeTasks.size === 0 &&
+      !holdingForBank
     ) {
       this.logger.info(
         `Max uptime cap (${this.config.maxUptimeSeconds}s) reached; shutting down cleanly.`,
@@ -199,6 +226,7 @@ export class VpsCloudWorker {
     if (
       this.config.idleShutdownSeconds > 0 &&
       this.activeTasks.size === 0 &&
+      !holdingForBank &&
       now - this.lastActivityAt >= this.config.idleShutdownSeconds * 1000
     ) {
       this.logger.info(

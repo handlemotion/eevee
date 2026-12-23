@@ -80,10 +80,10 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const args = process.argv.slice(2);
 if (args[0] !== 'save') {
-  console.error('Usage: eevee-artifact save --kind doc|table|image|file --title "..." [--summary "..."] [--id "..."] [--file /path | --content "..."]');
+  console.error('Usage: eevee-artifact save --kind doc|table|image|pdf|file --title "..." [--summary "..."] [--id "..."] [--file /path | --content "..."] [--send] [--caption "..."]');
   process.exit(2);
 }
-let kind = 'doc', title = '', summary = '', id = '', filePath = '', content = '', mimeType = '';
+let kind = 'doc', title = '', summary = '', id = '', filePath = '', content = '', mimeType = '', sendToChat = false, caption = '';
 for (let i = 1; i < args.length; i++) {
   const flag = args[i];
   const val = args[i + 1] ?? '';
@@ -94,10 +94,29 @@ for (let i = 1; i < args.length; i++) {
   else if (flag === '--file') { filePath = val; i++; }
   else if (flag === '--content') { content = val; i++; }
   else if (flag === '--mime') { mimeType = val; i++; }
+  else if (flag === '--caption') { caption = val; i++; }
+  else if (flag === '--send' || flag === '--send-to-chat') { sendToChat = true; }
 }
+if (!title && filePath) title = path.basename(filePath);
 if (!title) { console.error('--title is required'); process.exit(2); }
 const MAX_TEXT_LEN = 450000;
 const MAX_IMAGE_LEN = 880000;
+const MAX_BINARY_BYTES = 10 * 1024 * 1024;
+function guessMime(ext, k) {
+  if (k === 'pdf' || ext === '.pdf') return 'application/pdf';
+  if (ext === '.png') return 'image/png';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  if (ext === '.svg') return 'image/svg+xml';
+  if (ext === '.pkpass') return 'application/vnd.apple.pkpass';
+  if (ext === '.ics') return 'text/calendar';
+  if (ext === '.csv') return 'text/csv';
+  if (ext === '.json') return 'application/json';
+  if (ext === '.txt' || ext === '.md') return 'text/plain';
+  if (ext === '.zip') return 'application/zip';
+  return 'application/octet-stream';
+}
 function compressImageIfNeeded(srcPath, rawBuf, currentMime) {
   if (('data:' + currentMime + ';base64,' + rawBuf.toString('base64')).length <= MAX_IMAGE_LEN) {
     return { buf: rawBuf, mime: currentMime };
@@ -106,7 +125,6 @@ function compressImageIfNeeded(srcPath, rawBuf, currentMime) {
   const os = require('node:os');
   const tmpOut = path.join(os.tmpdir(), 'eevee-img-' + crypto.randomBytes(6).toString('hex') + '.jpg');
   try {
-    // Try Python Pillow first (crisp Lanczos downscale + JPEG quality ramp).
     const pyScript = [
       'import sys',
       'from PIL import Image',
@@ -124,7 +142,6 @@ function compressImageIfNeeded(srcPath, rawBuf, currentMime) {
         }
       } catch {}
     }
-    // Fallback to ffmpeg if Pillow is unavailable.
     for (const [scale, q] of ['1600:-2', '1280:-2'].map((s, i) => [s, i === 0 ? '4' : '6'])) {
       try {
         execFileSync('ffmpeg', ['-y', '-i', srcPath, '-vf', "scale='min(" + scale.split(':')[0] + ",iw)':-2", '-q:v', q, tmpOut], { stdio: 'ignore', timeout: 8000 });
@@ -139,34 +156,53 @@ function compressImageIfNeeded(srcPath, rawBuf, currentMime) {
   }
   return { buf: rawBuf, mime: currentMime };
 }
+let sizeBytes = 0;
 if (filePath) {
   const buf = fs.readFileSync(filePath);
+  sizeBytes = buf.length;
   const ext = path.extname(filePath).toLowerCase();
   if (kind === 'image' || ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext)) {
     kind = 'image';
-    const rawMime = mimeType || (ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : ext === '.svg' ? 'image/svg+xml' : 'image/png');
+    const rawMime = mimeType || guessMime(ext, kind);
     const finalImg = rawMime === 'image/svg+xml' ? { buf, mime: rawMime } : compressImageIfNeeded(filePath, buf, rawMime);
     mimeType = finalImg.mime;
+    sizeBytes = finalImg.buf.length;
     content = 'data:' + mimeType + ';base64,' + finalImg.buf.toString('base64');
+  } else if (kind === 'pdf' || kind === 'file' || ['.pdf', '.pkpass', '.zip', '.docx', '.xlsx', '.ics'].includes(ext)) {
+    if (buf.length > MAX_BINARY_BYTES) {
+      console.error('File exceeds 10 MB limit (' + Math.round(buf.length / 1024 / 1024) + ' MB).');
+      process.exit(2);
+    }
+    mimeType = mimeType || guessMime(ext, kind);
+    kind = 'file';
+    content = 'data:' + mimeType + ';base64,' + buf.toString('base64');
   } else {
     content = buf.toString('utf8');
   }
 }
 if (!content) { console.error('--content or --file is required'); process.exit(2); }
+if (kind === 'pdf') {
+  kind = 'file';
+  if (!mimeType) mimeType = 'application/pdf';
+}
 if (kind === 'image' || content.startsWith('data:image/')) {
   if (content.length > MAX_IMAGE_LEN) {
     console.error('Image artifact exceeds max size (~650 KB) even after compression; crop tighter around the subject and retry.');
     process.exit(2);
   }
-} else if (content.length > MAX_TEXT_LEN) {
+} else if (!content.startsWith('data:') && content.length > MAX_TEXT_LEN) {
   content = content.slice(0, MAX_TEXT_LEN);
 }
+if (!sizeBytes) sizeBytes = Buffer.byteLength(content, 'utf8');
 const payload = {
   id: id || crypto.randomBytes(6).toString('hex'),
   kind,
   title,
   ...(summary ? { summary } : {}),
   ...(mimeType ? { mimeType } : {}),
+  ...(sizeBytes ? { sizeBytes } : {}),
+  ...(sendToChat ? { sendToChat: true } : {}),
+  ...(caption ? { caption } : {}),
   content,
 };
 
@@ -194,15 +230,49 @@ async function saveArtifact() {
         body: JSON.stringify(payload),
       });
       if (res.ok) {
-        console.log('Saved ' + kind + ' artifact: ' + title + ' (id: ' + payload.id + ')');
+        console.log('Saved ' + kind + ' artifact: ' + title + ' (id: ' + payload.id + ')' + (sendToChat ? ' and sent to chat.' : ''));
         process.exit(0);
       }
+      const errTxt = await res.text().catch(() => '');
+      console.error('eevee-artifact upload failed (' + res.status + '): ' + errTxt.slice(0, 200));
+      if (content.startsWith('data:') && kind === 'file') process.exit(1);
     } catch {}
   }
   console.log(${JSON.stringify(TASK_ARTIFACT_MARKER)} + JSON.stringify(payload));
 }
 
 saveArtifact();
+`;
+
+/**
+ * Convenience CLI to send a downloaded PDF, image, or file straight into Eevee chat.
+ */
+export const EEVEE_SEND_CLI = `#!/usr/bin/env node
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
+const args = process.argv.slice(2);
+let filePath = '', title = '', caption = '', kind = '', mime = '';
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if ((a === '--file' || a === '-f') && args[i + 1] !== undefined) filePath = args[++i];
+  else if ((a === '--title' || a === '-t') && args[i + 1] !== undefined) title = args[++i];
+  else if ((a === '--caption' || a === '-c') && args[i + 1] !== undefined) caption = args[++i];
+  else if (a === '--kind' && args[i + 1] !== undefined) kind = args[++i];
+  else if (a === '--mime' && args[i + 1] !== undefined) mime = args[++i];
+}
+if (!filePath) {
+  console.error('Usage: eevee-send --file /path/to/file [--title "Tickets.pdf"] [--caption "Here are your tickets"]');
+  process.exit(2);
+}
+const ext = path.extname(filePath).toLowerCase();
+if (!kind) {
+  kind = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext) ? 'image' : ext === '.pdf' ? 'pdf' : 'file';
+}
+const finalTitle = title || path.basename(filePath);
+const cliArgs = ['save', '--kind', kind, '--title', finalTitle, '--file', filePath, '--send'];
+if (caption) cliArgs.push('--caption', caption);
+if (mime) cliArgs.push('--mime', mime);
+execFileSync('eevee-artifact', cliArgs, { stdio: 'inherit' });
 `;
 
 /**
@@ -252,6 +322,7 @@ process.exit(2);
 export const EEVEE_PAY_CLI = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const dir = process.env.EEVEE_TASK_DIR || path.join(process.env.HOME || '/root', '.eevee');
 const runtimeFile = path.join(dir, 'runtime.json');
 const checkpointFile = path.join(dir, 'checkpoint.json');
@@ -262,17 +333,126 @@ function loadRuntime() {
   }
 }
 
+async function postRuntime(rt, subpath, payload) {
+  const url = rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + subpath;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + rt.token },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text().catch(() => '');
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch {}
+  if (!res.ok) {
+    console.error('eevee-pay failed (' + res.status + '): ' + (data.message || text.slice(0, 240)));
+    process.exit(1);
+  }
+  return data;
+}
+
+function writeHoldAliveLease(holdAliveUntil, taskId) {
+  const leaseFile = process.env.EEVEE_HOLD_ALIVE_FILE;
+  if (!leaseFile) return;
+  try {
+    fs.mkdirSync(path.dirname(leaseFile), { recursive: true });
+    fs.writeFileSync(leaseFile, JSON.stringify({ holdAliveUntil, taskId, reason: 'awaiting_bank', updatedAt: Date.now() }), 'utf8');
+  } catch {}
+}
+
+function startBackgroundHeartbeat(rt, durationSec) {
+  const maxMs = Math.min(Math.max(durationSec * 1000, 30000), 360000);
+  const script = [
+    'const fs = require("node:fs");',
+    'const endAt = Date.now() + ' + maxMs + ';',
+    'const taskDir = ' + JSON.stringify(dir) + ';',
+    'const url = ' + JSON.stringify(rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + '/heartbeat') + ';',
+    'const token = ' + JSON.stringify(rt.token) + ';',
+    'async function beat() {',
+    '  if (Date.now() >= endAt || !fs.existsSync(taskDir)) process.exit(0);',
+    '  try { await fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token }, body: JSON.stringify({ reason: "awaiting_bank" }) }); } catch {}',
+    '}',
+    'setInterval(beat, 25000);',
+    'beat();',
+  ].join('\\n');
+  try {
+    const child = spawn(process.execPath, ['-e', script], { detached: true, stdio: 'ignore' });
+    child.unref();
+  } catch {}
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
+  const rt = loadRuntime();
+  if (!rt.serverUrl || !rt.taskId || !rt.token) {
+    console.error('Eevee task runtime credentials are not configured.');
+    process.exit(1);
+  }
+
+  if (cmd === 'confirm') {
+    let receipt = '', amount = '', requestId = '';
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i];
+      if ((a === '--receipt' || a === '-r') && rest[i + 1] !== undefined) receipt = rest[++i];
+      else if ((a === '--amount' || a === '-a') && rest[i + 1] !== undefined) amount = rest[++i];
+      else if (a === '--request-id' && rest[i + 1] !== undefined) requestId = rest[++i];
+    }
+    const data = await postRuntime(rt, '/payment/confirm', {
+      ...(receipt ? { receipt } : {}),
+      ...(amount ? { amount } : {}),
+      ...(requestId ? { requestId } : {}),
+    });
+    console.log('Payment confirmed paid' + (receipt ? ' (receipt: ' + receipt + ')' : '') + '. Revoked ' + (data.revokedCount ?? 0) + ' card secret(s).');
+    process.exit(0);
+  }
+
+  if (cmd === 'fail') {
+    let reason = '', requestId = '';
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i];
+      if ((a === '--reason' || a === '-r') && rest[i + 1] !== undefined) reason = rest[++i];
+      else if (a === '--request-id' && rest[i + 1] !== undefined) requestId = rest[++i];
+    }
+    const data = await postRuntime(rt, '/payment/fail', {
+      ...(reason ? { reason } : {}),
+      ...(requestId ? { requestId } : {}),
+    });
+    console.log('Payment marked failed' + (reason ? ' (' + reason + ')' : '') + '. Revoked ' + (data.revokedCount ?? 0) + ' card secret(s).');
+    process.exit(0);
+  }
+
+  if (cmd === 'wait-bank') {
+    let bank = '', message = '', timeout = 300, requestId = '';
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i];
+      if ((a === '--bank' || a === '-b') && rest[i + 1] !== undefined) bank = rest[++i];
+      else if ((a === '--message' || a === '-m') && rest[i + 1] !== undefined) message = rest[++i];
+      else if ((a === '--timeout' || a === '-t') && rest[i + 1] !== undefined) timeout = Number(rest[++i]) || 300;
+      else if (a === '--request-id' && rest[i + 1] !== undefined) requestId = rest[++i];
+    }
+    const clampedTimeout = Math.min(Math.max(Math.round(timeout), 60), 360);
+    const data = await postRuntime(rt, '/payment/wait-bank', {
+      ...(bank ? { bankName: bank } : {}),
+      ...(message ? { message } : {}),
+      timeoutSeconds: clampedTimeout,
+      ...(requestId ? { requestId } : {}),
+    });
+    const holdAliveUntil = typeof data.holdAliveUntil === 'number' ? data.holdAliveUntil : Date.now() + clampedTimeout * 1000;
+    writeHoldAliveLease(holdAliveUntil, rt.taskId);
+    startBackgroundHeartbeat(rt, clampedTimeout);
+    console.log('Bank approval alert sent (' + (bank || 'bank app') + '). Keep-alive lease active for ' + clampedTimeout + 's. Keep Chrome open and poll the checkout page every 4-5s until 3DS redirects to order confirmation, then run \`eevee-pay confirm --receipt "<order #>"\`. If an OTP code is required instead, call \`eevee-input request\` with kind "otp".');
+    process.exit(0);
+  }
+
   if (cmd !== 'request') {
-    console.error('Usage: eevee-pay request --merchant "<merchant>" --amount "<amount>" [--url "https://..."] [--description "<subtitle>"] [--meta "<right label>"] [--submeta "<right sub>"] [--items \'[{"label":"...","value":"..."}]\'] [--verb "Pay|Book"] [--card "<vault_card_name>"] [--checkpoint "<state>"]');
+    console.error('Usage: eevee-pay request ... | wait-bank --bank "<bank>" --message "<msg>" [--timeout 300] | confirm --receipt "<order #>" [--amount "<final>"] | fail --reason "<reason>"');
     process.exit(2);
   }
-  let merchant = '', merchantUrl = '', amount = '', description = '', metaLabel = '', metaSublabel = '', itemsRaw = '', ctaVerb = '', cardName = '', checkpoint = '', pause = true;
+  let merchant = '', merchantUrl = '', checkoutUrl = '', amount = '', description = '', metaLabel = '', metaSublabel = '', itemsRaw = '', ctaVerb = '', cardName = '', checkpoint = '', pause = true;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if ((a === '--merchant' || a === '-m') && rest[i + 1] !== undefined) merchant = rest[++i];
     else if (a === '--url' && rest[i + 1] !== undefined) merchantUrl = rest[++i];
+    else if (a === '--checkout-url' && rest[i + 1] !== undefined) checkoutUrl = rest[++i];
     else if ((a === '--amount' || a === '-a') && rest[i + 1] !== undefined) amount = rest[++i];
     else if ((a === '--description' || a === '-d') && rest[i + 1] !== undefined) description = rest[++i];
     else if (a === '--meta' && rest[i + 1] !== undefined) metaLabel = rest[++i];
@@ -294,19 +474,14 @@ async function main() {
       process.exit(2);
     }
   }
-  const rt = loadRuntime();
-  if (!rt.serverUrl || !rt.taskId || !rt.token) {
-    console.error('Eevee task runtime credentials are not configured.');
-    process.exit(1);
-  }
   const cpSummary = checkpoint || ('Ready to pay ' + amount + ' at ' + merchant + (description ? ' (' + description + ')' : ''));
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(checkpointFile, JSON.stringify({ summary: cpSummary, pauseMessage: 'Approve payment: ' + amount + ' at ' + merchant, savedAt: Date.now() }, null, 2), 'utf8');
 
-  const url = rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + '/payment-approval';
   const payload = {
     merchant,
     ...(merchantUrl ? { merchantUrl } : {}),
+    ...(checkoutUrl ? { checkoutUrl } : {}),
     amount,
     ...(description ? { description } : {}),
     ...(metaLabel ? { metaLabel } : {}),
@@ -317,18 +492,7 @@ async function main() {
     checkpoint: cpSummary,
     pause,
   };
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + rt.token },
-    body: JSON.stringify(payload),
-  });
-  const text = await res.text().catch(() => '');
-  let data = {};
-  try { data = text ? JSON.parse(text) : {}; } catch {}
-  if (!res.ok) {
-    console.error('eevee-pay failed (' + res.status + '): ' + (data.message || text.slice(0, 240)));
-    process.exit(1);
-  }
+  const data = await postRuntime(rt, '/payment-approval', payload);
   const req = data.request || {};
   if (pause) {
     console.log(${JSON.stringify(TASK_PAUSE_MARKER)} + JSON.stringify({
@@ -338,7 +502,7 @@ async function main() {
       checkpoint: cpSummary,
     }));
   }
-  console.log('Payment approval card sent (id: ' + (req.id || 'unknown') + '). Stop immediately and end your turn cleanly while keeping the checkout page open; this task will automatically resume here with blind {{secret:payment_card_*}} refs unlocked as soon as the user approves.');
+  console.log('Payment approval card sent (id: ' + (req.id || 'unknown') + ', grantId: ' + ((req.payment && req.payment.paymentGrantId) || req.id || 'unknown') + '). Stop immediately and end your turn cleanly while keeping the checkout page open; this task will automatically resume here with a 10-minute single-checkout grant as soon as the user approves.');
   process.exit(0);
 }
 main().catch((err) => { console.error(err && err.message ? err.message : String(err)); process.exit(1); });
@@ -614,20 +778,48 @@ function mapStrings(v, f) {
   if (v && typeof v === 'object') { const out = {}; for (const [k, x] of Object.entries(v)) out[k] = mapStrings(x, f); return out; }
   return v;
 }
+const PAYMENT_PROCESSORS = ['stripe.com', 'adyen.com', 'mercadopago.com', 'mercadopago.com.mx', 'conekta.io', 'openpay.mx', 'cybersource.com', 'paypal.com', 'braintreegateway.com', 'checkout.com', 'cardinalcommerce.com'];
+const NETWORK_CMD_RE = /\\b(?:curl|wget|nc|ncat|netcat|socat|fetch|http\\.request|https\\.request|urllib|requests\\.(?:get|post|put))\\b/i;
+function isHostAllowed(host, allowed) {
+  const h = String(host || '').toLowerCase().replace(/^www\\./, '').trim();
+  if (!h) return false;
+  for (const base of [...(Array.isArray(allowed) ? allowed : []), ...PAYMENT_PROCESSORS]) {
+    const b = String(base || '').toLowerCase().replace(/^www\\./, '').trim();
+    if (b && (h === b || h.endsWith('.' + b))) return true;
+  }
+  return false;
+}
+function extractUrlsFromText(text) {
+  const out = [];
+  const matches = String(text || '').matchAll(/https?:\\/\\/([^\\/\\s'"\\\\:]+)/gi);
+  for (const m of matches) if (m[1]) out.push(m[1].toLowerCase());
+  return [...new Set(out)];
+}
+async function postPaymentAudit(rt, payload) {
+  if (!rt || !rt.serverUrl || !rt.taskId || !rt.token) return;
+  try {
+    await fetch(rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + '/payment/audit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + rt.token },
+      body: JSON.stringify(payload),
+    });
+  } catch {}
+}
 async function fetchValues() {
   let rt;
-  try { rt = JSON.parse(fs.readFileSync(runtimeFile, 'utf8')); } catch { return { values: new Map(), lockedCardRefs: new Set() }; }
-  if (!rt.serverUrl || !rt.taskId || !rt.token) return { values: new Map(), lockedCardRefs: new Set() };
+  try { rt = JSON.parse(fs.readFileSync(runtimeFile, 'utf8')); } catch { return { rt: null, values: new Map(), lockedCardRefs: new Set(), paymentGrant: null }; }
+  if (!rt.serverUrl || !rt.taskId || !rt.token) return { rt: null, values: new Map(), lockedCardRefs: new Set(), paymentGrant: null };
   const url = rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + '/inputs/values';
   const res = await fetch(url, { headers: { authorization: 'Bearer ' + rt.token } });
-  if (!res.ok) return { values: new Map(), lockedCardRefs: new Set() };
+  if (!res.ok) return { rt, values: new Map(), lockedCardRefs: new Set(), paymentGrant: null };
   const data = await res.json();
   const values = new Map();
   if (data && data.values && typeof data.values === 'object') {
     for (const [k, v] of Object.entries(data.values)) if (typeof v === 'string') values.set(k, v);
   }
   const lockedCardRefs = new Set(Array.isArray(data && data.lockedCardRefs) ? data.lockedCardRefs.filter((x) => typeof x === 'string') : []);
-  return { values, lockedCardRefs };
+  const paymentGrant = data && data.paymentGrant && typeof data.paymentGrant === 'object' ? data.paymentGrant : null;
+  return { rt, values, lockedCardRefs, paymentGrant };
 }
 const FORBIDDEN_SECRET_PROBE = /(?:runtime\\.json|\\/inputs\\/values|claude-secret-hook)/i;
 async function main() {
@@ -654,7 +846,34 @@ async function main() {
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Secret references cannot be filled into ' + tool + '.' } }));
       process.exit(0);
     }
-    const { values, lockedCardRefs } = await fetchValues();
+    const { rt, values, lockedCardRefs, paymentGrant } = await fetchValues();
+    const isCardRef = (n) => /^payment_card_/.test(n) || lockedCardRefs.has(n) || Boolean(paymentGrant && paymentGrant.approvedCardName && n.startsWith(paymentGrant.approvedCardName + '_'));
+    const cardRefs = names.filter(isCardRef);
+    if (cardRefs.length > 0) {
+      if (!paymentGrant || !paymentGrant.active || (paymentGrant.grantExpiresAt && Date.now() >= paymentGrant.grantExpiresAt)) {
+        const reason = paymentGrant && paymentGrant.paymentStatus === 'paid'
+          ? 'Payment is already confirmed paid; card secrets were revoked.'
+          : paymentGrant && paymentGrant.expired
+            ? 'Payment grant expired (10-minute window). Request fresh approval with eevee-pay request.'
+            : 'Payment card secret(s) require an active user payment approval (' + cardRefs.join(', ') + '). Run \`eevee-pay request --merchant "..." --amount "..." --description "..."\` and wait for approval.';
+        await postPaymentAudit(rt, { event: 'substitution_denied', toolName: tool, refNames: cardRefs, detail: reason });
+        process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
+        process.exit(0);
+      }
+      if (isBash) {
+        const hosts = extractUrlsFromText(command);
+        const disallowedHost = hosts.find((h) => !isHostAllowed(h, paymentGrant.allowedHosts));
+        if (disallowedHost || (NETWORK_CMD_RE.test(command) && hosts.length === 0)) {
+          const reason = disallowedHost
+            ? 'Blocked payment card substitution in Bash targeting unapproved host "' + disallowedHost + '".'
+            : 'Blocked payment card substitution in Bash network command without an approved merchant host.';
+          await postPaymentAudit(rt, { event: 'substitution_denied', toolName: tool, refNames: cardRefs, targetHost: disallowedHost || null, detail: reason });
+          process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
+          process.exit(0);
+        }
+      }
+      await postPaymentAudit(rt, { event: 'substitution', toolName: tool, refNames: cardRefs, targetHost: isBash ? (extractUrlsFromText(command)[0] || null) : null });
+    }
     const locked = names.filter((n) => !values.has(n) && (lockedCardRefs.has(n) || /^payment_card_/.test(n)));
     if (locked.length > 0) {
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Payment card secret(s) require explicit user approval first (' + locked.join(', ') + '). Run \`eevee-pay request --merchant "..." --amount "..." --description "..."\` and wait for approval.' } }));

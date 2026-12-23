@@ -68,7 +68,8 @@
       "expo-image",
       "expo-web-browser",
       "expo-notifications",
-      "./plugins/with-compile-cache"
+      "./plugins/with-compile-cache",
+      "expo-sharing"
     ],
     "experiments": {
       "typedRoutes": true,

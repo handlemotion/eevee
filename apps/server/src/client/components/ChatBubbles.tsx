@@ -4,11 +4,13 @@ import {
   deriveTaskTitle,
   formatClock,
   formatDuration,
+  formatFileSize,
   formatMonthDay,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
   REPLY_THREAD,
   TASK_PILL,
+  type ChatFileAttachment,
   type ReplyConnectorMode,
   type ReplyTo,
   type TaskArtifact,
@@ -25,7 +27,8 @@ import { MiniOrb } from './MiniOrb.js';
 import { EeveeOrb } from './Orb.js';
 import { StatusDot } from './Primitives.js';
 import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './ReplyConnector.js';
-import { CHAT_CARD_WIDTH_CLASS, SmoothResize } from './SmoothResize.js';
+import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS } from './SmoothHeight.js';
+import { SmoothResize } from './SmoothResize.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
 
 const artifactImageCache = new Map<string, string>();
@@ -120,6 +123,71 @@ function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
         </div>
       ) : null}
     </>
+  );
+}
+
+function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
+  const isPdf = file.mimeType === 'application/pdf' || file.title.toLowerCase().endsWith('.pdf');
+  const rawUrl =
+    file.url && /^https?:\/\//i.test(file.url)
+      ? file.url
+      : `/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}/raw`;
+  const downloadUrl = rawUrl.includes('?') ? `${rawUrl}&download=1` : `${rawUrl}?download=1`;
+  const sizeLabel = formatFileSize(file.sizeBytes);
+  const typeLabel = isPdf ? 'PDF' : file.mimeType.split('/')[1]?.toUpperCase().slice(0, 8) || 'FILE';
+  const metaText = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
+
+  return (
+    <div
+      data-testid="chat-file-attachment"
+      className={`${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-3 px-3.5 py-2.5`}
+    >
+      <a
+        href={rawUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="flex min-w-0 flex-1 items-center gap-3 text-inherit no-underline transition-opacity hover:opacity-85"
+      >
+        <span
+          aria-hidden="true"
+          className={`inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] text-[11px] font-semibold tracking-tight ${
+            isPdf
+              ? 'bg-[#ff3b30]/12 text-[#d70015] dark:text-[#ff6961]'
+              : 'bg-[var(--btn-bg)] text-[var(--muted)]'
+          }`}
+        >
+          {isPdf ? (
+            'PDF'
+          ) : (
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+            </svg>
+          )}
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]">
+            {file.title}
+          </span>
+          <span className="truncate text-[12px] leading-[1.3] text-[var(--muted)] tabular-nums">
+            {metaText}
+          </span>
+        </span>
+      </a>
+      <a
+        href={downloadUrl}
+        download={file.title}
+        aria-label={`Download ${file.title}`}
+        title={`Download ${file.title}`}
+        className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 3v12" />
+          <path d="m7 10 5 5 5-5" />
+          <path d="M5 20h14" />
+        </svg>
+      </a>
+    </div>
   );
 }
 
@@ -928,6 +996,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   );
 
   const images = entry.meta?.images ?? [];
+  const files = entry.meta?.files ?? [];
   const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
   const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
 
@@ -950,7 +1019,7 @@ export const AssistantBubble = memo(function AssistantBubble({
         </div>
         <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined}>
           {images.length > 0 ? (
-            <div className={`${hasTextBubble ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
+            <div className={`${hasTextBubble || files.length > 0 ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
               {images.map((img) => (
                 <AssistantImageAttachment key={img.id} image={img} />
               ))}
@@ -978,6 +1047,14 @@ export const AssistantBubble = memo(function AssistantBubble({
                 {body}
               </div>
             )
+          ) : null}
+
+          {files.length > 0 ? (
+            <div className={`${hasTextBubble ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
+              {files.map((file) => (
+                <AssistantFileAttachment key={file.id} file={file} />
+              ))}
+            </div>
           ) : null}
         </MessageWithTime>
       </div>

@@ -1,4 +1,5 @@
 import type {
+  ChatFileAttachment,
   InputRequestView,
   McpConnectRequestView,
   ReplyTo,
@@ -10,7 +11,7 @@ import type {
   VoiceProfileSummary,
 } from '@eevee/shared';
 
-export type { InputRequestView, McpConnectRequestView, VoiceProfileSummary };
+export type { ChatFileAttachment, InputRequestView, McpConnectRequestView, VoiceProfileSummary };
 
 export interface SessionUser {
   id?: string;
@@ -41,7 +42,12 @@ export interface SyncedChatMessage {
   text: string;
   source?: 'text' | 'voice' | 'proactive';
   error?: string;
-  meta?: { mcpRequest?: McpConnectRequestView; images?: ChatImageAttachment[]; replyTo?: ReplyTo };
+  meta?: {
+    mcpRequest?: McpConnectRequestView;
+    images?: ChatImageAttachment[];
+    files?: ChatFileAttachment[];
+    replyTo?: ReplyTo;
+  };
   at: number;
 }
 

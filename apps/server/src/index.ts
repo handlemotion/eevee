@@ -35,14 +35,17 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import {
   getTaskArtifact,
+  getTaskArtifactRaw,
   listArtifactCountsByTask,
   listTaskArtifacts,
+  saveTaskArtifact,
   upsertTaskArtifacts,
 } from './tasks/artifacts.js';
 import { reportTaskCompletionToChat } from './tasks/completion-reply.js';
 import {
   broadcastInputRequestUpdated,
   broadcastTaskUpdated,
+  postEeveeChatMessage,
 } from './tasks/notify.js';
 import { authenticateTaskRuntimeRequest } from './tasks/runtime-auth.js';
 import { searchUserTasks } from './tasks/search.js';
@@ -58,13 +61,19 @@ import {
 } from './tasks/runtime-state.js';
 import {
   answerInputRequest,
+  confirmTaskPayment,
   createInputRequest,
   createPaymentApprovalRequest,
   deleteTaskInputValues,
+  failTaskPayment,
+  getTaskPaymentGrantState,
   InputError,
   listAvailableInputNames,
   listInputRequests,
+  markPaymentAwaitingBank,
   openSecureInputsForTask,
+  recordPaymentAuditEvent,
+  type PaymentAuditEventType,
 } from './inputs/store.js';
 import {
   CLOUD_WORKER_CAPABILITY,
@@ -708,6 +717,28 @@ app.get('/v1/tasks/:id/artifacts/:artifactId', async (c) => {
   return c.json({ artifact });
 });
 
+app.get('/v1/tasks/:id/artifacts/:artifactId/raw', async (c) => {
+  const user = c.get('user');
+  const raw = await getTaskArtifactRaw(c.env, user.id, c.req.param('id'), c.req.param('artifactId'));
+  if (!raw) return c.json({ error: 'not_found' }, 404);
+  const download = c.req.query('download') === '1' || c.req.query('download') === 'true';
+  const disposition = download ? 'attachment' : 'inline';
+  const body = raw.bytes.buffer.slice(
+    raw.bytes.byteOffset,
+    raw.bytes.byteOffset + raw.bytes.byteLength,
+  ) as ArrayBuffer;
+  return new Response(body, {
+    status: 200,
+    headers: {
+      'content-type': raw.mimeType,
+      'content-disposition': `${disposition}; filename="${raw.filename.replace(/"/g, '')}"`,
+      'content-length': String(raw.sizeBytes),
+      'cache-control': 'private, max-age=3600',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+});
+
 app.post('/v1/tasks', async (c) => {
   const user = c.get('user');
   const body = await readBody<{
@@ -883,6 +914,11 @@ app.post('/v1/task-runtime/:taskId/update', async (c) => {
   const message = typeof body.message === 'string' ? body.message.trim() : '';
   if (!message) return c.json({ error: 'invalid_request', message: 'message is required' }, 400);
 
+  await c.env.DB.prepare('update tasks set updated_at = ? where id = ? and user_id = ?')
+    .bind(Date.now(), taskId, auth.userId)
+    .run()
+    .catch(() => {});
+
   const update = await appendTaskUpdate(c.env, auth.userId, taskId, {
     kind: 'progress',
     message,
@@ -891,6 +927,20 @@ app.post('/v1/task-runtime/:taskId/update', async (c) => {
   await broadcastTaskUpdated(c.env, auth.userId, { taskId, status: 'running' });
 
   return c.json({ ok: true, update });
+});
+
+app.post('/v1/task-runtime/:taskId/heartbeat', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const now = Date.now();
+  await c.env.DB.prepare('update tasks set updated_at = ? where id = ? and user_id = ?')
+    .bind(now, taskId, auth.userId)
+    .run()
+    .catch(() => {});
+
+  return c.json({ ok: true, at: now });
 });
 
 app.post('/v1/task-runtime/:taskId/artifacts', async (c) => {
@@ -904,7 +954,10 @@ app.post('/v1/task-runtime/:taskId/artifacts', async (c) => {
     title?: string;
     summary?: string;
     mimeType?: string;
+    sizeBytes?: number;
     content?: string;
+    sendToChat?: boolean;
+    caption?: string;
   }>(c);
   const title = typeof body.title === 'string' ? body.title.trim() : '';
   const content = typeof body.content === 'string' ? body.content : '';
@@ -915,21 +968,71 @@ app.post('/v1/task-runtime/:taskId/artifacts', async (c) => {
   const callKey =
     (typeof body.id === 'string' && body.id.trim()) ||
     `rt-${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
-  const kind = normalizeArtifactKind(body.kind);
+  const rawKind = typeof body.kind === 'string' ? body.kind.trim().toLowerCase() : '';
+  const kind = normalizeArtifactKind(rawKind);
+  const mimeType =
+    (typeof body.mimeType === 'string' && body.mimeType.trim()) ||
+    (rawKind === 'pdf' || title.toLowerCase().endsWith('.pdf') ? 'application/pdf' : undefined);
 
-  await upsertTaskArtifacts(c.env, auth.userId, taskId, [
-    {
+  let saved: TaskArtifactSummary | null;
+  try {
+    saved = await saveTaskArtifact(c.env, auth.userId, taskId, {
       callKey,
       kind,
       title,
       summary: typeof body.summary === 'string' ? body.summary : '',
-      ...(typeof body.mimeType === 'string' && body.mimeType.trim() ? { mimeType: body.mimeType.trim() } : {}),
+      ...(mimeType ? { mimeType } : {}),
+      ...(typeof body.sizeBytes === 'number' ? { sizeBytes: body.sizeBytes } : {}),
       content,
-    },
-  ]);
+    });
+  } catch (err) {
+    return c.json(
+      { error: 'invalid_request', message: err instanceof Error ? err.message : 'Could not save artifact.' },
+      400,
+    );
+  }
+
+  if (!saved) {
+    return c.json({ error: 'invalid_request', message: 'Artifact could not be saved.' }, 400);
+  }
+
+  let sentToChat = false;
+  if (body.sendToChat === true) {
+    const caption = typeof body.caption === 'string' ? body.caption.trim() : '';
+    if (saved.kind === 'image') {
+      await postEeveeChatMessage(c.env, auth.userId, caption, {
+        id: `task-artifact:${taskId}:${saved.id}`,
+        images: [
+          {
+            id: saved.id,
+            title: saved.title,
+            ...(saved.mimeType ? { mimeType: saved.mimeType } : {}),
+            taskId,
+            artifactId: saved.id,
+          },
+        ],
+      });
+      sentToChat = true;
+    } else {
+      await postEeveeChatMessage(c.env, auth.userId, caption, {
+        id: `task-artifact:${taskId}:${saved.id}`,
+        files: [
+          {
+            id: saved.id,
+            title: saved.title,
+            mimeType: saved.mimeType || 'application/octet-stream',
+            ...(typeof saved.sizeBytes === 'number' ? { sizeBytes: saved.sizeBytes } : {}),
+            taskId,
+            artifactId: saved.id,
+          },
+        ],
+      });
+      sentToChat = true;
+    }
+  }
 
   await broadcastTaskUpdated(c.env, auth.userId, { taskId, status: 'running' });
-  return c.json({ ok: true, callKey, kind, title }, 201);
+  return c.json({ ok: true, callKey, kind: saved.kind, title: saved.title, artifact: saved, sentToChat }, 201);
 });
 
 app.post('/v1/task-runtime/:taskId/pause', async (c) => {
@@ -1022,6 +1125,7 @@ app.post('/v1/task-runtime/:taskId/payment-approval', async (c) => {
   const body = await readBody<{
     merchant?: string;
     merchantUrl?: string | null;
+    checkoutUrl?: string | null;
     amount?: string;
     description?: string | null;
     metaLabel?: string | null;
@@ -1029,6 +1133,7 @@ app.post('/v1/task-runtime/:taskId/payment-approval', async (c) => {
     items?: unknown;
     ctaVerb?: string | null;
     cardName?: string | null;
+    paymentGrantId?: string | null;
     checkpoint?: string;
     pause?: boolean;
   }>(c);
@@ -1041,6 +1146,7 @@ app.post('/v1/task-runtime/:taskId/payment-approval', async (c) => {
   const req = await createPaymentApprovalRequest(c.env, auth.userId, {
     merchant: typeof body.merchant === 'string' ? body.merchant : '',
     merchantUrl: typeof body.merchantUrl === 'string' ? body.merchantUrl : null,
+    checkoutUrl: typeof body.checkoutUrl === 'string' ? body.checkoutUrl : null,
     amount: typeof body.amount === 'string' ? body.amount : '',
     description: typeof body.description === 'string' ? body.description : null,
     metaLabel: typeof body.metaLabel === 'string' ? body.metaLabel : null,
@@ -1048,6 +1154,7 @@ app.post('/v1/task-runtime/:taskId/payment-approval', async (c) => {
     items: body.items,
     ctaVerb: typeof body.ctaVerb === 'string' ? body.ctaVerb : null,
     cardName: typeof body.cardName === 'string' ? body.cardName : null,
+    paymentGrantId: typeof body.paymentGrantId === 'string' ? body.paymentGrantId : null,
     taskId,
     sessionId: taskRow?.sessionId ?? 'web-chat',
   });
@@ -1077,17 +1184,132 @@ app.post('/v1/task-runtime/:taskId/payment-approval', async (c) => {
   return c.json({ ok: true, request: req }, 201);
 });
 
+app.post('/v1/task-runtime/:taskId/payment/wait-bank', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const body = await readBody<{
+    requestId?: string;
+    bankName?: string;
+    message?: string;
+    timeoutSeconds?: number;
+  }>(c);
+
+  const { request, holdAliveUntil } = await markPaymentAwaitingBank(c.env, auth.userId, taskId, {
+    ...(typeof body.requestId === 'string' ? { requestId: body.requestId } : {}),
+    ...(typeof body.bankName === 'string' ? { bankName: body.bankName } : {}),
+    ...(typeof body.message === 'string' ? { message: body.message } : {}),
+    ...(typeof body.timeoutSeconds === 'number' ? { timeoutSeconds: body.timeoutSeconds } : {}),
+  });
+
+  await c.env.DB.prepare('update tasks set updated_at = ? where id = ? and user_id = ?')
+    .bind(Date.now(), taskId, auth.userId)
+    .run()
+    .catch(() => {});
+
+  await broadcastInputRequestUpdated(c.env, auth.userId, request);
+
+  const bank = body.bankName?.trim() || request.payment?.bankName || 'your bank';
+  const amount = request.payment?.amount || '';
+  const chatMsg =
+    (typeof body.message === 'string' && body.message.trim()) ||
+    `${bank.toLowerCase()} needs you to approve the ${amount} charge in your app. tap approve there and i'll finish it.`;
+
+  await postEeveeChatMessage(c.env, auth.userId, chatMsg, {
+    urgency: 'urgent',
+  });
+
+  return c.json({ ok: true, request, holdAliveUntil });
+});
+
+app.post('/v1/task-runtime/:taskId/payment/confirm', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const body = await readBody<{
+    requestId?: string;
+    receipt?: string;
+    amount?: string;
+  }>(c);
+
+  const result = await confirmTaskPayment(c.env, auth.userId, taskId, {
+    ...(typeof body.requestId === 'string' ? { requestId: body.requestId } : {}),
+    ...(typeof body.receipt === 'string' ? { receipt: body.receipt } : {}),
+    ...(typeof body.amount === 'string' ? { amount: body.amount } : {}),
+  });
+  await broadcastInputRequestUpdated(c.env, auth.userId, result.request);
+  return c.json({ ok: true, ...result });
+});
+
+app.post('/v1/task-runtime/:taskId/payment/fail', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const body = await readBody<{
+    requestId?: string;
+    reason?: string;
+  }>(c);
+
+  const result = await failTaskPayment(c.env, auth.userId, taskId, {
+    ...(typeof body.requestId === 'string' ? { requestId: body.requestId } : {}),
+    ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+  });
+  await broadcastInputRequestUpdated(c.env, auth.userId, result.request);
+  return c.json({ ok: true, ...result });
+});
+
+app.post('/v1/task-runtime/:taskId/payment/audit', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const body = await readBody<{
+    event?: string;
+    toolName?: string;
+    refNames?: unknown;
+    targetHost?: string | null;
+    detail?: string | null;
+  }>(c);
+
+  const event: PaymentAuditEventType =
+    body.event === 'substitution_denied' ? 'substitution_denied' : 'substitution';
+  const grant = await getTaskPaymentGrantState(c.env, auth.userId, taskId).catch(() => null);
+  const refNames = Array.isArray(body.refNames)
+    ? body.refNames.filter((x): x is string => typeof x === 'string')
+    : [];
+
+  await recordPaymentAuditEvent(c.env, {
+    userId: auth.userId,
+    taskId,
+    requestId: grant?.requestId ?? null,
+    grantId: grant?.grantId ?? null,
+    event,
+    toolName: typeof body.toolName === 'string' ? body.toolName : null,
+    refNames,
+    targetHost: typeof body.targetHost === 'string' ? body.targetHost : null,
+    detail: typeof body.detail === 'string' ? body.detail : null,
+  });
+
+  return c.json({ ok: true });
+});
+
 app.get('/v1/task-runtime/:taskId/inputs/values', async (c) => {
   const taskId = c.req.param('taskId');
   const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
   if (!auth) return c.json({ error: 'unauthorized' }, 401);
 
-  const [{ values: vaultValues, lockedCardRefs }, inputValues] = await Promise.all([
+  const targetHost = c.req.query('host')?.trim() || null;
+
+  const [{ values: vaultValues, lockedCardRefs }, inputValues, paymentGrant] = await Promise.all([
     openNonCardVaultSecretsForTask(c.env, auth.userId).catch(() => ({
       values: new Map<string, string>(),
       lockedCardRefs: [] as string[],
     })),
-    openSecureInputsForTask(c.env, auth.userId, taskId),
+    openSecureInputsForTask(c.env, auth.userId, taskId, { targetHost }),
+    getTaskPaymentGrantState(c.env, auth.userId, taskId).catch(() => null),
   ]);
 
   // Task/chat sealed inputs (including any explicitly approved payment card values) override non-card vault entries.
@@ -1099,6 +1321,7 @@ app.get('/v1/task-runtime/:taskId/inputs/values', async (c) => {
   return c.json({
     values: Object.fromEntries(merged.entries()),
     lockedCardRefs: stillLockedCards,
+    ...(paymentGrant ? { paymentGrant } : {}),
   });
 });
 
@@ -2236,6 +2459,17 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
           taskId,
           artifactId: a.id,
         }));
+      const files = savedArtifacts
+        .filter((a) => a.kind === 'file' || a.mimeType === 'application/pdf')
+        .slice(0, 4)
+        .map((a) => ({
+          id: a.id,
+          title: a.title,
+          mimeType: a.mimeType || 'application/octet-stream',
+          ...(typeof a.sizeBytes === 'number' ? { sizeBytes: a.sizeBytes } : {}),
+          taskId,
+          artifactId: a.id,
+        }));
       const notifyRes = await reportTaskCompletionToChat({
         env: c.env,
         userId: user.id,
@@ -2249,6 +2483,7 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
         error: body.error ?? null,
         resumeCount: currentRuntime?.resumeCount ?? 0,
         ...(images.length > 0 ? { images } : {}),
+        ...(files.length > 0 ? { files } : {}),
       });
       completionNotified = notifyRes.posted;
     } catch {

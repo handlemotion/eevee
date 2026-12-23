@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -360,6 +360,37 @@ test('VpsCloudWorker triggers onIdleShutdown even when poll requests fail with 5
     await new Promise((r) => setTimeout(r, 70));
     await worker.pollOnce();
     assert.equal(shutDown, true);
+  } finally {
+    worker.stop();
+    rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });
+  }
+});
+
+test('VpsCloudWorker.checkWatchdogs respects holdAliveUntil lease during live 3DS bank approvals', () => {
+  const config = makeTestConfig({ idleShutdownSeconds: 60 });
+  mkdirSync(config.stateDir, { recursive: true });
+  let shutdownCalled = false;
+  const worker = new VpsCloudWorker({
+    config,
+    logger: { info() {}, warn() {}, error() {} },
+    onIdleShutdown: () => {
+      shutdownCalled = true;
+    },
+  });
+
+  try {
+    const now = Date.now();
+    writeFileSync(
+      join(config.stateDir, 'hold-alive.json'),
+      JSON.stringify({ holdAliveUntil: now + 240_000, taskId: 'task-3ds', reason: 'awaiting_bank' }),
+    );
+    // Past idleShutdownSeconds (60s), worker MUST stay alive while 3DS lease is active
+    assert.equal(worker.checkWatchdogs(now + 120_000), false);
+    assert.equal(shutdownCalled, false);
+
+    // Once the 3DS lease expires, idle shutdown proceeds cleanly
+    assert.equal(worker.checkWatchdogs(now + 260_000), true);
+    assert.equal(shutdownCalled, true);
   } finally {
     worker.stop();
     rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });

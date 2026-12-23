@@ -56,9 +56,33 @@ export function ChatCard({
   );
 }
 
-export function StatusPill({ label, tone = 'neutral' }: { label: string; tone?: 'neutral' | 'ok' }) {
-  const { colors } = useTheme();
+export function StatusPill({
+  label,
+  tone = 'neutral',
+}: {
+  label: string;
+  tone?: 'neutral' | 'ok' | 'warn' | 'err';
+}) {
+  const { colors, scheme } = useTheme();
   const isOk = tone === 'ok';
+  const isWarn = tone === 'warn';
+  const isErr = tone === 'err';
+  const bg = isOk
+    ? colors.ok
+    : isWarn
+      ? 'rgba(255, 159, 10, 0.16)'
+      : isErr
+        ? 'rgba(255, 69, 58, 0.14)'
+        : colors.btnBg;
+  const textColor = isOk
+    ? '#ffffff'
+    : isWarn
+      ? scheme === 'dark'
+        ? '#ffb340'
+        : '#c97a00'
+      : isErr
+        ? colors.err
+        : undefined;
   return (
     <View
       style={{
@@ -70,11 +94,16 @@ export function StatusPill({ label, tone = 'neutral' }: { label: string; tone?: 
         paddingLeft: isOk ? 10 : 12,
         paddingRight: 12,
         borderRadius: 14,
-        backgroundColor: isOk ? colors.ok : colors.btnBg,
+        backgroundColor: bg,
       }}
     >
       {isOk ? <CheckIcon size={14} color="#ffffff" /> : null}
-      <Txt size={13} weight={isOk ? 'medium' : 'regular'} style={isOk ? { color: '#ffffff' } : undefined} color={isOk ? undefined : 'muted'}>
+      <Txt
+        size={13}
+        weight={isOk || isWarn || isErr ? 'medium' : 'regular'}
+        style={textColor ? { color: textColor } : undefined}
+        color={textColor ? undefined : 'muted'}
+      >
         {label}
       </Txt>
     </View>

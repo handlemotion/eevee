@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { View, type TextInputProps } from 'react-native';
+import { resolvePaymentStatus } from '@eevee/shared';
 import { api, errorMessage } from '@/api/client';
 import type { InputRequestView } from '@/api/types';
 import { CardIcon, CheckIcon, ChevronRightIcon, ExternalLinkIcon, KeyIcon } from '@/components/icons';
@@ -28,25 +29,55 @@ const KEYBOARD: Record<InputRequestView['fields'][number]['kind'], TextInputProp
   otp: { keyboardType: 'number-pad', textContentType: 'oneTimeCode', autoComplete: 'one-time-code' },
 };
 
-function statusText(request: InputRequestView): { subtitle: string; pill?: string } {
+function statusText(request: InputRequestView): {
+  subtitle: string;
+  pill?: string;
+  tone?: 'neutral' | 'ok' | 'warn' | 'err';
+} {
   const payment = request.payment;
   if (payment) {
+    const paymentStatus = resolvePaymentStatus(request.status, payment);
     const approvedLabel = payment.approvedCardTitle
       ? `${payment.approvedCardTitle}${payment.approvedCardLast4 ? ` ${payment.approvedCardLast4}` : ''}`
       : null;
-    switch (request.status) {
-      case 'provided':
-        return {
-          subtitle: approvedLabel ? `${payment.amount} · ${approvedLabel}` : `${payment.amount} · Paid`,
-          pill: 'Paid',
-        };
-      case 'dismissed':
-        return { subtitle: `${payment.amount} · Dismissed`, pill: 'Dismissed' };
-      case 'expired':
-        return { subtitle: `${payment.amount} · Expired`, pill: 'Expired' };
-      default:
-        return { subtitle: payment.description?.trim() || 'Approve payment' };
+    const displayAmount = payment.finalAmount || payment.amount;
+    if (request.status === 'dismissed') {
+      return { subtitle: `${payment.amount} · Dismissed`, pill: 'Dismissed', tone: 'neutral' };
     }
+    if (request.status === 'expired') {
+      return { subtitle: `${payment.amount} · Expired`, pill: 'Expired', tone: 'neutral' };
+    }
+    if (request.status === 'provided') {
+      if (paymentStatus === 'approved') {
+        return {
+          subtitle: approvedLabel ? `${payment.amount} · ${approvedLabel}` : `${payment.amount} · Submitting…`,
+          pill: 'Paying…',
+          tone: 'neutral',
+        };
+      }
+      if (paymentStatus === 'awaiting_bank') {
+        return {
+          subtitle: `${payment.amount} · Waiting for ${payment.bankName || 'bank'} approval`,
+          pill: payment.bankName ? `Approve in ${payment.bankName}` : 'Approve in bank app',
+          tone: 'warn',
+        };
+      }
+      if (paymentStatus === 'failed') {
+        return {
+          subtitle: `${payment.amount} · ${payment.failureReason || 'Payment declined'}`,
+          pill: 'Failed',
+          tone: 'err',
+        };
+      }
+      return {
+        subtitle: approvedLabel
+          ? `${displayAmount} · ${approvedLabel}${payment.receiptNumber ? ` · #${payment.receiptNumber}` : ''}`
+          : `${displayAmount}${payment.receiptNumber ? ` · #${payment.receiptNumber}` : ' · Paid'}`,
+        pill: 'Paid',
+        tone: 'ok',
+      };
+    }
+    return { subtitle: payment.description?.trim() || 'Approve payment' };
   }
 
   switch (request.status) {
@@ -84,7 +115,12 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
     : request.fields.every((f) => f.optional || values[f.name]) && (!allOptional || Object.values(values).some(Boolean));
   const link = request.link?.url.startsWith('https://') ? request.link : null;
   const serviceUrl = request.link?.url ?? request.fields.find((f) => f.url)?.url;
-  const { subtitle, pill } = statusText(request);
+  const { subtitle, pill, tone } = statusText(request);
+  const paymentStatus = payment ? resolvePaymentStatus(request.status, payment) : null;
+  const canRetryPayment = Boolean(
+    payment && isSavedCardPayment && request.status === 'provided' && paymentStatus === 'failed',
+  );
+  const showPaymentForm = request.status === 'pending' || canRetryPayment;
 
   const submit = async (body: Record<string, unknown>) => {
     setBusy(true);
@@ -93,7 +129,7 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
       setValues({});
       if (res.saveError) toast.error('Could not save to Vault', res.saveError);
       else if (res.saved) toast.success(`Saved ${request.title} to Vault`);
-      else if (isSavedCardPayment && body.approvePayment) toast.success(`Paid ${payment!.amount} at ${payment!.merchant}`);
+      else if (isSavedCardPayment && body.approvePayment) toast.success(`Approved ${payment!.amount} at ${payment!.merchant}`);
       inputResolved(res);
     } catch (err) {
       toast.error(errorMessage(err));
@@ -117,7 +153,9 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
     const lineItems = payment.items ?? [];
     const primaryItems = lineItems.filter((item) => !item.muted);
     const mutedItems = lineItems.filter((item) => item.muted);
-    const ctaLabel = `${payment.ctaVerb?.trim() || 'Pay'} ${payment.amount}`;
+    const ctaLabel = canRetryPayment
+      ? `Retry ${payment.amount}`
+      : `${payment.ctaVerb?.trim() || 'Pay'} ${payment.amount}`;
 
     return (
       <ChatCard
@@ -134,7 +172,7 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
         subtitle={subtitle}
         trailing={
           pill ? (
-            <StatusPill label={pill} tone={request.status === 'provided' ? 'ok' : 'neutral'} />
+            <StatusPill label={pill} tone={tone ?? 'neutral'} />
           ) : payment.metaLabel || payment.metaSublabel ? (
             <View style={{ alignItems: 'flex-end' }}>
               {payment.metaLabel ? (
@@ -151,9 +189,9 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
           ) : null
         }
       >
-        {request.status === 'pending' ? (
+        {showPaymentForm ? (
           <>
-            {lineItems.length > 0 || payment.amount ? (
+            {request.status === 'pending' && (lineItems.length > 0 || payment.amount) ? (
               <View style={{ gap: 10, paddingTop: 4, paddingBottom: 6 }}>
                 {(primaryItems.length > 0
                   ? primaryItems

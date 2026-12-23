@@ -7,11 +7,14 @@
 // own isolated task sandboxes (or for redaction in TaskCoordinator).
 
 import {
+  buildAllowedPaymentHosts,
   INPUT_NAME,
   isHttpsUrl,
+  isPaymentHostAllowed,
   MAX_INPUT_DESCRIPTION,
   MAX_INPUT_TITLE,
   MAX_INPUT_VALUE,
+  resolvePaymentStatus,
   validateInputFields,
   validateInputLink,
   type InputField,
@@ -19,6 +22,7 @@ import {
   type InputRequestStatus,
   type InputRequestView,
   type PaymentApprovalMeta,
+  type PaymentLifecycleStatus,
   type PaymentLineItem,
 } from '@eevee/shared';
 import type { Env } from '../env.js';
@@ -27,6 +31,9 @@ import { createVaultItem, listVaultCardSummaries, openVaultCardForPayment, Vault
 import { vaultFromInput } from '../vault/types.js';
 
 export const REQUEST_TTL_MS = 30 * 60_000;
+export const PAYMENT_GRANT_TTL_MS = 10 * 60_000;
+export const PAYMENT_BANK_HOLD_MAX_MS = 6 * 60_000;
+export const MAX_PAYMENT_GRANT_SUBSTITUTIONS = 24;
 export const CHAT_INPUT_VALUE_TTL_MS = 24 * 60 * 60_000;
 export const TASK_INPUT_VALUE_TTL_MS = 7 * 24 * 60 * 60_000;
 export const CHAT_SCOPE = 'chat';
@@ -126,7 +133,158 @@ export async function ensureInputTables(db: D1Database): Promise<void> {
   await db
     .prepare('create index if not exists input_requests_task_idx on input_requests (task_id, created_at desc)')
     .run();
+  await db
+    .prepare(
+      `create table if not exists payment_audit_log (
+        id text primary key,
+        user_id text not null,
+        task_id text,
+        request_id text,
+        grant_id text,
+        event text not null,
+        tool_name text,
+        ref_names_json text,
+        target_host text,
+        detail text,
+        created_at integer not null
+      )`,
+    )
+    .run();
+  await db
+    .prepare('create index if not exists payment_audit_log_user_idx on payment_audit_log (user_id, created_at desc)')
+    .run();
+  await db
+    .prepare('create index if not exists payment_audit_log_task_idx on payment_audit_log (task_id, created_at desc)')
+    .run();
   ensuredDbs.add(db);
+}
+
+export type PaymentAuditEventType =
+  | 'grant_created'
+  | 'grant_approved'
+  | 'grant_retried'
+  | 'grant_dismissed'
+  | 'awaiting_bank'
+  | 'substitution'
+  | 'substitution_denied'
+  | 'payment_confirmed'
+  | 'payment_failed'
+  | 'secrets_revoked';
+
+export interface PaymentAuditEntry {
+  userId: string;
+  taskId?: string | null;
+  requestId?: string | null;
+  grantId?: string | null;
+  event: PaymentAuditEventType;
+  toolName?: string | null;
+  refNames?: string[];
+  targetHost?: string | null;
+  detail?: string | null;
+}
+
+export interface PaymentAuditRecord {
+  id: string;
+  userId: string;
+  taskId: string | null;
+  requestId: string | null;
+  grantId: string | null;
+  event: PaymentAuditEventType;
+  toolName: string | null;
+  refNames: string[];
+  targetHost: string | null;
+  detail: string | null;
+  createdAt: number;
+}
+
+/** Logs a payment grant or substitution event (ref names & tool name only, NEVER raw values). */
+export async function recordPaymentAuditEvent(env: Env, entry: PaymentAuditEntry): Promise<void> {
+  await ensureInputTables(env.DB);
+  const safeRefs = (entry.refNames ?? [])
+    .filter((r): r is string => typeof r === 'string' && INPUT_NAME.test(r))
+    .slice(0, 16);
+  await env.DB.prepare(
+    `insert into payment_audit_log
+      (id, user_id, task_id, request_id, grant_id, event, tool_name, ref_names_json, target_host, detail, created_at)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      crypto.randomUUID(),
+      entry.userId,
+      entry.taskId ?? null,
+      entry.requestId ?? null,
+      entry.grantId ?? null,
+      entry.event,
+      entry.toolName ? entry.toolName.slice(0, 80) : null,
+      safeRefs.length > 0 ? JSON.stringify(safeRefs) : null,
+      entry.targetHost ? entry.targetHost.slice(0, 160) : null,
+      entry.detail ? entry.detail.slice(0, 240) : null,
+      Date.now(),
+    )
+    .run()
+    .catch(() => {});
+}
+
+export async function listPaymentAuditLogs(
+  env: Env,
+  userId: string,
+  opts?: { taskId?: string; grantId?: string; limit?: number },
+): Promise<PaymentAuditRecord[]> {
+  await ensureInputTables(env.DB);
+  const limit = Math.min(Math.max(opts?.limit ?? 50, 1), 200);
+  const clauses = ['user_id = ?'];
+  const binds: unknown[] = [userId];
+  if (opts?.taskId) {
+    clauses.push('task_id = ?');
+    binds.push(opts.taskId);
+  }
+  if (opts?.grantId) {
+    clauses.push('grant_id = ?');
+    binds.push(opts.grantId);
+  }
+  binds.push(limit);
+
+  const { results } = await env.DB.prepare(
+    `select id, user_id, task_id, request_id, grant_id, event, tool_name, ref_names_json, target_host, detail, created_at
+     from payment_audit_log where ${clauses.join(' and ')} order by created_at desc limit ?`,
+  )
+    .bind(...binds)
+    .all<{
+      id: string;
+      user_id: string;
+      task_id: string | null;
+      request_id: string | null;
+      grant_id: string | null;
+      event: PaymentAuditEventType;
+      tool_name: string | null;
+      ref_names_json: string | null;
+      target_host: string | null;
+      detail: string | null;
+      created_at: number;
+    }>();
+
+  return (results ?? []).map((r) => {
+    let refNames: string[] = [];
+    if (r.ref_names_json) {
+      try {
+        const parsed = JSON.parse(r.ref_names_json);
+        if (Array.isArray(parsed)) refNames = parsed.filter((x): x is string => typeof x === 'string');
+      } catch {}
+    }
+    return {
+      id: r.id,
+      userId: r.user_id,
+      taskId: r.task_id,
+      requestId: r.request_id,
+      grantId: r.grant_id,
+      event: r.event,
+      toolName: r.tool_name,
+      refNames,
+      targetHost: r.target_host,
+      detail: r.detail,
+      createdAt: r.created_at,
+    };
+  });
 }
 
 function fieldsOf(r: Pick<RequestRow, 'fields_json'>): InputField[] {
@@ -314,6 +472,7 @@ export async function createInputRequest(
 export interface CreatePaymentApprovalParams {
   merchant: string;
   merchantUrl?: string | null;
+  checkoutUrl?: string | null;
   amount: string;
   description?: string | null;
   metaLabel?: string | null;
@@ -321,6 +480,7 @@ export interface CreatePaymentApprovalParams {
   items?: unknown;
   ctaVerb?: string | null;
   cardName?: string | null;
+  paymentGrantId?: string | null;
   taskId?: string | null;
   sessionId?: string | null;
   ttlMs?: number;
@@ -406,6 +566,13 @@ export async function createPaymentApprovalRequest(
       ? params.ctaVerb.trim().slice(0, 16)
       : null;
   const items = normalizePaymentLineItems(params.items);
+  const now = Date.now();
+  const id = crypto.randomUUID();
+  const paymentGrantId =
+    typeof params.paymentGrantId === 'string' && params.paymentGrantId.trim()
+      ? params.paymentGrantId.trim().slice(0, 64)
+      : id;
+  const allowedHosts = buildAllowedPaymentHosts([merchantUrl, params.checkoutUrl]);
 
   const payment: PaymentApprovalMeta = {
     merchant,
@@ -418,11 +585,12 @@ export async function createPaymentApprovalRequest(
     ...(ctaVerb ? { ctaVerb } : {}),
     cardName: selectedCard?.name ?? null,
     availableCards,
+    paymentStatus: 'pending',
+    paymentGrantId,
+    ...(allowedHosts.length > 0 ? { allowedHosts } : {}),
   };
 
   const fields: InputField[] = availableCards.length > 0 ? [] : FALLBACK_CARD_FIELDS;
-  const now = Date.now();
-  const id = crypto.randomUUID();
   const ttlMs = Math.min(Math.max(params.ttlMs ?? REQUEST_TTL_MS, 60_000), 24 * 60 * 60_000);
   const expiresAt = now + ttlMs;
   const taskId = typeof params.taskId === 'string' && params.taskId.trim() ? params.taskId.trim() : null;
@@ -464,6 +632,16 @@ export async function createPaymentApprovalRequest(
       row.created_at,
     )
     .run();
+
+  await recordPaymentAuditEvent(env, {
+    userId,
+    taskId,
+    requestId: id,
+    grantId: paymentGrantId,
+    event: 'grant_created',
+    targetHost: allowedHosts[0] ?? null,
+    detail: `${merchant} · ${amount}`,
+  });
 
   return toView(row);
 }
@@ -541,7 +719,16 @@ export async function answerInputRequest(
     .bind(requestId, userId)
     .first<RequestRow>();
   if (!r) throw new InputError('not_found', 'No such secure input request.');
-  if (r.status !== 'pending') {
+
+  const payment = paymentOf(r);
+  const currentPaymentStatus = payment ? resolvePaymentStatus(r.status, payment) : null;
+  const isRetryFailedPayment =
+    Boolean(payment) &&
+    body.approvePayment === true &&
+    r.status === 'provided' &&
+    currentPaymentStatus === 'failed';
+
+  if (r.status !== 'pending' && !isRetryFailedPayment) {
     throw new InputError('conflict', 'This request was already answered or expired.');
   }
 
@@ -555,6 +742,16 @@ export async function answerInputRequest(
     if (meta.changes !== 1) {
       throw new InputError('conflict', 'This request was already answered or expired.');
     }
+    if (payment) {
+      await recordPaymentAuditEvent(env, {
+        userId,
+        taskId: r.task_id,
+        requestId,
+        grantId: payment.paymentGrantId ?? requestId,
+        event: 'grant_dismissed',
+        detail: `${payment.merchant} · ${payment.amount}`,
+      });
+    }
     return {
       request: toView({ ...r, status: 'dismissed', decided_at: now }),
       status: 'dismissed',
@@ -562,7 +759,6 @@ export async function answerInputRequest(
     };
   }
 
-  const payment = paymentOf(r);
   if (body.approvePayment === true) {
     if (!payment) {
       throw new InputError('invalid', 'This request is not a payment approval.');
@@ -587,11 +783,13 @@ export async function answerInputRequest(
     }
 
     const scopeId = r.task_id ? taskScope(r.task_id) : CHAT_SCOPE;
-    const valueExpiresAt = now + (r.task_id ? TASK_INPUT_VALUE_TTL_MS : CHAT_INPUT_VALUE_TTL_MS);
+    const grantExpiresAt = now + PAYMENT_GRANT_TTL_MS;
+    const grantId = isRetryFailedPayment
+      ? crypto.randomUUID()
+      : (payment.paymentGrantId?.trim() || requestId);
 
     // Seal both card-specific refs (`<card>_number`, etc.) AND generic aliases (`payment_card_number`, etc.)
-    // strictly into this task's sealed `input_values` scope so blind hooks can fill checkout forms
-    // without the task worker ever reading raw digits or CVC.
+    // strictly into this task's sealed `input_values` scope with a short 10-min single-checkout grant.
     const toSeal = new Map<string, string>();
     for (const [k, v] of Object.entries(card.values)) {
       if (typeof v === 'string' && v.length > 0) {
@@ -617,13 +815,24 @@ export async function answerInputRequest(
       approvedCardName: card.name,
       approvedCardTitle: card.title,
       approvedCardLast4: card.last4,
+      paymentStatus: 'approved',
+      paymentGrantId: grantId,
+      grantExpiresAt,
+      bankName: null,
+      failureReason: null,
     };
     const nextPaymentJson = JSON.stringify(nextPayment);
 
+    const updateStmt = isRetryFailedPayment
+      ? env.DB.prepare(
+          "update input_requests set status = 'provided', payment_json = ?, provided_names_json = ?, decided_at = ? where id = ? and user_id = ? and status = 'provided'",
+        ).bind(nextPaymentJson, namesJson, now, requestId, userId)
+      : env.DB.prepare(
+          "update input_requests set status = 'provided', payment_json = ?, provided_names_json = ?, decided_at = ? where id = ? and user_id = ? and status = 'pending' and expires_at > ?",
+        ).bind(nextPaymentJson, namesJson, now, requestId, userId, now);
+
     const [first] = await env.DB.batch([
-      env.DB.prepare(
-        "update input_requests set status = 'provided', payment_json = ?, provided_names_json = ?, decided_at = ? where id = ? and user_id = ? and status = 'pending' and expires_at > ?",
-      ).bind(nextPaymentJson, namesJson, now, requestId, userId, now),
+      updateStmt,
       ...sealed.map((v) =>
         env.DB.prepare(
           `insert into input_values (user_id, scope_id, name, request_id, value_enc, expires_at, updated_at)
@@ -633,13 +842,24 @@ export async function answerInputRequest(
              value_enc = excluded.value_enc,
              expires_at = excluded.expires_at,
              updated_at = excluded.updated_at`,
-        ).bind(userId, scopeId, v.name, requestId, v.enc, valueExpiresAt, now),
+        ).bind(userId, scopeId, v.name, requestId, v.enc, grantExpiresAt, now),
       ),
     ]);
 
     if ((first?.meta?.changes ?? 0) !== 1) {
       throw new InputError('conflict', 'This request was already answered or expired.');
     }
+
+    await recordPaymentAuditEvent(env, {
+      userId,
+      taskId: r.task_id,
+      requestId,
+      grantId,
+      event: isRetryFailedPayment ? 'grant_retried' : 'grant_approved',
+      refNames: names,
+      targetHost: payment.allowedHosts?.[0] ?? null,
+      detail: `${payment.merchant} · ${payment.amount} (${card.title}${card.last4 ? ` ${card.last4}` : ''})`,
+    });
 
     return {
       request: toView({
@@ -658,7 +878,9 @@ export async function answerInputRequest(
   const fields = fieldsOf(r);
   const values = checkValues(fields, body.values);
   const scopeId = r.task_id ? taskScope(r.task_id) : CHAT_SCOPE;
-  const valueExpiresAt = now + (r.task_id ? TASK_INPUT_VALUE_TTL_MS : CHAT_INPUT_VALUE_TTL_MS);
+  const valueExpiresAt = payment
+    ? now + PAYMENT_GRANT_TTL_MS
+    : now + (r.task_id ? TASK_INPUT_VALUE_TTL_MS : CHAT_INPUT_VALUE_TTL_MS);
 
   const sealed = await Promise.all(
     [...values.entries()].map(async ([name, value]) => ({
@@ -669,10 +891,19 @@ export async function answerInputRequest(
   const names = sealed.map((s) => s.name).sort();
   const namesJson = JSON.stringify(names);
 
+  const nextPaymentJson = payment
+    ? JSON.stringify({
+        ...payment,
+        paymentStatus: 'approved',
+        paymentGrantId: payment.paymentGrantId || requestId,
+        grantExpiresAt: valueExpiresAt,
+      } satisfies PaymentApprovalMeta)
+    : r.payment_json ?? null;
+
   const [first] = await env.DB.batch([
     env.DB.prepare(
-      "update input_requests set status = 'provided', provided_names_json = ?, decided_at = ? where id = ? and user_id = ? and status = 'pending' and expires_at > ?",
-    ).bind(namesJson, now, requestId, userId, now),
+      "update input_requests set status = 'provided', payment_json = ?, provided_names_json = ?, decided_at = ? where id = ? and user_id = ? and status = 'pending' and expires_at > ?",
+    ).bind(nextPaymentJson, namesJson, now, requestId, userId, now),
     ...sealed.map((v) =>
       env.DB.prepare(
         `insert into input_values (user_id, scope_id, name, request_id, value_enc, expires_at, updated_at)
@@ -688,6 +919,19 @@ export async function answerInputRequest(
 
   if ((first?.meta?.changes ?? 0) !== 1) {
     throw new InputError('conflict', 'This request was already answered or expired.');
+  }
+
+  if (payment) {
+    await recordPaymentAuditEvent(env, {
+      userId,
+      taskId: r.task_id,
+      requestId,
+      grantId: payment.paymentGrantId ?? requestId,
+      event: 'grant_approved',
+      refNames: names,
+      targetHost: payment.allowedHosts?.[0] ?? null,
+      detail: `${payment.merchant} · ${payment.amount} (inline card)`,
+    });
   }
 
   let saved: string | undefined;
@@ -721,6 +965,7 @@ export async function answerInputRequest(
   return {
     request: toView({
       ...r,
+      payment_json: nextPaymentJson,
       status: 'provided',
       provided_names_json: namesJson,
       saved_vault_name: saved ?? null,
@@ -731,6 +976,324 @@ export async function answerInputRequest(
     ...(saved ? { saved } : {}),
     ...(saveError ? { saveError } : {}),
   };
+}
+
+function isPaymentCardSecretName(name: string, approvedCardName?: string | null): boolean {
+  if (/^payment_card_/.test(name)) return true;
+  if (approvedCardName && name.startsWith(`${approvedCardName}_`)) return true;
+  return false;
+}
+
+async function findTaskPaymentRequestRow(
+  env: Env,
+  userId: string,
+  taskId: string,
+  requestId?: string | null,
+): Promise<RequestRow | null> {
+  await ensureInputTables(env.DB);
+  if (requestId?.trim()) {
+    const row = await env.DB.prepare(
+      `select ${COLUMNS} from input_requests where id = ? and user_id = ? and task_id = ? and payment_json is not null`,
+    )
+      .bind(requestId.trim(), userId, taskId)
+      .first<RequestRow>();
+    if (row) return row;
+  }
+  const { results } = await env.DB.prepare(
+    `select ${COLUMNS} from input_requests where user_id = ? and task_id = ? and payment_json is not null order by created_at desc limit 5`,
+  )
+    .bind(userId, taskId)
+    .all<RequestRow>();
+  return (results ?? [])[0] ?? null;
+}
+
+/** Immediately deletes all task-scoped payment card secret values from `input_values`. */
+export async function revokeTaskPaymentCardValues(
+  env: Env,
+  userId: string,
+  taskId: string,
+  cardName?: string | null,
+): Promise<number> {
+  await ensureInputTables(env.DB);
+  const scopeId = taskScope(taskId);
+  let deleted = 0;
+  const res1 = await env.DB.prepare(
+    "delete from input_values where user_id = ? and scope_id = ? and name like 'payment_card_%'",
+  )
+    .bind(userId, scopeId)
+    .run();
+  deleted += Number(res1.meta?.changes ?? 0);
+
+  if (cardName && INPUT_NAME.test(cardName)) {
+    const res2 = await env.DB.prepare(
+      'delete from input_values where user_id = ? and scope_id = ? and name like ?',
+    )
+      .bind(userId, scopeId, `${cardName}_%`)
+      .run();
+    deleted += Number(res2.meta?.changes ?? 0);
+  }
+  return deleted;
+}
+
+export interface TaskPaymentGrantState {
+  requestId: string;
+  grantId: string;
+  paymentStatus: PaymentLifecycleStatus;
+  allowedHosts: string[];
+  grantExpiresAt: number | null;
+  approvedCardName: string | null;
+  substitutionCount: number;
+  maxSubstitutions: number;
+  active: boolean;
+  expired: boolean;
+}
+
+/** Returns the active/latest payment grant state for a task (metadata only, never values). */
+export async function getTaskPaymentGrantState(
+  env: Env,
+  userId: string,
+  taskId: string,
+  now = Date.now(),
+): Promise<TaskPaymentGrantState | null> {
+  const row = await findTaskPaymentRequestRow(env, userId, taskId);
+  if (!row) return null;
+  const payment = paymentOf(row);
+  if (!payment) return null;
+  const paymentStatus = resolvePaymentStatus(row.status, payment);
+  const grantId = payment.paymentGrantId || row.id;
+  const grantExpiresAt = typeof payment.grantExpiresAt === 'number' ? payment.grantExpiresAt : null;
+  const expired = Boolean(grantExpiresAt !== null && grantExpiresAt <= now);
+
+  const countRow = await env.DB.prepare(
+    "select count(*) as n from payment_audit_log where user_id = ? and grant_id = ? and event = 'substitution'",
+  )
+    .bind(userId, grantId)
+    .first<{ n: number }>()
+    .catch(() => null);
+  const substitutionCount = Number(countRow?.n ?? 0);
+
+  const active =
+    (paymentStatus === 'approved' || paymentStatus === 'awaiting_bank') &&
+    !expired &&
+    substitutionCount < MAX_PAYMENT_GRANT_SUBSTITUTIONS;
+
+  return {
+    requestId: row.id,
+    grantId,
+    paymentStatus,
+    allowedHosts: payment.allowedHosts ?? [],
+    grantExpiresAt,
+    approvedCardName: payment.approvedCardName ?? payment.cardName ?? null,
+    substitutionCount,
+    maxSubstitutions: MAX_PAYMENT_GRANT_SUBSTITUTIONS,
+    active,
+    expired,
+  };
+}
+
+/** Transitions an approved payment into `awaiting_bank` (3DS / bank-app push approval) and extends its grant lease. */
+export async function markPaymentAwaitingBank(
+  env: Env,
+  userId: string,
+  taskId: string,
+  opts: { requestId?: string; bankName?: string; message?: string; timeoutSeconds?: number } = {},
+): Promise<{ request: InputRequestView; holdAliveUntil: number }> {
+  const row = await findTaskPaymentRequestRow(env, userId, taskId, opts.requestId);
+  if (!row) throw new InputError('not_found', 'No payment approval request found for this task.');
+  const payment = paymentOf(row);
+  if (!payment) throw new InputError('invalid', 'Request is not a payment approval.');
+
+  const now = Date.now();
+  const holdDurationMs = Math.min(Math.max((opts.timeoutSeconds ?? 300) * 1000, 60_000), PAYMENT_BANK_HOLD_MAX_MS);
+  const holdAliveUntil = now + holdDurationMs;
+  const nextGrantExpiresAt = Math.max(payment.grantExpiresAt ?? 0, holdAliveUntil);
+  const bankName = opts.bankName?.trim().slice(0, 40) || payment.bankName || null;
+
+  const nextPayment: PaymentApprovalMeta = {
+    ...payment,
+    paymentStatus: 'awaiting_bank',
+    ...(bankName ? { bankName } : {}),
+    grantExpiresAt: nextGrantExpiresAt,
+  };
+  const nextPaymentJson = JSON.stringify(nextPayment);
+  const scopeId = taskScope(taskId);
+
+  await env.DB.batch([
+    env.DB.prepare('update input_requests set payment_json = ? where id = ? and user_id = ?').bind(
+      nextPaymentJson,
+      row.id,
+      userId,
+    ),
+    env.DB.prepare(
+      "update input_values set expires_at = ? where user_id = ? and scope_id = ? and expires_at < ?",
+    ).bind(nextGrantExpiresAt, userId, scopeId, nextGrantExpiresAt),
+  ]);
+
+  await recordPaymentAuditEvent(env, {
+    userId,
+    taskId,
+    requestId: row.id,
+    grantId: payment.paymentGrantId ?? row.id,
+    event: 'awaiting_bank',
+    detail: bankName ? `${bankName}: ${opts.message || '3DS approval'}` : (opts.message || '3DS approval'),
+  });
+
+  return {
+    request: toView({ ...row, payment_json: nextPaymentJson }),
+    holdAliveUntil,
+  };
+}
+
+/** Marks a payment `paid` and immediately revokes/deletes all task-scoped card values from `input_values`. */
+export async function confirmTaskPayment(
+  env: Env,
+  userId: string,
+  taskId: string,
+  opts: { requestId?: string; receipt?: string; amount?: string } = {},
+): Promise<{ request: InputRequestView; revokedCount: number }> {
+  const row = await findTaskPaymentRequestRow(env, userId, taskId, opts.requestId);
+  if (!row) throw new InputError('not_found', 'No payment approval request found for this task.');
+  const payment = paymentOf(row);
+  if (!payment) throw new InputError('invalid', 'Request is not a payment approval.');
+
+  const now = Date.now();
+  const receiptNumber = opts.receipt?.trim().slice(0, 120) || payment.receiptNumber || null;
+  const finalAmount = opts.amount?.trim().slice(0, 40) || payment.finalAmount || null;
+
+  const nextPayment: PaymentApprovalMeta = {
+    ...payment,
+    paymentStatus: 'paid',
+    grantExpiresAt: now,
+    bankName: null,
+    failureReason: null,
+    ...(receiptNumber ? { receiptNumber } : {}),
+    ...(finalAmount ? { finalAmount } : {}),
+    paidAt: now,
+  };
+  const nextPaymentJson = JSON.stringify(nextPayment);
+
+  await env.DB.prepare('update input_requests set payment_json = ?, decided_at = coalesce(decided_at, ?) where id = ? and user_id = ?')
+    .bind(nextPaymentJson, now, row.id, userId)
+    .run();
+
+  const revokedCount = await revokeTaskPaymentCardValues(
+    env,
+    userId,
+    taskId,
+    payment.approvedCardName ?? payment.cardName ?? null,
+  );
+
+  await recordPaymentAuditEvent(env, {
+    userId,
+    taskId,
+    requestId: row.id,
+    grantId: payment.paymentGrantId ?? row.id,
+    event: 'payment_confirmed',
+    detail: [receiptNumber ? `receipt=${receiptNumber}` : null, finalAmount || payment.amount].filter(Boolean).join(' · '),
+  });
+  await recordPaymentAuditEvent(env, {
+    userId,
+    taskId,
+    requestId: row.id,
+    grantId: payment.paymentGrantId ?? row.id,
+    event: 'secrets_revoked',
+    detail: `Revoked ${revokedCount} card secret(s) on payment confirmation`,
+  });
+
+  return {
+    request: toView({ ...row, payment_json: nextPaymentJson }),
+    revokedCount,
+  };
+}
+
+/** Marks a payment `failed` and immediately revokes/deletes all task-scoped card values from `input_values`. */
+export async function failTaskPayment(
+  env: Env,
+  userId: string,
+  taskId: string,
+  opts: { requestId?: string; reason?: string } = {},
+): Promise<{ request: InputRequestView; revokedCount: number }> {
+  const row = await findTaskPaymentRequestRow(env, userId, taskId, opts.requestId);
+  if (!row) throw new InputError('not_found', 'No payment approval request found for this task.');
+  const payment = paymentOf(row);
+  if (!payment) throw new InputError('invalid', 'Request is not a payment approval.');
+
+  const now = Date.now();
+  const failureReason = opts.reason?.trim().slice(0, 200) || 'Payment failed';
+
+  const nextPayment: PaymentApprovalMeta = {
+    ...payment,
+    paymentStatus: 'failed',
+    grantExpiresAt: now,
+    bankName: null,
+    failureReason,
+  };
+  const nextPaymentJson = JSON.stringify(nextPayment);
+
+  await env.DB.prepare('update input_requests set payment_json = ? where id = ? and user_id = ?')
+    .bind(nextPaymentJson, row.id, userId)
+    .run();
+
+  const revokedCount = await revokeTaskPaymentCardValues(
+    env,
+    userId,
+    taskId,
+    payment.approvedCardName ?? payment.cardName ?? null,
+  );
+
+  await recordPaymentAuditEvent(env, {
+    userId,
+    taskId,
+    requestId: row.id,
+    grantId: payment.paymentGrantId ?? row.id,
+    event: 'payment_failed',
+    detail: failureReason,
+  });
+  await recordPaymentAuditEvent(env, {
+    userId,
+    taskId,
+    requestId: row.id,
+    grantId: payment.paymentGrantId ?? row.id,
+    event: 'secrets_revoked',
+    detail: `Revoked ${revokedCount} card secret(s) on payment failure`,
+  });
+
+  return {
+    request: toView({ ...row, payment_json: nextPaymentJson }),
+    revokedCount,
+  };
+}
+
+/** Checks whether a payment card substitution targeting `targetHost` is permitted under the task's grant. */
+export function validatePaymentGrantHost(
+  grant: TaskPaymentGrantState | null,
+  targetHost: string | null | undefined,
+): { ok: true } | { ok: false; reason: string } {
+  if (!grant) {
+    return { ok: false, reason: 'No approved payment grant exists for this task.' };
+  }
+  if (!grant.active) {
+    if (grant.paymentStatus === 'paid') {
+      return { ok: false, reason: 'Payment is already confirmed paid; card secrets were revoked.' };
+    }
+    if (grant.paymentStatus === 'failed') {
+      return { ok: false, reason: 'Payment failed and card secrets were revoked.' };
+    }
+    if (grant.expired) {
+      return { ok: false, reason: 'Payment grant expired (10-minute window); request fresh approval.' };
+    }
+    if (grant.substitutionCount >= grant.maxSubstitutions) {
+      return { ok: false, reason: 'Payment grant substitution limit reached.' };
+    }
+    return { ok: false, reason: `Payment grant is not active (status: ${grant.paymentStatus}).` };
+  }
+  if (targetHost && grant.allowedHosts.length > 0 && !isPaymentHostAllowed(targetHost, grant.allowedHosts)) {
+    return {
+      ok: false,
+      reason: `Host "${targetHost}" is not bound to this payment grant (allowed: ${grant.allowedHosts.join(', ')}).`,
+    };
+  }
+  return { ok: true };
 }
 
 /** Lists available secure input names (metadata only, never values) for Eevee chat or a task. */
@@ -823,15 +1386,23 @@ export async function openSecureInputsForTask(
   env: Env,
   userId: string,
   taskId: string,
+  opts?: { targetHost?: string | null },
 ): Promise<Map<string, string>> {
   await ensureInputTables(env.DB);
   const now = Date.now();
   const targetScope = taskScope(taskId);
-  const { results } = await env.DB.prepare(
-    'select name, scope_id, request_id, value_enc, expires_at, updated_at from input_values where user_id = ? and scope_id in (?, ?) and expires_at > ?',
-  )
-    .bind(userId, CHAT_SCOPE, targetScope, now)
-    .all<ValueRow>();
+  const [{ results }, grant] = await Promise.all([
+    env.DB.prepare(
+      'select name, scope_id, request_id, value_enc, expires_at, updated_at from input_values where user_id = ? and scope_id in (?, ?) and expires_at > ?',
+    )
+      .bind(userId, CHAT_SCOPE, targetScope, now)
+      .all<ValueRow>(),
+    getTaskPaymentGrantState(env, userId, taskId, now).catch(() => null),
+  ]);
+
+  const cardAccessAllowed = grant
+    ? validatePaymentGrantHost(grant, opts?.targetHost).ok
+    : true;
 
   const out = new Map<string, string>();
   // Apply chat-scoped first, then task-scoped so task-specific values win on collision.
@@ -839,6 +1410,9 @@ export async function openSecureInputsForTask(
     a.scope_id === b.scope_id ? 0 : a.scope_id === CHAT_SCOPE ? -1 : 1,
   );
   for (const row of ordered) {
+    if (!cardAccessAllowed && isPaymentCardSecretName(row.name, grant?.approvedCardName)) {
+      continue;
+    }
     try {
       const plain = await openUserData(env, userId, purposeOf(userId, row.scope_id, row.name), row.value_enc);
       out.set(row.name, plain);

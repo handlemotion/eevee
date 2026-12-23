@@ -8,6 +8,17 @@ export interface RecoverableBlocker {
   message: string;
 }
 
+const BANK_3DS_PATTERNS: RegExp[] = [
+  /\b3d[- ]?secure\b/i,
+  /\bapprove in your .{0,30} app\b/i,
+  /\bauthorize this purchase\b/i,
+  /\bverificaci[oó]n bancaria\b/i,
+  /\bapp de (?:nu|bbva|santander|banamex|citibanamex|hsbc|banorte|amex)\b/i,
+  /\bsafekey\b/i,
+  /\bvisa secure\b/i,
+  /\bmastercard (?:id check|identity check|securecode)\b/i,
+];
+
 const TWO_FA_PATTERNS: RegExp[] = [
   /\b(?:2fa|two[- ]factor|multi[- ]factor|mfa)\b/i,
   /\b(?:otp|one[- ]time (?:passcode|password|code)|verification code|security code)\b/i,
@@ -34,6 +45,9 @@ const LOGIN_WALL_PATTERNS: RegExp[] = [
 export function classifyRecoverableBlocker(text: string): RecoverableBlocker | null {
   if (typeof text !== 'string' || !text.trim()) return null;
 
+  if (BANK_3DS_PATTERNS.some((re) => re.test(text))) {
+    return { kind: 'auth', message: 'Needs bank app approval (3DS) to finish payment.' };
+  }
   if (TWO_FA_PATTERNS.some((re) => re.test(text))) {
     return { kind: 'auth', message: 'Needs your 2FA / verification step to continue.' };
   }

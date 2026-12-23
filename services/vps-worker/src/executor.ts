@@ -18,6 +18,7 @@ import {
   EEVEE_INPUT_CLI,
   EEVEE_PAY_CLI,
   EEVEE_SECRET_CLI,
+  EEVEE_SEND_CLI,
   EEVEE_TASK_CLI,
   EEVEE_TODO_CLI,
   EEVEE_VAULT_CLI,
@@ -173,6 +174,7 @@ export async function executeCloudTask(
     const artifactPath = join(binDir, 'eevee-artifact');
     writeFileSync(todoPath, EEVEE_TODO_CLI, { mode: 0o700 });
     writeFileSync(artifactPath, EEVEE_ARTIFACT_CLI, { mode: 0o700 });
+    writeFileSync(join(binDir, 'eevee-send'), EEVEE_SEND_CLI, { mode: 0o700 });
 
     if (claimed.taskRuntime?.serverUrl && claimed.taskRuntime?.token) {
       writeFileSync(join(taskDir, 'runtime.json'), JSON.stringify(claimed.taskRuntime), {
@@ -217,6 +219,7 @@ export async function executeCloudTask(
       DISPLAY: config.display,
       EEVEE_TASK_DIR: taskDir,
       EEVEE_TASK_ID: claimed.task.id,
+      EEVEE_HOLD_ALIVE_FILE: join(config.stateDir, 'hold-alive.json'),
       PATH: pathParts.join(delimiter),
     };
     delete childEnv.EEVEE_TOKEN;

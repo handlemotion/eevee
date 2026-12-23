@@ -57,10 +57,35 @@ export interface PaymentLineItem {
   muted?: boolean;
 }
 
+/** Explicit server-tracked payment lifecycle state machine. */
+export const PAYMENT_LIFECYCLE_STATUSES = [
+  'pending',
+  'approved',
+  'awaiting_bank',
+  'paid',
+  'failed',
+] as const;
+export type PaymentLifecycleStatus = (typeof PAYMENT_LIFECYCLE_STATUSES)[number];
+
+/** Well-known payment-processor iframe/checkout domains always permitted alongside the merchant host. */
+export const PAYMENT_PROCESSOR_HOSTS = [
+  'stripe.com',
+  'adyen.com',
+  'mercadopago.com',
+  'mercadopago.com.mx',
+  'conekta.io',
+  'openpay.mx',
+  'cybersource.com',
+  'paypal.com',
+  'braintreegateway.com',
+  'checkout.com',
+  'cardinalcommerce.com',
+] as const;
+
 /** Payment approval metadata attached to an InputRequestView when approving a purchase. */
 export interface PaymentApprovalMeta {
   merchant: string;
-  /** Optional merchant https:// URL for displaying a crisp favicon. */
+  /** Optional merchant https:// URL for displaying a crisp favicon and binding allowed hosts. */
   merchantUrl?: string | null;
   amount: string;
   description?: string | null;
@@ -80,6 +105,68 @@ export interface PaymentApprovalMeta {
   approvedCardName?: string | null;
   approvedCardTitle?: string | null;
   approvedCardLast4?: string | null;
+  /** Server-tracked payment lifecycle status (pending -> approved -> awaiting_bank -> paid | failed). */
+  paymentStatus?: PaymentLifecycleStatus;
+  /** Deterministic idempotency grant ID for this payment request. */
+  paymentGrantId?: string | null;
+  /** Merchant host(s) bound to this payment grant (normalized lowercase hostnames). */
+  allowedHosts?: string[];
+  /** Epoch ms when the short-lived card-use grant expires. */
+  grantExpiresAt?: number | null;
+  /** Bank name shown when waiting for 3DS / bank-app approval (e.g. "Nu", "Amex"). */
+  bankName?: string | null;
+  /** Confirmation / receipt number reported by `eevee-pay confirm`. */
+  receiptNumber?: string | null;
+  /** Final charged amount if confirmed differently from initial estimate. */
+  finalAmount?: string | null;
+  /** Failure reason reported by `eevee-pay fail`. */
+  failureReason?: string | null;
+  /** Epoch ms when payment was confirmed paid. */
+  paidAt?: number | null;
+}
+
+/** Extracts a normalized lowercase hostname (without leading `www.`) from an http(s) URL. */
+export function extractPaymentHost(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  const match = /^https?:\/\/([^/\s:?#]+)/i.exec(rawUrl.trim());
+  if (!match?.[1]) return null;
+  const host = match[1].toLowerCase().replace(/^www\./, '').trim();
+  return host || null;
+}
+
+/** Builds the deduplicated list of allowed merchant hostnames for a payment grant. */
+export function buildAllowedPaymentHosts(urls: Array<string | null | undefined>): string[] {
+  const hosts = new Set<string>();
+  for (const raw of urls) {
+    const host = extractPaymentHost(raw);
+    if (host) hosts.add(host);
+  }
+  return [...hosts];
+}
+
+/** Returns true if `candidateHost` matches one of `allowedHosts` or a known payment processor domain (exact or subdomain). */
+export function isPaymentHostAllowed(candidateHost: string, allowedHosts: readonly string[]): boolean {
+  const normalized = candidateHost.trim().toLowerCase().replace(/^www\./, '');
+  if (!normalized) return false;
+  const allAllowed = [...allowedHosts, ...PAYMENT_PROCESSOR_HOSTS];
+  for (const allowed of allAllowed) {
+    const base = allowed.trim().toLowerCase().replace(/^www\./, '');
+    if (!base) continue;
+    if (normalized === base || normalized.endsWith(`.${base}`)) return true;
+  }
+  return false;
+}
+
+/** Resolves the effective payment lifecycle state, preserving backward compatibility for legacy rows. */
+export function resolvePaymentStatus(
+  requestStatus: InputRequestStatus,
+  payment: PaymentApprovalMeta | null | undefined,
+): PaymentLifecycleStatus {
+  if (!payment) return 'pending';
+  if (payment.paymentStatus && (PAYMENT_LIFECYCLE_STATUSES as readonly string[]).includes(payment.paymentStatus)) {
+    return payment.paymentStatus;
+  }
+  return requestStatus === 'provided' ? 'paid' : 'pending';
 }
 
 /** Public view of a secure input or payment approval request: never carries raw values. */

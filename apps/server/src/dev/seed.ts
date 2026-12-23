@@ -25,6 +25,44 @@ const LINEAR_MCP_REQUEST: Omit<McpConnectRequestView, 'createdAt'> = {
   authMode: 'auto',
 };
 
+const SEED_TICKET_QR_SVG =
+  'data:image/svg+xml;base64,' +
+  btoa(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240">` +
+      `<rect width="240" height="240" rx="20" fill="#ffffff"/>` +
+      `<rect x="24" y="24" width="60" height="60" rx="6" fill="#111111"/>` +
+      `<rect x="34" y="34" width="40" height="40" rx="3" fill="#ffffff"/>` +
+      `<rect x="44" y="44" width="20" height="20" fill="#111111"/>` +
+      `<rect x="156" y="24" width="60" height="60" rx="6" fill="#111111"/>` +
+      `<rect x="166" y="34" width="40" height="40" rx="3" fill="#ffffff"/>` +
+      `<rect x="176" y="44" width="20" height="20" fill="#111111"/>` +
+      `<rect x="24" y="156" width="60" height="60" rx="6" fill="#111111"/>` +
+      `<rect x="34" y="166" width="40" height="40" rx="3" fill="#ffffff"/>` +
+      `<rect x="44" y="176" width="20" height="20" fill="#111111"/>` +
+      `<rect x="102" y="44" width="16" height="16" fill="#111111"/>` +
+      `<rect x="122" y="64" width="16" height="16" fill="#111111"/>` +
+      `<rect x="102" y="102" width="36" height="36" rx="4" fill="#111111"/>` +
+      `<rect x="156" y="102" width="20" height="20" fill="#111111"/>` +
+      `<rect x="184" y="130" width="28" height="28" fill="#111111"/>` +
+      `<rect x="108" y="160" width="24" height="24" fill="#111111"/>` +
+      `<rect x="148" y="172" width="40" height="20" fill="#111111"/>` +
+      `<text x="120" y="226" font-family="system-ui,sans-serif" font-size="11" font-weight="600" text-anchor="middle" fill="#666666">CINEMEX · F5 F6 F7 · SALA 3</text>` +
+      `</svg>`,
+  );
+
+// Minimal valid 1-page PDF for dev preview downloads.
+const SEED_TICKET_PDF_DATA_URL =
+  'data:application/pdf;base64,' +
+  btoa(
+    '%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n' +
+      '2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n' +
+      '3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 180] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj\n' +
+      '4 0 obj<< /Length 73 >>stream\nBT /F1 14 Tf 24 120 Td (Cinemex Manacar - Dune: Part Two) Tj 0 -24 Td (Sala 3 - 9:45 PM - Seats F5, F6, F7) Tj ET\nendstream\nendobj\n' +
+      '5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj\n' +
+      'xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000364 00000 n \n' +
+      'trailer<< /Size 6 /Root 1 0 R >>\nstartxref\n434\n%%EOF\n',
+  );
+
 const CLOUDFLARE_MCP_REQUEST: Omit<McpConnectRequestView, 'createdAt'> = {
   id: 'dev-mcp-req-cloudflare',
   presetId: 'cloudflare',
@@ -143,6 +181,32 @@ const MESSAGES: SeedMessage[] = [
     text: "ready to pay $363 MXN at Cinemex Manacar (3 adult tickets, 9:45 PM Sala 3, seats F5-F7). approve the card below and i'll finish checkout.",
     ago: 3 * MIN,
   },
+  {
+    id: 'booking-confirmation',
+    role: 'assistant',
+    text: 'booked! confirmation #UA-849201 for SFO → EWR is all set. here are your boarding pass PDF and QR code:',
+    meta: {
+      images: [
+        {
+          id: 'seed-qr-img',
+          title: 'Boarding Pass QR.svg',
+          mimeType: 'image/svg+xml',
+          url: SEED_TICKET_QR_SVG,
+        },
+      ],
+      files: [
+        {
+          id: 'seed-ticket-pdf',
+          title: 'United Boarding Pass.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 248_320,
+          taskId: '__SEED_TASK_0__',
+          artifactId: '__SEED_TASK_0__-art-pdf',
+        },
+      ],
+    },
+    ago: 4 * MIN + 30_000,
+  },
 ];
 
 type SeedInputRequest = {
@@ -199,6 +263,8 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
       approvedCardName: 'amex_gold',
       approvedCardTitle: 'Amex Gold',
       approvedCardLast4: '4242',
+      paymentStatus: 'paid',
+      receiptNumber: 'UA-849201',
     },
     status: 'provided',
     providedNames: ['amex_gold_number', 'payment_card_number'],
@@ -223,6 +289,8 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
       ],
       ctaVerb: 'Pay',
       cardName: 'amex_gold',
+      paymentStatus: 'pending',
+      allowedHosts: ['cinemex.com'],
       availableCards: [
         { id: 'dev-card-amex', name: 'amex_gold', title: 'Amex Gold', last4: '4242' },
         { id: 'dev-card-visa', name: 'nu_visa', title: 'Nu Visa', last4: '8819' },
@@ -426,8 +494,11 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
   if ((existing?.n ?? 0) > 0) return;
 
   await db.prepare('alter table input_requests add column payment_json text').run().catch(() => {});
+  await db.prepare('alter table task_artifacts add column size_bytes integer').run().catch(() => {});
+  await db.prepare('alter table task_artifacts add column r2_key text').run().catch(() => {});
 
   const now = Date.now();
+  const seedTask0Id = `${userId.slice(0, 12)}-dev-task-0`;
   const statements = [
     ...MESSAGES.map((m, i) => {
       const createdAt = now - m.ago;
@@ -447,10 +518,38 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
         const reply = meta.replyTo as { id: string; role: string; text: string };
         meta = { ...meta, replyTo: { ...reply, id: `${prefix}${reply.id}` } };
       }
+      if (Array.isArray(meta?.files)) {
+        meta = {
+          ...meta,
+          files: (meta.files as Array<Record<string, unknown>>).map((f) => ({
+            ...f,
+            taskId: f.taskId === '__SEED_TASK_0__' ? seedTask0Id : f.taskId,
+            artifactId: f.artifactId === '__SEED_TASK_0__-art-pdf' ? `${seedTask0Id}-art-pdf` : f.artifactId,
+          })),
+        };
+      }
       return db
         .prepare('insert or ignore into chat_messages (id, user_id, role, text, source, meta_json, created_at) values (?, ?, ?, ?, ?, ?, ?)')
         .bind(msgId, userId, m.role, m.text, m.source ?? 'text', meta ? JSON.stringify(meta) : null, createdAt);
     }),
+    db
+      .prepare(
+        'insert or ignore into task_artifacts (id, task_id, user_id, call_key, kind, title, summary, mime_type, size_bytes, content, created_at) ' +
+          'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        `${seedTask0Id}-art-pdf`,
+        seedTask0Id,
+        userId,
+        'seed-pdf',
+        'file',
+        'United Boarding Pass.pdf',
+        'PDF document',
+        'application/pdf',
+        248_320,
+        SEED_TICKET_PDF_DATA_URL,
+        now - 4 * MIN - 30_000,
+      ),
     ...INPUT_REQUESTS.map((r) => {
       const createdAt = now - r.ago;
       const decidedAt = r.status === 'provided' ? createdAt + 45_000 : null;

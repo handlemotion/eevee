@@ -11,6 +11,7 @@ export interface SendEmailBinding {
 
 export interface Env {
   DB: D1Database;
+  ARTIFACTS?: R2Bucket;
   EMAIL?: SendEmailBinding;
   TASKS: DurableObjectNamespace;
   CONFIRMATIONS: DurableObjectNamespace;

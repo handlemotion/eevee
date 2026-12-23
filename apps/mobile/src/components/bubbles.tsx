@@ -28,6 +28,7 @@ import { parseChatText } from '@/utils/chat-text';
 import { fonts, useTheme } from '@/theme';
 import { InputRequestCard } from './cards/input-request-card';
 import { McpConnectCard } from './cards/mcp-connect-card';
+import { ChatFile } from './chat-file';
 import { ChatImage } from './chat-image';
 import { CallIcon, ReplyIcon } from './icons';
 import { Txt } from './kit';
@@ -294,12 +295,15 @@ function UserBubble({ entry }: { entry: UserEntry }) {
 function AssistantBubble({ entry }: { entry: AssistantEntry }) {
   const { colors } = useTheme();
   if (entry.streaming && !entry.text) return <TypingBubble />;
-  if (!entry.text && !entry.error && !entry.images) return null;
+  if (!entry.text && !entry.error && !entry.images?.length && !entry.files?.length) return null;
   return (
-    <View style={{ alignItems: 'flex-start', gap: 4 }}>
+    <View style={{ alignItems: 'flex-start', gap: 6 }}>
       {entry.text ? <HoldableBubble entry={entry} /> : null}
       {entry.images?.map((image) => (
         <ChatImage key={image.id} image={image} />
+      ))}
+      {entry.files?.map((file) => (
+        <ChatFile key={file.id} file={file} />
       ))}
       {entry.error ? (
         <View style={[bubble, { maxWidth: '86%', backgroundColor: colors.errorBubble }]}>

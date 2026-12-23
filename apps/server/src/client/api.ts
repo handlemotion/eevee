@@ -1,6 +1,7 @@
 import {
   parseDesktopClientActions,
   parseReplyTo,
+  type ChatFileAttachment,
   type DesktopClientAction,
   type DesktopContext,
   type DiscoveredTv,
@@ -16,6 +17,7 @@ import {
 } from '@eevee/shared';
 
 export type {
+  ChatFileAttachment,
   DiscoveredTv,
   InputRequestView,
   McpConnectRequestView,
@@ -274,6 +276,7 @@ export interface SyncedChatMessage {
     dismissed?: boolean;
     mcpRequest?: McpConnectRequestView;
     images?: ChatImageAttachment[];
+    files?: ChatFileAttachment[];
     replyTo?: ReplyTo;
   };
   at: number;

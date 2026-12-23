@@ -15,7 +15,7 @@ import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptTextCompletion } from '../openai/responses-chat.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
-import { postEeveeChatMessage, type ChatImageAttachment } from './notify.js';
+import { postEeveeChatMessage, type ChatFileAttachment, type ChatImageAttachment } from './notify.js';
 
 const SYNTHESIS_TIMEOUT_MS = 8_000;
 const RECENT_CHAT_HISTORY_LIMIT = 8;
@@ -39,6 +39,7 @@ export interface TaskCompletionReplyInput {
   stderr?: string | null;
   error?: string | null;
   images?: ChatImageAttachment[];
+  files?: ChatFileAttachment[];
   /** Number of times this task has been resumed/re-woken so each run gets a distinct message id. */
   resumeCount?: number;
   /** Optional dependency injection for deterministic unit tests. */
@@ -145,6 +146,7 @@ function buildCompletionPrompts(input: {
   stderr?: string | null;
   error?: string | null;
   imageCount?: number;
+  fileTitles?: string[];
 }): { systemInstruction: string; userPrompt: string } {
   const historyBlock = input.recentHistory
     .slice(-8)
@@ -178,6 +180,9 @@ function buildCompletionPrompts(input: {
     `Outcome status: ${input.status}`,
     hasImages
       ? `Attached images: ${input.imageCount} screenshot(s) will be sent directly with this bubble. Keep the text super short (1 to 2 lines) since the screenshot shows the details.`
+      : '',
+    input.fileTitles && input.fileTitles.length > 0
+      ? `Attached files: ${input.fileTitles.join(', ')} will be attached directly to this message.`
       : '',
     `Outcome details:\n${rawResult}`,
     'Write the short chat text to send the user right now:',
@@ -286,6 +291,7 @@ export async function reportTaskCompletionToChat(
     stderr: input.stderr,
     error: input.error,
     imageCount: input.images?.length ?? 0,
+    ...(input.files && input.files.length > 0 ? { fileTitles: input.files.map((f) => f.title) } : {}),
   });
 
   let reply = '';
@@ -363,6 +369,7 @@ export async function reportTaskCompletionToChat(
   const posted = await postMessage(input.env, input.userId, reply, {
     id: messageId,
     ...(input.images && input.images.length > 0 ? { images: input.images } : {}),
+    ...(input.files && input.files.length > 0 ? { files: input.files } : {}),
   });
   return {
     posted: Boolean(posted),
