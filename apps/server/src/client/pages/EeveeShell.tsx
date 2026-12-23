@@ -356,6 +356,19 @@ function updateEdgeFades(
   }
 }
 
+function updateTopFade(
+  scrollTop: number,
+  topFadeEl: HTMLElement | null,
+  last: { top: string; topEl?: HTMLElement | null },
+) {
+  const nextTop = Math.min(1, Math.max(0, scrollTop / EDGE_FADE_RAMP_PX)).toFixed(2);
+  if (topFadeEl && (nextTop !== last.top || topFadeEl !== last.topEl)) {
+    last.top = nextTop;
+    last.topEl = topFadeEl;
+    topFadeEl.style.setProperty('--top-fade', nextTop);
+  }
+}
+
 /** Two lightweight blur bands for the chat's top and bottom edges (see .chat-fade-layer). */
 function FadeLayers() {
   return (
@@ -599,6 +612,14 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     topEl?: HTMLElement | null;
     bottomEl?: HTMLElement | null;
   }>({ top: '', bottom: '' });
+  const settingsTopFadeRef = useRef<HTMLDivElement | null>(null);
+  const lastSettingsFadeRef = useRef<{ top: string; topEl?: HTMLElement | null }>({ top: '' });
+  const settingsScrollRef = useRef<HTMLDivElement | null>(null);
+  const tasksScrollRef = useRef<HTMLDivElement | null>(null);
+  const taskDetailScrollRef = useRef<HTMLDivElement | null>(null);
+  const handleSettingsScrollTop = useCallback((scrollTop: number) => {
+    updateTopFade(scrollTop, settingsTopFadeRef.current, lastSettingsFadeRef.current);
+  }, []);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const webAbortRef = useRef<AbortController | null>(null);
@@ -1424,6 +1445,20 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     snapChatToBottom,
   ]);
 
+  // Sync the Settings/Tasks top fade before paint when switching sections or returning from Chat.
+  useLayoutEffect(() => {
+    if (activeSection === 'chat' && !selectedTask) {
+      lastSettingsFadeRef.current = { top: '' };
+      return;
+    }
+    const activeScroller = selectedTask
+      ? taskDetailScrollRef.current
+      : activeSection === 'tasks'
+        ? tasksScrollRef.current
+        : settingsScrollRef.current;
+    updateTopFade(activeScroller?.scrollTop ?? 0, settingsTopFadeRef.current, lastSettingsFadeRef.current);
+  }, [activeSection, selectedTask]);
+
   // Observe composer + thread content size for dynamic bottom padding & auto-scroll
   useEffect(() => {
     if (activeSection !== 'chat' || selectedTask) return;
@@ -1897,7 +1932,12 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
             isMobileWeb ? 'pt-[env(safe-area-inset-top)]' : ''
           }`}
         >
-          {navCurrent !== 'chat' ? (
+          {/* Non-chat shell (Tasks / Settings): floating top tabs + Chat-identical top fade & blur */}
+          <div className={navCurrent !== 'chat' ? 'relative flex min-h-0 flex-1 flex-col' : 'hidden'}>
+            <div ref={settingsTopFadeRef} className="chat-top-fade settings-top-fade" aria-hidden="true">
+              <FadeLayers />
+            </div>
+
             <SectionTabs
               current={navCurrent}
               activeTaskCount={activeTaskCount}
@@ -1906,181 +1946,189 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               windowChrome={isDesktop}
               windowsChrome={isWindowsDesktop}
             />
-          ) : null}
 
-          {/* Task detail view */}
-          {selectedTask ? (
-            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-[13px] text-[var(--muted)]">Loading…</div>}>
-              <TaskDetailView
-                task={selectedTask}
-                taskInputs={inputRequests}
-                onBack={() => {
-                  setSelectedTaskId(null);
-                  setActiveSection('tasks');
-                }}
-                onPause={(t) => void handlePauseTask(t as TaskChatEntry)}
-                onResume={(t, msg) => void handleResumeTask(t as TaskChatEntry, msg)}
-                onInputResolved={handleInputResolved}
-                onCancel={() => void handleCancelTask(selectedTask)}
-                onOpenExternal={(url) => {
-                  if (bridge?.openExternal) void bridge.openExternal(url);
-                  else window.open(url, '_blank', 'noopener,noreferrer');
-                }}
-              />
-            </Suspense>
-          ) : null}
-
-          {/* Tasks list page (accessible from top rail) */}
-          {!selectedTask && activeSection === 'tasks' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pt-2 pb-8 sm:px-6 sm:pt-4 sm:pb-12">
-              <div className="mx-auto flex w-full max-w-[520px] flex-col gap-5">
-                <label className="flex h-9 w-full cursor-text items-center gap-2 rounded-[10px] bg-[var(--input-bg)] px-3 text-[13.5px] text-[var(--muted)]">
-                  <IconMagnifyingGlass2 size={15} aria-hidden="true" className="shrink-0" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search tasks"
-                    aria-label="Search tasks"
-                    className="w-full cursor-text border-0 bg-transparent p-0 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
-                  />
-                </label>
-
-                {filteredTasks.length === 0 ? (
-                  <SettingsSection title="Tasks">
-                    <SettingsCard>
-                      <div className="px-4 py-8 text-center">
-                        <div className="text-[13.5px] font-medium text-[var(--ink)]">
-                          {searchQuery.trim() ? 'No matching tasks' : 'No tasks yet'}
-                        </div>
-                        <div className="mt-1 text-[12.5px] text-[var(--muted)]">
-                          {searchQuery.trim()
-                            ? 'Try a different search term.'
-                            : 'Ask Eevee to run a background task on your Mac or in the cloud.'}
-                        </div>
-                      </div>
-                    </SettingsCard>
-                  </SettingsSection>
-                ) : (
-                  <>
-                    {activeFilteredTasks.length > 0 ? (
-                      <SettingsSection title="Active">
-                        <SettingsCard>
-                          {activeFilteredTasks.map((task, idx) => (
-                            <div key={task.id}>
-                              {idx > 0 ? <RowDivider /> : null}
-                              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-[var(--row-hover)]">
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedTaskId(task.id)}
-                                  className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 border-0 bg-transparent p-0 text-left"
-                                >
-                                  <div className="flex items-center gap-2">
-                                    <StatusDot tone={task.status === 'paused' ? 'signing_in' : 'connected'} />
-                                    <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
-                                      {deriveTaskTitle(task.description, task.title)}
-                                    </span>
-                                  </div>
-                                  <span className="text-[12px] text-[var(--muted)]">
-                                    {taskStatusLabel(task.status)}
-                                    {task.status === 'paused' && task.pauseMessage ? ` · ${task.pauseMessage}` : ''} ·{' '}
-                                    {formatSidebarDate(task.createdAt)} ·{' '}
-                                    {task.target === 'computer' ? 'This Mac' : 'Cloud'}
-                                  </span>
-                                </button>
-                                {task.status === 'paused' ? (
-                                  <Button variant="primary" onClick={() => void handleResumeTask(task)}>
-                                    Continue
-                                  </Button>
-                                ) : null}
-                                <Button onClick={() => void handleCancelTask(task)}>Cancel</Button>
-                              </div>
-                            </div>
-                          ))}
-                        </SettingsCard>
-                      </SettingsSection>
-                    ) : null}
-
-                    {pastFilteredTasks.length > 0 ? (
-                      <SettingsSection title={activeFilteredTasks.length > 0 ? 'History' : 'Tasks'}>
-                        <SettingsCard>
-                          {pastFilteredTasks.map((task, idx) => (
-                            <div key={task.id}>
-                              {idx > 0 ? <RowDivider /> : null}
-                              <button
-                                type="button"
-                                onClick={() => setSelectedTaskId(task.id)}
-                                className="flex w-full cursor-pointer items-center justify-between gap-3 border-0 bg-transparent px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--row-hover)]"
-                              >
-                                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                  <div className="flex items-center gap-2">
-                                    {task.status === 'failed' ? <StatusDot tone="error" /> : null}
-                                    <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
-                                      {task.description}
-                                    </span>
-                                  </div>
-                                  <span className="text-[12px] text-[var(--muted)]">
-                                    {taskStatusLabel(task.status)} · {formatSidebarDate(task.finishedAt ?? task.updatedAt)} ·{' '}
-                                    {task.target === 'computer' ? 'This Mac' : 'Cloud'}
-                                  </span>
-                                </div>
-                              </button>
-                            </div>
-                          ))}
-                        </SettingsCard>
-                      </SettingsSection>
-                    ) : null}
-                  </>
-                )}
-              </div>
-            </div>
-          ) : null}
-
-          {/* Embedded Settings sections (General / Connections / Vault) */}
-          {settingsMounted && activeUser ? (
-            <div className={isSettingsView ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+            {/* Task detail view */}
+            {selectedTask ? (
               <Suspense fallback={<div className="flex flex-1 items-center justify-center text-[13px] text-[var(--muted)]">Loading…</div>}>
-                <SettingsPage
-                  user={activeUser}
-                  embeddedSection={
-                    activeSection === 'chat' || activeSection === 'tasks' ? 'general' : activeSection
-                  }
-                  onUserUpdated={(next) => {
-                    if (isDesktop) setDesktopUser(next);
-                    onUserUpdated?.(next);
+                <TaskDetailView
+                  task={selectedTask}
+                  taskInputs={inputRequests}
+                  scrollRef={taskDetailScrollRef}
+                  onScrollTopChange={handleSettingsScrollTop}
+                  onBack={() => {
+                    setSelectedTaskId(null);
+                    setActiveSection('tasks');
                   }}
-                  onSignedOut={() => {
-                    if (isDesktop) {
-                      setDesktopUser(null);
-                      setSettingsMounted(false);
-                      selectSection('chat');
-                    }
-                    onSignedOut?.();
+                  onPause={(t) => void handlePauseTask(t as TaskChatEntry)}
+                  onResume={(t, msg) => void handleResumeTask(t as TaskChatEntry, msg)}
+                  onInputResolved={handleInputResolved}
+                  onCancel={() => void handleCancelTask(selectedTask)}
+                  onOpenExternal={(url) => {
+                    if (bridge?.openExternal) void bridge.openExternal(url);
+                    else window.open(url, '_blank', 'noopener,noreferrer');
                   }}
                 />
               </Suspense>
-            </div>
-          ) : isSettingsView && !activeUser ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-              <MiniOrb size="sm" />
-              <div className="text-[14px] font-medium text-[var(--ink)]">Sign in to Eevee</div>
-              <div className="max-w-[300px] text-[12.5px] text-[var(--muted)]">
-                Sign in to manage Connections, Vault, and synced devices.
+            ) : null}
+
+            {/* Tasks list page (accessible from top rail) */}
+            {!selectedTask && activeSection === 'tasks' ? (
+              <div
+                ref={tasksScrollRef}
+                onScroll={(e) => handleSettingsScrollTop(e.currentTarget.scrollTop)}
+                className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pt-[76px] pb-8 sm:px-6 sm:pt-[84px] sm:pb-12"
+              >
+                <div className="mx-auto flex w-full max-w-[520px] flex-col gap-5">
+                  <label className="flex h-9 w-full cursor-text items-center gap-2 rounded-[10px] bg-[var(--input-bg)] px-3 text-[13.5px] text-[var(--muted)]">
+                    <IconMagnifyingGlass2 size={15} aria-hidden="true" className="shrink-0" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search tasks"
+                      aria-label="Search tasks"
+                      className="w-full cursor-text border-0 bg-transparent p-0 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
+                    />
+                  </label>
+
+                  {filteredTasks.length === 0 ? (
+                    <SettingsSection title="Tasks">
+                      <SettingsCard>
+                        <div className="px-4 py-8 text-center">
+                          <div className="text-[13.5px] font-medium text-[var(--ink)]">
+                            {searchQuery.trim() ? 'No matching tasks' : 'No tasks yet'}
+                          </div>
+                          <div className="mt-1 text-[12.5px] text-[var(--muted)]">
+                            {searchQuery.trim()
+                              ? 'Try a different search term.'
+                              : 'Ask Eevee to run a background task on your Mac or in the cloud.'}
+                          </div>
+                        </div>
+                      </SettingsCard>
+                    </SettingsSection>
+                  ) : (
+                    <>
+                      {activeFilteredTasks.length > 0 ? (
+                        <SettingsSection title="Active">
+                          <SettingsCard>
+                            {activeFilteredTasks.map((task, idx) => (
+                              <div key={task.id}>
+                                {idx > 0 ? <RowDivider /> : null}
+                                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-[var(--row-hover)]">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedTaskId(task.id)}
+                                    className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 border-0 bg-transparent p-0 text-left"
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <StatusDot tone={task.status === 'paused' ? 'signing_in' : 'connected'} />
+                                      <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
+                                        {deriveTaskTitle(task.description, task.title)}
+                                      </span>
+                                    </div>
+                                    <span className="text-[12px] text-[var(--muted)]">
+                                      {taskStatusLabel(task.status)}
+                                      {task.status === 'paused' && task.pauseMessage ? ` · ${task.pauseMessage}` : ''} ·{' '}
+                                      {formatSidebarDate(task.createdAt)} ·{' '}
+                                      {task.target === 'computer' ? 'This Mac' : 'Cloud'}
+                                    </span>
+                                  </button>
+                                  {task.status === 'paused' ? (
+                                    <Button variant="primary" onClick={() => void handleResumeTask(task)}>
+                                      Continue
+                                    </Button>
+                                  ) : null}
+                                  <Button onClick={() => void handleCancelTask(task)}>Cancel</Button>
+                                </div>
+                              </div>
+                            ))}
+                          </SettingsCard>
+                        </SettingsSection>
+                      ) : null}
+
+                      {pastFilteredTasks.length > 0 ? (
+                        <SettingsSection title={activeFilteredTasks.length > 0 ? 'History' : 'Tasks'}>
+                          <SettingsCard>
+                            {pastFilteredTasks.map((task, idx) => (
+                              <div key={task.id}>
+                                {idx > 0 ? <RowDivider /> : null}
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedTaskId(task.id)}
+                                  className="flex w-full cursor-pointer items-center justify-between gap-3 border-0 bg-transparent px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--row-hover)]"
+                                >
+                                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                    <div className="flex items-center gap-2">
+                                      {task.status === 'failed' ? <StatusDot tone="error" /> : null}
+                                      <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
+                                        {task.description}
+                                      </span>
+                                    </div>
+                                    <span className="text-[12px] text-[var(--muted)]">
+                                      {taskStatusLabel(task.status)} · {formatSidebarDate(task.finishedAt ?? task.updatedAt)} ·{' '}
+                                      {task.target === 'computer' ? 'This Mac' : 'Cloud'}
+                                    </span>
+                                  </div>
+                                </button>
+                              </div>
+                            ))}
+                          </SettingsCard>
+                        </SettingsSection>
+                      ) : null}
+                    </>
+                  )}
+                </div>
               </div>
-              {bridge?.signInCloud ? (
-                <Button
-                  variant="primary"
-                  disabled={signingInCloud}
-                  onClick={() => {
-                    setSigningInCloud(true);
-                    void bridge.signInCloud?.().finally(() => setSigningInCloud(false));
-                  }}
-                >
-                  {signingInCloud ? 'Signing in…' : 'Sign in'}
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
+            ) : null}
+
+            {/* Embedded Settings sections (General / Connections / Vault) */}
+            {settingsMounted && activeUser ? (
+              <div className={isSettingsView ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+                <Suspense fallback={<div className="flex flex-1 items-center justify-center text-[13px] text-[var(--muted)]">Loading…</div>}>
+                  <SettingsPage
+                    user={activeUser}
+                    scrollRef={settingsScrollRef}
+                    onScrollTopChange={handleSettingsScrollTop}
+                    embeddedSection={
+                      activeSection === 'chat' || activeSection === 'tasks' ? 'general' : activeSection
+                    }
+                    onUserUpdated={(next) => {
+                      if (isDesktop) setDesktopUser(next);
+                      onUserUpdated?.(next);
+                    }}
+                    onSignedOut={() => {
+                      if (isDesktop) {
+                        setDesktopUser(null);
+                        setSettingsMounted(false);
+                        selectSection('chat');
+                      }
+                      onSignedOut?.();
+                    }}
+                  />
+                </Suspense>
+              </div>
+            ) : isSettingsView && !activeUser ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+                <MiniOrb size="sm" />
+                <div className="text-[14px] font-medium text-[var(--ink)]">Sign in to Eevee</div>
+                <div className="max-w-[300px] text-[12.5px] text-[var(--muted)]">
+                  Sign in to manage Connections, Vault, and synced devices.
+                </div>
+                {bridge?.signInCloud ? (
+                  <Button
+                    variant="primary"
+                    disabled={signingInCloud}
+                    onClick={() => {
+                      setSigningInCloud(true);
+                      void bridge.signInCloud?.().finally(() => setSigningInCloud(false));
+                    }}
+                  >
+                    {signingInCloud ? 'Signing in…' : 'Sign in'}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
 
           {/* Chat view */}
           {!selectedTask && activeSection === 'chat' ? (

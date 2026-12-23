@@ -145,7 +145,7 @@ export function SectionTabs({
 }) {
   return (
     <header
-      className={`relative z-20 flex h-[68px] shrink-0 items-center select-none ${
+      className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex h-[68px] items-center select-none ${
         windowsChrome ? 'pl-14 pr-36 sm:px-36' : 'pr-16 pl-3 sm:px-16'
       }`}
     >
@@ -153,7 +153,7 @@ export function SectionTabs({
           Phones keep the row left of the avatar; wider screens center it. */}
       <nav
         aria-label="Settings sections"
-        className={`flex max-w-full items-center gap-1 overflow-x-auto [scrollbar-width:none] sm:mx-auto ${
+        className={`pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto [scrollbar-width:none] sm:mx-auto ${
           windowChrome ? 'app-no-drag' : ''
         }`}
       >

@@ -56,6 +56,7 @@ import {
   isFlyAutoWakeConfigured,
   parseCapabilitiesList,
   resolveCloudWorkerForUser,
+  sortDevicesCloudFirst,
 } from './tasks/cloud-worker.js';
 import {
   handleComputerTaskProgress,
@@ -1051,16 +1052,18 @@ async function loadUserComputers(env: Env, userId: string) {
     isFlyAutoWakeConfigured(env, userId).catch(() => false),
   ]);
 
-  const devices = compRes.results.map((r) => ({
-    id: r.id,
-    name: r.name,
-    platform: r.platform,
-    capabilities: parseCapabilitiesList(r.capabilities),
-    lastSeenAt: r.lastSeenAt,
-    createdAt: r.createdAt,
-    kind: inferDeviceKind(r.platform),
-    settings: normalizeDeviceSettings(parseSettingsJson(r.settingsJson)),
-  }));
+  const devices = sortDevicesCloudFirst(
+    compRes.results.map((r) => ({
+      id: r.id,
+      name: r.name,
+      platform: r.platform,
+      capabilities: parseCapabilitiesList(r.capabilities),
+      lastSeenAt: r.lastSeenAt,
+      createdAt: r.createdAt,
+      kind: inferDeviceKind(r.platform),
+      settings: normalizeDeviceSettings(parseSettingsJson(r.settingsJson)),
+    })),
+  );
 
   return { computers: devices, autoWakeConfigured };
 }
@@ -1187,13 +1190,14 @@ app.patch('/v1/computers/:id', async (c) => {
   const computerId = c.req.param('id');
   const body = await readBody<{ name?: string; settings?: Partial<DeviceSettings> }>(c);
   const existing = await c.env.DB.prepare(
-    'select id, name, platform, settings_json as settingsJson, last_seen_at as lastSeenAt, created_at as createdAt from computers where id = ? and user_id = ?',
+    'select id, name, platform, capabilities, settings_json as settingsJson, last_seen_at as lastSeenAt, created_at as createdAt from computers where id = ? and user_id = ?',
   )
     .bind(computerId, user.id)
     .first<{
       id: string;
       name: string;
       platform: string;
+      capabilities: string | null;
       settingsJson: string | null;
       lastSeenAt: number;
       createdAt: number;
@@ -1213,6 +1217,7 @@ app.patch('/v1/computers/:id', async (c) => {
       id: existing.id,
       name: nextName,
       platform: existing.platform,
+      capabilities: parseCapabilitiesList(existing.capabilities),
       lastSeenAt: existing.lastSeenAt,
       createdAt: existing.createdAt,
       kind: inferDeviceKind(existing.platform),

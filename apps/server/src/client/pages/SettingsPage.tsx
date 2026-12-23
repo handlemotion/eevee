@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { isCloudWorkerDevice, sortDevicesCloudFirst } from '@eevee/shared';
 import {
   api,
   openOAuthUrl,
@@ -226,14 +227,28 @@ export function SettingsPage({
   onUserUpdated,
   onSignedOut,
   embeddedSection,
+  scrollRef,
+  onScrollTopChange,
 }: {
   user: SessionUser;
   onUserUpdated: (user: SessionUser) => void;
   onSignedOut: () => void;
   /** When set, renders inside the unified EeveeShell canvas without the standalone pill-tab header. */
   embeddedSection?: SettingsTab;
+  scrollRef?: RefObject<HTMLDivElement | null>;
+  onScrollTopChange?: (scrollTop: number) => void;
 }) {
   const isEmbedded = embeddedSection !== undefined;
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const setScrollContainerNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      scrollContainerRef.current = node;
+      if (scrollRef) {
+        scrollRef.current = node;
+      }
+    },
+    [scrollRef],
+  );
   const trimmedUserName = user.name?.trim() ?? '';
   const hasCustomName =
     trimmedUserName.length > 0 &&
@@ -262,8 +277,12 @@ export function SettingsPage({
     if (embeddedSection !== undefined) {
       setActiveTab(embeddedSection);
       setVisitedTabs((prev) => (prev.has(embeddedSection) ? prev : new Set(prev).add(embeddedSection)));
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
+      }
+      onScrollTopChange?.(0);
     }
-  }, [embeddedSection]);
+  }, [embeddedSection, onScrollTopChange]);
 
   // Account photo edit dialog state
   const [avatarDialogOpen, setAvatarDialogOpen] = useState(false);
@@ -472,7 +491,7 @@ export function SettingsPage({
         computers: Computer[];
         autoWakeConfigured?: boolean;
       }>('/v1/computers');
-      setComputers(list);
+      setComputers(sortDevicesCloudFirst(list));
       setAutoWakeConfigured(Boolean(wake));
       setComputersError('');
     } catch (e) {
@@ -530,7 +549,7 @@ export function SettingsPage({
           setHasOpenAiKey(res.secrets.some((s) => s.name === 'OPENAI_API_KEY'));
         }
         if (Array.isArray(res.computers)) {
-          setComputers(res.computers);
+          setComputers(sortDevicesCloudFirst(res.computers));
           setAutoWakeConfigured(Boolean(res.autoWakeConfigured));
           setComputersError('');
         }
@@ -631,7 +650,7 @@ export function SettingsPage({
         },
       );
       setComputers((prev) =>
-        prev ? prev.map((c) => (c.id === computer.id ? computer : c)) : prev,
+        prev ? sortDevicesCloudFirst(prev.map((c) => (c.id === computer.id ? computer : c))) : prev,
       );
       if (isTv && editTvIp.trim()) {
         const preferredPorts = (computers ?? [])
@@ -1034,9 +1053,11 @@ export function SettingsPage({
 
   return (
     <div
+      ref={isEmbedded ? setScrollContainerNode : undefined}
+      onScroll={isEmbedded ? (e) => onScrollTopChange?.(e.currentTarget.scrollTop) : undefined}
       className={
         isEmbedded
-          ? 'flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pt-2 pb-8 sm:px-6 sm:pt-4 sm:pb-12'
+          ? 'flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pt-[76px] pb-8 sm:px-6 sm:pt-[84px] sm:pb-12'
           : 'min-h-dvh px-4 pb-[72px] flex justify-center'
       }
     >
@@ -1369,7 +1390,7 @@ export function SettingsPage({
             ) : (
               computers.map((c, idx) => {
                 const isTv = c.kind === 'tv';
-                const isCloudWorker = Boolean(c.capabilities?.includes('cloud-worker'));
+                const isCloudWorker = isCloudWorkerDevice(c);
                 const online = isTv
                   ? Boolean(c.settings?.tvIp)
                   : Date.now() - c.lastSeenAt < (isCloudWorker ? 120_000 : 60_000);
@@ -2020,7 +2041,9 @@ export function SettingsPage({
         computers={computers ?? []}
         onTvAdded={(computer) => {
           setComputers((prev) =>
-            prev ? [computer, ...prev.filter((c) => c.id !== computer.id)] : [computer],
+            prev
+              ? sortDevicesCloudFirst([computer, ...prev.filter((c) => c.id !== computer.id)])
+              : [computer],
           );
         }}
       />

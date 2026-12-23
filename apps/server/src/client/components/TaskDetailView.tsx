@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type RefObject } from 'react';
 import {
   deriveTaskTitle,
   type InputRequestView,
@@ -319,6 +319,8 @@ export interface TaskDetailViewProps {
   onCancel?: (task: TaskDetailModel) => void;
   onOpenExternal?: (url: string) => void;
   onBack?: () => void;
+  scrollRef?: RefObject<HTMLDivElement | null>;
+  onScrollTopChange?: (scrollTop: number) => void;
 }
 
 export function TaskDetailView({
@@ -330,6 +332,8 @@ export function TaskDetailView({
   onCancel,
   onOpenExternal,
   onBack,
+  scrollRef,
+  onScrollTopChange,
 }: TaskDetailViewProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [showFullPrompt, setShowFullPrompt] = useState(false);
@@ -538,7 +542,11 @@ export function TaskDetailView({
   );
 
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-[720px] flex-1 flex-col overflow-y-auto px-3.5 pt-5 pb-8 sm:px-6 sm:pt-9">
+    <div
+      ref={scrollRef}
+      onScroll={(e) => onScrollTopChange?.(e.currentTarget.scrollTop)}
+      className="mx-auto flex min-h-0 w-full max-w-[720px] flex-1 flex-col overflow-y-auto px-3.5 pt-[88px] pb-8 sm:px-6 sm:pt-[104px]"
+    >
       {onBack ? (
         <button
           type="button"

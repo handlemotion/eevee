@@ -9,6 +9,28 @@ export interface DiscoveredTv {
 
 export const EEVEE_LOCAL_BRIDGE_PORTS = [47821, 47822, 47823] as const;
 export const EEVEE_LOCAL_BRIDGE_DEFAULT_PORT = 47821;
+export const CLOUD_WORKER_CAPABILITY = 'cloud-worker';
+
+/** Returns true if a registered device represents Eevee's cloud machine. */
+export function isCloudWorkerDevice(device: {
+  capabilities?: readonly string[] | null;
+  platform?: string | null;
+}): boolean {
+  if (device.capabilities?.includes(CLOUD_WORKER_CAPABILITY)) return true;
+  return String(device.platform || '').toLowerCase() === 'linux-vps';
+}
+
+/** Sorts Devices so Eevee's cloud machine is always listed first, then most recently seen. */
+export function sortDevicesCloudFirst<
+  T extends { capabilities?: readonly string[] | null; platform?: string | null; lastSeenAt: number },
+>(devices: readonly T[]): T[] {
+  return [...devices].sort((a, b) => {
+    const aCloud = isCloudWorkerDevice(a) ? 1 : 0;
+    const bCloud = isCloudWorkerDevice(b) ? 1 : 0;
+    if (aCloud !== bCloud) return bCloud - aCloud;
+    return b.lastSeenAt - a.lastSeenAt;
+  });
+}
 
 /**
  * Strictly validates a dotted-quad IPv4 address and returns true only for

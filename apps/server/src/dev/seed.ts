@@ -96,6 +96,40 @@ const TASKS: SeedTask[] = [
   },
 ];
 
+type SeedComputer = {
+  id: string;
+  name: string;
+  platform: string;
+  capabilities: string[];
+  settingsJson?: string;
+  ago: number;
+};
+
+const COMPUTERS: SeedComputer[] = [
+  {
+    id: 'dev-computer-mac',
+    name: 'MacBook Pro',
+    platform: 'darwin-arm64',
+    capabilities: ['voice', 'cua', 'computer-tasks'],
+    ago: 15_000,
+  },
+  {
+    id: 'dev-computer-cloud',
+    name: "Eevee's Machine",
+    platform: 'linux-vps',
+    capabilities: ['cloud-worker', 'claude', 'codex', 'agy', 'cua', 'computer-tasks'],
+    ago: 2 * HOUR,
+  },
+  {
+    id: 'dev-computer-tv',
+    name: 'Living Room TV',
+    platform: 'webos',
+    capabilities: ['tv', 'apps', 'wol', 'media'],
+    settingsJson: JSON.stringify({ tvIp: '192.168.1.245', tvPaired: true }),
+    ago: 30 * MIN,
+  },
+];
+
 /** Inserts seed rows for `userId` unless they already have chat history or tasks. */
 export async function seedDevData(db: D1Database, userId: string): Promise<void> {
   const existing = await db
@@ -132,6 +166,23 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
           createdAt,
           finishedAt,
           finishedAt ?? createdAt,
+        );
+    }),
+    ...COMPUTERS.map((c) => {
+      const seenAt = now - c.ago;
+      return db
+        .prepare(
+          'insert or ignore into computers (id, user_id, name, platform, capabilities, settings_json, last_seen_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          c.id,
+          userId,
+          c.name,
+          c.platform,
+          JSON.stringify(c.capabilities),
+          c.settingsJson ?? '{}',
+          seenAt,
+          seenAt,
         );
     }),
   ];

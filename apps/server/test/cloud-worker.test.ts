@@ -5,8 +5,10 @@ import {
   buildCloudTaskPrompt,
   CLOUD_WORKER_CAPABILITY,
   createWorkerSessionToken,
+  isCloudWorkerDevice,
   resolveCloudTaskRunner,
   resolveCloudWorkerForUser,
+  sortDevicesCloudFirst,
   wakeFlyMachineIfConfigured,
 } from '../src/tasks/cloud-worker.js';
 import type { Env } from '../src/env.js';
@@ -159,4 +161,39 @@ test('wakeFlyMachineIfConfigured calls Fly Machines start API when env is config
   assert.equal(calls[0]!.url, 'https://api.machines.dev/v1/apps/eevee-worker/machines/mach_123/start');
   assert.equal(calls[0]!.method, 'POST');
   assert.equal(calls[0]!.auth, 'Bearer fly-secret-tok');
+});
+
+test('sortDevicesCloudFirst always places Eevee cloud machine first even when sleeping', () => {
+  const now = 1_700_000_000_000;
+  const devices = [
+    {
+      id: 'mac-1',
+      name: 'MacBook Pro',
+      platform: 'darwin-arm64',
+      capabilities: ['voice', 'cua', 'computer-tasks'],
+      lastSeenAt: now - 5_000,
+    },
+    {
+      id: 'tv-1',
+      name: 'Living Room TV',
+      platform: 'webos',
+      capabilities: ['tv', 'apps'],
+      lastSeenAt: now - 30_000,
+    },
+    {
+      id: 'cloud-1',
+      name: "Eevee's Machine",
+      platform: 'linux-vps',
+      capabilities: [CLOUD_WORKER_CAPABILITY, 'claude', 'cua'],
+      lastSeenAt: now - 3 * 60 * 60_000,
+    },
+  ];
+
+  const sorted = sortDevicesCloudFirst(devices);
+  assert.deepEqual(
+    sorted.map((d) => d.id),
+    ['cloud-1', 'mac-1', 'tv-1'],
+  );
+  assert.equal(isCloudWorkerDevice(sorted[0]!), true);
+  assert.equal(isCloudWorkerDevice(sorted[1]!), false);
 });

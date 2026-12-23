@@ -7,6 +7,11 @@
  * `cua-driver mcp` computer use, Vault, 1Password, and remote MCP tools.
  */
 
+import {
+  CLOUD_WORKER_CAPABILITY,
+  isCloudWorkerDevice,
+  sortDevicesCloudFirst,
+} from '@eevee/shared';
 import { buildClaudeMcpConfigJson, CLAUDE_CODE_TOKEN_SECRET } from '../claude/auth.js';
 import type { Env } from '../env.js';
 import { listAvailableInputNames } from '../inputs/store.js';
@@ -30,7 +35,7 @@ const ANTIGRAVITY_TOKEN = 'ANTIGRAVITY_OAUTH_TOKEN';
 
 type OpenedVaultItems = Awaited<ReturnType<typeof openVaultForTask>>;
 
-export const CLOUD_WORKER_CAPABILITY = 'cloud-worker';
+export { CLOUD_WORKER_CAPABILITY, isCloudWorkerDevice, sortDevicesCloudFirst };
 export const CLOUD_WORKER_ONLINE_WINDOW_MS = 2 * 60_000;
 const WORKER_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
