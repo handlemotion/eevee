@@ -1318,7 +1318,7 @@ function resolveToolTarget(
 /**
  * Turn-scoped Cloud MCP executor that reuses loaded connection rows and pools
  * initialized `RemoteMcpClient` sessions per server across parallel and multi-round
- * tool calls in a single chat/iMessage turn (1 initialize handshake per server instead
+ * tool calls in a single chat turn (1 initialize handshake per server instead
  * of 1 per tool call), tearing down sessions asynchronously via `waitUntil`.
  */
 export function createMcpTurnExecutor(

@@ -30,7 +30,6 @@ import {
 import {
   broadcastInputRequestUpdated,
   broadcastTaskUpdated,
-  notifyImessageTaskEvent,
   postEeveeChatMessage,
 } from './tasks/notify.js';
 import { authenticateTaskRuntimeRequest } from './tasks/runtime-auth.js';
@@ -162,16 +161,8 @@ import {
 } from './settings.js';
 import { mintEphemeralToken, TokenNotConfiguredError } from './token.js';
 import { DictationError, mintDictationGrant } from './dictation.js';
-import { authenticateBridgeRequest } from './imessage/bridge-auth.js';
 import { IS_LOCAL_DEV } from './dev/local-dev.js';
 import { devRoutes } from './dev/routes.js';
-import {
-  InkboxClient,
-  normalizeE164,
-  normalizeInkboxReaction,
-  parseInkboxWebhook,
-  verifyInkboxSignature,
-} from './imessage/inkbox.js';
 
 export { ConfirmationStoreObject } from './do/confirmation-object.js';
 export { TaskCoordinator } from './do/task-coordinator.js';
@@ -244,7 +235,7 @@ app.get('/health', (c) => {
   return c.json({
     status: 'ok',
     service: 'eevee',
-    features: ['auth-otp', 'tasks-do', 'boat-oauth', 'onepassword', 'vault', 'mcp-connections', 'computers', 'antigravity-agy', 'memory', 'confirmations', 'live-voice', 'imessage-text'],
+    features: ['auth-otp', 'tasks-do', 'boat-oauth', 'onepassword', 'vault', 'mcp-connections', 'computers', 'antigravity-agy', 'memory', 'confirmations', 'live-voice'],
     model: c.env.LIVE_MODEL ?? 'gemini-live-duplex-1',
     authConfigured: Boolean(c.env.BETTER_AUTH_SECRET?.trim()),
     secretsConfigured: Boolean(c.env.SECRETS_KEK?.trim()),
@@ -453,10 +444,6 @@ app.use('/v1/mcp/connections/*', requireUser);
 app.use('/v1/mcp/connections', requireUser);
 app.use('/v1/tools/*', requireUser);
 app.use('/v1/agent/*', requireUser);
-app.use('/v1/imessage', requireUser);
-app.use('/v1/imessage/status', requireUser);
-app.use('/v1/imessage/config', requireUser);
-app.use('/v1/imessage/stop', requireUser);
 
 // --- Tasks (delegated through per-user TaskCoordinator Durable Object) ---
 
@@ -811,14 +798,8 @@ app.post('/v1/task-runtime/:taskId/update', async (c) => {
     message,
   });
 
-  const taskRow = await c.env.DB.prepare('select session_id as sessionId from tasks where id = ? and user_id = ?')
-    .bind(taskId, auth.userId)
-    .first<{ sessionId: string }>()
-    .catch(() => null);
-
   await broadcastTaskUpdated(c.env, auth.userId, { taskId, status: 'running' });
   await postEeveeChatMessage(c.env, auth.userId, message);
-  await notifyImessageTaskEvent(c.env, auth.userId, taskRow?.sessionId, message);
 
   return c.json({ ok: true, update });
 });
@@ -939,7 +920,6 @@ app.get('/v1/settings/overview', async (c) => {
     onePassword,
     secretNames,
     devicesPayload,
-    imessage,
   ] = await Promise.all([
     loadAccountSettings(c.env, user.id).catch(() => normalizeAccountSettings(undefined)),
     getAntigravityStatus(c.env, user.id).catch(() => ({ connected: false })),
@@ -953,7 +933,6 @@ app.get('/v1/settings/overview', async (c) => {
     })),
     listSecretNames(c.env, user.id).catch(() => [] as Array<{ name: string; updatedAt: number }>),
     loadUserComputers(c.env, user.id).catch(() => ({ computers: [], autoWakeConfigured: false })),
-    loadUserImessageStatus(c.env, user.id).catch(() => null),
   ]);
 
   return c.json({
@@ -966,7 +945,6 @@ app.get('/v1/settings/overview', async (c) => {
     secrets: secretNames,
     computers: devicesPayload.computers,
     autoWakeConfigured: devicesPayload.autoWakeConfigured,
-    imessage,
   });
 });
 
@@ -983,7 +961,7 @@ function scheduleWaitUntil(
 
 /**
  * Captures the user's approximate Cloudflare location and pre-warms the 15-minute
- * edge weather cache in the background so voice & iMessage always respond instantly.
+ * edge weather cache in the background so voice & chat always respond instantly.
  */
 function warmAmbientFromRequest(
   c: { env: Env; req: { raw: Request }; executionCtx: { waitUntil(promise: Promise<unknown>): void } },
@@ -1801,33 +1779,6 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
             ...(openaiKey ? { openaiApiKey: openaiKey } : {}),
           });
         })().catch(() => {}),
-      );
-    }
-  }
-
-  if (c.env.TEXT_SESSIONS && status !== 'cancelled') {
-    const row = await c.env.DB.prepare(
-      'select session_id as sessionId, description, result, stdout from tasks where id = ? and user_id = ?',
-    )
-      .bind(taskId, user.id)
-      .first<{ sessionId: string; description: string; result: string | null; stdout: string }>()
-      .catch(() => null);
-    if (row && row.sessionId.startsWith('imessage:')) {
-      const stub = c.env.TEXT_SESSIONS.get(c.env.TEXT_SESSIONS.idFromName(`user:${user.id}`));
-      scheduleWaitUntil(
-        c,
-        stub.fetch('https://text-session/task-completed', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            userId: user.id,
-            taskId,
-            description: row.description,
-            status,
-            stdout: row.result || row.stdout,
-            error: body.error ?? null,
-          }),
-        }),
       );
     }
   }
@@ -3371,456 +3322,10 @@ app.post('/v1/idempotency/complete', async (c) => {
   return callGate(c.env, c.get('user').id, { op: 'idemComplete', key: body.key, result: body.result ?? null });
 });
 
-// --- iMessage Text Identity (Inkbox webhook + TextSession DO + scoped bridge) ---
+// --- Per-User TextSession DO helper (Chat WS sync + Proactive scheduler) ---
 
 function textSessionStub(env: Env, userId: string): DurableObjectStub {
   return env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
 }
-
-const PROXY_FIELDS = ['messages', 'conversation', 'turns', 'chat_history', 'transcript'] as const;
-
-const handleInkboxWebhook = async (c: { req: { text: () => Promise<string>; header: (name: string) => string | undefined }; env: Env; json: (d: unknown, s?: number) => Response }) => {
-  const rawBody = await c.req.text();
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(rawBody);
-  } catch {
-    return c.json({ error: 'invalid_json' }, 400);
-  }
-
-  const parsed = parseInkboxWebhook(parsedJson);
-  if (parsed.kind === 'ignored') {
-    const obj = typeof parsedJson === 'object' && parsedJson !== null ? (parsedJson as Record<string, unknown>) : {};
-    const dataObj = typeof obj.data === 'object' && obj.data !== null ? (obj.data as Record<string, unknown>) : {};
-    const msgObj = typeof dataObj.message === 'object' && dataObj.message !== null ? (dataObj.message as Record<string, unknown>) : {};
-    console.log('imessage_webhook_ignored', JSON.stringify({
-      reason: parsed.reason,
-      topKeys: Object.keys(obj),
-      eventType: obj.event_type ?? obj.type ?? obj.event ?? null,
-      dataKeys: Object.keys(dataObj),
-      msgKeys: Object.keys(msgObj),
-    }));
-    return c.json({ ok: true, ignored: parsed.reason }, 200);
-  }
-  const msg = parsed.message;
-  console.log('imessage_webhook_parsed', JSON.stringify({
-    eventId: msg.eventId,
-    identityId: msg.identityId,
-    conversationId: msg.conversationId,
-    senderNumber: msg.senderNumber,
-  }));
-
-  // Match the target user channel by exact E.164 phone first (supports shared @eeveeai handle),
-  // then fall back to identity_id for single-user dedicated identities.
-  type ChannelLookup = {
-    userId: string;
-    identityId: string;
-    allowedPhone: string;
-    enabled: number;
-  };
-  let channel: ChannelLookup | null =
-    (await c.env.DB.prepare(
-      'select user_id as userId, identity_id as identityId, allowed_phone as allowedPhone, enabled from imessage_channels where allowed_phone = ? and enabled = 1 limit 1',
-    )
-      .bind(msg.senderNumber)
-      .first<ChannelLookup>()) ?? null;
-  if (!channel && msg.identityId) {
-    channel =
-      (await c.env.DB.prepare(
-        'select user_id as userId, identity_id as identityId, allowed_phone as allowedPhone, enabled from imessage_channels where identity_id = ? and enabled = 1 limit 1',
-      )
-        .bind(msg.identityId)
-        .first<ChannelLookup>()) ?? null;
-  }
-
-  if (!channel || channel.enabled !== 1) {
-    // Unknown or disabled channel: silently acknowledge 200 without leaking state.
-    return c.json({ ok: true, ignored: 'no_matching_channel' }, 200);
-  }
-
-  const webhookSecret =
-    (await getSecret(c.env, channel.userId, 'INKBOX_WEBHOOK_SECRET').catch(() => undefined)) ??
-    c.env.INKBOX_WEBHOOK_SECRET?.trim();
-  if (!webhookSecret) {
-    return c.json({ error: 'webhook_not_configured' }, 401);
-  }
-
-  const sigCheck = await verifyInkboxSignature({
-    rawBody,
-    requestId: c.req.header('x-inkbox-request-id'),
-    timestamp: c.req.header('x-inkbox-timestamp'),
-    signature: c.req.header('x-inkbox-signature'),
-    secret: webhookSecret,
-  });
-  if (!sigCheck.ok) {
-    return c.json({ error: 'invalid_signature', reason: sigCheck.reason }, 401);
-  }
-
-  // Strict E.164 allow-list gate: silently ignore any sender other than the user's own phone.
-  if (msg.senderNumber !== channel.allowedPhone) {
-    return c.json({ ok: true, ignored: 'sender_not_allowed' }, 200);
-  }
-
-  // Dedupe webhook retries by Inkbox event id.
-  const now = Date.now();
-  const dedupe = await c.env.DB.prepare(
-    'insert or ignore into imessage_webhook_deliveries (event_id, user_id, received_at) values (?, ?, ?)',
-  )
-    .bind(msg.eventId, channel.userId, now)
-    .run();
-  if ((dedupe.meta.changes ?? 0) === 0) {
-    return c.json({ ok: true, duplicate: true }, 200);
-  }
-
-  // Hand off immediately to per-user TextSession DO (2s coalescing + typing indicator + Boat wake).
-  await textSessionStub(c.env, channel.userId).fetch('https://text-session/inbound', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      userId: channel.userId,
-      conversationId: msg.conversationId,
-      messageId: msg.messageId,
-      text: msg.text,
-      mediaUrls: msg.mediaUrls,
-    }),
-  });
-
-  return c.json({ ok: true }, 200);
-};
-
-app.post('/webhooks/imessage', handleInkboxWebhook);
-app.post('/api/webhooks/imessage', handleInkboxWebhook);
-
-// Authenticated user management for Eevee iMessage channel.
-async function loadUserImessageStatus(env: Env, userId: string) {
-  const [row, hasApiKey, hasWebhookSecret] = await Promise.all([
-    env.DB.prepare(
-      `select identity_id as identityId, allowed_phone as allowedPhone, conversation_id as conversationId,
-              sandbox_id as sandboxId, model, enabled, updated_at as updatedAt
-       from imessage_channels where user_id = ?`,
-    )
-      .bind(userId)
-      .first<{
-        identityId: string;
-        allowedPhone: string;
-        conversationId: string | null;
-        sandboxId: string | null;
-        model: string | null;
-        enabled: number;
-        updatedAt: number;
-      }>(),
-    getSecret(env, userId, 'INKBOX_API_KEY').then((v) => Boolean(v?.trim())).catch(() => false),
-    getSecret(env, userId, 'INKBOX_WEBHOOK_SECRET').then((v) => Boolean(v?.trim())).catch(() => false),
-  ]);
-
-  let runtime: Record<string, unknown> = { state: 'sleeping' };
-  if (row) {
-    const res = await textSessionStub(env, userId).fetch('https://text-session/status');
-    runtime = (await res.json().catch(() => ({ state: 'sleeping' }))) as Record<string, unknown>;
-  }
-
-  return {
-    configured: Boolean(row),
-    enabled: row?.enabled === 1,
-    identityId: row?.identityId ?? env.INKBOX_DEFAULT_IDENTITY_ID?.trim() ?? null,
-    agentHandle: env.INKBOX_AGENT_HANDLE?.trim() || 'eeveeai',
-    allowedPhone: row?.allowedPhone ?? null,
-    conversationId: row?.conversationId ?? null,
-    sandboxId: row?.sandboxId ?? null,
-    model: row?.model ?? null,
-    hasApiKey: hasApiKey || Boolean(env.INKBOX_API_KEY?.trim()),
-    hasWebhookSecret: hasWebhookSecret || Boolean(env.INKBOX_WEBHOOK_SECRET?.trim()),
-    webhookUrl: `${(env.BETTER_AUTH_URL ?? 'https://eevee.work').replace(/\/+$/, '')}/webhooks/imessage`,
-    runtime,
-  };
-}
-
-app.get('/v1/imessage/status', async (c) => {
-  const user = c.get('user');
-  return c.json(await loadUserImessageStatus(c.env, user.id));
-});
-
-app.put('/v1/imessage/config', async (c) => {
-  const user = c.get('user');
-  const body = await readBody<{
-    identityId?: string;
-    allowedPhone?: string;
-    model?: string | null;
-    enabled?: boolean;
-    apiKey?: string;
-    webhookSecret?: string;
-  }>(c);
-
-  const identityId =
-    (typeof body.identityId === 'string' && body.identityId.trim()) ||
-    c.env.INKBOX_DEFAULT_IDENTITY_ID?.trim() ||
-    '';
-  const allowedPhone = normalizeE164(body.allowedPhone);
-  if (!identityId || !allowedPhone) {
-    return c.json(
-      { error: 'invalid_request', message: 'Enter a valid E.164 phone number (e.g. +52 5567067414).' },
-      400,
-    );
-  }
-
-  if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
-    await setSecret(c.env, user.id, 'INKBOX_API_KEY', body.apiKey.trim());
-  }
-  if (typeof body.webhookSecret === 'string' && body.webhookSecret.trim()) {
-    await setSecret(c.env, user.id, 'INKBOX_WEBHOOK_SECRET', body.webhookSecret.trim());
-  }
-
-  const now = Date.now();
-  const enabled = body.enabled === false ? 0 : 1;
-  const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null;
-
-  await c.env.DB.prepare(
-    `insert into imessage_channels (user_id, identity_id, allowed_phone, model, enabled, bridge_epoch, created_at, updated_at)
-     values (?, ?, ?, ?, ?, 1, ?, ?)
-     on conflict(user_id) do update set
-       identity_id = excluded.identity_id,
-       allowed_phone = excluded.allowed_phone,
-       model = excluded.model,
-       enabled = excluded.enabled,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(user.id, identityId, allowedPhone, model, enabled, now, now)
-    .run();
-
-  return c.json({ ok: true, identityId, allowedPhone, model, enabled: enabled === 1 });
-});
-
-app.post('/v1/imessage/stop', async (c) => {
-  const user = c.get('user');
-  const body = await readBody<{ deleteSandbox?: boolean }>(c);
-  return textSessionStub(c.env, user.id).fetch('https://text-session/stop', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ userId: user.id, deleteSandbox: Boolean(body.deleteSandbox) }),
-  });
-});
-
-app.delete('/v1/imessage', async (c) => {
-  const user = c.get('user');
-  // Rotate epoch first to immediately invalidate any running bridge token, then stop & delete sandbox.
-  await c.env.DB.prepare('update imessage_channels set enabled = 0, bridge_epoch = bridge_epoch + 1, updated_at = ? where user_id = ?')
-    .bind(Date.now(), user.id)
-    .run();
-  await textSessionStub(c.env, user.id)
-    .fetch('https://text-session/stop', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ userId: user.id, deleteSandbox: true }),
-    })
-    .catch(() => {});
-  await c.env.DB.prepare('delete from imessage_channels where user_id = ?').bind(user.id).run();
-  await Promise.all([
-    deleteSecret(c.env, user.id, 'INKBOX_API_KEY').catch(() => false),
-    deleteSecret(c.env, user.id, 'INKBOX_WEBHOOK_SECRET').catch(() => false),
-  ]);
-  return c.json({ ok: true });
-});
-
-// Scoped in-box bridge routes (authenticated by HMAC bridge token, never Better Auth cookies).
-app.get('/v1/imessage/bridge/ws', async (c) => {
-  const upgrade = c.req.header('upgrade');
-  if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
-    return c.json({ error: 'upgrade_required', message: 'Expected WebSocket upgrade' }, 426);
-  }
-  const auth = await authenticateBridgeRequest(c.env, c.req.header('authorization'), c.req.query('token'));
-  if (!auth) return c.json({ error: 'unauthorized' }, 401);
-  return textSessionStub(c.env, auth.userId).fetch(
-    new Request(`https://text-session/bridge/ws?userId=${encodeURIComponent(auth.userId)}`, {
-      method: 'GET',
-      headers: c.req.raw.headers,
-    }),
-  );
-});
-
-app.get('/v1/imessage/bridge/poll', async (c) => {
-  const auth = await authenticateBridgeRequest(c.env, c.req.header('authorization'));
-  if (!auth) return c.json({ error: 'unauthorized' }, 401);
-  return textSessionStub(c.env, auth.userId).fetch(
-    `https://text-session/bridge/poll?userId=${encodeURIComponent(auth.userId)}`,
-  );
-});
-
-app.post('/v1/imessage/bridge/reply', async (c) => {
-  const auth = await authenticateBridgeRequest(c.env, c.req.header('authorization'));
-  if (!auth) return c.json({ error: 'unauthorized' }, 401);
-  const body = await readBody<{ turnId?: string; ok?: boolean; reply?: string; error?: string | null }>(c);
-  if (typeof body.turnId !== 'string' || !body.turnId.trim()) {
-    return c.json({ error: 'invalid_request', message: 'turnId is required' }, 400);
-  }
-  return textSessionStub(c.env, auth.userId).fetch('https://text-session/bridge/reply', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      userId: auth.userId,
-      turnId: body.turnId.trim(),
-      ok: body.ok !== false,
-      reply: typeof body.reply === 'string' ? body.reply : '',
-      error: typeof body.error === 'string' ? body.error : null,
-    }),
-  });
-});
-
-app.post('/v1/imessage/bridge/mcp', async (c) => {
-  const auth = await authenticateBridgeRequest(c.env, c.req.header('authorization'));
-  if (!auth) return c.json({ error: 'unauthorized' }, 401);
-  const body = await readBody<{ tool?: string; args?: Record<string, unknown> }>(c);
-  const tool = typeof body.tool === 'string' ? body.tool.trim() : '';
-  const args = (typeof body.args === 'object' && body.args !== null ? body.args : {}) as Record<string, unknown>;
-
-  if (tool === 'search_memory') {
-    const query = typeof args.query === 'string' ? args.query : '';
-    const hits = await memoryFor(c.env, auth.userId).searchItems({
-      text: query,
-      ...(typeof args.kind === 'string' ? { kind: normalizeMemoryKind(args.kind) } : {}),
-      ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
-    });
-    return c.json({ hits: hits.map((h) => ({ ...h.item, score: Number(h.score.toFixed(3)) })) });
-  }
-
-  if (tool === 'save_memory') {
-    const text = typeof args.text === 'string' ? args.text.trim() : '';
-    if (!text) return c.json({ error: 'invalid_request', message: 'text is required' }, 400);
-    const item = await memoryFor(c.env, auth.userId).saveItem({
-      text,
-      kind: normalizeMemoryKind(typeof args.kind === 'string' ? args.kind : undefined),
-      source: 'user_edit',
-      sourceDeviceId: 'imessage',
-    });
-    return c.json({ item }, 201);
-  }
-
-  if (tool === 'delegate_task') {
-    const proxyField = PROXY_FIELDS.find((f) => f in args);
-    if (proxyField) {
-      return c.json(
-        {
-          error: 'raw_proxy_not_allowed',
-          message: `delegate_task accepts one self-contained instruction, not a "${proxyField}" conversation payload.`,
-        },
-        400,
-      );
-    }
-    const task = typeof args.task === 'string' ? args.task.trim() : '';
-    if (!task) return c.json({ error: 'invalid_request', message: 'task is required' }, 400);
-
-    const requestedTarget: 'auto' | 'computer' | 'cloud' =
-      args.target === 'computer'
-        ? 'computer'
-        : args.target === 'cloud' || args.target === 'boat'
-          ? 'cloud'
-          : 'auto';
-    let target: 'cloud' | 'computer' = 'cloud';
-    let computerId: string | undefined;
-
-    if (requestedTarget === 'computer') {
-      const comp = await resolveDesktopComputerForTask(c.env.DB, auth.userId);
-      if (!comp) {
-        return c.json(
-          {
-            error: 'computer_offline',
-            message: 'No desktop computer is registered for computer-use tasks. Open the Eevee desktop app with Cua Driver installed and try again.',
-          },
-          404,
-        );
-      }
-      target = 'computer';
-      computerId = comp.id;
-    } else if (requestedTarget === 'auto') {
-      const cloudWorker = await resolveCloudWorkerForUser(c.env.DB, auth.userId).catch(() => null);
-      if (!cloudWorker) {
-        const comp = await resolveDesktopComputerForTask(c.env.DB, auth.userId);
-        if (comp) {
-          target = 'computer';
-          computerId = comp.id;
-        }
-      }
-    }
-
-    return taskStub(c.env, auth.userId).fetch('https://task-coordinator/tasks', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        userId: auth.userId,
-        description: task,
-        target,
-        ...(computerId ? { computerId } : {}),
-        sessionId: `imessage:${auth.userId}`,
-        urgency: args.urgency === 'urgent' ? 'urgent' : 'routine',
-        ...(typeof args.timeoutSeconds === 'number' ? { timeoutSeconds: args.timeoutSeconds } : {}),
-      }),
-    });
-  }
-
-  if (tool === 'list_tasks') {
-    const limit = Math.min(Math.max(typeof args.limit === 'number' ? args.limit : 10, 1), 20);
-    const { results } = await c.env.DB.prepare(
-      'select id, description, status, target, urgency, created_at as createdAt, finished_at as finishedAt, error from tasks where user_id = ? order by created_at desc limit ?',
-    )
-      .bind(auth.userId, limit)
-      .all();
-    return c.json({ tasks: results });
-  }
-
-  if (tool === 'cancel_task') {
-    const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
-    if (!taskId) return c.json({ error: 'invalid_request', message: 'taskId is required' }, 400);
-    return taskStub(c.env, auth.userId).fetch('https://task-coordinator/cancel', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ userId: auth.userId, taskId }),
-    });
-  }
-
-  if (tool === 'react_message') {
-    const messageId = typeof args.messageId === 'string' ? args.messageId.trim() : '';
-    const reaction = normalizeInkboxReaction(args.reaction);
-    if (!messageId || !reaction) {
-      return c.json(
-        {
-          error: 'invalid_request',
-          message: 'messageId and a valid reaction (love, like, dislike, laugh, emphasize, question) are required',
-        },
-        400,
-      );
-    }
-    const channel = await c.env.DB.prepare('select identity_id as identityId from imessage_channels where user_id = ?')
-      .bind(auth.userId)
-      .first<{ identityId: string }>();
-    const apiKey =
-      (await getSecret(c.env, auth.userId, 'INKBOX_API_KEY').catch(() => undefined)) ?? c.env.INKBOX_API_KEY?.trim();
-    if (!channel || !apiKey) {
-      return c.json({ error: 'imessage_not_configured', message: 'iMessage channel is not configured.' }, 400);
-    }
-    const inkbox = new InkboxClient(apiKey, channel.identityId, c.env.INKBOX_API_URL?.trim() || undefined);
-    const result = await inkbox.sendReaction(messageId, reaction);
-    await textSessionStub(c.env, auth.userId)
-      .fetch('https://text-session/reaction-sent', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ userId: auth.userId }),
-      })
-      .catch(() => {});
-    return c.json({ ok: true, messageId, reaction, ...result });
-  }
-
-  if (tool === 'request_confirmation') {
-    const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
-    const idempotencyKey = typeof args.idempotencyKey === 'string' ? args.idempotencyKey.trim() : '';
-    if (!summary || !idempotencyKey) {
-      return c.json({ error: 'invalid_request', message: 'summary and idempotencyKey are required' }, 400);
-    }
-    return callGate(c.env, auth.userId, {
-      op: 'prompt',
-      input: { summary, idempotencyKey },
-    });
-  }
-
-  return c.json({ error: 'unknown_tool', message: `Unknown MCP tool: ${tool}` }, 404);
-});
 
 export default app;

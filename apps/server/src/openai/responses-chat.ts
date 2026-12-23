@@ -11,13 +11,13 @@
  */
 
 import { stripChatMarkdown } from '@eevee/shared';
+import { isNoReplySentinel } from '../chat/constants.js';
 import type {
   EdgeChatTurnResult,
   GeminiContent,
   GeminiFunctionDeclaration,
   ThinkingLevel,
-} from '../imessage/edge-chat.js';
-import { isNoReplySentinel } from '../imessage/persona.js';
+} from '../chat/edge-chat.js';
 import { OPENAI_API_BASE } from './chatgpt-auth.js';
 
 export const DEFAULT_CHATGPT_MODEL = 'gpt-5.4';

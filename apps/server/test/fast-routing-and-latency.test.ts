@@ -8,7 +8,7 @@ import {
 import { runUnifiedChatTurn } from '../src/chat/agent.js';
 import { clearAmbientCaches, fetchFastWeather } from '../src/context/ambient.js';
 import type { Env } from '../src/env.js';
-import { clearEdgeWebSearchCache, runEdgeWebSearch } from '../src/imessage/edge-chat.js';
+import { clearEdgeWebSearchCache, runEdgeWebSearch } from '../src/chat/edge-chat.js';
 import { createCloudLiveInteraction } from '../src/live/interactions.js';
 import {
   createMcpTurnExecutor,

@@ -11,7 +11,7 @@
  *   results, skips unchanged payloads and previously seen items.
  * - Stage 1 (`effort: 'low'`, JSON): cross-source triage over new deltas,
  *   approaching deadlines, ambient weather, user memory, recent alerts, and
- *   recent chat (web + iMessage) to find genuinely high-signal items.
+ *   recent chat to find genuinely high-signal items.
  * - Stage 2 (`effort: 'medium'`, read-only tools): verifies facts across any
  *   connected MCP server, suppresses false alarms or already-handled items
  *   (`[NO_REPLY]`), and drafts a concise, natural plain-text message.
@@ -21,7 +21,7 @@
  */
 
 import { EEVEE_CORE_STYLE_RULES, stripChatMarkdown } from '@eevee/shared';
-import { isNoReplySentinel } from '../imessage/persona.js';
+import { isNoReplySentinel } from '../chat/constants.js';
 import type { CloudMcpDiscoveredTool } from '../mcp/types.js';
 import {
   buildTemplateContext,

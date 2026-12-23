@@ -37,8 +37,8 @@ export interface RunningHttpServer {
 
 /**
  * Runs a Streamable HTTP MCP endpoint at `POST /mcp` plus `GET /health`.
- * Lets Mac Eevee talk to Windows Eevee's home-mcp over LAN, and lets Eevee Cloud /
- * iMessage reach your home over a Cloudflare Tunnel with Bearer token auth.
+ * Lets Mac Eevee talk to Windows Eevee's home-mcp over LAN, and lets Eevee Cloud
+ * reach your home over a Cloudflare Tunnel with Bearer token auth.
  */
 export async function startHttpTransport(
   mcpServer: HomeMcpServer,

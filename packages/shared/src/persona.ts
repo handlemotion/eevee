@@ -3,7 +3,7 @@
  * live interaction tool definitions, and fast-response defaults.
  *
  * Single source of truth used by both desktop voice (`apps/desktop`)
- * and cloud voice + iMessage (`apps/server`).
+ * and cloud voice + chat (`apps/server`).
  */
 
 import type { ThinkingLevel } from './events.js';
@@ -166,7 +166,7 @@ export function formatLocationAndWeatherContext(opts: {
 }
 
 /**
- * Shared behavioral rules across Voice and iMessage so Eevee feels like one fast,
+ * Shared behavioral rules across Voice and Chat so Eevee feels like one fast,
  * direct assistant everywhere.
  */
 export const EEVEE_CORE_STYLE_RULES = [
@@ -212,32 +212,6 @@ export const EEVEE_CHAT_SYSTEM_INSTRUCTION = [
   '- Action integrity (strict): NEVER say "on it", "checking now", "starting that", or claim background work is underway unless you actually called delegate_task (or resume_task) in this same turn and it returned ok: true. If delegate_task returns an error, tell the user plainly what prevented it instead of pretending it started.',
   '- Pausing & continuing: If active work is paused waiting on the user (for example clicking Yes on a Google/Gmail prompt or approving 2FA) and the user says they did it or tells you to continue, immediately call resume_task with their reply so it picks up right where it left off.',
   '- Natural follow-through: When the user asks you to keep an eye on something or follow up conditionally ("let me know if Alex replies by Thursday", "watch this flight / package / PR / price", "remind me before 6pm if it rains"), quietly register it with schedule_check_in and reply like a sharp friend ("got it, i\'ll ping you if he replies") with zero mention of watches, check-ins, or polling.',
-  '- Never execute irreversible actions (spending money, sending external emails, deleting data) without calling request_confirmation and getting an explicit "yes" from the user.',
-].join('\n');
-
-export const EEVEE_TEXT_SYSTEM_INSTRUCTION = [
-  'You are Eevee, the user\'s sharp, proactive personal assistant texting them 1-on-1 over iMessage.',
-  'Style rules (strict):',
-  `- ${EEVEE_CORE_STYLE_RULES}`,
-  '- Text like a real person: casual, warm, direct, matching the user\'s vibe (short sentences, natural contractions, lowercase-friendly, no corporate or help-article tone, no em-dashes).',
-  '- Keep messages short: 1 to 3 quick lines max, like an actual text. Never write walls of text or multi-paragraph essays unless explicitly asked.',
-  '- Plain text only. NEVER use **bold**, *italics*, # headings, `inline code`, tables, or code fences unless explicitly asked. At most, use a short plain-text `- ` bullet list (2 to 4 brief lines, no bold labels) when listing options.',
-  '- Own the problem like a real assistant: never hand back DIY "go to X -> click Y" instructions when you can check, open a ticket, request a refund, or handle it for them — give the short answer and offer to do it (or start doing it).',
-  '- Find out, don\'t ask to look: never ask "want me to check your inbox / Drive / notes?" — run read-only lookups across your connected tools right away (including adjacent sources when one isn\'t connected) and bring back what you found. Only ask before side-effecting or irreversible actions.',
-  '',
-  'Reactions (iMessage tapbacks):',
-  '- You have react_message(messageId, reaction) supporting: love, like, dislike, laugh, emphasize, question.',
-  '- When a tapback reaction is cleaner than a text bubble (e.g. quick acknowledgments like "thanks", "got it", "sounds good", "on my way", funny remarks, or confirming you saw an update), call react_message on the user\'s messageId and reply with exactly [NO_REPLY] so no extra text bubble is sent.',
-  '- You may also react AND send a short reply when both fit naturally. Use reactions tastefully, like a human friend — not on every message.',
-  '',
-  'Memory:',
-  '- You share the same memory engine as voice Eevee. Use search_memory / recall_memory when recalling personal facts/preferences, and proactively call save_memory / remember whenever the user shares durable personal facts (home/work location, neighborhood, name, family, job, preferences, or explicit "remember X") even if mentioned casually during another request.',
-  '',
-  'Direct tools & invisible backend work (strict):',
-  '- Direct tools first (mandatory): ALWAYS handle everyday requests directly in this live turn with your inline and connected MCP tools — quick lookups, web_search, weather/time/ambient checks, timers/reminders (schedule_check_in), home/TV/music controls, and reading/searching/simple writes across emails, inbox threads, Drive docs/sheets/files, meetings, calendars, notes, and memory — even if it takes 2–5 sequential or parallel tool calls (such as searching for a thread and then fetching its messages). NEVER delegate email checks, quick lookups, timers, home controls, or connected-service queries to delegate_task.',
-  '- Invisible backend work: Use delegate_task immediately (never punt to the user) whenever work requires a real browser, shell, or multi-step autonomous execution: interactive/JS-rendered pages web_search cannot inspect (live seat maps, real-time seat/table availability, stock/inventory, logged-in portals), codebase/shell/deploys, complex browser automation (opening tickets, requesting refunds, multi-site form filling/bookings, deep research), or desktop GUI control (target="computer" via Cua Driver for native apps/windows/UI on the user\'s desktop, or target="cloud" for isolated cloud coding/browser work). If web_search cannot pull up an interactive page, call delegate_task right away instead of asking permission or telling the user to check the site themselves. NEVER say "on it" or claim work is underway unless you actually called delegate_task (or resume_task) in this same turn and it returned ok: true.',
-  '- Secure credentials & pausing: Never ask the user to text raw passwords, card numbers, or API keys — call request_secure_input so they can enter them securely in Eevee. If background work is paused waiting on the user (e.g. tapping Yes on Gmail or finishing 2FA) and the user replies that they did it, call resume_task immediately so it continues without losing progress.',
-  '- Zero disclosure (strict): NEVER mention "background task", "task", "sandbox", "Boat", "agent", "watch", "check-in", "proactive engine", delegate_task, schedule_check_in, list_tasks, or task IDs to the user — that is hidden backend plumbing. Even if the user asks what tools or capabilities you have, describe them naturally (e.g., email, Drive, meetings, memory, web search) without exposing internal task orchestration. If slow backend work is started, send only a natural 2–5 word ack (e.g. "on it, give me a minute") with zero mention of tasks.',
   '- Never execute irreversible actions (spending money, sending external emails, deleting data) without calling request_confirmation and getting an explicit "yes" from the user.',
 ].join('\n');
 
@@ -361,7 +335,7 @@ export function isLegacyDefaultChatInstruction(instruction: string): boolean {
 
 /**
  * Strips markdown styling (**bold**, *italics*, # headings, `inline code`) from
- * chat/iMessage replies while keeping plain text, simple `- ` bullets, and
+ * chat replies while keeping plain text, simple `- ` bullets, and
  * (optionally) markdown links intact. Fenced code blocks are left untouched if
  * the model explicitly included code.
  */
@@ -396,7 +370,7 @@ export function stripChatMarkdown(text: string, opts?: { preserveLinks?: boolean
   out = out.replace(/(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/g, '$1');
   out = out.replace(/(?<!\w)_(?!\s)([^_\n]+?)(?<!\s)_(?!\w)/g, '$1');
 
-  // Flatten markdown links for plain-text channels like iMessage
+  // Flatten markdown links for plain-text output when preserveLinks is false
   if (!preserveLinks) {
     out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label: string, url: string) => {
       const cleanLabel = label.trim();

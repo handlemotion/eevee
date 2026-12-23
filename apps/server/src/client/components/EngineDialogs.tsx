@@ -159,7 +159,7 @@ export function ChatEngineDialog({
       await onRefreshChatGpt();
       setView('main');
       notify.success('ChatGPT connected', {
-        description: 'Chat, iMessage, and memory now run on your ChatGPT subscription.',
+        description: 'Chat and memory now run on your ChatGPT subscription.',
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not complete ChatGPT sign-in';
@@ -253,7 +253,7 @@ export function ChatEngineDialog({
           ? hasGeminiKey
             ? 'Replace or remove your saved Gemini API key.'
             : 'Add a Gemini API key for Gemini chat and Live voice.'
-          : 'Choose what powers web chat, iMessage, and memory, and connect a subscription or API key.';
+          : 'Choose what powers chat and memory, and connect a subscription or API key.';
 
   const showOpenAi = chatEngine === 'auto' || chatEngine === 'chatgpt';
   const showGemini = chatEngine === 'auto' || chatEngine === 'gemini';

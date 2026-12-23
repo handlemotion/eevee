@@ -5,7 +5,6 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   EEVEE_CHAT_SYSTEM_INSTRUCTION,
-  EEVEE_TEXT_SYSTEM_INSTRUCTION,
   EEVEE_VOICE_SYSTEM_INSTRUCTION,
   stripChatMarkdown,
 } from '@eevee/shared';
@@ -25,7 +24,7 @@ import {
   truncateToolResult,
   type GeminiContent,
   type GeminiContentPart,
-} from '../src/imessage/edge-chat.js';
+} from '../src/chat/edge-chat.js';
 import {
   buildCrossChannelContinuityContext,
   recordVoiceSessionTurns,
@@ -512,7 +511,7 @@ test('eval[routing]: runUnifiedChatTurn blocks over-eager delegate_task for past
 // 3. Cross-Channel Continuity
 // =============================================================================
 
-test('eval[continuity]: voice transcript recorded via recordVoiceSessionTurns appears in <recent_cross_channel> for chat and imessage', async () => {
+test('eval[continuity]: voice transcript recorded via recordVoiceSessionTurns appears in <recent_cross_channel> for chat and voice', async () => {
   const db = createTestD1();
   try {
     const now = 1_800_000_000_000;
@@ -537,12 +536,12 @@ test('eval[continuity]: voice transcript recorded via recordVoiceSessionTurns ap
     assert.match(chatBlock, /\[voice, 2m ago\] User: Remember to ask Alex about the Q4 budget tomorrow/);
     assert.match(chatBlock, /\[voice, 2m ago\] Eevee: Got it, I will keep the Q4 budget question for Alex in mind\./);
 
-    const imessageBlock = await buildCrossChannelContinuityContext(db, 'eval-continuity-user', {
-      currentChannel: 'imessage',
+    const voiceBlock = await buildCrossChannelContinuityContext(db, 'eval-continuity-user', {
+      currentChannel: 'voice',
       nowMs: now,
     });
-    assert.match(imessageBlock, /^<recent_cross_channel>/);
-    assert.match(imessageBlock, /\[voice, 2m ago\] User: Remember to ask Alex about the Q4 budget tomorrow/);
+    assert.match(voiceBlock, /^<recent_cross_channel>/);
+    assert.match(voiceBlock, /\[voice, 2m ago\] User: Remember to ask Alex about the Q4 budget tomorrow/);
   } finally {
     db.close();
   }
@@ -696,9 +695,9 @@ test('eval[plain-text]: stripChatMarkdown strips **bold**, # headings, and `code
   assert.match(chatClean, /Your United flight UA123 is on time at Gate B12\./);
   assert.match(chatClean, /- Check \[status\]\(https:\/\/united\.com\/status\) before heading out/);
 
-  const imessageClean = stripChatMarkdown(raw);
-  assert.doesNotMatch(imessageClean, /\*\*|#|`/);
-  assert.match(imessageClean, /status \(https:\/\/united\.com\/status\)/);
+  const plainClean = stripChatMarkdown(raw);
+  assert.doesNotMatch(plainClean, /\*\*|#|`/);
+  assert.match(plainClean, /status \(https:\/\/united\.com\/status\)/);
 
   // Streaming cleaner matches batch stripping across arbitrary chunk boundaries.
   const cleaner = new StreamingMarkdownCleaner();
@@ -971,7 +970,6 @@ test('eval[guardrails]: parallel tool calls in a single round execute concurrent
 test('eval[proactive-lookup]: all channel prompts and clarification rules instruct Eevee to find out instead of asking permission to look', () => {
   for (const [label, prompt] of [
     ['chat', EEVEE_CHAT_SYSTEM_INSTRUCTION],
-    ['text', EEVEE_TEXT_SYSTEM_INSTRUCTION],
     ['voice', EEVEE_VOICE_SYSTEM_INSTRUCTION],
   ] as const) {
     assert.match(prompt, /Find out, never ask permission to look/i, `${label} prompt must include find-out-not-ask rule`);

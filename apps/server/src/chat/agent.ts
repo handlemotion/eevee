@@ -36,7 +36,7 @@ import { createInputRequest, InputError } from '../inputs/store.js';
 import {
   DEFAULT_EDGE_CHAT_MODEL,
   FALLBACK_EDGE_CHAT_MODEL,
-} from '../imessage/constants.js';
+} from './constants.js';
 import {
   resolveEdgeGeminiModel,
   runEdgeChatTurn,
@@ -47,7 +47,7 @@ import {
   type GeminiContentPart,
   type GeminiFunctionDeclaration,
   type ThinkingLevel,
-} from '../imessage/edge-chat.js';
+} from './edge-chat.js';
 import { createMcpTurnExecutor } from '../mcp/store.js';
 import { maybeConsolidateChatTurns } from '../memory/chat-consolidation.js';
 import { MemoryEngine } from '../memory/engine.js';
@@ -314,7 +314,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       leadingModelTurns.length > 0
         ? `Recent message you just sent the user (they are replying directly to this):\n${leadingModelTurns.join('\n')}`
         : '',
-      formatActiveTasksContext(runningTasks, runtimeByTask, 'chat'),
+      formatActiveTasksContext(runningTasks, runtimeByTask),
     ],
   });
 

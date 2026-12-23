@@ -30,7 +30,6 @@ import {
   getStoredTheme,
   type ThemeMode as AppThemeMode,
 } from '../theme.js';
-import { IMessageRow, type IMessageStatus } from '../components/IMessageSection.js';
 import { VaultSection } from '../components/VaultSection.js';
 import { DormantOrb, EeveeOrb } from '../components/Orb.js';
 import { notify } from '../components/Toast.js';
@@ -266,7 +265,6 @@ export function SettingsPage({
   const [visitedTabs, setVisitedTabs] = useState<Set<SettingsTab>>(
     () => new Set([embeddedSection ?? getInitialTab()]),
   );
-  const [imessageStatus, setImessageStatus] = useState<IMessageStatus | null>(null);
 
   useEffect(() => {
     const onThemeChanged = (event: Event) => {
@@ -531,7 +529,6 @@ export function SettingsPage({
       secrets: SecretItem[];
       computers: Computer[];
       autoWakeConfigured?: boolean;
-      imessage?: IMessageStatus | null;
     }>('/v1/settings/overview')
       .then((res) => {
         if (cancelled) return;
@@ -571,9 +568,6 @@ export function SettingsPage({
           setComputers(sortDevicesCloudFirst(res.computers));
           setAutoWakeConfigured(Boolean(res.autoWakeConfigured));
           setComputersError('');
-        }
-        if (res.imessage !== undefined) {
-          setImessageStatus(res.imessage);
         }
       })
       .catch(() => {
@@ -1635,7 +1629,7 @@ export function SettingsPage({
           </SettingsCard>
         </SettingsSection>
 
-          {/* Account (Photo, Name, Email, iMessage, Theme) */}
+          {/* Account (Photo, Name, Email, Theme) */}
           <SettingsSection title="Account">
             <SettingsCard>
               <div className="flex items-center justify-between gap-3 h-[52px] px-3">
@@ -1673,8 +1667,6 @@ export function SettingsPage({
                   Edit
                 </Button>
               </div>
-              <RowDivider />
-              <IMessageRow initialStatus={imessageStatus} />
               <RowDivider />
               <div className="flex items-center justify-between gap-3 h-[52px] px-3">
                 <span className="text-[13.5px] font-normal text-[var(--text)]">Theme</span>

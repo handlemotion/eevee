@@ -447,15 +447,6 @@ test('Cross-channel continuity shares recent turns between Voice Calls and Chat 
   });
   assert.match(voiceCtx, /\[chat, 2m ago\] User: Find a good ramen spot/);
   assert.match(voiceCtx, /\[voice, .*\] User: Hey book Kazu Kitchen for 8pm/);
-
-  // Next iMessage turn also sees both chat and voice turns.
-  const imsgCtx = await buildCrossChannelContinuityContext(db, 'user-x', {
-    currentChannel: 'imessage',
-    nowMs: now,
-  });
-  assert.match(imsgCtx, /<recent_cross_channel>/);
-  assert.match(imsgCtx, /\[chat, 2m ago\] User: Find a good ramen spot/);
-  assert.match(imsgCtx, /\[voice, .*\] User: Hey book Kazu Kitchen for 8pm/);
   db.close();
 });
 

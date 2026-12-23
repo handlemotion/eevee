@@ -1011,7 +1011,7 @@ export class MemoryEngine {
 
   /**
    * Distills a completed cloud/computer task outcome into cross-channel memory so
-   * voice, web chat, and iMessage immediately know what Eevee's Machine accomplished.
+   * voice and web/desktop chat immediately know what Eevee's Machine accomplished.
    */
   async ingestTaskOutcome(input: IngestTaskOutcomeInput): Promise<IngestSessionResult> {
     const profile = await this.getProfile();

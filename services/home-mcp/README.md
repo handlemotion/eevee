@@ -9,7 +9,7 @@ Local and remote MCP server that wires Eevee to your home devices:
   - **TV**: Launches Apple Music (or YouTube for music videos) on the LG webOS TV.
 - **Dual transport**:
   - `stdio` (default) for direct local wiring in Eevee Desktop on **macOS** or **Windows**.
-  - Streamable HTTP (`--http`) with Bearer token auth so your **Mac** can control your **Windows PC's speaker + LG TV** over LAN, and **iPhone / iMessage** (`apps/server`) can control your home via a **Cloudflare Tunnel**.
+  - Streamable HTTP (`--http`) with Bearer token auth so your **Mac** can control your **Windows PC's speaker + LG TV** over LAN, and **Eevee Cloud / Web** (`apps/server`) can control your home via a **Cloudflare Tunnel**.
 
 ---
 
@@ -73,11 +73,11 @@ Then on your **Mac Eevee Desktop** → **MCP Servers → Add Server**:
 - **URL:** `http://<windows-pc-lan-ip>:3847/mcp`
 - **Auth Mode:** `token` → paste `HOME_MCP_AUTH_TOKEN`
 
-### C. Control from iPhone / iMessage (`apps/server` Cloud MCP)
+### C. Control from Eevee Cloud / Web (`apps/server` Cloud MCP)
 Keep `home-mcp` running in HTTP mode with `HOME_MCP_AUTH_TOKEN` set, and expose it through a Cloudflare Tunnel:
 ```bash
 cloudflared tunnel --url http://127.0.0.1:3847
 ```
 *(Or use a named Cloudflare Tunnel for a permanent hostname like `https://home-mcp.yourdomain.com/mcp`.)*
 
-Add that HTTPS URL (`/mcp`) + Bearer token in Eevee's **Cloud MCP** settings. Now texting Eevee on iMessage ("turn on the TV and open Netflix" / "play Daft Punk on the speaker") hits your home MCP server securely.
+Add that HTTPS URL (`/mcp`) + Bearer token in Eevee's **Cloud MCP** settings. Now messaging Eevee ("turn on the TV and open Netflix" / "play Daft Punk on the speaker") hits your home MCP server securely.

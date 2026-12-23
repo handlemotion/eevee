@@ -34,7 +34,6 @@ import {
 import { resolveAutoPauseDecision } from '../tasks/computer-progress.js';
 import {
   broadcastTaskUpdated,
-  notifyImessageTaskEvent,
   postEeveeChatMessage,
 } from '../tasks/notify.js';
 import {
@@ -457,7 +456,6 @@ export class TaskCoordinator extends DurableObject<Env> {
           ? `${pauseMessage} Fill in the secure card below and I'll pick up right where I left off.`
           : `${pauseMessage} Let me know once you've done that (or hit Continue) and I'll keep going.`;
       await postEeveeChatMessage(this.env, input.userId, chatText);
-      await notifyImessageTaskEvent(this.env, input.userId, taskRow.sessionId, chatText);
     }
 
     return {

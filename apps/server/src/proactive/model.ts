@@ -9,14 +9,14 @@
 
 import { LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
 import type { Env } from '../env.js';
-import { DEFAULT_EDGE_CHAT_MODEL } from '../imessage/constants.js';
+import { DEFAULT_EDGE_CHAT_MODEL } from '../chat/constants.js';
 import {
   resolveEdgeGeminiModel,
   runEdgeChatTurn,
   runEdgeWebSearch,
   toGeminiRestSchema,
   type ThinkingLevel,
-} from '../imessage/edge-chat.js';
+} from '../chat/edge-chat.js';
 import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';

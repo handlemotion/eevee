@@ -104,7 +104,7 @@ test('resolveCloudTaskRunner prioritizes Claude Code on VPS when taskEngine is a
   );
 });
 
-test('buildCloudTaskPrompt includes eevee-todo/artifact protocol and session-appropriate output rules', () => {
+test('buildCloudTaskPrompt includes eevee-todo/artifact protocol and Markdown output rules', () => {
   const webPrompt = buildCloudTaskPrompt({
     description: 'Check my GitHub notifications',
     sessionId: 'browser',
@@ -113,13 +113,6 @@ test('buildCloudTaskPrompt includes eevee-todo/artifact protocol and session-app
   assert.match(webPrompt, /eevee-todo/);
   assert.match(webPrompt, /eevee-artifact/);
   assert.match(webPrompt, /Markdown final answer/);
-
-  const imessagePrompt = buildCloudTaskPrompt({
-    description: 'Check flight status',
-    sessionId: 'imessage:+15551234567',
-    vaultItems: [],
-  });
-  assert.match(imessagePrompt, /brief plain-text final answer/);
 });
 
 test('createWorkerSessionToken inserts a long-lived session token into D1', async () => {

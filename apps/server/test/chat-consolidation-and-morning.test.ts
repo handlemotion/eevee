@@ -122,7 +122,7 @@ test('maybeConsolidateChatTurns skips when memory is disabled', async () => {
   const res = await maybeConsolidateChatTurns({
     db,
     userId: 'user-1',
-    channel: 'imessage',
+    channel: 'chat',
     turns: makeSampleTurns(6),
     apiKey: 'gemini-test-key',
     nowMs: 1_700_000_000_000,
@@ -215,7 +215,7 @@ test('maybeConsolidateChatTurns runs when eligible, updates lastConsolidatedAt, 
   const afterCooldown = await maybeConsolidateChatTurns({
     db,
     userId: 'user-1',
-    channel: 'imessage',
+    channel: 'chat',
     turns: makeSampleTurns(6),
     apiKey: 'gemini-test-key',
     nowMs: afterCooldownNow,

@@ -5,7 +5,7 @@ import {
   truncateToolResult,
   type GeminiContent,
   type GeminiContentPart,
-} from '../src/imessage/edge-chat.js';
+} from '../src/chat/edge-chat.js';
 
 function makeGeminiResponse(parts: GeminiContentPart[]): Response {
   return new Response(

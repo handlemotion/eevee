@@ -1,9 +1,9 @@
 /**
- * Short-term cross-channel working memory between Voice Calls, Web/Desktop Chat, and iMessage.
+ * Short-term cross-channel working memory between Voice Calls and Web/Desktop Chat.
  *
  * Solves the "I just talked about X on a call, then typed about it in chat (or vice versa)" gap:
  * - Persists voice call turns synchronously on `/v1/memory/ingest` (zero wait for LLM consolidation).
- * - Injects recent voice turns into text chat & iMessage.
+ * - Injects recent voice turns into text chat.
  * - Injects recent text chat + previous voice call turns into new voice calls.
  */
 
@@ -120,13 +120,12 @@ interface ContinuityTurn {
  * Builds a compact, chronologically ordered cross-channel continuity block:
  * - For `chat`: injects recent voice call turns so chat immediately knows what was just spoken.
  * - For `voice`: injects recent web/desktop chat + previous voice call turns so calls know what was typed or discussed earlier.
- * - For `imessage`: injects recent voice call + web chat turns so iMessage stays in sync.
  */
 export async function buildCrossChannelContinuityContext(
   db: D1Database,
   userId: string,
   opts: {
-    currentChannel: 'chat' | 'voice' | 'imessage';
+    currentChannel: 'chat' | 'voice';
     maxTurns?: number;
     maxAgeMs?: number;
     nowMs?: number;
@@ -137,7 +136,7 @@ export async function buildCrossChannelContinuityContext(
   const maxTurns = Math.min(Math.max(opts.maxTurns ?? 12, 2), 24);
   const collected: ContinuityTurn[] = [];
 
-  // Always load recent voice call turns (helpful for chat, follow-up voice calls, and iMessage).
+  // Always load recent voice call turns (helpful for chat and follow-up voice calls).
   try {
     await ensureRecentVoiceTurnsTable(db);
     const voiceRows = await db
@@ -161,8 +160,8 @@ export async function buildCrossChannelContinuityContext(
     // Non-fatal
   }
 
-  // For voice calls and iMessage, also load recent text chat turns from `chat_messages`.
-  if (opts.currentChannel === 'voice' || opts.currentChannel === 'imessage') {
+  // For voice calls, also load recent text chat turns from `chat_messages`.
+  if (opts.currentChannel === 'voice') {
     try {
       const chatRows = await db
         .prepare(

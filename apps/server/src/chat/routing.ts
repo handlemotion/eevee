@@ -14,7 +14,7 @@
  */
 
 import { stripChatMarkdown } from '@eevee/shared';
-import type { ThinkingLevel } from '../imessage/edge-chat.js';
+import type { ThinkingLevel } from './edge-chat.js';
 
 export interface RoutingMessageLike {
   role: 'user' | 'model';

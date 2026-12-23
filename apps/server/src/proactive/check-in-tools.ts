@@ -1,6 +1,6 @@
 /**
  * Shared quick timer, reminder, and proactive check-in tool definitions +
- * argument normalization used across Chat, Live Voice, and iMessage.
+ * argument normalization used across Chat and Live Voice.
  *
  * Allows Eevee to set Alexa-fast timers and reminders (`inSeconds` / `inMinutes`
  * or `dueAtIso`) inline in a single live turn without timezone math errors or

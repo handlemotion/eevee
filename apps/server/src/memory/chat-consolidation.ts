@@ -1,5 +1,5 @@
 /**
- * Debounced background memory consolidation for Chat & iMessage, plus
+ * Debounced background memory consolidation for Chat, plus
  * open-loops formatting for the morning ambient pulse.
  *
  * Pure and runtime-agnostic (no `cloudflare:workers` imports) so it can run
@@ -15,7 +15,7 @@ export const DEFAULT_CHAT_CONSOLIDATION_MIN_INTERVAL_MS = 10 * 60_000;
 export interface ChatConsolidationOptions {
   db: D1Database;
   userId: string;
-  channel: 'chat' | 'imessage';
+  channel: 'chat';
   turns: SessionTranscriptTurn[];
   apiKey?: string;
   openaiApiKey?: string;
@@ -41,8 +41,8 @@ export type ChatConsolidationResult =
     };
 
 /**
- * Runs a debounced, non-fatal background memory consolidation pass for web chat
- * or iMessage turns once enough turns have accumulated and the cooldown window
+ * Runs a debounced, non-fatal background memory consolidation pass for chat
+ * turns once enough turns have accumulated and the cooldown window
  * since `profile.lastConsolidatedAt` has elapsed.
  */
 export async function maybeConsolidateChatTurns(

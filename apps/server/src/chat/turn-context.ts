@@ -1,6 +1,6 @@
 /**
  * Unified per-turn context builder, prompt-cache-friendly prompt assembler,
- * and zero-LLM deterministic entity capture fallback shared across Chat, iMessage, and Voice.
+ * and zero-LLM deterministic entity capture fallback shared across Chat and Voice.
  *
  * Kept strictly free of `cloudflare:workers` imports so Node unit tests can import it directly.
  */
@@ -16,7 +16,7 @@ import { upsertPerson, type PersonRecord } from '../memory/people.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
 import { listVault } from '../vault/store.js';
 
-export type EeveeTurnChannel = 'chat' | 'imessage' | 'voice';
+export type EeveeTurnChannel = 'chat' | 'voice';
 
 export interface DesktopComputerSummary {
   id: string;
@@ -125,19 +125,12 @@ export function formatVaultMetadataContext(vaultItems: VaultItemList): string {
 export function formatActiveTasksContext(
   runningTasks: ActiveTaskRow[],
   runtimeByTask: TaskRuntimeStateMap,
-  channel: 'chat' | 'imessage',
 ): string {
   if (runningTasks.length === 0) return '';
   const taskLines = runningTasks
     .map((t) => {
       const rt = runtimeByTask.get(t.id);
       const effStatus = resolveEffectiveTaskStatus(t.status, rt);
-      if (channel === 'imessage') {
-        if (effStatus === 'paused') {
-          return `- [PAUSED, internal id: ${t.id}] ${t.description} — waiting on user: "${rt?.pauseMessage ?? 'paused'}"`;
-        }
-        return `- [${effStatus}] ${t.description} (internal id: ${t.id})`;
-      }
       const label = t.title || t.description.slice(0, 80);
       if (effStatus === 'paused') {
         return `- [PAUSED, id=${t.id}] ${label} — waiting on user: "${rt?.pauseMessage ?? 'paused'}"`;
@@ -146,9 +139,6 @@ export function formatActiveTasksContext(
     })
     .join('\n');
 
-  if (channel === 'imessage') {
-    return `Internal in-progress/paused work (hidden from user — never mention tasks, sandboxes, or IDs; if PAUSED and user confirms they did the step, call resume_task immediately):\n${taskLines}`;
-  }
   return `Active/paused background work (internal only — never cite raw IDs or sandbox jargon to the user; if a task is PAUSED and the user says they completed the action, call resume_task immediately):\n${taskLines}`;
 }
 
@@ -258,7 +248,7 @@ async function resolveDesktopAndTvDevices(
 }
 
 /**
- * Fetches all per-turn context for Chat, iMessage, or Voice in a single parallel wave
+ * Fetches all per-turn context for Chat or Voice in a single parallel wave
  * (zero sequential waterfalls) with bounded timeouts on weather and memory seeding.
  */
 export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions): Promise<EeveeTurnContext> {

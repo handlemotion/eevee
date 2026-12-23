@@ -2,7 +2,7 @@
  * Cross-channel notification helpers for task updates, pauses, secure input requests, and completions.
  *
  * Ensures Eevee speaks proactively in Web/Desktop chat (`chat_messages` + `/chat/broadcast` WebSocket)
- * AND in iMessage (`TextSession` DO) whenever a task sends an update, pauses needing user action
+ * whenever a task sends an update, pauses needing user action
  * ("I need you to click yes on gmail"), requests a secure input, or finishes.
  */
 
@@ -109,22 +109,4 @@ export async function broadcastInputRequestUpdated(
     type: 'input.updated',
     request,
   });
-}
-
-/** Sends a direct iMessage update through the user's TextSession DO when a task came from iMessage. */
-export async function notifyImessageTaskEvent(
-  env: Env,
-  userId: string,
-  sessionId: string | null | undefined,
-  message: string,
-): Promise<void> {
-  if (!env.TEXT_SESSIONS || !sessionId?.startsWith('imessage:')) return;
-  const stub = env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
-  await stub
-    .fetch('https://text-session/task-update', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ userId, message }),
-    })
-    .catch(() => {});
 }

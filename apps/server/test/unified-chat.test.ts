@@ -246,8 +246,8 @@ test('stripChatMarkdown removes bold, italics, inline code, and headings while k
   assert.match(chatPlain, /- Google Play: 48-hour window at \[Play\]\(https:\/\/play\.google\.com\/store\/account\/orderhistory\)/);
   assert.match(chatPlain, /foo_bar_baz and 2 \* 3 = 6/);
 
-  const imessagePlain = stripChatMarkdown(raw);
-  assert.match(imessagePlain, /Play \(https:\/\/play\.google\.com\/store\/account\/orderhistory\)/);
+  const plainText = stripChatMarkdown(raw);
+  assert.match(plainText, /Play \(https:\/\/play\.google\.com\/store\/account\/orderhistory\)/);
 });
 
 test('runUnifiedChatTurn upgrades legacy desktop systemInstruction and strips markdown from replies', async () => {

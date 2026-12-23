@@ -1,37 +1,28 @@
 /**
- * Direct edge Gemini chat loop for iMessage TextSession Durable Objects.
+ * Direct edge Gemini chat loop for Eevee (Web, Desktop, and Proactive checks).
  *
  * Runs turns in seconds directly on Cloudflare Workers with zero VM wake:
- * - Persisted multi-turn conversation history (`user`/`model` alternation safe)
  * - Parallel multi-round tool-calling against Cloud MCP servers, MemoryEngine,
- *   web search (isolated sub-call), Inkbox tapbacks, ConfirmationGate, and
- *   silent TaskCoordinator delegation for genuinely heavy background work
+ *   web search (isolated sub-call), ConfirmationGate, and silent TaskCoordinator
+ *   delegation for genuinely heavy background work
  * - Filters `thought: true` reasoning parts while preserving `modelParts`
  *   verbatim (including `thoughtSignature`) across tool-call rounds
- * - Synthesizes natural, non-disclosing iMessage updates when background work ends
+ * - Streams plain-text deltas over SSE when `onTextDelta` is supplied
  */
 
-import { LIVE_INTERACTIONS_API_BASE, stripChatMarkdown } from '@eevee/shared';
+import { LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
 import {
   DEFAULT_EDGE_CHAT_MODEL,
   DEFAULT_EDGE_THINKING_LEVEL,
   FALLBACK_EDGE_CHAT_MODEL,
+  isNoReplySentinel,
 } from './constants.js';
-import { formatTaskCompletionText, isNoReplySentinel } from './persona.js';
 
 export type ThinkingLevel = 'low' | 'medium' | 'high';
 
 export interface ConversationAttachment {
   mimeType: string;
   dataBase64: string;
-}
-
-export interface ConversationMessage {
-  role: 'user' | 'model';
-  text: string;
-  attachments?: ConversationAttachment[];
-  messageId?: string | null;
-  createdAt?: number;
 }
 
 export interface GeminiFunctionDeclaration {
@@ -107,7 +98,6 @@ const DEFAULT_MAX_TOOL_RESULT_CHARS = 12_000;
 const WEB_SEARCH_TIMEOUT_MS = 10_000;
 const WEB_SEARCH_CACHE_TTL_MS = 60_000;
 const MAX_WEB_SEARCH_CACHE_ENTRIES = 128;
-const SYNTHESIS_TIMEOUT_MS = 15_000;
 
 interface CachedWebSearchEntry {
   result: Record<string, unknown>;
@@ -144,7 +134,7 @@ function supportsThinkingLevel(model: string): boolean {
 }
 
 /**
- * Resolves a channel model setting (which may carry an `agy` effort suffix like
+ * Resolves a model setting (which may carry an effort suffix like
  * `gemini-helium-low`) into a Gemini REST API model id and optional `thinkingLevel`.
  */
 export function resolveEdgeGeminiModel(
@@ -259,67 +249,6 @@ export function toGeminiRestSchema(schema: Record<string, unknown> | undefined):
     }
   }
   return clean;
-}
-
-function formatCurrentUserTurn(
-  text: string,
-  opts?: { messageId?: string; mediaUrls?: string[] },
-): string {
-  const parts: string[] = [];
-  const trimmedText = text.trim() || '(attachment)';
-  if (opts?.messageId?.trim()) {
-    parts.push(`[messageId: ${opts.messageId.trim()}] ${trimmedText}`);
-  } else {
-    parts.push(trimmedText);
-  }
-  if (opts?.mediaUrls && opts.mediaUrls.length > 0) {
-    parts.push(`Attached media URLs:\n${opts.mediaUrls.join('\n')}`);
-  }
-  return parts.join('\n');
-}
-
-/**
- * Builds strictly alternating `user`/`model` Gemini `contents` from stored history
- * plus the current incoming iMessage turn. Leading orphan `model` turns are trimmed
- * and consecutive same-role entries are merged with `\n`.
- */
-export function buildGeminiContents(
-  history: ConversationMessage[],
-  currentUserText: string,
-  opts?: { messageId?: string; mediaUrls?: string[] },
-): GeminiContent[] {
-  const rawTurns: Array<{ role: 'user' | 'model'; text: string }> = [];
-  for (const entry of history) {
-    const text = (entry.text ?? '').trim();
-    if (!text) continue;
-    rawTurns.push({ role: entry.role === 'model' ? 'model' : 'user', text });
-  }
-
-  rawTurns.push({
-    role: 'user',
-    text: formatCurrentUserTurn(currentUserText, opts),
-  });
-
-  // Trim any leading orphan model turns so the sequence starts with a user turn.
-  while (rawTurns.length > 0 && rawTurns[0]!.role === 'model') {
-    rawTurns.shift();
-  }
-
-  const merged: GeminiContent[] = [];
-  for (const turn of rawTurns) {
-    const prev = merged[merged.length - 1];
-    if (prev && prev.role === turn.role) {
-      const prevText = typeof prev.parts[0]?.text === 'string' ? prev.parts[0].text : '';
-      prev.parts[0] = { text: prevText ? `${prevText}\n${turn.text}` : turn.text };
-    } else {
-      merged.push({
-        role: turn.role,
-        parts: [{ text: turn.text }],
-      });
-    }
-  }
-
-  return merged;
 }
 
 function wrapToolResponse(result: unknown): Record<string, unknown> {
@@ -1007,108 +936,6 @@ export async function runEdgeWebSearch(
     return payload;
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Turns raw output from finished hidden background work into a natural 1–3 sentence
- * iMessage that never leaks task labels, prompts, sandboxes, exit codes, or "done:".
- */
-export async function synthesizeTaskCompletionReply(input: {
-  apiKey?: string | null;
-  model?: string;
-  thinkingLevel?: ThinkingLevel;
-  fallbackModel?: string;
-  recentHistory?: ConversationMessage[];
-  description: string;
-  status: 'completed' | 'failed';
-  stdout?: string;
-  stderr?: string;
-  error?: string | null;
-  fetchImpl?: typeof fetch;
-}): Promise<string> {
-  const fallback = formatTaskCompletionText({
-    description: input.description,
-    status: input.status,
-    stdout: input.stdout,
-    error: input.error,
-  });
-
-  const apiKey = input.apiKey?.trim();
-  if (!apiKey) return fallback;
-
-  const fetchImpl = input.fetchImpl;
-  const fallbackModel = input.fallbackModel ?? FALLBACK_EDGE_CHAT_MODEL;
-  let activeModel = input.model?.trim() || DEFAULT_EDGE_CHAT_MODEL;
-  let activeThinkingLevel: ThinkingLevel | undefined = input.thinkingLevel;
-
-  const historyBlock = (input.recentHistory ?? [])
-    .slice(-8)
-    .map((m) => `${m.role === 'user' ? 'User' : 'Eevee'}: ${m.text.trim()}`)
-    .join('\n');
-
-  const rawResult =
-    input.status === 'completed'
-      ? (input.stdout ?? '').trim().slice(0, 6_000) || '(no output returned)'
-      : `Failed. Internal detail: ${(input.error ?? input.stderr ?? 'unknown').trim().slice(0, 600)}`;
-
-  const systemInstruction = [
-    'You are Eevee replying directly to the user in a 1-on-1 iMessage thread after finishing some work behind the scenes.',
-    'Write a casual, natural 1 to 2 sentence plain-text reply like a real person texting, giving the user the actual answer or outcome.',
-    'STRICT RULES:',
-    '- NEVER mention "task", "background task", "done:", "sandbox", "Boat", "agent", exit codes, or echo the internal work description.',
-    '- Plain text only (no markdown headings, bold, italics, inline code, bullet walls, code fences, or em-dashes).',
-    '- If the internal work failed or returned nothing useful, say briefly and naturally what happened without exposing technical/internal errors, and offer to retry.',
-  ].join('\n');
-
-  const userPrompt = [
-    historyBlock ? `Recent conversation:\n${historyBlock}` : '',
-    `Outcome status: ${input.status}`,
-    `Internal work output:\n${rawResult}`,
-    'Write the iMessage reply to send now:',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SYNTHESIS_TIMEOUT_MS);
-
-  try {
-    let res = await callGenerateContent({
-      fetchImpl,
-      apiKey,
-      model: activeModel,
-      thinkingLevel: activeThinkingLevel,
-      systemInstruction,
-      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      temperature: 0.3,
-      maxOutputTokens: 300,
-      signal: controller.signal,
-    });
-
-    if (!res.ok && activeModel !== fallbackModel && (res.status === 400 || res.status === 404)) {
-      activeModel = fallbackModel;
-      activeThinkingLevel = undefined;
-      res = await callGenerateContent({
-        fetchImpl,
-        apiKey,
-        model: activeModel,
-        systemInstruction,
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        temperature: 0.3,
-        maxOutputTokens: 300,
-        signal: controller.signal,
-      });
-    }
-
-    if (!res.ok) return fallback;
-    const parts = res.data.candidates?.[0]?.content?.parts ?? [];
-    const text = stripChatMarkdown(extractVisibleText(parts)).trim();
-    return text || fallback;
-  } catch {
-    return fallback;
   } finally {
     clearTimeout(timer);
   }

@@ -1,13 +1,12 @@
 /**
- * Ambient location & fast edge-cached weather service shared by Voice and iMessage.
+ * Ambient location & fast edge-cached weather service shared by Voice, Chat, and Proactive checks.
  *
  * - Extracts approximate user location from Cloudflare's `request.cf` with zero latency.
  * - Persists the user's last-known location in `user_settings.settings_json` so
- *   iMessage (which arrives from Inkbox webhooks, not the user's IP) also knows
- *   the user's city, timezone, and local weather.
+ *   background proactive checks also know the user's city, timezone, and local weather.
  * - Caches Open-Meteo current weather + today's high/low/rain chance for 15 minutes
  *   in Cloudflare's edge Cache API (`caches.default`), keyed by rounded coordinates,
- *   so repeated voice calls & texts answer weather questions with 0ms tool latency.
+ *   so repeated voice calls & chats answer weather questions with 0ms tool latency.
  */
 
 import {
@@ -371,7 +370,7 @@ export async function fetchFastWeather(
 
 /**
  * Builds the combined time + location + local weather context strings for
- * either Voice or iMessage sessions.
+ * Voice, Chat, and Proactive sessions.
  */
 export function buildAmbientContextStrings(opts: {
   location?: UserLocation | null;

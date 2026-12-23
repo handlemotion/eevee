@@ -82,7 +82,7 @@ function cleanSummary(raw: string): string {
 }
 
 /**
- * Formats a crisp single-line plain-text follow-up note for chat/iMessage
+ * Formats a crisp single-line plain-text follow-up note for chat
  * after a voice call ends, with zero internal jargon.
  */
 export function formatPostHangupConfirmation(

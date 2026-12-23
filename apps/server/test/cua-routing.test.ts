@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  EEVEE_TEXT_SYSTEM_INSTRUCTION,
+  EEVEE_CHAT_SYSTEM_INSTRUCTION,
   EEVEE_VOICE_SYSTEM_INSTRUCTION,
 } from '@eevee/shared';
-import { EEVEE_MCP_JS } from '../src/imessage/bridge-script.js';
 import { DELEGATE_TASK_TOOL } from '../src/live/interactions.js';
 import { withSandboxComputerMcp } from '../src/mcp/store.js';
 
@@ -18,15 +17,9 @@ test('DELEGATE_TASK_TOOL exposes target enum for computer vs cloud routing', () 
   assert.match(params.properties?.target?.type ?? '', /string/);
 });
 
-test('iMessage MCP bridge exposes target parameter on delegate_task', () => {
-  assert.match(EEVEE_MCP_JS, /Cua Driver/);
-  assert.match(EEVEE_MCP_JS, /'auto', 'computer', 'cloud'/);
-});
-
-test('shared voice and text instructions guide computer-use delegation', () => {
+test('shared voice and chat instructions guide computer-use delegation', () => {
   assert.match(EEVEE_VOICE_SYSTEM_INSTRUCTION, /target "computer"/);
-  assert.match(EEVEE_TEXT_SYSTEM_INSTRUCTION, /target="computer"/);
-  assert.match(EEVEE_TEXT_SYSTEM_INSTRUCTION, /Cua Driver/);
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /target="computer"/);
 });
 
 test('withSandboxComputerMcp injects cua-driver mcp without overwriting explicit computer entry', () => {

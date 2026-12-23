@@ -14,7 +14,7 @@
 import type { UserLocation } from '@eevee/shared';
 import { loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
-import { runEdgeWebSearch } from '../imessage/edge-chat.js';
+import { runEdgeWebSearch } from '../chat/edge-chat.js';
 import { getSecret } from '../secrets.js';
 
 const PLACES_CACHE_TTL_MS = 3 * 60_000;

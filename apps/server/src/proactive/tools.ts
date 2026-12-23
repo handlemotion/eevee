@@ -2,7 +2,7 @@
  * Shared live tool definitions, payload parsers, and hidden context formatters
  * for Eevee's natural follow-through & conditional watch plumbing.
  *
- * Used identically across Web/Desktop Chat, iMessage, and Live Voice so the user
+ * Used identically across Web/Desktop Chat and Live Voice so the user
  * can naturally ask Eevee to watch anything ("let me know if Alex replies by
  * Thursday", "keep an eye on this flight / package / PR / price", "remind me
  * before my 6pm event if it's going to rain") on any surface.
@@ -260,7 +260,7 @@ export function buildWatchRecordFromInput(
 }
 
 /**
- * Formats active watches as hidden internal context for Chat / iMessage so Eevee
+ * Formats active watches as hidden internal context for Chat so Eevee
  * can seamlessly cancel or update them when the user says "never mind about Alex".
  */
 export function formatActiveWatchesContext(watches: ProactiveWatchRecord[]): string {

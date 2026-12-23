@@ -1,7 +1,7 @@
 /**
  * Sign in with ChatGPT (OAuth 2.0 + PKCE + Dynamic Client Registration).
  *
- * Allows users to power Eevee's chat, iMessage, and memory consolidation directly
+ * Allows users to power Eevee's chat and memory consolidation directly
  * from their ChatGPT Plus/Pro subscription quota via `POST https://api.openai.com/v1/responses`
  * (`store: false`, `stream: true`) with zero API keys.
  *

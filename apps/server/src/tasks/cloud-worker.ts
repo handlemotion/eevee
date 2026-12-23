@@ -171,9 +171,7 @@ export function buildCloudTaskPrompt(opts: {
       `User update: ${opts.resume.userMessage || 'Done — please continue from where you paused.'}\n` +
       'Continue from where the task paused without repeating already-finished work, and end with a clear final summary.'
     : '';
-  const outputHint = opts.sessionId?.startsWith('imessage:')
-    ? '\n- Output rules: Print a brief plain-text final answer directly to stdout (1 to 3 concise sentences, no markdown walls). Never mention tasks, background tasks, sandboxes, or internal execution details.'
-    : '\n- End with a clear, well-structured Markdown final answer summarizing the outcome.';
+  const outputHint = '\n- End with a clear, well-structured Markdown final answer summarizing the outcome.';
   return `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${machineHint}${taskProtocolHint}${resumeSection}${outputHint}`;
 }
 
