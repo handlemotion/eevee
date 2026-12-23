@@ -4,6 +4,7 @@ import { memo, useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { MorphBubble } from './MorphBubble.js';
+import { MiniOrb } from './MiniOrb.js';
 import { StatusDot } from './Primitives.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
 import { TaskPillShader } from './TaskPillShader.js';
@@ -277,7 +278,13 @@ export const TaskBubble = memo(function TaskBubble({
         }`}
       >
         {isRunning ? <TaskPillShader /> : null}
-        {!isRunning ? <TaskStatusIcon status={entry.status} size={15} /> : null}
+        {isRunning ? (
+          <span className="relative z-10 inline-flex shrink-0">
+            <MiniOrb size="2xs" dark />
+          </span>
+        ) : (
+          <TaskStatusIcon status={entry.status} size={15} />
+        )}
         <span
           className={`relative z-10 min-w-0 truncate ${
             isRunning

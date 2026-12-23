@@ -296,7 +296,7 @@ export function TaskPreviewModal({
             />
             {vncState !== 'connected' ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0d0d0f] px-6 text-center">
-                <EeveeOrb size="sm" />
+                <EeveeOrb size="sm" dark />
                 <div className="text-[13.5px] font-medium text-white/85">
                   {effectiveTask.status === 'queued' || effectiveTask.status === 'provisioning'
                     ? "Waking Eevee's Machine…"

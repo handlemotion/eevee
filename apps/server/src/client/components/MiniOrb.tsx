@@ -4,15 +4,17 @@
 export function MiniOrb({
   size = 'xs',
   live = false,
+  dark = false,
 }: {
   size?: 'call' | 'sm' | 'xs' | '2xs';
   live?: boolean;
+  dark?: boolean;
 }) {
   const sizeClass =
     size === 'call' ? 'orb-call' : size === 'sm' ? 'orb-sm' : size === '2xs' ? 'orb-2xs' : 'orb-xs';
   return (
     <div
-      className={`orb ${sizeClass} select-none pointer-events-none ${
+      className={`orb ${sizeClass} ${dark ? 'orb-dark ' : ''}select-none pointer-events-none ${
         live
           ? size === 'call'
             ? 'orb-call-live'

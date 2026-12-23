@@ -377,6 +377,12 @@
   background: radial-gradient(circle at 36% 30%, #fbfaf8 8%, #e9e8ed 92%);
   box-shadow: inset 0 0 0 0.75px rgba(0, 0, 0, 0.08);
 }
+/* Force the dark/obsidian Eevee orb variant whenever mounted on a dark surface (e.g. task pills). */
+:root .orb.orb-dark,
+:root[data-theme="light"] .orb.orb-dark {
+  background: #050507;
+  box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.12);
+}
 .orb-orange {
   position: absolute;
   left: 11px;
