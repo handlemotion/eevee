@@ -526,10 +526,10 @@ export class TaskCoordinator extends DurableObject<Env> {
     if (effectiveStatus === 'running' || effectiveStatus === 'provisioning' || effectiveStatus === 'queued') {
       return { status: 200, body: { taskId: input.taskId, status: effectiveStatus, alreadyRunning: true } };
     }
-    if (effectiveStatus !== 'paused') {
+    if (effectiveStatus !== 'paused' && effectiveStatus !== 'completed' && effectiveStatus !== 'failed') {
       return {
         status: 409,
-        body: { error: 'task_not_paused', message: `Cannot resume a task in state "${effectiveStatus}".` },
+        body: { error: 'task_not_resumable', message: `Cannot resume a task in state "${effectiveStatus}".` },
       };
     }
 
@@ -558,19 +558,25 @@ export class TaskCoordinator extends DurableObject<Env> {
       };
     }
 
-    const userReply = input.message?.trim() || 'Done — please continue from where you paused.';
+    const wasPaused = effectiveStatus === 'paused';
+    const userReply =
+      input.message?.trim() ||
+      (wasPaused
+        ? 'Done — please continue from where you paused.'
+        : 'Continue this task from the current page and context.');
 
     await upsertTaskRuntimeState(this.env, input.userId, input.taskId, {
       state: 'active',
       pauseKind: null,
       pauseInputRequestId: null,
+      ...(wasPaused ? {} : { pauseMessage: null }),
       resumeCount: (runtimeState?.resumeCount ?? 0) + 1,
       lastResumeMessage: userReply,
       resumedAt: now,
     });
 
     await this.env.DB.prepare(
-      "update tasks set status = 'queued', computer_id = ?, updated_at = ? where id = ? and user_id = ?",
+      "update tasks set status = 'queued', computer_id = ?, error = null, finished_at = null, updated_at = ? where id = ? and user_id = ?",
     )
       .bind(cloudWorker.id, now, input.taskId, input.userId)
       .run();

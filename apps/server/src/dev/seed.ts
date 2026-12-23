@@ -1,5 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import type { InputField, McpConnectRequestView } from '@eevee/shared';
+import type { InputField, McpConnectRequestView, PaymentApprovalMeta } from '@eevee/shared';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -133,6 +133,16 @@ const MESSAGES: SeedMessage[] = [
     text: 'And for renewing eevee.work, drop your registrar login below so the background task can sign in without me ever seeing your password:',
     ago: 10 * MIN,
   },
+  {
+    role: 'user',
+    text: 'yes grab f5, f6, f7 for the 9:45 pm show at cinemex manacar',
+    ago: 4 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: "ready to pay $363 MXN at Cinemex Manacar (3 adult tickets, 9:45 PM Sala 3, seats F5-F7). approve the card below and i'll finish checkout.",
+    ago: 3 * MIN,
+  },
 ];
 
 type SeedInputRequest = {
@@ -141,6 +151,7 @@ type SeedInputRequest = {
   description: string;
   fields: InputField[];
   link?: { label: string; url: string };
+  payment?: PaymentApprovalMeta;
   status: 'pending' | 'provided';
   providedNames?: string[];
   savedVaultName?: string;
@@ -170,6 +181,55 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
     link: { label: 'Open dashboard', url: 'https://dash.cloudflare.com' },
     status: 'pending',
     ago: 10 * MIN - 10_000,
+  },
+  {
+    id: 'dev-payment-united-paid',
+    title: 'United Airlines',
+    description: 'SFO 8:05 AM → 4:41 PM EWR',
+    fields: [],
+    payment: {
+      merchant: 'United Airlines',
+      merchantUrl: 'https://united.com',
+      amount: '$321.00',
+      description: 'SFO 8:05 AM → 4:41 PM EWR',
+      metaLabel: 'Thu Nov 12',
+      metaSublabel: 'Nonstop',
+      ctaVerb: 'Book',
+      cardName: 'amex_gold',
+      approvedCardName: 'amex_gold',
+      approvedCardTitle: 'Amex Gold',
+      approvedCardLast4: '4242',
+    },
+    status: 'provided',
+    providedNames: ['amex_gold_number', 'payment_card_number'],
+    ago: 5 * MIN,
+  },
+  {
+    id: 'dev-payment-cinemex',
+    title: 'Cinemex Manacar',
+    description: 'Sala 3 · 9:45 PM',
+    fields: [],
+    payment: {
+      merchant: 'Cinemex Manacar',
+      merchantUrl: 'https://cinemex.com',
+      amount: '$363 MXN',
+      description: 'Sala 3 · 9:45 PM',
+      metaLabel: 'Tonight',
+      metaSublabel: 'Premium',
+      items: [
+        { label: 'Movie', value: 'Dune: Part Two (Sub)' },
+        { label: '3 × Adult ticket', value: '$363.00' },
+        { label: 'Seats', value: 'F5, F6, F7' },
+      ],
+      ctaVerb: 'Pay',
+      cardName: 'amex_gold',
+      availableCards: [
+        { id: 'dev-card-amex', name: 'amex_gold', title: 'Amex Gold', last4: '4242' },
+        { id: 'dev-card-visa', name: 'nu_visa', title: 'Nu Visa', last4: '8819' },
+      ],
+    },
+    status: 'pending',
+    ago: 3 * MIN - 10_000,
   },
 ];
 
@@ -365,6 +425,8 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
     .first<{ n: number }>();
   if ((existing?.n ?? 0) > 0) return;
 
+  await db.prepare('alter table input_requests add column payment_json text').run().catch(() => {});
+
   const now = Date.now();
   const statements = [
     ...MESSAGES.map((m, i) => {
@@ -395,8 +457,8 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
       return db
         .prepare(
           `insert or ignore into input_requests
-            (id, user_id, task_id, session_id, title, description, fields_json, link_json, status, provided_names_json, saved_vault_name, expires_at, created_at, decided_at)
-           values (?, ?, null, 'web-chat', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (id, user_id, task_id, session_id, title, description, fields_json, link_json, payment_json, status, provided_names_json, saved_vault_name, expires_at, created_at, decided_at)
+           values (?, ?, null, 'web-chat', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           `${userId.slice(0, 12)}-${r.id}`,
@@ -405,6 +467,7 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
           r.description,
           JSON.stringify(r.fields),
           r.link ? JSON.stringify(r.link) : null,
+          r.payment ? JSON.stringify(r.payment) : null,
           r.status,
           JSON.stringify(r.providedNames ?? []),
           r.savedVaultName ?? null,

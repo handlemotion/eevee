@@ -26,14 +26,14 @@ import { normalizeAccountSettings, parseSettingsJson, type AccountSettings } fro
 import { mintTaskRuntimeToken } from './runtime-auth.js';
 import { getTaskRuntimeState } from './runtime-state.js';
 import { buildSecureInputsAndPausePromptSection } from './sandbox-helpers.js';
-import { openVaultForTask } from '../vault/store.js';
-import { buildVaultPromptSection } from '../vault/types.js';
+import { listVaultMetadataForTask } from '../vault/store.js';
+import { buildVaultPromptSection, type TaskVaultMetadataEntry } from '../vault/types.js';
 import type { TaskMcpConfig } from '../mcp/types.js';
 
 const CODEX_AUTH_SECRET = 'CODEX_AUTH_JSON';
 const ANTIGRAVITY_TOKEN = 'ANTIGRAVITY_OAUTH_TOKEN';
 
-type OpenedVaultItems = Awaited<ReturnType<typeof openVaultForTask>>;
+type VaultMetadataItems = TaskVaultMetadataEntry[];
 
 export { CLOUD_WORKER_CAPABILITY, isCloudWorkerDevice, sortDevicesCloudFirst };
 export const CLOUD_WORKER_ONLINE_WINDOW_MS = 2 * 60_000;
@@ -58,7 +58,8 @@ export interface CloudWorkerTaskPayload {
   claudeMcpConfigJson: string;
   codexMcpConfigToml: string;
   mcpServerNames: string[];
-  vaultItems: OpenedVaultItems;
+  /** Metadata-only Vault descriptors (names, kinds, refs, card last4). NEVER carries raw secret values. */
+  vaultItems: VaultMetadataItems;
   env: Record<string, string>;
   resumeSessionId?: string;
   taskRuntime?: {
@@ -144,9 +145,10 @@ export function buildCloudTaskPrompt(opts: {
   description: string;
   sessionId?: string | null;
   opCreds?: OnePasswordCredentials;
-  vaultItems: OpenedVaultItems;
+  vaultItems: VaultMetadataItems;
   inputNames?: string[];
   resume?: {
+    wasPaused?: boolean;
     pauseMessage?: string | null;
     checkpoint?: string | null;
     userMessage?: string | null;
@@ -158,19 +160,26 @@ export function buildCloudTaskPrompt(opts: {
   const machineHint =
     '\n\nEnvironment (Eevee\'s Machine):\n' +
     '- You are running on a persistent Linux machine (`DISPLAY=:99`) with Google Chrome (persistent cookies/profile), `git`, `gh`, `op`, and `cua-driver` exposed as the `computer` MCP server for real browser/GUI interaction.\n' +
-    '- Persistent files and cloned repos live in your working directory (`/data/workspace` or `~/eevee-workspace`).';
+    '- Persistent files and cloned repos live in your working directory (`/data/workspace` or `~/eevee-workspace`).\n' +
+    '- Leave Chrome open on the relevant page when finishing a check/lookup (do not close the tab/browser) so if the user replies to buy, book, or continue, this exact task can re-wake right on the same page without starting over.';
   const taskProtocolHint =
     '\n\nTask progress & deliverables:\n' +
     '- Start by creating a short 2–6 step checklist using `eevee-todo set \'[{"content":"...","status":"in_progress"},{"content":"...","status":"pending"}]\'` (and optionally `eevee-todo title "<4-6 word title>"`). Update each step with `eevee-todo update <1-based-index> completed` (or `in_progress`) as you work.\n' +
     '- When you produce a reusable deliverable (a report/summary doc, structured Markdown table, screenshot/image, or generated file), save it with `eevee-artifact save --kind doc|table|image|file --title "..." --content "..."` (or `--file /path/to/file`).\n' +
-    '- Visual screenshots (REQUIRED for seat maps, seat lists, showtime/availability grids, charts, booking confirmations, webpage previews, or UI checks): ALWAYS capture a clean screenshot before finishing. Dismiss any cookie banners or popups first, wait for the content to finish rendering, crop tightly around the relevant subject (skipping empty margins and browser chrome) at crisp legible resolution, and save it with `eevee-artifact save --kind image --title "..." --file /path/to/image.png`. Saved image artifacts are attached directly to Eevee\'s chat reply so the user sees the visual directly instead of reading a long wall of text.\n\n' +
+    '- Visual screenshots (REQUIRED for seat maps, seat lists, showtime/availability grids, charts, booking confirmations, webpage previews, or UI checks): ALWAYS capture a clean screenshot before finishing. Dismiss any cookie banners or popups first, wait for the content to finish rendering, crop tightly around the relevant subject (skipping empty margins and browser chrome) at crisp legible resolution, and save it with `eevee-artifact save --kind image --title "..." --file /path/to/image.png`. Saved image artifacts are attached directly to Eevee\'s chat reply so the user sees the visual directly instead of reading a long wall of text.\n' +
+    '- Payments & purchases: NEVER relay a checkout link back to the user asking them to pay themselves when they asked you to buy/book something. Navigate to checkout, verify the exact merchant, line items, and total, then run `eevee-pay request --merchant "<merchant>" --url "<https://...>" --description "<short subtitle>" --items \'[{"label":"...","value":"..."}]\' --amount "<exact total>" [--verb "Pay|Book"] [--card <vault_card_name>] --checkpoint "<where you stopped>"` and stop immediately. Once the user approves the payment card in chat, you will resume right here with blind `{{secret:payment_card_number}}`, `{{secret:payment_card_expiry}}`, `{{secret:payment_card_cvc}}`, and `{{secret:payment_card_holder}}` unlocked to fill the form without ever reading raw card digits.\n\n' +
     interactiveSection;
   const resumeSection = opts.resume
-    ? `\n\n[Resuming paused task on Eevee's Machine]\n` +
-      `Previous pause reason: ${opts.resume.pauseMessage || 'paused'}\n` +
-      (opts.resume.checkpoint ? `Saved checkpoint: ${opts.resume.checkpoint}\n` : '') +
-      `User update: ${opts.resume.userMessage || 'Done — please continue from where you paused.'}\n` +
-      'Continue from where the task paused without repeating already-finished work, and end with a clear final summary.'
+    ? opts.resume.wasPaused
+      ? `\n\n[Resuming paused task on Eevee's Machine]\n` +
+        `Previous pause reason: ${opts.resume.pauseMessage || 'paused'}\n` +
+        (opts.resume.checkpoint ? `Saved checkpoint: ${opts.resume.checkpoint}\n` : '') +
+        `User update: ${opts.resume.userMessage || 'Done — please continue from where you paused.'}\n` +
+        'Continue from where the task paused without repeating already-finished work (the browser tab/page may still be open on DISPLAY=:99), and end with a clear final summary.'
+      : `\n\n[Continuing this task on Eevee's Machine — same session & browser]\n` +
+        (opts.resume.checkpoint ? `Previous state: ${opts.resume.checkpoint}\n` : '') +
+        `User follow-up: ${opts.resume.userMessage || 'Please continue.'}\n` +
+        'Check the open Chrome window on DISPLAY=:99 first — the page from your previous turn is likely still open (or reopen with your persistent Chrome session). Continue directly from here without starting over from scratch, and if you need to charge a card, call `eevee-pay request` so the user can approve the payment inline.'
     : '';
   const outputHint = '\n- End with a clear, well-structured Markdown final answer summarizing the outcome.';
   return `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${machineHint}${taskProtocolHint}${resumeSection}${outputHint}`;
@@ -216,7 +225,7 @@ export async function buildCloudWorkerTaskPayload(
         config: { mcpServers: {} },
         serverNames: [] as string[],
       })),
-      openVaultForTask(env, userId).catch(() => [] as OpenedVaultItems),
+      listVaultMetadataForTask(env, userId).catch(() => [] as VaultMetadataItems),
       task.id ? mintTaskRuntimeToken(env, userId, task.id).catch(() => null) : Promise.resolve(null),
       task.id ? listAvailableInputNames(env, userId, task.id).catch(() => []) : Promise.resolve([]),
       task.id ? getTaskRuntimeState(env, userId, task.id).catch(() => null) : Promise.resolve(null),
@@ -273,6 +282,7 @@ export async function buildCloudWorkerTaskPayload(
     ...(runtimeState && runtimeState.resumeCount > 0
       ? {
           resume: {
+            wasPaused: Boolean(runtimeState.pauseMessage),
             pauseMessage: runtimeState.pauseMessage,
             checkpoint: runtimeState.checkpoint?.summary ?? null,
             userMessage: runtimeState.lastResumeMessage,

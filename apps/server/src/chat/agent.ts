@@ -40,7 +40,13 @@ import {
   type UserLocation,
 } from '@eevee/shared';
 import type { Env } from '../env.js';
-import { createInputRequest, InputError } from '../inputs/store.js';
+import {
+  answerInputRequest,
+  createInputRequest,
+  createPaymentApprovalRequest,
+  InputError,
+  listInputRequests,
+} from '../inputs/store.js';
 import {
   DEFAULT_EDGE_CHAT_MODEL,
   FALLBACK_EDGE_CHAT_MODEL,
@@ -403,6 +409,50 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       }),
     },
     {
+      name: 'request_payment_approval',
+      description:
+        'Show a standardized inline payment approval invoice card in chat so the user can review the breakdown, pick a saved Vault card (without raw card digits ever entering chat or the worker), and click Pay/Book/Order. Pass only relevant invoice rows in items (omit zero/free filler). If tied to an existing background task, pass taskId so approving automatically wakes that task on the checkout page with sealed card refs unlocked.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          merchant: { type: 'string', description: 'Merchant or provider name, e.g. "United Airlines" or "Cinemex Manacar".' },
+          merchantUrl: { type: 'string', description: 'Optional https:// merchant website URL for displaying their logo.' },
+          description: { type: 'string', description: 'Short subtitle under merchant (e.g. "SFO 8:05 AM → 4:41 PM EWR" or "Sala 3 · 9:45 PM").' },
+          metaLabel: { type: 'string', description: 'Optional right-aligned header label (e.g. "Thu Nov 12" or "Tonight").' },
+          metaSublabel: { type: 'string', description: 'Optional secondary right-aligned header label (e.g. "Nonstop" or "Premium").' },
+          items: {
+            type: 'array',
+            description: 'Relevant 2-column invoice rows (1 to 8). Omit free/zero/irrelevant rows.',
+            items: {
+              type: 'object',
+              properties: {
+                label: { type: 'string', description: 'Left column label, e.g. "3 × Adult ticket" or "Estimated tax".' },
+                value: { type: 'string', description: 'Right column value, e.g. "$363.00" or "F5, F6, F7".' },
+                muted: { type: 'boolean', description: 'Set true for tax/fee/subtotal lines separated by a hairline.' },
+              },
+              required: ['label', 'value'],
+            },
+          },
+          amount: { type: 'string', description: 'Exact formatted total to charge, e.g. "$363 MXN" or "$321.00".' },
+          ctaVerb: { type: 'string', description: 'Primary action verb for the button (defaults to "Pay", e.g. "Pay", "Book", "Order", "Buy").' },
+          cardName: { type: 'string', description: 'Optional preferred Vault card slug name to pre-select.' },
+          taskId: { type: 'string', description: 'Optional existing task ID to resume automatically once approved.' },
+        },
+        required: ['merchant', 'amount', 'items'],
+      }),
+    },
+    {
+      name: 'dismiss_pending_request',
+      description:
+        'Dismiss a pending payment approval or secure input card in chat when the user says to cancel, skip, or dismiss it (e.g. "never mind, don\'t buy them", "dismiss that card"). Omit requestId to dismiss the most recent pending card.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          requestId: { type: 'string', description: 'Optional specific request ID to dismiss (defaults to latest pending request).' },
+        },
+      }),
+    },
+    {
       name: 'request_mcp_connection',
       description:
         'Show an inline MCP connection card in chat so the user can connect or sign in to a remote MCP server in one click. Pass presetId for a pre-configured service (gmail, google-calendar, google-drive, linear, notion, vercel, cloudflare, github, supabase, sentry, figma, stripe) OR provide name and https:// url to configure any custom remote MCP server for the user.',
@@ -465,14 +515,14 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'resume_task',
       description:
-        'Resume a paused background task (re-waking its preserved sandbox without losing progress) once the user completes an action (e.g. clicking Yes on Gmail) or provides new info.',
+        'Re-wake and continue an existing paused, recently completed, or failed background task on its preserved session and browser page (instead of starting over with delegate_task). Use this whenever the user completes a paused action OR follows up on recent background work (e.g. "yes, buy F5-F7", "go ahead and book it", "check the 8pm show instead").',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
-          taskId: { type: 'string', description: 'Paused task ID.' },
+          taskId: { type: 'string', description: 'Task ID from active/paused or recent background work context (or list_tasks).' },
           message: {
             type: 'string',
-            description: 'What the user did or replied (e.g. "User clicked Yes on Gmail").',
+            description: 'The user\'s follow-up instruction or confirmation (e.g. "User wants to buy 3 adult tickets for F5, F6, F7 — go to checkout and request payment approval with their saved Vault card").',
           },
           inputNames: {
             type: 'array',
@@ -695,6 +745,64 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         } catch (err) {
           return {
             error: err instanceof InputError ? err.message : err instanceof Error ? err.message : 'Invalid secure input request.',
+          };
+        }
+      }
+
+      if (name === 'request_payment_approval') {
+        try {
+          const req = await createPaymentApprovalRequest(env, userId, {
+            merchant: typeof args.merchant === 'string' ? args.merchant : '',
+            merchantUrl: typeof args.merchantUrl === 'string' ? args.merchantUrl : null,
+            description: typeof args.description === 'string' ? args.description : null,
+            metaLabel: typeof args.metaLabel === 'string' ? args.metaLabel : null,
+            metaSublabel: typeof args.metaSublabel === 'string' ? args.metaSublabel : null,
+            items: args.items,
+            amount: typeof args.amount === 'string' ? args.amount : '',
+            ctaVerb: typeof args.ctaVerb === 'string' ? args.ctaVerb : null,
+            cardName: typeof args.cardName === 'string' ? args.cardName : null,
+            taskId: typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : null,
+            sessionId,
+          });
+          inputRequests.push(req);
+          await broadcastInputRequestUpdated(env, userId, req);
+          return {
+            ok: true,
+            requestId: req.id,
+            status: req.status,
+            merchant: req.payment?.merchant,
+            amount: req.payment?.amount,
+            hasSavedCards: (req.payment?.availableCards?.length ?? 0) > 0,
+            note: 'A standardized payment approval card is now shown inline in chat. Ask the user briefly to approve it — card details stay sealed and never enter chat or the worker.',
+          };
+        } catch (err) {
+          return {
+            error: err instanceof InputError ? err.message : err instanceof Error ? err.message : 'Invalid payment approval request.',
+          };
+        }
+      }
+
+      if (name === 'dismiss_pending_request') {
+        try {
+          let targetId = typeof args.requestId === 'string' ? args.requestId.trim() : '';
+          if (!targetId) {
+            const pendingList = await listInputRequests(env, userId, { pendingOnly: true, limit: 1 });
+            targetId = pendingList[0]?.id ?? '';
+          }
+          if (!targetId) {
+            return { ok: false, error: 'No pending payment or input card to dismiss.' };
+          }
+          const res = await answerInputRequest(env, userId, targetId, { dismiss: true });
+          await broadcastInputRequestUpdated(env, userId, res.request);
+          return {
+            ok: true,
+            requestId: res.request.id,
+            title: res.request.payment?.merchant ?? res.request.title,
+            status: res.status,
+          };
+        } catch (err) {
+          return {
+            error: err instanceof InputError ? err.message : err instanceof Error ? err.message : 'Could not dismiss request.',
           };
         }
       }

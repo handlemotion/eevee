@@ -39,6 +39,8 @@ export interface TaskCompletionReplyInput {
   stderr?: string | null;
   error?: string | null;
   images?: ChatImageAttachment[];
+  /** Number of times this task has been resumed/re-woken so each run gets a distinct message id. */
+  resumeCount?: number;
   /** Optional dependency injection for deterministic unit tests. */
   fetchImpl?: typeof fetch;
   postMessageImpl?: typeof postEeveeChatMessage;
@@ -161,8 +163,8 @@ function buildCompletionPrompts(input: {
     'Match the user\'s language and vibe from the recent conversation (e.g. casual lowercase English or Spanish).',
     'STRICT RULES:',
     hasImages
-      ? '- ULTRA-SHORT WITH SCREENSHOT: An image screenshot is attached to this message and carries the visual details. Write only 1 to 2 short lines (roughly 15 to 30 words): give the headline answer + key price or checkout link if helpful. Do NOT transcribe or list every row, seat, or item already visible in the screenshot.'
-      : '- KEEP IT SHORT: 1 to 3 quick lines max (roughly 20 to 50 words). Lead with the bottom line, give only the top 1 to 2 specifics the user actually needs (and a clean link if relevant), and skip exhaustive lists or filler closers like "nothing is reserved yet, let me know if you want to grab them".',
+      ? '- ULTRA-SHORT WITH SCREENSHOT: An image screenshot is attached to this message and carries the visual details. Write only 1 to 2 short lines (roughly 15 to 30 words): give the headline answer + key price, and if it is buyable/bookable (tickets, flights, reservations, items), ask directly if they want you to grab/book it for them. Do NOT transcribe or list every row, seat, or item already visible in the screenshot, and do NOT dump a checkout link telling them to buy it themselves.'
+      : '- KEEP IT SHORT: 1 to 3 quick lines max (roughly 20 to 50 words). Lead with the bottom line, give only the top 1 to 2 specifics the user actually needs, and if it is buyable/bookable (tickets, flights, reservations, items), end by asking if they want you to grab/book it for them instead of relaying a checkout link for them to do it themselves.',
     '- HARD BAN on em-dashes: NEVER use "—". Use commas, periods, or line breaks instead.',
     '- NEVER mention "task", "background task", "done:", "sandbox", "cloud machine", "agent", exit codes, or narrate what you clicked/opened.',
     '- Plain text only: NO markdown headings, bold, italics, inline code, code fences, or raw markdown pipe tables (turn any table rows into brief plain lines). Keep URLs clean and clickable.',
@@ -356,8 +358,10 @@ export async function reportTaskCompletionToChat(
     return { posted: false, skippedReason: 'empty' };
   }
 
+  const resumeCount = typeof input.resumeCount === 'number' && input.resumeCount > 0 ? input.resumeCount : 0;
+  const messageId = resumeCount > 0 ? `task-complete:${input.taskId}:r${resumeCount}` : `task-complete:${input.taskId}`;
   const posted = await postMessage(input.env, input.userId, reply, {
-    id: `task-complete:${input.taskId}`,
+    id: messageId,
     ...(input.images && input.images.length > 0 ? { images: input.images } : {}),
   });
   return {

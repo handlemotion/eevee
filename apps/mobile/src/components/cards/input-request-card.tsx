@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { View, type TextInputProps } from 'react-native';
 import { api, errorMessage } from '@/api/client';
 import type { InputRequestView } from '@/api/types';
-import { ExternalLinkIcon, KeyIcon } from '@/components/icons';
-import { Button, Favicon, Field, FormError, IconBadge, Toggle, Txt } from '@/components/kit';
+import { CardIcon, CheckIcon, ChevronRightIcon, ExternalLinkIcon, KeyIcon } from '@/components/icons';
+import { Button, Favicon, Field, IconBadge, Toggle, Txt } from '@/components/kit';
 import { PressableScale } from '@/components/pressable-scale';
 import { openLink } from '@/components/rich-text';
 import { useAccount } from '@/providers/eevee';
@@ -29,6 +29,26 @@ const KEYBOARD: Record<InputRequestView['fields'][number]['kind'], TextInputProp
 };
 
 function statusText(request: InputRequestView): { subtitle: string; pill?: string } {
+  const payment = request.payment;
+  if (payment) {
+    const approvedLabel = payment.approvedCardTitle
+      ? `${payment.approvedCardTitle}${payment.approvedCardLast4 ? ` ${payment.approvedCardLast4}` : ''}`
+      : null;
+    switch (request.status) {
+      case 'provided':
+        return {
+          subtitle: approvedLabel ? `${payment.amount} · ${approvedLabel}` : `${payment.amount} · Paid`,
+          pill: 'Paid',
+        };
+      case 'dismissed':
+        return { subtitle: `${payment.amount} · Dismissed`, pill: 'Dismissed' };
+      case 'expired':
+        return { subtitle: `${payment.amount} · Expired`, pill: 'Expired' };
+      default:
+        return { subtitle: payment.description?.trim() || 'Approve payment' };
+    }
+  }
+
   switch (request.status) {
     case 'provided':
       return request.savedVaultName
@@ -43,35 +63,40 @@ function statusText(request: InputRequestView): { subtitle: string; pill?: strin
   }
 }
 
-/** Asks for something private. Values go straight to the server and are never part of the chat. */
+/** Asks for something private or payment approval. Values stay sealed and never enter chat. */
 export function InputRequestCard({ request }: { request: InputRequestView }) {
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme();
   const toast = useToast();
   const { inputResolved } = useAccount();
-  const keepable = request.fields.some((f) => f.kind !== 'otp');
+  const payment = request.payment ?? null;
+  const availableCards = payment?.availableCards ?? [];
+  const isSavedCardPayment = Boolean(payment && availableCards.length > 0);
+  const [selectedCard, setSelectedCard] = useState(payment?.cardName || availableCards[0]?.name || '');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const keepable = !isSavedCardPayment && request.fields.some((f) => f.kind !== 'otp');
   const [values, setValues] = useState<Record<string, string>>({});
   const [save, setSave] = useState(keepable);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
 
   const allOptional = request.fields.every((f) => f.optional);
-  const ready =
-    request.fields.every((f) => f.optional || values[f.name]) && (!allOptional || Object.values(values).some(Boolean));
+  const ready = isSavedCardPayment
+    ? Boolean(selectedCard)
+    : request.fields.every((f) => f.optional || values[f.name]) && (!allOptional || Object.values(values).some(Boolean));
   const link = request.link?.url.startsWith('https://') ? request.link : null;
   const serviceUrl = request.link?.url ?? request.fields.find((f) => f.url)?.url;
   const { subtitle, pill } = statusText(request);
 
   const submit = async (body: Record<string, unknown>) => {
     setBusy(true);
-    setError('');
     try {
       const res = await api<InputResult>(`/v1/inputs/${encodeURIComponent(request.id)}`, { method: 'POST', body });
       setValues({});
       if (res.saveError) toast.error('Could not save to Vault', res.saveError);
       else if (res.saved) toast.success(`Saved ${request.title} to Vault`);
+      else if (isSavedCardPayment && body.approvePayment) toast.success(`Paid ${payment!.amount} at ${payment!.merchant}`);
       inputResolved(res);
     } catch (err) {
-      setError(errorMessage(err));
+      toast.error(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -79,16 +104,236 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
 
   const provide = () => {
     if (!ready || busy) return;
+    if (isSavedCardPayment) {
+      void submit({ approvePayment: true, cardName: selectedCard });
+      return;
+    }
     const filled = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== ''));
     void submit({ values: filled, ...(keepable && save ? { saveToVault: true } : {}) });
   };
 
+  if (payment) {
+    const activeCard = availableCards.find((c) => c.name === selectedCard) ?? availableCards[0] ?? null;
+    const lineItems = payment.items ?? [];
+    const primaryItems = lineItems.filter((item) => !item.muted);
+    const mutedItems = lineItems.filter((item) => item.muted);
+    const ctaLabel = `${payment.ctaVerb?.trim() || 'Pay'} ${payment.amount}`;
+
+    return (
+      <ChatCard
+        badge={
+          payment.merchantUrl ? (
+            <Favicon url={payment.merchantUrl} name={payment.merchant} size={34} />
+          ) : (
+            <IconBadge>
+              <CardIcon size={20} color={colors.muted} />
+            </IconBadge>
+          )
+        }
+        title={payment.merchant}
+        subtitle={subtitle}
+        trailing={
+          pill ? (
+            <StatusPill label={pill} tone={request.status === 'provided' ? 'ok' : 'neutral'} />
+          ) : payment.metaLabel || payment.metaSublabel ? (
+            <View style={{ alignItems: 'flex-end' }}>
+              {payment.metaLabel ? (
+                <Txt size={13} weight="medium">
+                  {payment.metaLabel}
+                </Txt>
+              ) : null}
+              {payment.metaSublabel ? (
+                <Txt size={12} color="muted">
+                  {payment.metaSublabel}
+                </Txt>
+              ) : null}
+            </View>
+          ) : null
+        }
+      >
+        {request.status === 'pending' ? (
+          <>
+            {lineItems.length > 0 || payment.amount ? (
+              <View style={{ gap: 10, paddingTop: 4, paddingBottom: 6 }}>
+                {(primaryItems.length > 0
+                  ? primaryItems
+                  : [{ label: payment.description?.trim() || 'Total', value: payment.amount }]
+                ).map((item, idx) => (
+                  <View
+                    key={`${item.label}-${idx}`}
+                    style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}
+                  >
+                    <Txt size={15} style={{ flex: 1 }} numberOfLines={1}>
+                      {item.label}
+                    </Txt>
+                    <Txt size={15} weight="medium">
+                      {item.value}
+                    </Txt>
+                  </View>
+                ))}
+                {mutedItems.length > 0 ? (
+                  <View
+                    style={{
+                      borderTopWidth: 1,
+                      borderTopColor: colors.rowDivider,
+                      paddingTop: 10,
+                      marginTop: 2,
+                      gap: 8,
+                    }}
+                  >
+                    {mutedItems.map((item, idx) => (
+                      <View
+                        key={`muted-${item.label}-${idx}`}
+                        style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}
+                      >
+                        <Txt size={15} color="muted" style={{ flex: 1 }} numberOfLines={1}>
+                          {item.label}
+                        </Txt>
+                        <Txt size={15} weight="medium">
+                          {item.value}
+                        </Txt>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {!isSavedCardPayment ? (
+              <>
+                {request.fields.map((field) => (
+                  <Field
+                    key={field.name}
+                    label={field.optional && !allOptional ? `${field.label} (optional)` : field.label}
+                    placeholder={field.description ?? ''}
+                    value={values[field.name] ?? ''}
+                    onChangeText={(text) => {
+                      setValues((prev) => ({ ...prev, [field.name]: text }));
+                    }}
+                    editable={!busy}
+                    secret={field.kind === 'secret'}
+                    mono={field.kind === 'otp'}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    onSubmitEditing={provide}
+                    {...KEYBOARD[field.kind]}
+                  />
+                ))}
+                {keepable ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Txt size={14}>Save to Vault</Txt>
+                    <Toggle label="Save to Vault for future tasks" value={save} onChange={setSave} disabled={busy} />
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+
+            {isSavedCardPayment && pickerOpen && availableCards.length > 1 ? (
+              <View
+                style={{
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: colors.cardBorder,
+                  padding: 4,
+                  gap: 2,
+                }}
+              >
+                {availableCards.map((card) => {
+                  const active = selectedCard === card.name;
+                  return (
+                    <PressableScale
+                      key={card.id || card.name}
+                      disabled={busy}
+                      onPress={() => {
+                        setSelectedCard(card.name);
+                        setPickerOpen(false);
+                      }}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingHorizontal: 10,
+                        paddingVertical: 8,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                        <CardIcon size={15} color={colors.muted} />
+                        <Txt size={13.5} weight="medium" numberOfLines={1}>
+                          {card.last4 ? `${card.title} ${card.last4}` : card.title}
+                        </Txt>
+                      </View>
+                      {active ? <CheckIcon size={15} color={colors.ink} /> : null}
+                    </PressableScale>
+                  );
+                })}
+              </View>
+            ) : null}
+
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                borderTopWidth: 1,
+                borderTopColor: colors.rowDivider,
+                backgroundColor: scheme === 'light' ? '#fafafa' : 'rgba(255,255,255,0.025)',
+                marginHorizontal: -16,
+                marginBottom: -14,
+                paddingLeft: 16,
+                paddingRight: 12,
+                paddingVertical: 12,
+                borderBottomLeftRadius: 15,
+                borderBottomRightRadius: 15,
+              }}
+            >
+              {isSavedCardPayment && activeCard ? (
+                <PressableScale
+                  disabled={busy || availableCards.length <= 1}
+                  onPress={() => setPickerOpen((open) => !open)}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}
+                >
+                  <CardIcon size={16} color={colors.ink} />
+                  <Txt size={13.5} weight="medium" numberOfLines={1} style={{ flexShrink: 1 }}>
+                    {activeCard.title}
+                  </Txt>
+                  {activeCard.last4 ? (
+                    <Txt size={13} color="muted">
+                      {activeCard.last4}
+                    </Txt>
+                  ) : null}
+                  {availableCards.length > 1 ? <ChevronRightIcon size={14} color={colors.muted} /> : null}
+                </PressableScale>
+              ) : (
+                <View style={{ flex: 1 }} />
+              )}
+
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <Button
+                  title={busy ? 'Approving…' : ctaLabel}
+                  variant="primary"
+                  disabled={busy || !ready}
+                  onPress={provide}
+                />
+              </View>
+            </View>
+          </>
+        ) : null}
+      </ChatCard>
+    );
+  }
+
   return (
     <ChatCard
       badge={
-        <IconBadge>
-          {serviceUrl ? <Favicon url={serviceUrl} name={request.title} /> : <KeyIcon size={17} color={colors.muted} />}
-        </IconBadge>
+        serviceUrl ? (
+          <Favicon url={serviceUrl} name={request.title} size={34} />
+        ) : (
+          <IconBadge>
+            <KeyIcon size={20} color={colors.muted} />
+          </IconBadge>
+        )
       }
       title={request.title}
       subtitle={subtitle}
@@ -112,7 +357,6 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
               value={values[field.name] ?? ''}
               onChangeText={(text) => {
                 setValues((prev) => ({ ...prev, [field.name]: text }));
-                setError('');
               }}
               editable={!busy}
               secret={field.kind === 'secret'}
@@ -129,7 +373,6 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
               <Toggle label="Save to Vault for future tasks" value={save} onChange={setSave} disabled={busy} />
             </View>
           ) : null}
-          <FormError message={error} />
           <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
             <Button title="Dismiss" disabled={busy} onPress={() => void submit({ dismiss: true })} />
             <Button title={busy ? 'Saving…' : 'Continue'} variant="primary" disabled={busy || !ready} onPress={provide} />

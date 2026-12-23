@@ -57,7 +57,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 }
 
 function ToastView({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }) {
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme();
   const insets = useSafeAreaInsets();
   return (
     <Animated.View
@@ -81,7 +81,7 @@ function ToastView({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }
           borderWidth: 1,
           borderColor: colors.cardBorder,
           backgroundColor: colors.surfaceElevated,
-          boxShadow: colors.shadow,
+          boxShadow: scheme === 'dark' ? '0 4px 16px rgba(0,0,0,0.22)' : '0 3px 14px rgba(0,0,0,0.055)',
         }}
       >
         <View

@@ -251,7 +251,7 @@ function applyTaskUpdate(s: TaskFold, input: Record<string, unknown>): TaskFold 
   return s;
 }
 
-const INTERNAL_HELPER_CMD = /^\s*(?:eevee-todo|eevee-artifact|eevee-task|eevee-input)\b/;
+const INTERNAL_HELPER_CMD = /^\s*(?:eevee-todo|eevee-artifact|eevee-task|eevee-input|eevee-pay)\b/;
 
 function friendlyToolLabel(toolName: string, params?: Record<string, unknown>): string | null {
   if (!toolName) return null;
@@ -260,6 +260,7 @@ function friendlyToolLabel(toolName: string, params?: Record<string, unknown>): 
   }
   if (toolName === 'run_command') {
     const cmd = typeof params?.CommandLine === 'string' ? params.CommandLine : '';
+    if (/\beevee-pay\b/.test(cmd)) return 'Payment Approval';
     if (INTERNAL_HELPER_CMD.test(cmd)) return null;
     if (/\beevee-vault\b/.test(cmd)) return 'Vault';
     if (/\beevee-secret\b/.test(cmd)) return 'Secure Inputs';
@@ -459,6 +460,7 @@ export function parseTaskStream(stdout: string): ParsedTaskStream {
                 name === 'Bash'
                   ? (() => {
                       const cmd = typeof input?.command === 'string' ? input.command : '';
+                      if (/\beevee-pay\b/.test(cmd)) return 'Payment Approval';
                       if (INTERNAL_HELPER_CMD.test(cmd)) return null;
                       if (/\beevee-vault\b/.test(cmd)) return 'Vault';
                       if (/\beevee-secret\b/.test(cmd)) return 'Secure Inputs';

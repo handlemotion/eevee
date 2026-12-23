@@ -41,7 +41,48 @@ export interface InputLink {
   url: string;
 }
 
-/** Public view of a secure input request: never carries raw values. */
+/** Safe Vault payment card metadata shown on an approval card (never carries PAN or CVC). */
+export interface PaymentCardSummary {
+  id: string;
+  name: string;
+  title: string;
+  last4?: string | null;
+}
+
+/** One line item in a payment approval invoice breakdown. */
+export interface PaymentLineItem {
+  label: string;
+  value: string;
+  /** Render dimmed and separated (e.g. estimated tax or fee line). */
+  muted?: boolean;
+}
+
+/** Payment approval metadata attached to an InputRequestView when approving a purchase. */
+export interface PaymentApprovalMeta {
+  merchant: string;
+  /** Optional merchant https:// URL for displaying a crisp favicon. */
+  merchantUrl?: string | null;
+  amount: string;
+  description?: string | null;
+  /** Optional right-aligned header meta (e.g. "Tonight" or "Thu Nov 12"). */
+  metaLabel?: string | null;
+  /** Optional secondary right-aligned header meta (e.g. "Premium" or "Nonstop"). */
+  metaSublabel?: string | null;
+  /** Structured invoice breakdown rows (label on left, value on right). */
+  items?: PaymentLineItem[];
+  /** Action verb for primary CTA button (defaults to "Pay", e.g. "Pay $363 MXN" or "Book $321.00"). */
+  ctaVerb?: string | null;
+  /** Pre-selected Vault card slug name, if any. */
+  cardName?: string | null;
+  /** Saved Vault cards available to authorize (metadata + last4 only). */
+  availableCards?: PaymentCardSummary[];
+  /** Approved card details once the owner authorizes payment. */
+  approvedCardName?: string | null;
+  approvedCardTitle?: string | null;
+  approvedCardLast4?: string | null;
+}
+
+/** Public view of a secure input or payment approval request: never carries raw values. */
 export interface InputRequestView {
   id: string;
   taskId: string | null;
@@ -50,6 +91,7 @@ export interface InputRequestView {
   description: string | null;
   fields: InputField[];
   link: InputLink | null;
+  payment?: PaymentApprovalMeta | null;
   status: InputRequestStatus;
   providedNames: string[];
   savedVaultName: string | null;

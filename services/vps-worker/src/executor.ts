@@ -16,6 +16,7 @@ import {
   CLAUDE_SECRET_HOOK_SCRIPT,
   EEVEE_ARTIFACT_CLI,
   EEVEE_INPUT_CLI,
+  EEVEE_PAY_CLI,
   EEVEE_SECRET_CLI,
   EEVEE_TASK_CLI,
   EEVEE_TODO_CLI,
@@ -179,11 +180,18 @@ export async function executeCloudTask(
       });
       writeFileSync(join(binDir, 'eevee-task'), EEVEE_TASK_CLI, { mode: 0o700 });
       writeFileSync(join(binDir, 'eevee-input'), EEVEE_INPUT_CLI, { mode: 0o700 });
+      writeFileSync(join(binDir, 'eevee-pay'), EEVEE_PAY_CLI, { mode: 0o700 });
       writeFileSync(join(binDir, 'eevee-secret'), EEVEE_SECRET_CLI, { mode: 0o700 });
     }
 
     if (Array.isArray(claimed.vaultItems) && claimed.vaultItems.length > 0) {
-      writeFileSync(join(taskDir, 'vault.json'), JSON.stringify({ items: claimed.vaultItems }), {
+      // Strip any raw `values` defensively so secrets are NEVER written to worker disk.
+      const safeMetadata = claimed.vaultItems.map((raw) => {
+        if (!raw || typeof raw !== 'object') return raw;
+        const { values: _drop, ...rest } = raw as Record<string, unknown>;
+        return rest;
+      });
+      writeFileSync(join(taskDir, 'vault.json'), JSON.stringify({ items: safeMetadata }), {
         mode: 0o600,
       });
       writeFileSync(join(binDir, 'eevee-vault'), EEVEE_VAULT_CLI, { mode: 0o700 });

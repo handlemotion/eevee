@@ -178,9 +178,30 @@ export interface TaskVaultEntry {
   values: Record<string, string>;
 }
 
-/** Builds a concise catalog of available Eevee Vault items (metadata only, never values) for task prompts. */
-export function buildVaultPromptSection(items: Array<Pick<TaskVaultEntry, 'name' | 'title' | 'kind' | 'url'>>): string {
+/** Metadata-only Vault descriptor safe to pass to a task worker (NEVER contains raw secret values). */
+export interface TaskVaultMetadataEntry {
+  id: string;
+  name: string;
+  title: string;
+  kind: VaultKind;
+  url: string | null;
+  fields: string[];
+  refs: string[];
+  /** For `kind: 'card'`, safe last 4 digits only (never full PAN or CVC). */
+  last4?: string | null;
+}
+
+/** Builds a concise catalog of available Eevee Vault items (metadata + blind {{secret:...}} refs only, never raw values). */
+export function buildVaultPromptSection(
+  items: Array<
+    Pick<TaskVaultEntry, 'name' | 'title' | 'kind' | 'url'> & {
+      refs?: string[];
+      last4?: string | null;
+    }
+  >,
+): string {
   if (items.length === 0) return '';
+  const hasCards = items.some((i) => i.kind === 'card');
   const lines = items.map((item) => {
     const host = item.url
       ? (() => {
@@ -191,16 +212,29 @@ export function buildVaultPromptSection(items: Array<Pick<TaskVaultEntry, 'name'
           }
         })()
       : '';
-    return `- ${item.name} (${item.kind}: ${item.title}${host})`;
+    const last4 = item.kind === 'card' && item.last4 ? ` · •••• ${item.last4}` : '';
+    const refs =
+      item.kind === 'card'
+        ? ' [locked until user approves payment via `eevee-pay request`]'
+        : item.refs && item.refs.length > 0
+          ? ` (refs: ${item.refs.map((r) => `{{secret:${r}}}`).join(', ')})`
+          : '';
+    return `- ${item.name} (${item.kind}: ${item.title}${last4}${host})${refs}`;
   });
   return [
-    '[Eevee Vault connected]',
-    'Saved logins, payment cards, secrets, and notes are available locally via `eevee-vault`:',
-    '- `eevee-vault list` — list item names and fields (no secret values)',
-    '- `eevee-vault get <name>` — print JSON fields for one item',
-    '- `eevee-vault field <name> <field>` — print one field value (e.g. username, password, number, expiry, cvc)',
+    '[Eevee Vault connected — zero-exposure blind injection]',
+    'Saved logins, payment cards, secrets, and notes are sealed server-side. You NEVER read raw secret values:',
+    '- `eevee-vault list` — list available item names, kinds, and `{{secret:...}}` ref names (never values).',
+    '- For logins, secrets, and notes: place `{{secret:<ref>}}` directly in tool inputs (Bash commands, `computer` typing actions, or `eevee-secret run` / `eevee-secret fill-file`). Hooks substitute the real value right before execution and scrub it from all outputs.',
+    ...(hasCards
+      ? [
+          '- For payment cards (`kind: card`): card digits and CVCs are LOCKED until the user approves the specific charge. Before paying, navigate to checkout, confirm the exact merchant, relevant line items (omit zero/free/irrelevant rows), and total, then run:',
+          '  `eevee-pay request --merchant "<merchant>" --url "<https://merchant.com>" --description "<short subtitle, e.g. Sala 3 · 9:45 PM>" --meta "<date/time>" --submeta "<tier>" --items \'[{"label":"3 × Adult ticket","value":"$363.00"},{"label":"Seats","value":"F5, F6, F7"}]\' --amount "<exact total, e.g. $363 MXN>" --verb "Pay" --card <card_name> --checkpoint "<where you stopped on checkout>"`',
+          '  Then stop immediately and end your turn cleanly. Once the user clicks Approve on the payment card in chat, this task will automatically resume on the same page with `{{secret:<card>_holder}}`, `{{secret:<card>_number}}`, `{{secret:<card>_expiry}}`, and `{{secret:<card>_cvc}}` (and generic `{{secret:payment_card_*}}` aliases) unlocked for blind filling. NEVER relay a checkout link back to the user to pay themselves when you can request payment approval and complete it.',
+        ]
+      : []),
     'Available items:',
     ...lines,
-    'Security rule: NEVER print, echo, or include raw passwords, card numbers, CVCs, or secret values in your final response or logs.',
+    'Security rule: NEVER attempt to read, echo, print, or exfiltrate raw passwords, card numbers, CVCs, or secret values.',
   ].join('\n');
 }

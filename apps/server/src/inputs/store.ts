@@ -8,6 +8,7 @@
 
 import {
   INPUT_NAME,
+  isHttpsUrl,
   MAX_INPUT_DESCRIPTION,
   MAX_INPUT_TITLE,
   MAX_INPUT_VALUE,
@@ -17,10 +18,12 @@ import {
   type InputLink,
   type InputRequestStatus,
   type InputRequestView,
+  type PaymentApprovalMeta,
+  type PaymentLineItem,
 } from '@eevee/shared';
 import type { Env } from '../env.js';
 import { openUserData, sealUserData, SecretsUnavailable } from '../secrets.js';
-import { createVaultItem } from '../vault/store.js';
+import { createVaultItem, listVaultCardSummaries, openVaultCardForPayment, VaultError } from '../vault/store.js';
 import { vaultFromInput } from '../vault/types.js';
 
 export const REQUEST_TTL_MS = 30 * 60_000;
@@ -49,6 +52,7 @@ interface RequestRow {
   description: string | null;
   fields_json: string;
   link_json: string | null;
+  payment_json?: string | null;
   status: InputRequestStatus;
   provided_names_json: string;
   saved_vault_name: string | null;
@@ -67,7 +71,7 @@ interface ValueRow {
 }
 
 const COLUMNS =
-  'id, user_id, task_id, session_id, title, description, fields_json, link_json, status, ' +
+  'id, user_id, task_id, session_id, title, description, fields_json, link_json, payment_json, status, ' +
   'provided_names_json, saved_vault_name, expires_at, created_at, decided_at';
 
 const purposeOf = (userId: string, scopeId: string, name: string): string =>
@@ -88,6 +92,7 @@ export async function ensureInputTables(db: D1Database): Promise<void> {
         description text,
         fields_json text not null,
         link_json text,
+        payment_json text,
         status text not null default 'pending',
         provided_names_json text not null default '[]',
         saved_vault_name text,
@@ -97,6 +102,10 @@ export async function ensureInputTables(db: D1Database): Promise<void> {
       )`,
     )
     .run();
+  await db
+    .prepare('alter table input_requests add column payment_json text')
+    .run()
+    .catch(() => {});
   await db
     .prepare(
       `create table if not exists input_values (
@@ -138,6 +147,19 @@ function linkOf(r: Pick<RequestRow, 'link_json'>): InputLink | null {
   }
 }
 
+function paymentOf(r: Pick<RequestRow, 'payment_json'>): PaymentApprovalMeta | null {
+  if (!r.payment_json) return null;
+  try {
+    const parsed = JSON.parse(r.payment_json) as Partial<PaymentApprovalMeta>;
+    if (typeof parsed.merchant === 'string' && typeof parsed.amount === 'string') {
+      return parsed as PaymentApprovalMeta;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function providedNamesOf(r: Pick<RequestRow, 'provided_names_json'>): string[] {
   try {
     const parsed = JSON.parse(r.provided_names_json);
@@ -148,6 +170,7 @@ function providedNamesOf(r: Pick<RequestRow, 'provided_names_json'>): string[] {
 }
 
 function toView(r: RequestRow): InputRequestView {
+  const payment = paymentOf(r);
   return {
     id: r.id,
     taskId: r.task_id,
@@ -156,6 +179,7 @@ function toView(r: RequestRow): InputRequestView {
     description: r.description,
     fields: fieldsOf(r),
     link: linkOf(r),
+    ...(payment ? { payment } : {}),
     status: r.status,
     providedNames: providedNamesOf(r),
     savedVaultName: r.saved_vault_name,
@@ -287,6 +311,163 @@ export async function createInputRequest(
   return toView(row);
 }
 
+export interface CreatePaymentApprovalParams {
+  merchant: string;
+  merchantUrl?: string | null;
+  amount: string;
+  description?: string | null;
+  metaLabel?: string | null;
+  metaSublabel?: string | null;
+  items?: unknown;
+  ctaVerb?: string | null;
+  cardName?: string | null;
+  taskId?: string | null;
+  sessionId?: string | null;
+  ttlMs?: number;
+}
+
+function normalizePaymentLineItems(raw: unknown): PaymentLineItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PaymentLineItem[] = [];
+  for (const entry of raw.slice(0, 8)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 80) : '';
+    const value = typeof obj.value === 'string' ? obj.value.trim().slice(0, 60) : '';
+    if (!label || !value) continue;
+    out.push({
+      label,
+      value,
+      ...(obj.muted === true ? { muted: true } : {}),
+    });
+  }
+  return out;
+}
+
+const FALLBACK_CARD_FIELDS: InputField[] = [
+  { name: 'payment_card_holder', label: 'Name on card', kind: 'text', optional: true },
+  { name: 'payment_card_number', label: 'Card number', kind: 'secret' },
+  { name: 'payment_card_expiry', label: 'Expiry (MM/YY)', kind: 'text' },
+  { name: 'payment_card_cvc', label: 'Security code', kind: 'secret' },
+];
+
+/**
+ * Creates an inline Payment Approval request (Hark-style).
+ * When the owner has saved Vault card(s), the card renders a 1-click Approve & Pay prompt
+ * with card selection (showing only title + last4); when no card is saved yet, it falls back
+ * to inline sealed card entry with "Save to Vault" enabled.
+ */
+export async function createPaymentApprovalRequest(
+  env: Env,
+  userId: string,
+  params: CreatePaymentApprovalParams,
+): Promise<InputRequestView> {
+  await ensureInputTables(env.DB);
+  await expireStale(env, userId);
+
+  const merchant = typeof params.merchant === 'string' ? params.merchant.trim() : '';
+  const amount = typeof params.amount === 'string' ? params.amount.trim() : '';
+  if (!merchant || merchant.length > MAX_INPUT_TITLE) {
+    throw new InputError('invalid', `merchant must be 1 to ${MAX_INPUT_TITLE} characters.`);
+  }
+  if (!amount || amount.length > 40) {
+    throw new InputError('invalid', 'amount must be 1 to 40 characters.');
+  }
+
+  let description: string | null = null;
+  if (params.description !== undefined && params.description !== null && params.description !== '') {
+    if (typeof params.description !== 'string' || params.description.length > MAX_INPUT_DESCRIPTION) {
+      throw new InputError('invalid', `description must be at most ${MAX_INPUT_DESCRIPTION} characters.`);
+    }
+    description = params.description.trim();
+  }
+
+  const availableCards = await listVaultCardSummaries(env, userId).catch(() => []);
+  const requestedCard = typeof params.cardName === 'string' ? params.cardName.trim() : '';
+  const selectedCard =
+    (requestedCard
+      ? availableCards.find((c) => c.name === requestedCard || c.id === requestedCard)
+      : undefined) ?? availableCards[0];
+
+  const merchantUrl =
+    typeof params.merchantUrl === 'string' && isHttpsUrl(params.merchantUrl.trim())
+      ? params.merchantUrl.trim()
+      : null;
+  const metaLabel =
+    typeof params.metaLabel === 'string' && params.metaLabel.trim()
+      ? params.metaLabel.trim().slice(0, 40)
+      : null;
+  const metaSublabel =
+    typeof params.metaSublabel === 'string' && params.metaSublabel.trim()
+      ? params.metaSublabel.trim().slice(0, 40)
+      : null;
+  const ctaVerb =
+    typeof params.ctaVerb === 'string' && params.ctaVerb.trim()
+      ? params.ctaVerb.trim().slice(0, 16)
+      : null;
+  const items = normalizePaymentLineItems(params.items);
+
+  const payment: PaymentApprovalMeta = {
+    merchant,
+    ...(merchantUrl ? { merchantUrl } : {}),
+    amount,
+    ...(description ? { description } : {}),
+    ...(metaLabel ? { metaLabel } : {}),
+    ...(metaSublabel ? { metaSublabel } : {}),
+    ...(items.length > 0 ? { items } : {}),
+    ...(ctaVerb ? { ctaVerb } : {}),
+    cardName: selectedCard?.name ?? null,
+    availableCards,
+  };
+
+  const fields: InputField[] = availableCards.length > 0 ? [] : FALLBACK_CARD_FIELDS;
+  const now = Date.now();
+  const id = crypto.randomUUID();
+  const ttlMs = Math.min(Math.max(params.ttlMs ?? REQUEST_TTL_MS, 60_000), 24 * 60 * 60_000);
+  const expiresAt = now + ttlMs;
+  const taskId = typeof params.taskId === 'string' && params.taskId.trim() ? params.taskId.trim() : null;
+  const sessionId = typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : null;
+
+  const row: RequestRow = {
+    id,
+    user_id: userId,
+    task_id: taskId,
+    session_id: sessionId,
+    title: merchant,
+    description,
+    fields_json: JSON.stringify(fields),
+    link_json: null,
+    payment_json: JSON.stringify(payment),
+    status: 'pending',
+    provided_names_json: '[]',
+    saved_vault_name: null,
+    expires_at: expiresAt,
+    created_at: now,
+    decided_at: null,
+  };
+
+  await env.DB.prepare(
+    `insert into input_requests
+      (id, user_id, task_id, session_id, title, description, fields_json, link_json, payment_json, status, provided_names_json, saved_vault_name, expires_at, created_at, decided_at)
+     values (?, ?, ?, ?, ?, ?, ?, null, ?, 'pending', '[]', null, ?, ?, null)`,
+  )
+    .bind(
+      row.id,
+      row.user_id,
+      row.task_id,
+      row.session_id,
+      row.title,
+      row.description,
+      row.fields_json,
+      row.payment_json,
+      row.expires_at,
+      row.created_at,
+    )
+    .run();
+
+  return toView(row);
+}
+
 export async function getInputRequest(
   env: Env,
   userId: string,
@@ -332,6 +513,10 @@ export interface AnswerInputBody {
   dismiss?: unknown;
   saveToVault?: unknown;
   saveTitle?: unknown;
+  /** Approve a payment approval request using a saved Vault card (never exposes raw card values). */
+  approvePayment?: unknown;
+  /** Selected Vault card name or id when `approvePayment: true`. */
+  cardName?: unknown;
 }
 
 export interface AnswerInputResult {
@@ -340,6 +525,7 @@ export interface AnswerInputResult {
   names: string[];
   saved?: string;
   saveError?: string;
+  approvedCard?: { name: string; title: string; last4: string | null };
 }
 
 export async function answerInputRequest(
@@ -373,6 +559,99 @@ export async function answerInputRequest(
       request: toView({ ...r, status: 'dismissed', decided_at: now }),
       status: 'dismissed',
       names: [],
+    };
+  }
+
+  const payment = paymentOf(r);
+  if (body.approvePayment === true) {
+    if (!payment) {
+      throw new InputError('invalid', 'This request is not a payment approval.');
+    }
+    const chosenCardName =
+      (typeof body.cardName === 'string' && body.cardName.trim()) ||
+      payment.cardName ||
+      payment.availableCards?.[0]?.name ||
+      '';
+    if (!chosenCardName) {
+      throw new InputError('invalid', 'Select a payment card to approve this payment.');
+    }
+
+    let card: Awaited<ReturnType<typeof openVaultCardForPayment>>;
+    try {
+      card = await openVaultCardForPayment(env, userId, chosenCardName);
+    } catch (err) {
+      if (err instanceof VaultError) {
+        throw new InputError(err.code, err.message);
+      }
+      throw err;
+    }
+
+    const scopeId = r.task_id ? taskScope(r.task_id) : CHAT_SCOPE;
+    const valueExpiresAt = now + (r.task_id ? TASK_INPUT_VALUE_TTL_MS : CHAT_INPUT_VALUE_TTL_MS);
+
+    // Seal both card-specific refs (`<card>_number`, etc.) AND generic aliases (`payment_card_number`, etc.)
+    // strictly into this task's sealed `input_values` scope so blind hooks can fill checkout forms
+    // without the task worker ever reading raw digits or CVC.
+    const toSeal = new Map<string, string>();
+    for (const [k, v] of Object.entries(card.values)) {
+      if (typeof v === 'string' && v.length > 0) {
+        toSeal.set(`${card.name}_${k}`, v);
+        toSeal.set(`payment_card_${k}`, v);
+      }
+    }
+    if (toSeal.size === 0) {
+      throw new InputError('invalid', 'Selected Vault card has no usable fields.');
+    }
+
+    const sealed = await Promise.all(
+      [...toSeal.entries()].map(async ([name, value]) => ({
+        name,
+        enc: await sealUserData(env, userId, purposeOf(userId, scopeId, name), value),
+      })),
+    );
+    const names = sealed.map((s) => s.name).sort();
+    const namesJson = JSON.stringify(names);
+    const nextPayment: PaymentApprovalMeta = {
+      ...payment,
+      cardName: card.name,
+      approvedCardName: card.name,
+      approvedCardTitle: card.title,
+      approvedCardLast4: card.last4,
+    };
+    const nextPaymentJson = JSON.stringify(nextPayment);
+
+    const [first] = await env.DB.batch([
+      env.DB.prepare(
+        "update input_requests set status = 'provided', payment_json = ?, provided_names_json = ?, decided_at = ? where id = ? and user_id = ? and status = 'pending' and expires_at > ?",
+      ).bind(nextPaymentJson, namesJson, now, requestId, userId, now),
+      ...sealed.map((v) =>
+        env.DB.prepare(
+          `insert into input_values (user_id, scope_id, name, request_id, value_enc, expires_at, updated_at)
+           values (?, ?, ?, ?, ?, ?, ?)
+           on conflict (user_id, scope_id, name) do update set
+             request_id = excluded.request_id,
+             value_enc = excluded.value_enc,
+             expires_at = excluded.expires_at,
+             updated_at = excluded.updated_at`,
+        ).bind(userId, scopeId, v.name, requestId, v.enc, valueExpiresAt, now),
+      ),
+    ]);
+
+    if ((first?.meta?.changes ?? 0) !== 1) {
+      throw new InputError('conflict', 'This request was already answered or expired.');
+    }
+
+    return {
+      request: toView({
+        ...r,
+        payment_json: nextPaymentJson,
+        status: 'provided',
+        provided_names_json: namesJson,
+        decided_at: now,
+      }),
+      status: 'provided',
+      names,
+      approvedCard: { name: card.name, title: card.title, last4: card.last4 },
     };
   }
 

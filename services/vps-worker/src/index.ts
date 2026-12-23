@@ -1,18 +1,33 @@
 #!/usr/bin/env node
+import { execFile } from 'node:child_process';
 import { loadVpsWorkerConfig } from './config.js';
 import { VpsCloudWorker } from './worker.js';
+
+/**
+ * Gracefully signals Chrome on Linux before Fly scale-to-zero shutdown so open tabs,
+ * cookies, and session state flush cleanly to `/data/chrome-config` without crash popups.
+ */
+function flushChromeAndExit(code = 0): void {
+  if (process.platform === 'linux') {
+    execFile('pkill', ['-TERM', '-x', 'chrome'], { timeout: 1_000 }, () => {
+      setTimeout(() => process.exit(code), 1_200).unref();
+    });
+    return;
+  }
+  process.exit(code);
+}
 
 async function main(): Promise<void> {
   const config = loadVpsWorkerConfig();
   const worker = new VpsCloudWorker({
     config,
-    onIdleShutdown: () => process.exit(0),
+    onIdleShutdown: () => flushChromeAndExit(0),
   });
 
   const shutdown = (signal: string) => {
     console.log(`[eevee-vps-worker] Received ${signal}, shutting down...`);
     worker.stop();
-    setTimeout(() => process.exit(0), 2_000).unref();
+    flushChromeAndExit(0);
   };
 
   process.on('SIGINT', () => shutdown('SIGINT'));

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { View } from 'react-native';
 import { api, errorMessage } from '@/api/client';
 import type { McpConnection, McpConnectRequestView } from '@/api/types';
-import { Button, Favicon, Field, FormError, IconBadge } from '@/components/kit';
+import { Button, Favicon, Field, FormError } from '@/components/kit';
 import { useAccount } from '@/providers/eevee';
 import { useToast } from '@/providers/toast';
 import { needsOAuthClient, signInToConnection } from '@/utils/connect';
@@ -83,11 +83,7 @@ export function McpConnectCard({ request }: { request: McpConnectRequestView }) 
 
   return (
     <ChatCard
-      badge={
-        <IconBadge>
-          <Favicon url={request.faviconUrl || request.url} name={request.name} />
-        </IconBadge>
-      }
+      badge={<Favicon url={request.faviconUrl || request.url} name={request.name} size={34} />}
       title={request.name}
       subtitle={request.description?.trim() || hostOf(request.url)}
       trailing={

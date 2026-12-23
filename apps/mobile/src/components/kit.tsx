@@ -380,7 +380,7 @@ export function Favicon({ url, name, size = 20 }: { url: string; name: string; s
   return (
     <Image
       source={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostOf(url))}&sz=64`}
-      style={{ width: size, height: size, borderRadius: 4 }}
+      style={{ width: size, height: size, borderRadius: size >= 30 ? 8 : 4 }}
       onError={() => setFailed(true)}
       accessible={false}
     />

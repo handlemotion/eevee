@@ -2,6 +2,7 @@
 // Adapted 1:1 from handlemotion/dorks apps/cloud/src/runtime/vault.ts for single-user accounts.
 // Values are sealed per-user with HKDF(SECRETS_KEK, userId) + AES-GCM using
 // `vault|<userId>|<itemId>` as AAD. Listing never decrypts values.
+import type { PaymentCardSummary } from '@eevee/shared';
 import type { Env } from '../env.js';
 import { openUserData, sealUserData, SecretsUnavailable } from '../secrets.js';
 import {
@@ -16,8 +17,10 @@ import {
   VAULT_NAME,
   VAULT_TEMPLATES,
   vaultNameFrom,
+  vaultRef,
   vaultRefs,
   type TaskVaultEntry,
+  type TaskVaultMetadataEntry,
   type VaultField,
   type VaultFieldKind,
   type VaultItemView,
@@ -291,9 +294,162 @@ export async function deleteVaultItem(env: Env, userId: string, id: string): Pro
   if ((meta.changes ?? 0) === 0) throw new VaultError('not_found', 'No such vault item.');
 }
 
+function extractCardLast4(values: Values): string | null {
+  const raw = values.number || values.card_number || values.pan || '';
+  const digits = raw.replace(/\D/g, '');
+  return digits.length >= 4 ? digits.slice(-4) : null;
+}
+
 /**
- * Decrypts all vault items for a single user's isolated Boat task sandbox and bumps `last_used_at`.
- * Never exposed over HTTP; used strictly inside TaskCoordinator for that user's own sandbox.
+ * Returns metadata-only summaries of the user's saved Vault payment cards (including safe last4).
+ * Never exposes full card numbers or CVCs.
+ */
+export async function listVaultCardSummaries(
+  env: Env,
+  userId: string,
+): Promise<PaymentCardSummary[]> {
+  const { results } = await env.DB.prepare(
+    `select ${COLUMNS} from vault_items where user_id = ? and kind = 'card' order by coalesce(last_used_at, 0) desc, title collate nocase, name`,
+  )
+    .bind(userId)
+    .all<ItemRow>();
+  const out: PaymentCardSummary[] = [];
+  for (const r of results ?? []) {
+    let last4: string | null = null;
+    try {
+      const values = await open(env, r);
+      last4 = extractCardLast4(values);
+    } catch {
+      // Leave last4 null if item cannot be decrypted.
+    }
+    out.push({ id: r.id, name: r.name, title: r.title, last4 });
+  }
+  return out;
+}
+
+/**
+ * Returns metadata-only Vault descriptors safe to pass into a cloud task worker.
+ * NEVER includes raw passwords, card numbers, CVCs, or secret values.
+ */
+export async function listVaultMetadataForTask(
+  env: Env,
+  userId: string,
+): Promise<TaskVaultMetadataEntry[]> {
+  const { results } = await env.DB.prepare(
+    `select ${COLUMNS} from vault_items where user_id = ? order by title collate nocase, name`,
+  )
+    .bind(userId)
+    .all<ItemRow>();
+  if (!results || results.length === 0) return [];
+
+  const entries: TaskVaultMetadataEntry[] = [];
+  for (const r of results) {
+    const fields = fieldsOf(r);
+    const refs = vaultRefs({ name: r.name, kind: r.kind, fields });
+    let last4: string | null | undefined;
+    if (r.kind === 'card') {
+      try {
+        last4 = extractCardLast4(await open(env, r));
+      } catch {
+        last4 = null;
+      }
+    }
+    entries.push({
+      id: r.id,
+      name: r.name,
+      title: r.title,
+      kind: r.kind,
+      url: r.url,
+      fields: fields.map((f) => f.key),
+      refs,
+      ...(r.kind === 'card' ? { last4: last4 ?? null } : {}),
+    });
+  }
+  return entries;
+}
+
+/**
+ * Decrypts non-card Vault items (`login`, `secret`, `note`) into a blind `ref -> value` map
+ * strictly for server-side hook substitution (`/v1/task-runtime/:taskId/inputs/values`).
+ * Payment cards (`kind === 'card'`) are NEVER included here — they require explicit per-task
+ * payment approval before being sealed into `task:<taskId>` input values.
+ */
+export async function openNonCardVaultSecretsForTask(
+  env: Env,
+  userId: string,
+): Promise<{ values: Map<string, string>; lockedCardRefs: string[] }> {
+  const { results } = await env.DB.prepare(
+    `select ${COLUMNS} from vault_items where user_id = ? order by title collate nocase, name`,
+  )
+    .bind(userId)
+    .all<ItemRow>();
+  const values = new Map<string, string>();
+  const lockedCardRefs: string[] = [];
+
+  for (const r of results ?? []) {
+    const fields = fieldsOf(r);
+    if (r.kind === 'card') {
+      for (const f of fields) {
+        lockedCardRefs.push(vaultRef(r.name, f.key, r.kind));
+      }
+      continue;
+    }
+    try {
+      const opened = await open(env, r);
+      for (const f of fields) {
+        const val = opened[f.key];
+        if (typeof val === 'string' && val.length > 0) {
+          values.set(vaultRef(r.name, f.key, r.kind), val);
+        }
+      }
+    } catch {
+      // Skip undecryptable item.
+    }
+  }
+  return { values, lockedCardRefs };
+}
+
+/**
+ * Decrypts a single saved Vault payment card (`kind === 'card'`) strictly server-side
+ * after the owner explicitly clicks Approve on a Payment Approval card, and bumps `last_used_at`.
+ */
+export async function openVaultCardForPayment(
+  env: Env,
+  userId: string,
+  cardNameOrId: string,
+): Promise<{
+  id: string;
+  name: string;
+  title: string;
+  last4: string | null;
+  values: Record<string, string>;
+}> {
+  const lookup = cardNameOrId.trim();
+  const r = await env.DB.prepare(
+    `select ${COLUMNS} from vault_items where user_id = ? and kind = 'card' and (name = ? or id = ?) limit 1`,
+  )
+    .bind(userId, lookup, lookup)
+    .first<ItemRow>();
+  if (!r) {
+    throw new VaultError('not_found', 'Selected payment card was not found in your Vault.');
+  }
+  const values = await open(env, r);
+  const now = Date.now();
+  await env.DB.prepare('update vault_items set last_used_at = ? where id = ? and user_id = ?')
+    .bind(now, r.id, userId)
+    .run()
+    .catch(() => {});
+  return {
+    id: r.id,
+    name: r.name,
+    title: r.title,
+    last4: extractCardLast4(values),
+    values,
+  };
+}
+
+/**
+ * Legacy helper kept for server-side redaction/compatibility. Never pass raw values to task workers.
  */
 export async function openVaultForTask(env: Env, userId: string): Promise<TaskVaultEntry[]> {
   const { results } = await env.DB.prepare(

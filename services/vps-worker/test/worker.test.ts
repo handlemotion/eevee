@@ -67,19 +67,23 @@ test('buildClaudeMcpConfigForVps always includes cua-driver computer MCP alongsi
   });
 });
 
-test('executeCloudTask runs Claude Code with cua-driver MCP, isolated task dir, eevee-todo/vault helpers, and cleans up', async () => {
+test('executeCloudTask runs Claude Code with cua-driver MCP, isolated task dir, blind eevee-vault/eevee-pay helpers, and cleans up', async () => {
   const fixtureDir = mkdtempSync(join(tmpdir(), 'eevee-fake-claude-'));
   const fakeClaude = join(fixtureDir, 'fake-claude.cjs');
   writeFileSync(
     fakeClaude,
     `#!/usr/bin/env node
 const fs = require('node:fs');
-const { execFileSync } = require('node:child_process');
+const path = require('node:path');
+const { execFileSync, spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
 const mcpIdx = args.indexOf('--mcp-config');
 const mcpJson = JSON.parse(fs.readFileSync(args[mcpIdx + 1], 'utf8'));
 const todoOut = execFileSync('eevee-todo', ['title', 'Check VPS'], { encoding: 'utf8' });
-const vaultVal = execFileSync('eevee-vault', ['field', 'demo', 'api_key'], { encoding: 'utf8' });
+const vaultList = JSON.parse(execFileSync('eevee-vault', ['list'], { encoding: 'utf8' }));
+const vaultFieldAttempt = spawnSync('eevee-vault', ['field', 'demo', 'api_key'], { encoding: 'utf8' });
+const vaultDiskRaw = fs.readFileSync(path.join(process.env.EEVEE_TASK_DIR, 'vault.json'), 'utf8');
+const hasPayCli = fs.existsSync(path.join(process.env.EEVEE_TASK_DIR, 'bin', 'eevee-pay'));
 process.stdout.write(todoOut);
 process.stdout.write(JSON.stringify({
   display: process.env.DISPLAY,
@@ -89,10 +93,14 @@ process.stdout.write(JSON.stringify({
   leakedAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY),
   hasClaudeOauth: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN),
   hasSettingsFlag: args.includes('--settings'),
-  hasRuntimeJson: fs.existsSync(require('node:path').join(process.env.EEVEE_TASK_DIR, 'runtime.json')),
+  hasRuntimeJson: fs.existsSync(path.join(process.env.EEVEE_TASK_DIR, 'runtime.json')),
   hasComputerMcp: Boolean(mcpJson.mcpServers?.computer),
   computerCmd: mcpJson.mcpServers?.computer?.command,
-  vaultVal,
+  hasPayCli,
+  vaultList,
+  vaultFieldStatus: vaultFieldAttempt.status,
+  vaultDiskLeaksSecret: vaultDiskRaw.includes('secret-xyz'),
+  vaultFieldLeaksSecret: (vaultFieldAttempt.stdout + vaultFieldAttempt.stderr).includes('secret-xyz'),
   args,
 }) + '\\n');
 `,
@@ -122,7 +130,14 @@ process.stdout.write(JSON.stringify({
         token: 'task-scoped-token',
       },
       vaultItems: [
-        { name: 'demo', title: 'Demo', kind: 'api_key', values: { api_key: 'secret-xyz' } },
+        {
+          name: 'demo',
+          title: 'Demo',
+          kind: 'secret',
+          fields: ['value'],
+          refs: ['demo'],
+          values: { value: 'secret-xyz' },
+        },
       ],
     });
 
@@ -140,7 +155,11 @@ process.stdout.write(JSON.stringify({
       hasRuntimeJson: boolean;
       hasComputerMcp: boolean;
       computerCmd: string;
-      vaultVal: string;
+      hasPayCli: boolean;
+      vaultList: Array<{ name: string; refs: string[] }>;
+      vaultFieldStatus: number;
+      vaultDiskLeaksSecret: boolean;
+      vaultFieldLeaksSecret: boolean;
       args: string[];
     };
     assert.equal(info.display, ':99');
@@ -149,10 +168,15 @@ process.stdout.write(JSON.stringify({
     assert.equal(info.hasClaudeOauth, true);
     assert.equal(info.hasSettingsFlag, true);
     assert.equal(info.hasRuntimeJson, true);
+    assert.equal(info.hasPayCli, true);
     assert.ok(info.claudeConfigDir.startsWith(config.sessionsDir));
     assert.equal(info.hasComputerMcp, true);
     assert.equal(info.computerCmd, '/usr/local/bin/cua-driver');
-    assert.equal(info.vaultVal, 'secret-xyz');
+    assert.equal(info.vaultList.length, 1);
+    assert.deepEqual(info.vaultList[0]?.refs, ['{{secret:demo}}']);
+    assert.notEqual(info.vaultFieldStatus, 0);
+    assert.equal(info.vaultDiskLeaksSecret, false);
+    assert.equal(info.vaultFieldLeaksSecret, false);
     assert.ok(info.args.includes('--dangerously-skip-permissions'));
     assert.ok(info.args.includes('--model'));
     assert.ok(info.args.includes('claude-sonnet-4-6'));
@@ -232,7 +256,7 @@ setInterval(() => console.log('tick'), 1000);
 });
 
 test('VpsCloudWorker registers as cloud-worker, claims task, streams progress, and completes', async () => {
-  const config = makeTestConfig();
+  const config = makeTestConfig({ display: '' });
   const requests: Array<{ url: string; method: string; body?: unknown }> = [];
   let polled = false;
 
@@ -275,11 +299,15 @@ test('VpsCloudWorker registers as cloud-worker, claims task, streams progress, a
     return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
   }) as typeof fetch;
 
+  const sessionDir = join(config.sessionsDir, 'task-abc');
   const worker = new VpsCloudWorker({
     config,
     fetchImpl: mockFetch,
     logger: { info() {}, warn() {}, error() {} },
     executeTask: async (_cfg, _claimed, cbs) => {
+      const { mkdirSync } = await import('node:fs');
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(join(sessionDir, 'session.jsonl'), '{"session_id":"s-1"}\n');
       await cbs?.onProgress?.({ stdoutDelta: 'working...\n', stderrDelta: '' });
       return {
         status: 'completed',
@@ -297,7 +325,7 @@ test('VpsCloudWorker registers as cloud-worker, claims task, streams progress, a
     await worker.register();
     const claimed = await worker.pollOnce();
     assert.equal(claimed, 1);
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 80));
 
     const reg = requests.find((r) => r.url.endsWith('/v1/computers/register'));
     assert.ok(reg);
@@ -308,6 +336,8 @@ test('VpsCloudWorker registers as cloud-worker, claims task, streams progress, a
     const complete = requests.find((r) => r.url.endsWith('/tasks/task-abc/complete'));
     assert.ok(complete);
     assert.equal((complete.body as { status: string }).status, 'completed');
+    // Session dir MUST stay preserved after completion so Eevee can re-wake the same task via --resume.
+    assert.equal(existsSync(sessionDir), true);
   } finally {
     worker.stop();
     rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });

@@ -324,9 +324,10 @@ export class VpsCloudWorker {
           },
         },
       );
-      // Keep persistent Claude session dir ONLY while paused so native `--resume` works;
-      // scrub it immediately once the task reaches a terminal state.
-      if (completeRes.status !== 'paused') {
+      // Preserve persistent Claude session dir for paused, completed, and failed tasks so Eevee
+      // can re-wake the exact same task & browser flow via `claude --resume <sessionId>`.
+      // Only scrub immediately when cancelled; entrypoint.sh prunes sessions older than 7 days.
+      if (completeRes.status === 'cancelled') {
         const safeTaskKey = taskId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
         if (safeTaskKey) {
           rmSync(join(this.config.sessionsDir, safeTaskKey), { recursive: true, force: true });

@@ -168,7 +168,7 @@ function detectCardTheme(title: string): CardTheme {
   };
 }
 
-function CardIllustration({ title }: { title: string }) {
+export function CardIllustration({ title }: { title: string }) {
   const gradId = useId();
   const theme = detectCardTheme(title);
 

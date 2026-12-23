@@ -181,9 +181,9 @@ export function McpConnectCard({
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <span
               aria-hidden="true"
-              className="inline-flex size-7 shrink-0 items-center justify-center text-[var(--muted)] [&_svg]:size-[20px]"
+              className="inline-flex size-9 shrink-0 items-center justify-center text-[var(--muted)] [&_svg]:size-[24px]"
             >
-              <ServiceFavicon url={faviconUrl} size={26} className="rounded-[6px]" />
+              <ServiceFavicon url={faviconUrl} size={34} className="rounded-[8px]" />
             </span>
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="truncate text-[14px] font-medium leading-[1.3] text-[var(--ink)]">

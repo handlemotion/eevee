@@ -206,8 +206,8 @@ saveArtifact();
 `;
 
 /**
- * Task-scoped `eevee-vault` CLI.
- * Reads `<EEVEE_TASK_DIR>/vault.json` so vault secrets are isolated per task and deleted on exit.
+ * Task-scoped `eevee-vault` CLI (zero-exposure metadata only).
+ * Lists saved Vault items and their `{{secret:...}}` ref names without EVER exposing raw values.
  */
 export const EEVEE_VAULT_CLI = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -216,24 +216,132 @@ const dir = process.env.EEVEE_TASK_DIR || path.join(process.env.HOME || '/root',
 const file = path.join(dir, 'vault.json');
 let data = { items: [] };
 try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
-const [cmd, name, field] = process.argv.slice(2);
+const [cmd, name] = process.argv.slice(2);
 if (cmd === 'list') {
-  console.log(JSON.stringify(data.items.map((i) => ({ name: i.name, title: i.title, kind: i.kind, url: i.url, fields: Object.keys(i.values || {}) })), null, 2));
+  console.log(JSON.stringify(data.items.map((i) => ({
+    name: i.name,
+    title: i.title,
+    kind: i.kind,
+    url: i.url || null,
+    ...(i.kind === 'card' && i.last4 ? { last4: i.last4 } : {}),
+    fields: Array.isArray(i.fields) ? i.fields : Object.keys(i.values || {}),
+    refs: Array.isArray(i.refs) ? i.refs.map((r) => '{{secret:' + r + '}}') : [],
+    ...(i.kind === 'card' ? { requiresPaymentApproval: true } : {}),
+  })), null, 2));
   process.exit(0);
 }
-const item = data.items.find((i) => i.name === name);
-if (!item) { console.error('Vault item not found: ' + (name || '')); process.exit(1); }
-if (cmd === 'get') {
-  console.log(JSON.stringify({ name: item.name, title: item.title, kind: item.kind, url: item.url, values: item.values }, null, 2));
-  process.exit(0);
+if (cmd === 'get' || cmd === 'field') {
+  const item = data.items.find((i) => i.name === name);
+  if (item && item.kind === 'card') {
+    console.error('Vault card values are sealed and never readable by the task worker. Run \`eevee-pay request --merchant "..." --amount "..." --description "..." --card ' + item.name + '\` to ask the user to approve payment, then fill checkout fields with blind \`{{secret:' + item.name + '_number}}\` / \`{{secret:payment_card_number}}\` refs.');
+  } else {
+    console.error('Vault values are sealed and never printed to stdout. Use blind \`{{secret:<ref>}}\` placeholders directly in tool inputs or \`eevee-secret run\` (run \`eevee-vault list\` to see ref names).');
+  }
+  process.exit(1);
 }
-if (cmd === 'field' && field) {
-  if (!(field in (item.values || {}))) { console.error('Field not found: ' + field); process.exit(1); }
-  process.stdout.write(String(item.values[field]));
-  process.exit(0);
-}
-console.error('Usage: eevee-vault list | get <name> | field <name> <field>');
+console.error('Usage: eevee-vault list');
 process.exit(2);
+`;
+
+/**
+ * Task-scoped `eevee-pay` CLI (Hark-style payment approval gate).
+ * Pauses the task on the current checkout page and shows an inline Payment Approval card
+ * in Eevee chat. Only after the owner clicks Approve & Pay are the saved Vault card fields
+ * unlocked as blind `{{secret:...}}` refs for this task.
+ */
+export const EEVEE_PAY_CLI = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const dir = process.env.EEVEE_TASK_DIR || path.join(process.env.HOME || '/root', '.eevee');
+const runtimeFile = path.join(dir, 'runtime.json');
+const checkpointFile = path.join(dir, 'checkpoint.json');
+
+function loadRuntime() {
+  try { return JSON.parse(fs.readFileSync(runtimeFile, 'utf8')); } catch {
+    return { serverUrl: process.env.EEVEE_SERVER_URL || '', taskId: process.env.EEVEE_TASK_ID || '', token: process.env.EEVEE_TASK_TOKEN || '' };
+  }
+}
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  if (cmd !== 'request') {
+    console.error('Usage: eevee-pay request --merchant "<merchant>" --amount "<amount>" [--url "https://..."] [--description "<subtitle>"] [--meta "<right label>"] [--submeta "<right sub>"] [--items \'[{"label":"...","value":"..."}]\'] [--verb "Pay|Book"] [--card "<vault_card_name>"] [--checkpoint "<state>"]');
+    process.exit(2);
+  }
+  let merchant = '', merchantUrl = '', amount = '', description = '', metaLabel = '', metaSublabel = '', itemsRaw = '', ctaVerb = '', cardName = '', checkpoint = '', pause = true;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if ((a === '--merchant' || a === '-m') && rest[i + 1] !== undefined) merchant = rest[++i];
+    else if (a === '--url' && rest[i + 1] !== undefined) merchantUrl = rest[++i];
+    else if ((a === '--amount' || a === '-a') && rest[i + 1] !== undefined) amount = rest[++i];
+    else if ((a === '--description' || a === '-d') && rest[i + 1] !== undefined) description = rest[++i];
+    else if (a === '--meta' && rest[i + 1] !== undefined) metaLabel = rest[++i];
+    else if (a === '--submeta' && rest[i + 1] !== undefined) metaSublabel = rest[++i];
+    else if (a === '--items' && rest[i + 1] !== undefined) itemsRaw = rest[++i];
+    else if (a === '--verb' && rest[i + 1] !== undefined) ctaVerb = rest[++i];
+    else if ((a === '--card' || a === '-c') && rest[i + 1] !== undefined) cardName = rest[++i];
+    else if (a === '--checkpoint' && rest[i + 1] !== undefined) checkpoint = rest[++i];
+    else if (a === '--no-pause') pause = false;
+  }
+  if (!merchant || !amount) {
+    console.error('--merchant and --amount are required.');
+    process.exit(2);
+  }
+  let items;
+  if (itemsRaw) {
+    try { items = JSON.parse(itemsRaw); } catch {
+      console.error('--items must be a valid JSON array of {label, value, muted?}.');
+      process.exit(2);
+    }
+  }
+  const rt = loadRuntime();
+  if (!rt.serverUrl || !rt.taskId || !rt.token) {
+    console.error('Eevee task runtime credentials are not configured.');
+    process.exit(1);
+  }
+  const cpSummary = checkpoint || ('Ready to pay ' + amount + ' at ' + merchant + (description ? ' (' + description + ')' : ''));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(checkpointFile, JSON.stringify({ summary: cpSummary, pauseMessage: 'Approve payment: ' + amount + ' at ' + merchant, savedAt: Date.now() }, null, 2), 'utf8');
+
+  const url = rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + '/payment-approval';
+  const payload = {
+    merchant,
+    ...(merchantUrl ? { merchantUrl } : {}),
+    amount,
+    ...(description ? { description } : {}),
+    ...(metaLabel ? { metaLabel } : {}),
+    ...(metaSublabel ? { metaSublabel } : {}),
+    ...(Array.isArray(items) ? { items } : {}),
+    ...(ctaVerb ? { ctaVerb } : {}),
+    ...(cardName ? { cardName } : {}),
+    checkpoint: cpSummary,
+    pause,
+  };
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + rt.token },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text().catch(() => '');
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch {}
+  if (!res.ok) {
+    console.error('eevee-pay failed (' + res.status + '): ' + (data.message || text.slice(0, 240)));
+    process.exit(1);
+  }
+  const req = data.request || {};
+  if (pause) {
+    console.log(${JSON.stringify(TASK_PAUSE_MARKER)} + JSON.stringify({
+      message: 'Waiting for payment approval: ' + amount + ' at ' + merchant,
+      kind: 'input',
+      inputRequestId: req.id || undefined,
+      checkpoint: cpSummary,
+    }));
+  }
+  console.log('Payment approval card sent (id: ' + (req.id || 'unknown') + '). Stop immediately and end your turn cleanly while keeping the checkout page open; this task will automatically resume here with blind {{secret:payment_card_*}} refs unlocked as soon as the user approves.');
+  process.exit(0);
+}
+main().catch((err) => { console.error(err && err.message ? err.message : String(err)); process.exit(1); });
 `;
 
 export const EEVEE_TASK_CLI = `#!/usr/bin/env node
@@ -508,18 +616,20 @@ function mapStrings(v, f) {
 }
 async function fetchValues() {
   let rt;
-  try { rt = JSON.parse(fs.readFileSync(runtimeFile, 'utf8')); } catch { return new Map(); }
-  if (!rt.serverUrl || !rt.taskId || !rt.token) return new Map();
+  try { rt = JSON.parse(fs.readFileSync(runtimeFile, 'utf8')); } catch { return { values: new Map(), lockedCardRefs: new Set() }; }
+  if (!rt.serverUrl || !rt.taskId || !rt.token) return { values: new Map(), lockedCardRefs: new Set() };
   const url = rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + '/inputs/values';
   const res = await fetch(url, { headers: { authorization: 'Bearer ' + rt.token } });
-  if (!res.ok) return new Map();
+  if (!res.ok) return { values: new Map(), lockedCardRefs: new Set() };
   const data = await res.json();
-  const map = new Map();
+  const values = new Map();
   if (data && data.values && typeof data.values === 'object') {
-    for (const [k, v] of Object.entries(data.values)) if (typeof v === 'string') map.set(k, v);
+    for (const [k, v] of Object.entries(data.values)) if (typeof v === 'string') values.set(k, v);
   }
-  return map;
+  const lockedCardRefs = new Set(Array.isArray(data && data.lockedCardRefs) ? data.lockedCardRefs.filter((x) => typeof x === 'string') : []);
+  return { values, lockedCardRefs };
 }
+const FORBIDDEN_SECRET_PROBE = /(?:runtime\\.json|\\/inputs\\/values|claude-secret-hook)/i;
 async function main() {
   const mode = process.argv[2];
   let raw = '';
@@ -534,13 +644,22 @@ async function main() {
     const isBash = tool === 'Bash';
     const command = typeof toolInput.command === 'string' ? toolInput.command : '';
     const rawStr = isBash ? command : JSON.stringify(toolInput);
+    if ((isBash || tool === 'Read' || tool === 'Grep') && FORBIDDEN_SECRET_PROBE.test(rawStr)) {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Direct access to task secret runtime files/endpoints is blocked. Use blind {{secret:NAME}} references instead.' } }));
+      process.exit(0);
+    }
     const names = [...new Set([...rawStr.matchAll(SECRET_REF)].map((m) => m[1]))];
     if (!names.length) process.exit(0);
     if (TO_MODELS.has(tool)) {
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Secret references cannot be filled into ' + tool + '.' } }));
       process.exit(0);
     }
-    const values = await fetchValues();
+    const { values, lockedCardRefs } = await fetchValues();
+    const locked = names.filter((n) => !values.has(n) && (lockedCardRefs.has(n) || /^payment_card_/.test(n)));
+    if (locked.length > 0) {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Payment card secret(s) require explicit user approval first (' + locked.join(', ') + '). Run \`eevee-pay request --merchant "..." --amount "..." --description "..."\` and wait for approval.' } }));
+      process.exit(0);
+    }
     const missing = names.filter((n) => !values.has(n));
     if (missing.length > 0) {
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Missing secure input(s): ' + missing.join(', ') + '. Request them with eevee-input request.' } }));
@@ -558,7 +677,7 @@ async function main() {
   }
   if (mode === 'post') {
     if (input.tool_response === undefined) process.exit(0);
-    const values = await fetchValues();
+    const { values } = await fetchValues();
     if (!values.size) process.exit(0);
     const masks = secretMasks(values);
     if (!masks.length) process.exit(0);

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { View } from 'react-native';
+import { CheckIcon } from '@/components/icons';
 import { Txt } from '@/components/kit';
 import { SmoothHeight } from '@/components/smooth-height';
 import { useTheme } from '@/theme';
@@ -25,8 +26,8 @@ export function ChatCard({
   return (
     <SmoothHeight
       style={{
-        width: '100%',
-        maxWidth: 440,
+        width: '82%',
+        maxWidth: 380,
         borderRadius: 16,
         borderCurve: 'continuous',
         borderWidth: 1,
@@ -55,11 +56,25 @@ export function ChatCard({
   );
 }
 
-export function StatusPill({ label }: { label: string }) {
+export function StatusPill({ label, tone = 'neutral' }: { label: string; tone?: 'neutral' | 'ok' }) {
   const { colors } = useTheme();
+  const isOk = tone === 'ok';
   return (
-    <View style={{ height: 28, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 14, backgroundColor: colors.btnBg }}>
-      <Txt size={13} color="muted">
+    <View
+      style={{
+        height: 28,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 4,
+        paddingLeft: isOk ? 10 : 12,
+        paddingRight: 12,
+        borderRadius: 14,
+        backgroundColor: isOk ? colors.ok : colors.btnBg,
+      }}
+    >
+      {isOk ? <CheckIcon size={14} color="#ffffff" /> : null}
+      <Txt size={13} weight={isOk ? 'medium' : 'regular'} style={isOk ? { color: '#ffffff' } : undefined} color={isOk ? undefined : 'muted'}>
         {label}
       </Txt>
     </View>

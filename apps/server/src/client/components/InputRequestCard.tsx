@@ -9,15 +9,27 @@
  */
 
 import { useId, useState } from 'react';
+import { Select } from '@base-ui/react/select';
 import type { InputField, InputRequestView } from '@eevee/shared';
 import { api } from '../api.js';
-import { ExternalLinkIcon, EyeOpenIcon, EyeSlashIcon, KeyIcon, VaultIcon } from '../icons.js';
+import {
+  CheckIcon,
+  ChevronGrabberVerticalIcon,
+  CreditCardIcon,
+  ExternalLinkIcon,
+  EyeOpenIcon,
+  EyeSlashIcon,
+  KeyIcon,
+  VaultIcon,
+} from '../icons.js';
 import {
   Button,
+  RowDivider,
   ServiceFavicon,
   TextInput,
   ToggleSwitch,
 } from './SettingsKit.js';
+import { CardIllustration } from './VaultSection.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from './SmoothHeight.js';
 import { notify } from './Toast.js';
 
@@ -52,18 +64,24 @@ export interface InputRequestCardProps {
 
 export function InputRequestCard({ request, onResolved, onOpenExternal }: InputRequestCardProps) {
   const vaultSwitchId = useId();
+  const payment = request.payment ?? null;
+  const availableCards = payment?.availableCards ?? [];
+  const isSavedCardPayment = Boolean(payment && availableCards.length > 0);
+  const [selectedCard, setSelectedCard] = useState<string>(
+    payment?.cardName || availableCards[0]?.name || '',
+  );
   const [values, setValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const keepable = request.fields.some((f) => f.kind !== 'otp');
+  const keepable = !isSavedCardPayment && request.fields.some((f) => f.kind !== 'otp');
   const [saveToVault, setSaveToVault] = useState(keepable);
 
   const isPending = request.status === 'pending';
   const anyFilled = Object.values(values).some((v) => v !== '');
   const allOptional = !request.fields.some((f) => !f.optional);
-  const ready =
-    request.fields.every((f) => f.optional || (values[f.name] ?? '') !== '') &&
-    (anyFilled || !allOptional);
+  const ready = isSavedCardPayment
+    ? Boolean(selectedCard)
+    : request.fields.every((f) => f.optional || (values[f.name] ?? '') !== '') &&
+      (anyFilled || !allOptional);
 
   const linkHost = request.link ? hostOf(request.link.url) : null;
   const serviceUrl = request.link?.url ?? request.fields.find((f) => f.url)?.url ?? null;
@@ -77,9 +95,13 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
     event.preventDefault();
     if (!ready || pending || !isPending) return;
     setPending(true);
-    setError(null);
     try {
-      const filled = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== ''));
+      const bodyPayload = isSavedCardPayment
+        ? { approvePayment: true, cardName: selectedCard }
+        : {
+            values: Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '')),
+            ...(keepable && saveToVault ? { saveToVault: true } : {}),
+          };
       const res = await api<{
         request: InputRequestView;
         status: 'provided' | 'dismissed';
@@ -89,10 +111,7 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
         resumed?: boolean;
       }>(`/v1/inputs/${encodeURIComponent(request.id)}`, {
         method: 'POST',
-        body: JSON.stringify({
-          values: filled,
-          ...(keepable && saveToVault ? { saveToVault: true } : {}),
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       // Immediately scrub raw values from local component state.
       setValues({});
@@ -100,10 +119,12 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
         notify.error(res.saveError);
       } else if (res.saved) {
         notify.success(`Saved ${request.title} to Vault`);
+      } else if (isSavedCardPayment) {
+        notify.success(`Paid ${payment!.amount} at ${payment!.merchant}`);
       }
       onResolved?.(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not submit secure input.');
+      notify.error(err instanceof Error ? err.message : 'Could not complete request.');
     } finally {
       setPending(false);
     }
@@ -112,7 +133,6 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
   const handleDismiss = async () => {
     if (pending || !isPending) return;
     setPending(true);
-    setError(null);
     try {
       const res = await api<{
         request: InputRequestView;
@@ -126,24 +146,45 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
       setValues({});
       onResolved?.(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not dismiss request.');
+      notify.error(err instanceof Error ? err.message : 'Could not dismiss request.');
     } finally {
       setPending(false);
     }
   };
 
-  const subtitle = isPending
-    ? request.description?.trim() || 'Encrypted · Eevee never sees this'
-    : request.status === 'provided'
-      ? request.savedVaultName
-        ? 'Saved to Vault · Never shown in chat'
-        : 'Provided · Never shown in chat'
+  const approvedCardLabel = payment?.approvedCardTitle
+    ? `${payment.approvedCardTitle}${payment.approvedCardLast4 ? ` ${payment.approvedCardLast4}` : ''}`
+    : null;
+
+  const subtitle = payment
+    ? isPending
+      ? payment.description?.trim() || 'Approve payment'
+      : request.status === 'provided'
+        ? approvedCardLabel
+          ? `${payment.amount} · ${approvedCardLabel}`
+          : `${payment.amount} · Paid`
+        : request.status === 'dismissed'
+          ? `${payment.amount} · Dismissed`
+          : `${payment.amount} · Expired`
+    : isPending
+      ? request.description?.trim() || 'Encrypted · Eevee never sees this'
+      : request.status === 'provided'
+        ? request.savedVaultName
+          ? 'Saved to Vault · Never shown in chat'
+          : 'Provided · Never shown in chat'
+        : request.status === 'dismissed'
+          ? 'Dismissed'
+          : 'Expired';
+
+  const statusPill = payment
+    ? request.status === 'provided'
+      ? 'Paid'
       : request.status === 'dismissed'
         ? 'Dismissed'
-        : 'Expired';
-
-  const statusPill =
-    request.status === 'provided'
+        : request.status === 'expired'
+          ? 'Expired'
+          : null
+    : request.status === 'provided'
       ? request.savedVaultName
         ? 'Saved'
         : 'Provided'
@@ -152,6 +193,241 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
         : request.status === 'expired'
           ? 'Expired'
           : null;
+
+  if (payment) {
+    const activeCard =
+      availableCards.find((c) => c.name === selectedCard) ?? availableCards[0] ?? null;
+    const lineItems = payment.items ?? [];
+    const primaryItems = lineItems.filter((item) => !item.muted);
+    const mutedItems = lineItems.filter((item) => item.muted);
+    const ctaLabel = `${payment.ctaVerb?.trim() || 'Pay'} ${payment.amount}`;
+
+    return (
+      <SmoothHeight className={`${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} min-w-0`}>
+        <div
+          role={isPending ? 'region' : 'status'}
+          aria-label={`Approve payment: ${payment.merchant}`}
+          data-testid="payment-approval-card"
+          data-status={request.status}
+        >
+          {/* Top invoice zone */}
+          <div className="px-5 pt-4.5 pb-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <span
+                  aria-hidden="true"
+                  className="inline-flex size-9 shrink-0 items-center justify-center text-[var(--muted)] [&_svg]:size-[24px]"
+                >
+                  {payment.merchantUrl ? (
+                    <ServiceFavicon
+                      url={payment.merchantUrl}
+                      size={34}
+                      className="rounded-[8px]"
+                      fallback={<CreditCardIcon />}
+                    />
+                  ) : (
+                    <CreditCardIcon />
+                  )}
+                </span>
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="truncate text-[14px] font-medium leading-[1.3] text-[var(--ink)]">
+                    {payment.merchant}
+                  </span>
+                  <span
+                    title={subtitle}
+                    className="truncate text-[12.5px] leading-[1.35] text-[var(--muted)]"
+                  >
+                    {subtitle}
+                  </span>
+                </div>
+              </div>
+
+              {statusPill ? (
+                <span
+                  className={
+                    request.status === 'provided'
+                      ? 'inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-[var(--ok)] pl-2.5 pr-3 text-[13px] font-medium leading-none text-white select-none [&_svg]:size-[14px]'
+                      : 'inline-flex h-[30px] shrink-0 items-center rounded-full bg-[var(--btn-bg)] px-2.5 text-[13px] leading-none text-[var(--muted)] select-none'
+                  }
+                >
+                  {request.status === 'provided' ? <CheckIcon /> : null}
+                  <span>{statusPill}</span>
+                </span>
+              ) : payment.metaLabel || payment.metaSublabel ? (
+                <div className="flex shrink-0 flex-col items-end gap-0.5 text-right">
+                  {payment.metaLabel ? (
+                    <span className="text-[13px] font-medium leading-[1.3] text-[var(--ink)]">
+                      {payment.metaLabel}
+                    </span>
+                  ) : null}
+                  {payment.metaSublabel ? (
+                    <span className="text-[12px] leading-[1.3] text-[var(--muted)]">
+                      {payment.metaSublabel}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            {isPending && (lineItems.length > 0 || payment.amount) ? (
+              <div className="mt-5 flex flex-col gap-3.5">
+                {(primaryItems.length > 0
+                  ? primaryItems
+                  : [{ label: payment.description?.trim() || 'Total', value: payment.amount }]
+                ).map((item, idx) => (
+                  <div
+                    key={`${item.label}-${idx}`}
+                    className="flex items-baseline justify-between gap-4 text-[14px] leading-[1.4]"
+                  >
+                    <span className="min-w-0 truncate text-[var(--text)]">{item.label}</span>
+                    <span className="shrink-0 font-medium tabular-nums text-[var(--ink)]">
+                      {item.value}
+                    </span>
+                  </div>
+                ))}
+                {mutedItems.length > 0 ? (
+                  <div className="mt-1 flex flex-col gap-2.5 border-t border-[var(--row-divider)] pt-3">
+                    {mutedItems.map((item, idx) => (
+                      <div
+                        key={`muted-${item.label}-${idx}`}
+                        className="flex items-baseline justify-between gap-4 text-[14px] leading-[1.4]"
+                      >
+                        <span className="min-w-0 truncate text-[var(--muted)]">{item.label}</span>
+                        <span className="shrink-0 tabular-nums text-[var(--ink)]">
+                          {item.value}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          {isPending ? (
+            <>
+              <RowDivider />
+              <form
+                autoComplete="off"
+                onSubmit={(e) => void handleSubmit(e)}
+                className="flex flex-col gap-3 rounded-b-[15px] bg-[var(--card-footer-bg)] py-3.5 pl-5 pr-3.5"
+              >
+                {!isSavedCardPayment ? (
+                  <div className="flex flex-col gap-2.5">
+                    {request.fields.map((field) => (
+                      <FieldInput
+                        key={field.name}
+                        field={field}
+                        anyOne={allOptional}
+                        value={values[field.name] ?? ''}
+                        disabled={pending}
+                        onChange={(next) => {
+                          setValues((prev) => ({ ...prev, [field.name]: next }));
+                        }}
+                        onOpenUrl={openUrl}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
+                  {isSavedCardPayment && activeCard ? (
+                    availableCards.length > 1 ? (
+                      <Select.Root
+                        value={selectedCard}
+                        disabled={pending}
+                        onValueChange={(next) => {
+                          if (typeof next === 'string' && next) setSelectedCard(next);
+                        }}
+                      >
+                        <Select.Trigger
+                          aria-label="Choose payment card"
+                          className="-ml-2 inline-flex h-[30px] min-w-0 max-w-[220px] cursor-pointer items-center gap-2 rounded-full border-0 bg-transparent pl-2 pr-1.5 text-[13px] leading-none text-[var(--text)] transition-colors hover:bg-[var(--row-hover)] data-[popup-open]:bg-[var(--row-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <span className="inline-flex shrink-0 items-center">
+                            <CardIllustration title={activeCard.title} />
+                          </span>
+                          <span className="truncate font-medium text-[var(--ink)]">
+                            {activeCard.last4 ? `${activeCard.title} ${activeCard.last4}` : activeCard.title}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center text-[var(--muted)]">
+                            <ChevronGrabberVerticalIcon />
+                          </span>
+                        </Select.Trigger>
+                        <Select.Portal>
+                          <Select.Positioner
+                            alignItemWithTrigger={false}
+                            sideOffset={6}
+                            align="start"
+                            className="z-50"
+                          >
+                            <Select.Popup className="ui-popup min-w-[196px] rounded-[12px] p-1 outline-none">
+                              <Select.List className="flex flex-col gap-0.5">
+                                {availableCards.map((card) => (
+                                  <Select.Item
+                                    key={card.id || card.name}
+                                    value={card.name}
+                                    className="flex h-8 cursor-pointer items-center justify-between gap-3 rounded-[8px] px-2.5 text-[13px] text-[var(--text)] select-none outline-none data-[highlighted]:bg-[var(--row-hover)]"
+                                  >
+                                    <span className="inline-flex min-w-0 items-center gap-2">
+                                      <span className="inline-flex shrink-0 items-center">
+                                        <CardIllustration title={card.title} />
+                                      </span>
+                                      <Select.ItemText className="truncate font-medium text-[var(--ink)]">
+                                        {card.last4 ? `${card.title} ${card.last4}` : card.title}
+                                      </Select.ItemText>
+                                    </span>
+                                    <Select.ItemIndicator className="inline-flex shrink-0 items-center text-[var(--ink)]">
+                                      <CheckIcon />
+                                    </Select.ItemIndicator>
+                                  </Select.Item>
+                                ))}
+                              </Select.List>
+                            </Select.Popup>
+                          </Select.Positioner>
+                        </Select.Portal>
+                      </Select.Root>
+                    ) : (
+                      <div className="inline-flex h-[30px] min-w-0 max-w-[220px] items-center gap-2 text-[13px] leading-none">
+                        <span className="inline-flex shrink-0 items-center">
+                          <CardIllustration title={activeCard.title} />
+                        </span>
+                        <span className="truncate font-medium text-[var(--ink)]">
+                          {activeCard.last4 ? `${activeCard.title} ${activeCard.last4}` : activeCard.title}
+                        </span>
+                      </div>
+                    )
+                  ) : keepable ? (
+                    <div className="inline-flex min-w-0 items-center gap-2">
+                      <ToggleSwitch
+                        id={vaultSwitchId}
+                        ariaLabel="Save to Vault for future tasks"
+                        checked={saveToVault}
+                        disabled={pending}
+                        onChange={setSaveToVault}
+                      />
+                      <label
+                        htmlFor={vaultSwitchId}
+                        className="cursor-pointer select-none text-[12.5px] text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
+                      >
+                        Save to Vault
+                      </label>
+                    </div>
+                  ) : null}
+
+                  <div className="ml-auto flex shrink-0 items-center">
+                    <Button type="submit" variant="ink" disabled={pending || !ready}>
+                      {pending ? 'Approving…' : ctaLabel}
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            </>
+          ) : null}
+        </div>
+      </SmoothHeight>
+    );
+  }
 
   return (
     <SmoothHeight className={`${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} min-w-0`}>
@@ -166,10 +442,10 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <span
               aria-hidden="true"
-              className="inline-flex size-7 shrink-0 items-center justify-center text-[var(--muted)] [&_svg]:size-[20px]"
+              className="inline-flex size-9 shrink-0 items-center justify-center text-[var(--muted)] [&_svg]:size-[24px]"
             >
               {serviceUrl ? (
-                <ServiceFavicon url={serviceUrl} size={26} className="rounded-[6px]" fallback={<KeyIcon />} />
+                <ServiceFavicon url={serviceUrl} size={34} className="rounded-[8px]" fallback={<KeyIcon />} />
               ) : (
                 <KeyIcon />
               )}
@@ -218,18 +494,11 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
                   disabled={pending}
                   onChange={(next) => {
                     setValues((prev) => ({ ...prev, [field.name]: next }));
-                    if (error) setError(null);
                   }}
                   onOpenUrl={openUrl}
                 />
               ))}
             </div>
-
-            {error ? (
-              <div role="alert" className="text-[12.5px] leading-snug text-[var(--err)]">
-                {error}
-              </div>
-            ) : null}
 
             <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5 pt-1">
               {keepable ? (

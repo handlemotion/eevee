@@ -18,6 +18,8 @@ import {
   parseStoredStringList,
   parseStoredUsage,
   parseTaskStream,
+  scrubSecrets,
+  secretMasks,
   summarizeVoiceProfile,
   validateVoiceEmbeddings,
   type ConfirmationDecision,
@@ -57,6 +59,7 @@ import {
 import {
   answerInputRequest,
   createInputRequest,
+  createPaymentApprovalRequest,
   deleteTaskInputValues,
   InputError,
   listAvailableInputNames,
@@ -161,6 +164,7 @@ import {
   createVaultItem,
   deleteVaultItem,
   listVault,
+  openNonCardVaultSecretsForTask,
   updateVaultItem,
   VaultError,
 } from './vault/store.js';
@@ -827,16 +831,27 @@ app.post('/v1/inputs/:requestId', async (c) => {
     dismiss?: unknown;
     saveToVault?: unknown;
     saveTitle?: unknown;
+    approvePayment?: unknown;
+    cardName?: unknown;
   }>(c);
   const result = await answerInputRequest(c.env, user.id, c.req.param('requestId'), body);
   await broadcastInputRequestUpdated(c.env, user.id, result.request);
 
-  // If this secure input belonged to a paused task, automatically resume it!
+  // If this secure input or payment approval belonged to a paused task, automatically resume it!
   let resumed = false;
   if (result.request.taskId) {
-    const resumeMsg =
-      result.status === 'provided'
-        ? `User provided secure input "${result.request.title}" (available as ${result.names.map((n) => `{{secret:${n}}}`).join(', ')}).`
+    const payment = result.request.payment;
+    const refsList = result.names.map((n) => `{{secret:${n}}}`).join(', ');
+    const resumeMsg = payment
+      ? result.status === 'provided'
+        ? `User approved payment of ${payment.amount} at ${payment.merchant}${
+            result.approvedCard
+              ? ` using saved Vault card "${result.approvedCard.title}"${result.approvedCard.last4 ? ` (•••• ${result.approvedCard.last4})` : ''}`
+              : ''
+          }. Fill the checkout form using blind refs (${refsList}) and complete the purchase without reading or printing raw card values.`
+        : `User declined the payment of ${payment.amount} at ${payment.merchant}. Do not charge any card; acknowledge briefly and stop.`
+      : result.status === 'provided'
+        ? `User provided secure input "${result.request.title}" (available as ${refsList}).`
         : `User dismissed the secure input request "${result.request.title}".`;
     const serverOrigin = new URL(c.req.url).origin;
     const resumeRes = await taskStub(c.env, user.id)
@@ -999,13 +1014,92 @@ app.post('/v1/task-runtime/:taskId/inputs', async (c) => {
   return c.json({ ok: true, request: req }, 201);
 });
 
+app.post('/v1/task-runtime/:taskId/payment-approval', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+
+  const body = await readBody<{
+    merchant?: string;
+    merchantUrl?: string | null;
+    amount?: string;
+    description?: string | null;
+    metaLabel?: string | null;
+    metaSublabel?: string | null;
+    items?: unknown;
+    ctaVerb?: string | null;
+    cardName?: string | null;
+    checkpoint?: string;
+    pause?: boolean;
+  }>(c);
+
+  const taskRow = await c.env.DB.prepare('select session_id as sessionId from tasks where id = ? and user_id = ?')
+    .bind(taskId, auth.userId)
+    .first<{ sessionId: string }>()
+    .catch(() => null);
+
+  const req = await createPaymentApprovalRequest(c.env, auth.userId, {
+    merchant: typeof body.merchant === 'string' ? body.merchant : '',
+    merchantUrl: typeof body.merchantUrl === 'string' ? body.merchantUrl : null,
+    amount: typeof body.amount === 'string' ? body.amount : '',
+    description: typeof body.description === 'string' ? body.description : null,
+    metaLabel: typeof body.metaLabel === 'string' ? body.metaLabel : null,
+    metaSublabel: typeof body.metaSublabel === 'string' ? body.metaSublabel : null,
+    items: body.items,
+    ctaVerb: typeof body.ctaVerb === 'string' ? body.ctaVerb : null,
+    cardName: typeof body.cardName === 'string' ? body.cardName : null,
+    taskId,
+    sessionId: taskRow?.sessionId ?? 'web-chat',
+  });
+  await broadcastInputRequestUpdated(c.env, auth.userId, req);
+
+  if (body.pause !== false) {
+    const p = req.payment!;
+    const hasSavedCard = (p.availableCards?.length ?? 0) > 0;
+    const pauseMessage = hasSavedCard
+      ? `ready to pay ${p.amount} at ${p.merchant}${p.description ? ` (${p.description})` : ''}. approve the card below and i'll finish checkout.`
+      : `ready to pay ${p.amount} at ${p.merchant}${p.description ? ` (${p.description})` : ''}. add a card below and i'll finish checkout.`;
+    await taskStub(c.env, auth.userId).fetch('https://task-coordinator/pause', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        userId: auth.userId,
+        taskId,
+        kind: 'input',
+        message: pauseMessage,
+        inputRequestId: req.id,
+        ...(typeof body.checkpoint === 'string' ? { checkpoint: body.checkpoint } : {}),
+        notify: true,
+      }),
+    });
+  }
+
+  return c.json({ ok: true, request: req }, 201);
+});
+
 app.get('/v1/task-runtime/:taskId/inputs/values', async (c) => {
   const taskId = c.req.param('taskId');
   const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
   if (!auth) return c.json({ error: 'unauthorized' }, 401);
 
-  const valuesMap = await openSecureInputsForTask(c.env, auth.userId, taskId);
-  return c.json({ values: Object.fromEntries(valuesMap.entries()) });
+  const [{ values: vaultValues, lockedCardRefs }, inputValues] = await Promise.all([
+    openNonCardVaultSecretsForTask(c.env, auth.userId).catch(() => ({
+      values: new Map<string, string>(),
+      lockedCardRefs: [] as string[],
+    })),
+    openSecureInputsForTask(c.env, auth.userId, taskId),
+  ]);
+
+  // Task/chat sealed inputs (including any explicitly approved payment card values) override non-card vault entries.
+  const merged = new Map<string, string>(vaultValues);
+  for (const [k, v] of inputValues.entries()) {
+    merged.set(k, v);
+  }
+  const stillLockedCards = lockedCardRefs.filter((ref) => !merged.has(ref));
+  return c.json({
+    values: Object.fromEntries(merged.entries()),
+    lockedCardRefs: stillLockedCards,
+  });
 });
 
 // --- Connected Computers (local Mac/Linux sidecar workers) ---
@@ -1929,8 +2023,13 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   }>(c);
   const requestedStatus = body.status === 'failed' ? 'failed' : 'completed';
   const now = Date.now();
-  const stdout = body.stdout ?? '';
-  const stderr = body.stderr ?? '';
+  // Defense-in-depth: scrub any sealed input / approved payment card values before persisting stdout/stderr.
+  const activeSecretValues = await openSecureInputsForTask(c.env, user.id, taskId).catch(
+    () => new Map<string, string>(),
+  );
+  const masks = activeSecretValues.size > 0 ? secretMasks(activeSecretValues) : [];
+  const stdout = masks.length > 0 ? scrubSecrets(body.stdout ?? '', masks) : (body.stdout ?? '');
+  const stderr = masks.length > 0 ? scrubSecrets(body.stderr ?? '', masks) : (body.stderr ?? '');
   const parsed = parseTaskStream(stdout);
   const effectiveSessionId =
     (typeof body.sessionId === 'string' && body.sessionId.trim()) || parsed.sessionId || null;
@@ -2110,6 +2209,7 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
     pauseKind: null,
     pauseMessage: null,
     pauseInputRequestId: null,
+    ...(effectiveSessionId ? { runnerSessionId: effectiveSessionId } : {}),
   }).catch(() => {});
   await deleteTaskInputValues(c.env, user.id, taskId).catch(() => {});
   await broadcastTaskUpdated(c.env, user.id, { taskId, status });
@@ -2147,6 +2247,7 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
         stdout,
         stderr,
         error: body.error ?? null,
+        resumeCount: currentRuntime?.resumeCount ?? 0,
         ...(images.length > 0 ? { images } : {}),
       });
       completionNotified = notifyRes.posted;

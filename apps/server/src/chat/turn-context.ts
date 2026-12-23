@@ -181,13 +181,13 @@ export function formatRecentCompletedTasksContext(
         : resolvedResult;
     if (!detail) continue;
     const clipped = detail.slice(0, Math.min(MAX_RECENT_TASK_RESULT_CHARS, remaining - 80)).trim();
-    const entry = `- [${t.status}, ${age}] ${label}:\n${clipped}`;
+    const entry = `- [${t.status}, id=${t.id}, ${age}] ${label}:\n${clipped}`;
     blocks.push(entry);
     remaining -= entry.length + 1;
   }
 
   if (blocks.length === 0) return '';
-  return `Recently finished background work (internal only — never mention tasks, sandboxes, or internal IDs; use these exact findings directly if the user asks a follow-up):\n${blocks.join('\n')}`;
+  return `Recently finished background work (internal only — never mention tasks, sandboxes, or internal IDs; use these exact findings directly if the user asks a follow-up, and if the user wants to continue or act on one of these — e.g. "yes buy those tickets", "grab F5-F7", "try 8pm instead" — call resume_task with its id instead of starting a new delegate_task so it re-wakes right on the same browser page and session):\n${blocks.join('\n')}`;
 }
 
 export function formatTvDevicesContext(input: {
