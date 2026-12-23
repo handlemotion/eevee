@@ -1,7 +1,7 @@
 name: Mobile
 
-# Ships the iPhone app from GitHub's own macOS runners. Expo only stores the signing credentials,
-# the build counter and the over-the-air updates; it never runs a build.
+# Ships the iPhone app from GitHub's own macOS runners. Expo only stores the build counter
+# and the over-the-air updates; it never runs a build.
 #
 # On every push to main that touches the app:
 # - A new version in apps/mobile/app.json is built, uploaded to TestFlight and tagged `mobile-vX.Y.Z`.
@@ -94,15 +94,20 @@ jobs:
           dir="$HOME/.appstoreconnect/private_keys"
           mkdir -p "$dir"
           (umask 077 && printf '%s\n' "$ASC_API_KEY_P8" > "$dir/AuthKey_$ASC_KEY_ID.p8")
-          echo "EXPO_ASC_API_KEY_PATH=$dir/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
+
+      # eas.json's `credentialsSource: local` makes the build read credentials.json.
+      - name: Write the signing files
+        if: steps.plan.outputs.mode == 'build'
+        env:
+          P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+        run: node scripts/write-signing-files.mjs "$RUNNER_TEMP/signing"
 
       - name: Build
         if: steps.plan.outputs.mode == 'build'
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          EXPO_ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          EXPO_ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          EXPO_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           LANG: en_US.UTF-8
         run: |
           npx --yes "$EAS_CLI" build --local --platform ios --profile production --non-interactive \
@@ -117,9 +122,9 @@ jobs:
           xcrun altool --upload-app -t ios -f "$RUNNER_TEMP/eevee.ipa" \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
 
-      - name: Remove the App Store Connect key
+      - name: Remove the keys
         if: always()
-        run: rm -rf "$HOME/.appstoreconnect/private_keys"
+        run: rm -rf "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/signing" credentials.json
 
       # The tag records which native code the version has, so later pushes know if an update fits it.
       - name: Tag the version

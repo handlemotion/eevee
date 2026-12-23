@@ -39,7 +39,7 @@ To rebuild or retry any existing tag, open **Actions → Desktop release → Run
 
 ## iPhone App
 
-`.github/workflows/mobile.yml` ships `apps/mobile` from GitHub's macOS runners on every push to `main` that touches it. Expo stores the signing credentials, build counter and over-the-air updates; it never runs a build.
+`.github/workflows/mobile.yml` ships `apps/mobile` from GitHub's macOS runners on every push to `main` that touches it. Expo stores the build counter and over-the-air updates; it never runs a build.
 
 | Change | What happens |
 | --- | --- |
@@ -49,7 +49,7 @@ To rebuild or retry any existing tag, open **Actions → Desktop release → Run
 
 To upload another build of the same version, open **Actions → Mobile → Run workflow**.
 
-Required repository secrets: `EXPO_TOKEN`, `ASC_API_KEY_P8` (the `.p8` text), `ASC_KEY_ID`, `ASC_ISSUER_ID` and `APPLE_TEAM_ID`. The App Store Connect key must be a team key. Set them in Doppler (project `eevee`, config `ci`), which syncs them to GitHub; do not edit them in GitHub.
+Required repository secrets: `EXPO_TOKEN`, `ASC_API_KEY_P8` (the `.p8` text), `ASC_KEY_ID`, `ASC_ISSUER_ID`, `IOS_DISTRIBUTION_P12_BASE64`, `IOS_DISTRIBUTION_P12_PASSWORD` and `IOS_APP_STORE_PROFILE_BASE64`. The App Store Connect key must be a team key. The certificate is shared with Omni; it and the profile expire on 2027-11-18, and the profile must be regenerated whenever the app gains a new entitlement. Set them in Doppler (project `eevee`, config `ci`), which syncs them to GitHub; do not edit them in GitHub.
 
 Notifications need the Worker secrets `APNS_KEY_P8`, `APNS_KEY_ID` and `APPLE_TEAM_ID`. Without them the server sends none.
 
