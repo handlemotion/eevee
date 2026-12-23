@@ -1,14 +1,11 @@
 name: Mobile
 
-# Ships the iPhone app from GitHub's own macOS runners. Expo only stores the build counter
-# and the over-the-air updates; it never runs a build.
+# Publishes over-the-air (EAS) updates for the iPhone app on every push to main that touches it.
 #
-# On every push to main that touches the app:
-# - A new version in apps/mobile/app.json is built, uploaded to TestFlight and tagged `mobile-vX.Y.Z`.
-# - Otherwise the change goes to installed apps as an over-the-air update. If it changed native code,
-#   which an update cannot carry, the job fails and asks for a new version instead.
-#
-# Run it manually (Actions -> Mobile -> Run workflow) to upload another build of the current version.
+# Native iOS builds and TestFlight uploads are handled separately by release-please: merge the
+# mobile release PR (release.yml -> mobile-release.yml) to ship a new binary. If a push to main
+# changes native code without a matching TestFlight build, this job fails and asks you to merge
+# the mobile release PR instead.
 on:
   push:
     branches: [main]
@@ -30,13 +27,11 @@ env:
   EAS_CLI: eas-cli@28.5.0
 
 jobs:
-  ship:
-    name: Ship
+  update:
+    name: Over-the-air update
     if: github.ref == 'refs/heads/main'
     runs-on: macos-26
-    timeout-minutes: 90
-    permissions:
-      contents: write # pushes the mobile-vX.Y.Z tag
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: apps/mobile
@@ -56,84 +51,36 @@ jobs:
 
       - run: pnpm typecheck && pnpm test
 
-      - name: Choose between a build and an update
-        id: plan
-        env:
-          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+      - name: Check native fingerprint
+        id: check
         run: |
           version="$(node -p "require('./app.json').expo.version")"
           native="$(npx expo-updates fingerprint:generate --platform ios | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).hash")"
-          tag="mobile-v$version"
-          mode=build
-          if git fetch --quiet --depth 1 origin "refs/tags/$tag:refs/tags/$tag" 2>/dev/null; then
-            shipped="$(git tag --list "$tag" --format='%(contents:subject)')"
-            if [ "$MANUAL" != true ]; then
-              mode=update
-              if [ "$shipped" != "$native" ]; then
-                echo "::error file=apps/mobile/app.json::Native code changed since $version was built. Raise \"version\" in apps/mobile/app.json to ship a new build."
-                exit 1
+          shipped=""
+          for tag in "mobile-native-v$version" "mobile-v$version"; do
+            if git fetch --quiet --depth 1 origin "refs/tags/$tag:refs/tags/$tag" 2>/dev/null; then
+              candidate="$(git tag --list "$tag" --format='%(contents:subject)')"
+              if [[ "$candidate" =~ ^[0-9a-f]{40}$ ]]; then
+                shipped="$candidate"
+                break
               fi
             fi
+          done
+          if [ -z "$shipped" ]; then
+            echo "No TestFlight build recorded for $version yet (release build pending); skipping over-the-air update."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          { echo "mode=$mode"; echo "tag=$tag"; echo "native=$native"; } >> "$GITHUB_OUTPUT"
+          if [ "$shipped" != "$native" ]; then
+            echo "::error file=apps/mobile/app.json::Native code changed since $version was built. Merge the mobile release PR to ship a new TestFlight build."
+            exit 1
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
       - name: Publish the over-the-air update
-        if: steps.plan.outputs.mode == 'update'
+        if: steps.check.outputs.publish == 'true'
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
           npx --yes "$EAS_CLI" update --channel production --environment production --platform ios \
             --message "$(git log -1 --format=%s)" --non-interactive
-
-      - name: Write the App Store Connect key
-        if: steps.plan.outputs.mode == 'build'
-        env:
-          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-        run: |
-          dir="$HOME/.appstoreconnect/private_keys"
-          mkdir -p "$dir"
-          (umask 077 && printf '%s\n' "$ASC_API_KEY_P8" > "$dir/AuthKey_$ASC_KEY_ID.p8")
-
-      # eas.json's `credentialsSource: local` makes the build read credentials.json.
-      - name: Write the signing files
-        if: steps.plan.outputs.mode == 'build'
-        env:
-          P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
-          PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
-        run: node scripts/write-signing-files.mjs "$RUNNER_TEMP/signing"
-
-      - name: Build
-        if: steps.plan.outputs.mode == 'build'
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          LANG: en_US.UTF-8
-        run: |
-          npx --yes "$EAS_CLI" build --local --platform ios --profile production --non-interactive \
-            --output "$RUNNER_TEMP/eevee.ipa"
-
-      - name: Upload to TestFlight
-        if: steps.plan.outputs.mode == 'build'
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-        run: |
-          xcrun altool --upload-app -t ios -f "$RUNNER_TEMP/eevee.ipa" \
-            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
-
-      - name: Remove the keys
-        if: always()
-        run: rm -rf "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/signing" credentials.json
-
-      # The tag records which native code the version has, so later pushes know if an update fits it.
-      - name: Tag the version
-        if: steps.plan.outputs.mode == 'build'
-        env:
-          TAG: ${{ steps.plan.outputs.tag }}
-          NATIVE: ${{ steps.plan.outputs.native }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag --force --annotate "$TAG" --message "$NATIVE"
-          git push --force origin "refs/tags/$TAG"

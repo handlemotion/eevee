@@ -1,6 +1,6 @@
 /**
  * Writes the App Store certificate and profile from the environment to `<dir>`, and the
- * credentials.json that points `eas build --local` at them. Used by .github/workflows/mobile.yml.
+ * credentials.json that points `eas build --local` at them. Used by .github/workflows/mobile-release.yml.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';

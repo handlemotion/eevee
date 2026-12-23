@@ -19,7 +19,7 @@
 - Web and desktop share `apps/server/src/client`. The iPhone app (`apps/mobile`) is React Native with its own components, so a change to the web client never reaches it by itself: port it.
 - Values and logic both need (colors, bubble and pill sizes, time formats, timeline rules) live in `packages/shared` (`ui.ts`, `chat-time.ts`). Change them there, never as a copy in one app. The web's colors are CSS variables, so also update `styles.css`; `apps/server/test/ui-tokens.test.ts` fails when they differ.
 - Hover does not exist on iPhone: give anything behind hover a touch equivalent.
-- iPhone changes reach installed apps over the air on merge, unless they change native code (a new native library, `app.json`, `apps/mobile/modules`). Then raise `version` in `apps/mobile/app.json`.
+- iPhone changes reach installed apps over the air on merge, unless they change native code (a new native library, `app.json`, `apps/mobile/modules`). Then merge the mobile release PR (`release-please`) to ship a new TestFlight build.
 
 ## Previews: Always Share A Signed-In Link
 - The user opens previews in their own browser and cannot see this box's logs or inbox. Never share a bare preview URL that lands on the sign-in page.
@@ -31,4 +31,4 @@
 
 ## Deployment
 - `apps/server` (`eevee.work`) deploys automatically via **Cloudflare Workers Builds Git integration** on push to `main` (and surfaces as a GitHub check on commits/PRs). Do not assume manual `cf deploy` is required or be oblivious to Cloudflare deploying from Git just because `.github/workflows/` has no deploy job.
-- `apps/desktop` releases are managed via `release-please` (`.github/workflows/release.yml` -> `.github/workflows/desktop-release.yml`).
+- `apps/desktop` and `apps/mobile` releases are managed via `release-please` (`.github/workflows/release.yml` -> `.github/workflows/desktop-release.yml` and `.github/workflows/mobile-release.yml`).
