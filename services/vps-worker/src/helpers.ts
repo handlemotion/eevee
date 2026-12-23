@@ -96,21 +96,71 @@ for (let i = 1; i < args.length; i++) {
   else if (flag === '--mime') { mimeType = val; i++; }
 }
 if (!title) { console.error('--title is required'); process.exit(2); }
+const MAX_TEXT_LEN = 450000;
+const MAX_IMAGE_LEN = 880000;
+function compressImageIfNeeded(srcPath, rawBuf, currentMime) {
+  if (('data:' + currentMime + ';base64,' + rawBuf.toString('base64')).length <= MAX_IMAGE_LEN) {
+    return { buf: rawBuf, mime: currentMime };
+  }
+  const { execFileSync } = require('node:child_process');
+  const os = require('node:os');
+  const tmpOut = path.join(os.tmpdir(), 'eevee-img-' + crypto.randomBytes(6).toString('hex') + '.jpg');
+  try {
+    // Try Python Pillow first (crisp Lanczos downscale + JPEG quality ramp).
+    const pyScript = [
+      'import sys',
+      'from PIL import Image',
+      'im = Image.open(sys.argv[1]).convert("RGB")',
+      'max_dim = int(sys.argv[3])',
+      'if max(im.size) > max_dim: im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)',
+      'im.save(sys.argv[2], "JPEG", quality=int(sys.argv[4]), optimize=True)',
+    ].join('; ');
+    for (const [maxDim, quality] of [[1600, 86], [1400, 78], [1200, 70]]) {
+      try {
+        execFileSync('python3', ['-c', pyScript, srcPath, tmpOut, String(maxDim), String(quality)], { stdio: 'ignore', timeout: 8000 });
+        const outBuf = fs.readFileSync(tmpOut);
+        if (('data:image/jpeg;base64,' + outBuf.toString('base64')).length <= MAX_IMAGE_LEN) {
+          return { buf: outBuf, mime: 'image/jpeg' };
+        }
+      } catch {}
+    }
+    // Fallback to ffmpeg if Pillow is unavailable.
+    for (const [scale, q] of ['1600:-2', '1280:-2'].map((s, i) => [s, i === 0 ? '4' : '6'])) {
+      try {
+        execFileSync('ffmpeg', ['-y', '-i', srcPath, '-vf', "scale='min(" + scale.split(':')[0] + ",iw)':-2", '-q:v', q, tmpOut], { stdio: 'ignore', timeout: 8000 });
+        const outBuf = fs.readFileSync(tmpOut);
+        if (('data:image/jpeg;base64,' + outBuf.toString('base64')).length <= MAX_IMAGE_LEN) {
+          return { buf: outBuf, mime: 'image/jpeg' };
+        }
+      } catch {}
+    }
+  } finally {
+    try { fs.unlinkSync(tmpOut); } catch {}
+  }
+  return { buf: rawBuf, mime: currentMime };
+}
 if (filePath) {
   const buf = fs.readFileSync(filePath);
   const ext = path.extname(filePath).toLowerCase();
   if (kind === 'image' || ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext)) {
     kind = 'image';
-    const mime = mimeType || (ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : ext === '.svg' ? 'image/svg+xml' : 'image/png');
-    mimeType = mime;
-    content = 'data:' + mime + ';base64,' + buf.toString('base64');
+    const rawMime = mimeType || (ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : ext === '.svg' ? 'image/svg+xml' : 'image/png');
+    const finalImg = rawMime === 'image/svg+xml' ? { buf, mime: rawMime } : compressImageIfNeeded(filePath, buf, rawMime);
+    mimeType = finalImg.mime;
+    content = 'data:' + mimeType + ';base64,' + finalImg.buf.toString('base64');
   } else {
     content = buf.toString('utf8');
   }
 }
 if (!content) { console.error('--content or --file is required'); process.exit(2); }
-const MAX_LEN = 450000;
-if (content.length > MAX_LEN) content = content.slice(0, MAX_LEN);
+if (kind === 'image' || content.startsWith('data:image/')) {
+  if (content.length > MAX_IMAGE_LEN) {
+    console.error('Image artifact exceeds max size (~650 KB) even after compression; crop tighter around the subject and retry.');
+    process.exit(2);
+  }
+} else if (content.length > MAX_TEXT_LEN) {
+  content = content.slice(0, MAX_TEXT_LEN);
+}
 const payload = {
   id: id || crypto.randomBytes(6).toString('hex'),
   kind,
@@ -119,7 +169,40 @@ const payload = {
   ...(mimeType ? { mimeType } : {}),
   content,
 };
-console.log(${JSON.stringify(TASK_ARTIFACT_MARKER)} + JSON.stringify(payload));
+
+function loadRuntime() {
+  const dir = process.env.EEVEE_TASK_DIR || path.join(process.env.HOME || '/root', '.eevee');
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, 'runtime.json'), 'utf8'));
+  } catch {
+    return {
+      serverUrl: process.env.EEVEE_SERVER_URL || '',
+      taskId: process.env.EEVEE_TASK_ID || '',
+      token: process.env.EEVEE_TASK_TOKEN || '',
+    };
+  }
+}
+
+async function saveArtifact() {
+  const rt = loadRuntime();
+  if (rt && rt.serverUrl && rt.taskId && rt.token) {
+    const url = rt.serverUrl.replace(/\\/+$/, '') + '/v1/task-runtime/' + encodeURIComponent(rt.taskId) + '/artifacts';
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + rt.token },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        console.log('Saved ' + kind + ' artifact: ' + title + ' (id: ' + payload.id + ')');
+        process.exit(0);
+      }
+    } catch {}
+  }
+  console.log(${JSON.stringify(TASK_ARTIFACT_MARKER)} + JSON.stringify(payload));
+}
+
+saveArtifact();
 `;
 
 /**

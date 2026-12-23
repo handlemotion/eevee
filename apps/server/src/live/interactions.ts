@@ -67,6 +67,35 @@ export const POST_HANGUP_FOLLOW_THROUGH_GUIDANCE =
 export const SEND_CHAT_MESSAGE_GUIDANCE =
   'You CAN send messages directly into the user\'s Eevee web/desktop chat during a voice call using send_chat_message — never say you cannot send messages to chat. Whenever the user asks you to send, drop, or text something to them in chat ("send it to me through chat", "drop that link in chat", "put it in chat", "mándamelo por el chat"), call send_chat_message immediately with all relevant details/links/facts and confirm briefly once called.';
 
+export const LIST_TASKS_TOOL: Record<string, unknown> = {
+  type: 'function',
+  name: 'list_tasks',
+  description:
+    'Search, recall, or check the status and findings of past or currently running background work. Call this whenever the user asks about something you checked or researched earlier (e.g. "what did you find about those seats?", "what were the contract terms?"). Never mention tasks or sandboxes to the user.',
+  parameters: {
+    type: 'object',
+    properties: {
+      query: {
+        type: 'string',
+        description: 'Keywords to search past work by title, description, or findings.',
+      },
+      taskId: {
+        type: 'string',
+        description: 'Optional ID to fetch the full untruncated result and saved deliverables.',
+      },
+      status: {
+        type: 'string',
+        enum: ['all', 'active', 'running', 'paused', 'completed', 'failed'],
+        description: 'Optional status filter (defaults to all).',
+      },
+      limit: {
+        type: 'integer',
+        description: 'Max items to return (default 8, max 20).',
+      },
+    },
+  },
+};
+
 export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
   type: 'function',
   name: 'delegate_task',
@@ -315,6 +344,10 @@ export async function createCloudLiveInteraction(
   if (!seenNames.has('delegate_task')) {
     mergedTools.push(DELEGATE_TASK_TOOL);
     seenNames.add('delegate_task');
+  }
+  if (!seenNames.has('list_tasks')) {
+    mergedTools.push(LIST_TASKS_TOOL);
+    seenNames.add('list_tasks');
   }
   for (const reflexTool of [SEND_CHAT_MESSAGE_TOOL, ...TIMER_REFLEX_TOOLS, ...PLACES_REFLEX_TOOLS]) {
     if (reflexTool.name && !seenNames.has(reflexTool.name)) {

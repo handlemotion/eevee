@@ -6,9 +6,18 @@
  * ("I need you to click yes on gmail"), requests a secure input, or finishes.
  */
 
-import type { InputRequestView, McpConnectRequestView } from '@eevee/shared';
+import { stripChatMarkdown, type InputRequestView, type McpConnectRequestView } from '@eevee/shared';
 import type { Env } from '../env.js';
 import { sendPush } from '../push/apns.js';
+
+export interface ChatImageAttachment {
+  id: string;
+  title: string;
+  mimeType?: string;
+  url?: string;
+  taskId?: string;
+  artifactId?: string;
+}
 
 const ensuredChatDbs = new WeakSet<D1Database>();
 
@@ -64,27 +73,46 @@ export async function postEeveeChatMessage(
   env: Env,
   userId: string,
   text: string,
+  opts?: { id?: string; images?: ChatImageAttachment[] },
 ): Promise<{ id: string; at: number } | null> {
-  const cleaned = text.trim();
-  if (!cleaned) return null;
-  const id = crypto.randomUUID();
+  const cleaned = stripChatMarkdown(text, { preserveLinks: true }).trim();
+  const images = (opts?.images ?? []).filter(
+    (img) => Boolean(img?.id) && Boolean(img.url || (img.taskId && img.artifactId)),
+  );
+  if (!cleaned && images.length === 0) return null;
+  const deterministicId = typeof opts?.id === 'string' && opts.id.trim() ? opts.id.trim() : null;
+  const id = deterministicId ?? crypto.randomUUID();
   const at = Date.now();
+  const meta = images.length > 0 ? { images } : undefined;
+  let inserted = true;
   try {
     await ensureChatMessagesTable(env.DB);
-    await env.DB.prepare(
-      'insert into chat_messages (id, user_id, role, text, source, error, created_at) values (?, ?, ?, ?, ?, null, ?)',
-    )
-      .bind(id, userId, 'assistant', cleaned.slice(0, 16_000), 'text', at)
-      .run();
+    const verb = deterministicId ? 'insert or ignore' : 'insert';
+    const res = meta
+      ? await env.DB.prepare(
+          `${verb} into chat_messages (id, user_id, role, text, source, error, meta_json, created_at) values (?, ?, ?, ?, ?, null, ?, ?)`,
+        )
+          .bind(id, userId, 'assistant', cleaned.slice(0, 16_000), 'text', JSON.stringify(meta), at)
+          .run()
+      : await env.DB.prepare(
+          `${verb} into chat_messages (id, user_id, role, text, source, error, created_at) values (?, ?, ?, ?, ?, null, ?)`,
+        )
+          .bind(id, userId, 'assistant', cleaned.slice(0, 16_000), 'text', at)
+          .run();
+    if (deterministicId && typeof res.meta?.changes === 'number' && res.meta.changes === 0) {
+      inserted = false;
+    }
   } catch {
     // Non-fatal in minimal test envs without chat_messages table.
   }
 
+  if (!inserted) return null;
+
   await broadcastUserChatEvent(env, userId, {
     type: 'chat.upsert',
-    messages: [{ id, role: 'assistant', text: cleaned, source: 'text', at }],
+    messages: [{ id, role: 'assistant', text: cleaned, source: 'text', ...(meta ? { meta } : {}), at }],
   });
-  await sendPush(env, userId, { text: cleaned, urgency: 'timely' });
+  await sendPush(env, userId, { text: cleaned || 'Sent you an image', urgency: 'timely' });
   return { id, at };
 }
 

@@ -9,5 +9,5 @@
     "types": ["node"],
     "allowImportingTsExtensions": false
   },
-  "include": ["src/renderer/ui", "src/bridge.ts", "src/chat/types.ts"]
+  "include": ["src/renderer/ui", "src/bridge.ts", "src/chat/types.ts", "../server/src/client/types/novnc.d.ts"]
 }

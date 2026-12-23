@@ -289,7 +289,7 @@ test('runUnifiedChatTurn upgrades legacy desktop systemInstruction and strips ma
   assert.doesNotMatch(capturedSystem, /Use clear markdown formatting/i);
   assert.equal(
     result.reply,
-    'Looks like Google One has a 48-hour window on play.google.com — want me to try opening a ticket for u?',
+    'Looks like Google One has a 48-hour window on play.google.com, want me to try opening a ticket for u?',
   );
 });
 

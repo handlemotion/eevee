@@ -32,6 +32,7 @@ import {
   wakeFlyMachineIfConfigured,
 } from '../tasks/cloud-worker.js';
 import { resolveAutoPauseDecision } from '../tasks/computer-progress.js';
+import { reportTaskCompletionToChat } from '../tasks/completion-reply.js';
 import {
   broadcastTaskUpdated,
   postEeveeChatMessage,
@@ -145,6 +146,21 @@ export class TaskCoordinator extends DurableObject<Env> {
         const input = (await request.json()) as CompleteTaskInput;
         const result = await this.completeTask(input);
         return Response.json(result.body, { status: result.status });
+      }
+      if (request.method === 'GET' && url.pathname === '/vnc/viewer') {
+        const taskId = url.searchParams.get('taskId') ?? '';
+        const userId = url.searchParams.get('userId') ?? '';
+        return this.handleVncViewerWebSocket(request, taskId, userId);
+      }
+      if (request.method === 'GET' && url.pathname === '/vnc/worker') {
+        const taskId = url.searchParams.get('taskId') ?? '';
+        const viewerId = url.searchParams.get('viewerId') ?? '';
+        const computerId = url.searchParams.get('computerId') ?? '';
+        return this.handleVncWorkerWebSocket(request, taskId, viewerId, computerId);
+      }
+      if (request.method === 'GET' && url.pathname === '/vnc/pending') {
+        const taskId = url.searchParams.get('taskId') ?? '';
+        return Response.json(this.getPendingVncViewers(taskId));
       }
       return Response.json({ error: 'not_found' }, { status: 404 });
     } catch (error) {
@@ -691,10 +707,10 @@ export class TaskCoordinator extends DurableObject<Env> {
     if (!userId) return;
 
     const { results } = await this.env.DB.prepare(
-      "select id, status, updated_at as updatedAt, created_at as createdAt from tasks where user_id = ? and target in ('cloud', 'boat') and status in ('queued', 'running')",
+      "select id, status, description, updated_at as updatedAt, created_at as createdAt from tasks where user_id = ? and target in ('cloud', 'boat') and status in ('queued', 'running')",
     )
       .bind(userId)
-      .all<{ id: string; status: string; updatedAt: number; createdAt: number }>()
+      .all<{ id: string; status: string; description: string; updatedAt: number; createdAt: number }>()
       .catch(() => ({ results: [] }));
 
     const active = results ?? [];
@@ -708,18 +724,38 @@ export class TaskCoordinator extends DurableObject<Env> {
       const ageMs = now - (row.updatedAt || row.createdAt || now);
       if (row.status === 'queued') {
         if (ageMs >= QUEUED_TIMEOUT_MS) {
-          await this.failTask(row.id, "Eevee's Machine did not wake in time to claim this task.");
+          const timeoutMsg = "Eevee's Machine did not wake in time to claim this task.";
+          await this.failTask(row.id, timeoutMsg);
           await deleteTaskInputValues(this.env, userId, row.id).catch(() => {});
           await broadcastTaskUpdated(this.env, userId, { taskId: row.id, status: 'failed' });
+          await reportTaskCompletionToChat({
+            env: this.env,
+            userId,
+            taskId: row.id,
+            status: 'failed',
+            previousStatus: row.status,
+            description: row.description ?? '',
+            error: timeoutMsg,
+          }).catch(() => {});
         } else {
           if (ageMs >= QUEUED_RETRY_WAKE_MS) needsWakeRetry = true;
           remaining++;
         }
       } else if (row.status === 'running') {
         if (ageMs >= RUNNING_STALE_HEARTBEAT_MS) {
-          await this.failTask(row.id, "Eevee's Machine stopped responding mid-task (crash or timeout).");
+          const staleMsg = "Eevee's Machine stopped responding mid-task (crash or timeout).";
+          await this.failTask(row.id, staleMsg);
           await deleteTaskInputValues(this.env, userId, row.id).catch(() => {});
           await broadcastTaskUpdated(this.env, userId, { taskId: row.id, status: 'failed' });
+          await reportTaskCompletionToChat({
+            env: this.env,
+            userId,
+            taskId: row.id,
+            status: 'failed',
+            previousStatus: row.status,
+            description: row.description ?? '',
+            error: staleMsg,
+          }).catch(() => {});
         } else {
           remaining++;
         }
@@ -733,5 +769,146 @@ export class TaskCoordinator extends DurableObject<Env> {
     if (remaining > 0) {
       await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_INTERVAL_MS);
     }
+  }
+
+  // --- Live Cloud VNC WebSocket Relay (1:1 viewer <-> cloud worker TCP RFB pipe) ---
+
+  private handleVncViewerWebSocket(request: Request, taskId: string, userId: string): Response {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return Response.json({ error: 'upgrade_required' }, { status: 426 });
+    }
+    if (!taskId || !userId) {
+      return Response.json({ error: 'missing_params' }, { status: 400 });
+    }
+
+    const viewerId = crypto.randomUUID();
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server, ['vnc-viewer', `vnc-task:${taskId}`, `vnc-pair:${viewerId}`]);
+    server.serializeAttachment({
+      kind: 'vnc-viewer',
+      taskId,
+      viewerId,
+      userId,
+      connectedAt: Date.now(),
+    });
+
+    const requestedProtocols = (request.headers.get('sec-websocket-protocol') ?? '')
+      .split(',')
+      .map((p) => p.trim().toLowerCase())
+      .filter(Boolean);
+    const headers = new Headers();
+    if (requestedProtocols.includes('binary')) {
+      headers.set('sec-websocket-protocol', 'binary');
+    }
+
+    return new Response(null, { status: 101, webSocket: client, headers });
+  }
+
+  private handleVncWorkerWebSocket(
+    request: Request,
+    taskId: string,
+    viewerId: string,
+    computerId: string,
+  ): Response {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return Response.json({ error: 'upgrade_required' }, { status: 426 });
+    }
+    if (!taskId || !viewerId) {
+      return Response.json({ error: 'missing_params' }, { status: 400 });
+    }
+
+    const pairSockets = this.ctx.getWebSockets(`vnc-pair:${viewerId}`);
+    const hasViewer = pairSockets.some((ws) => {
+      try {
+        const att = ws.deserializeAttachment() as { kind?: string; taskId?: string } | null;
+        return att?.kind === 'vnc-viewer' && att.taskId === taskId;
+      } catch {
+        return false;
+      }
+    });
+    if (!hasViewer) {
+      return Response.json({ error: 'viewer_gone' }, { status: 410 });
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server, ['vnc-worker', `vnc-task:${taskId}`, `vnc-pair:${viewerId}`]);
+    server.serializeAttachment({
+      kind: 'vnc-worker',
+      taskId,
+      viewerId,
+      computerId,
+      connectedAt: Date.now(),
+    });
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private getPendingVncViewers(taskId: string): { viewerIds: string[]; activeViewerCount: number } {
+    if (!taskId) return { viewerIds: [], activeViewerCount: 0 };
+    const sockets = this.ctx.getWebSockets(`vnc-task:${taskId}`);
+    const viewerIds = new Set<string>();
+    const pairedWorkerIds = new Set<string>();
+    for (const ws of sockets) {
+      try {
+        const att = ws.deserializeAttachment() as { kind?: string; viewerId?: string } | null;
+        if (!att?.viewerId) continue;
+        if (att.kind === 'vnc-viewer') viewerIds.add(att.viewerId);
+        else if (att.kind === 'vnc-worker') pairedWorkerIds.add(att.viewerId);
+      } catch {}
+    }
+    const pending = Array.from(viewerIds).filter((id) => !pairedWorkerIds.has(id));
+    return { viewerIds: pending, activeViewerCount: viewerIds.size };
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    let viewerId: string | undefined;
+    try {
+      const att = ws.deserializeAttachment() as { viewerId?: string } | null;
+      viewerId = att?.viewerId;
+    } catch {
+      return;
+    }
+    if (!viewerId) return;
+
+    const peers = this.ctx.getWebSockets(`vnc-pair:${viewerId}`);
+    for (const peer of peers) {
+      if (peer === ws) continue;
+      try {
+        peer.send(message);
+      } catch {
+        try {
+          peer.close(1011, 'relay_send_failed');
+        } catch {}
+      }
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, _reason: string, _wasClean: boolean): Promise<void> {
+    this.closeVncPeer(ws, code === 1000 ? 1000 : 1001, 'peer_closed');
+    try {
+      ws.close(code, 'closed');
+    } catch {}
+  }
+
+  async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    this.closeVncPeer(ws, 1011, 'peer_error');
+    try {
+      ws.close(1011, 'error');
+    } catch {}
+  }
+
+  private closeVncPeer(ws: WebSocket, code: number, reason: string): void {
+    try {
+      const att = ws.deserializeAttachment() as { viewerId?: string } | null;
+      if (!att?.viewerId) return;
+      for (const peer of this.ctx.getWebSockets(`vnc-pair:${att.viewerId}`)) {
+        if (peer === ws) continue;
+        try {
+          peer.close(code, reason);
+        } catch {}
+      }
+    } catch {}
   }
 }

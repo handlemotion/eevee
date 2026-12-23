@@ -13,6 +13,7 @@ import {
 import type { Env } from '../env.js';
 
 const MAX_ARTIFACT_CONTENT_BYTES = 512_000;
+const MAX_IMAGE_ARTIFACT_BYTES = 920_000;
 
 interface ArtifactRow {
   id: string;
@@ -47,8 +48,13 @@ export async function upsertTaskArtifacts(
     const kind = normalizeArtifactKind(artifact.kind);
     const title = artifact.title.trim().slice(0, 160);
     if (!title || !artifact.content) continue;
+    const isImage = kind === 'image' || artifact.content.startsWith('data:image/');
+    if (isImage && artifact.content.length > MAX_IMAGE_ARTIFACT_BYTES) {
+      // Never slice a base64 image mid-stream; skip oversized uncompacted images instead of corrupting them.
+      continue;
+    }
     const content =
-      artifact.content.length > MAX_ARTIFACT_CONTENT_BYTES
+      !isImage && artifact.content.length > MAX_ARTIFACT_CONTENT_BYTES
         ? artifact.content.slice(0, MAX_ARTIFACT_CONTENT_BYTES)
         : artifact.content;
     const summary = (artifact.summary?.trim() || summaryOfArtifact(content, kind)).slice(0, 240);

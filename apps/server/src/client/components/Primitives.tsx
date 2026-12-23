@@ -21,8 +21,10 @@ export function Button({
         : variant === 'outline'
           ? 'border-[var(--auth-field-border)] bg-[var(--auth-field-bg)] text-[var(--ink)] hover:enabled:bg-[var(--auth-field-hover)] active:enabled:bg-[var(--auth-field-active)]'
           : variant === 'ink'
-            ? 'border-transparent bg-[var(--send-bg)] text-[var(--send-fg)] hover:enabled:bg-[var(--send-hover)] active:enabled:opacity-90'
+            ? 'border-transparent bg-[var(--send-bg)] text-[var(--send-fg)] hover:enabled:bg-[var(--send-hover)] active:enabled:opacity-90 disabled:bg-[var(--send-disabled-bg)] disabled:text-[var(--send-disabled-fg)]'
             : 'border-transparent bg-[var(--btn-bg)] text-[var(--text)] hover:enabled:bg-[var(--btn-hover)] active:enabled:bg-[var(--btn-pressed)]';
+
+  const disabledOpacityClass = variant === 'ink' ? '' : 'disabled:opacity-45';
 
   const sizeClass =
     size === 'lg'
@@ -34,7 +36,7 @@ export function Button({
   return (
     <button
       type={type}
-      className={`inline-flex shrink-0 items-center justify-center rounded-full border font-normal leading-none whitespace-nowrap cursor-pointer select-none transition-[background-color,border-color,color,transform,opacity] duration-150 ease-out active:enabled:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed ${sizeClass} ${variantClass} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center rounded-full border font-normal leading-none whitespace-nowrap cursor-pointer select-none transition-[background-color,border-color,color,transform,opacity] duration-150 ease-out active:enabled:scale-[0.98] ${disabledOpacityClass} disabled:cursor-not-allowed ${sizeClass} ${variantClass} ${className}`}
       {...props}
     />
   );

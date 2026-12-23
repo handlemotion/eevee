@@ -329,6 +329,16 @@ test('StreamingMarkdownCleaner strips markdown incrementally without losing link
   assert.equal(out, 'Check this out on play.google.com or [Apple](https://apple.com)');
 });
 
+test('StreamingMarkdownCleaner enforces hard ban on em-dashes across chunk boundaries', () => {
+  const cleaner = new StreamingMarkdownCleaner();
+  const pieces = ['no 10pm show ', '—', ' closest is 9:45pm', '—almost empty'];
+  let out = '';
+  for (const p of pieces) out += cleaner.push(p);
+  out += cleaner.flush();
+  assert.doesNotMatch(out, /—/);
+  assert.equal(out, 'no 10pm show, closest is 9:45pm, almost empty');
+});
+
 test('fetchFastWeather and runEdgeWebSearch hit in-isolate caches on repeated calls', async () => {
   clearAmbientCaches();
   clearEdgeWebSearchCache();

@@ -1,9 +1,116 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
-import { memo, useMemo, type MouseEvent } from 'react';
-import type { ChatAttachment, SyncedChatMessage } from '../api.js';
+import {
+  deriveTaskTitle,
+  type TaskArtifact,
+  type TaskArtifactSummary,
+  type TaskStep,
+  type TaskUpdateItem,
+} from '@eevee/shared';
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { MorphBubble } from './MorphBubble.js';
+import { MiniOrb } from './MiniOrb.js';
+import { EeveeOrb } from './Orb.js';
 import { StatusDot } from './Primitives.js';
+import { CHAT_CARD_WIDTH_CLASS, SmoothResize } from './SmoothResize.js';
+import { TaskOrbShader } from './TaskOrbShader.js';
+import { TaskPillShader } from './TaskPillShader.js';
+
+const artifactImageCache = new Map<string, string>();
+
+function isSafeImageSrc(src: string | undefined): src is string {
+  return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
+}
+
+function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
+  const cacheKey = image.taskId && image.artifactId ? `${image.taskId}:${image.artifactId}` : null;
+  const initialSrc = isSafeImageSrc(image.url)
+    ? image.url
+    : cacheKey
+      ? (artifactImageCache.get(cacheKey) ?? null)
+      : null;
+  const [src, setSrc] = useState<string | null>(initialSrc);
+  const [failed, setFailed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (src || failed || !cacheKey || !image.taskId || !image.artifactId) return;
+    let cancelled = false;
+    api<{ artifact?: { content?: string } }>(
+      `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`,
+    )
+      .then((res) => {
+        const content = res.artifact?.content;
+        if (cancelled) return;
+        if (!isSafeImageSrc(content)) {
+          setFailed(true);
+          return;
+        }
+        artifactImageCache.set(cacheKey, content);
+        setSrc(content);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [src, failed, cacheKey, image.taskId, image.artifactId]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded]);
+
+  if (failed) return null;
+
+  if (!src) {
+    return (
+      <div
+        aria-label={image.title || 'Loading image'}
+        className="h-[140px] w-[220px] animate-pulse rounded-[16px] bg-[var(--dork-bubble)]"
+      />
+    );
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setExpanded(true)}
+        className="block cursor-zoom-in overflow-hidden rounded-[16px] border border-[var(--card-border)] bg-[var(--dork-bubble)] p-0 text-left transition-opacity hover:opacity-95"
+      >
+        <img
+          src={src}
+          alt={image.title || 'Attachment'}
+          loading="lazy"
+          decoding="async"
+          className="block max-h-[260px] max-w-[300px] object-contain sm:max-w-[360px]"
+        />
+      </button>
+      {expanded ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={image.title || 'Image preview'}
+          onClick={() => setExpanded(false)}
+          className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <img
+            src={src}
+            alt={image.title || 'Attachment'}
+            className="max-h-[90vh] max-w-[92vw] rounded-[14px] object-contain shadow-2xl"
+          />
+        </div>
+      ) : null}
+    </>
+  );
+}
 
 export interface UserBubbleEntry {
   id: string;
@@ -35,6 +142,444 @@ export interface CallBubbleEntry {
   callCount?: number;
   totalDurationMs?: number;
 }
+
+export type TaskBubbleStatus =
+  | 'queued'
+  | 'provisioning'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface TaskBubbleEntry {
+  id: string;
+  kind: 'task';
+  taskId: string;
+  title?: string;
+  description: string;
+  target: 'cloud' | 'computer' | 'boat';
+  status: TaskBubbleStatus;
+  result?: string;
+  error?: string;
+  steps?: TaskStep[];
+  updates?: TaskUpdateItem[];
+  pauseMessage?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+}
+
+export function TaskStatusIcon({
+  status,
+  size = 16,
+}: {
+  status: TaskBubbleStatus;
+  size?: number;
+}) {
+  if (status === 'completed') {
+    return (
+      <svg
+        aria-hidden="true"
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        fill="none"
+        className="shrink-0 text-[#30d158]"
+      >
+        <path
+          d="M3.2 8.4L6.4 11.5L12.8 4.8"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (status === 'paused') {
+    return (
+      <svg
+        aria-hidden="true"
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        fill="none"
+        className="shrink-0 text-[#ff9f0a]"
+      >
+        <rect x="4" y="3.5" width="2.6" height="9" rx="1.1" fill="currentColor" />
+        <rect x="9.4" y="3.5" width="2.6" height="9" rx="1.1" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <svg
+        aria-hidden="true"
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        fill="none"
+        className="shrink-0 text-[#ff453a]"
+      >
+        <path
+          d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  if (status === 'cancelled') {
+    return (
+      <svg
+        aria-hidden="true"
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        fill="none"
+        className="shrink-0 text-white/45"
+      >
+        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.6" />
+        <path d="M5 11L11 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  // Queued / provisioning / running: black sphere with organic, asymmetric internal rim shader.
+  return <TaskOrbShader size={size} />;
+}
+
+function InlineTaskPreviewScreen({
+  entry,
+  onExpandBig,
+}: {
+  entry: TaskBubbleEntry;
+  onExpandBig: () => void;
+}) {
+  const isActive =
+    entry.status === 'queued' ||
+    entry.status === 'provisioning' ||
+    entry.status === 'running' ||
+    entry.status === 'paused';
+  const isCloud = entry.target === 'cloud' || entry.target === 'boat';
+  const showLiveVnc = isActive && isCloud;
+
+  const [vncState, setVncState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
+  const [frameSrc, setFrameSrc] = useState<string | null>(() => {
+    const cached = artifactImageCache.get(`task-frame:${entry.taskId}`);
+    return cached ?? null;
+  });
+  const [frameLoading, setFrameLoading] = useState(!showLiveVnc && !frameSrc);
+  const vncContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Live noVNC stream while task is active on cloud.
+  useEffect(() => {
+    if (!showLiveVnc) return;
+    const container = vncContainerRef.current;
+    if (!container) return;
+
+    let disposed = false;
+    let rfbRef: { disconnect: () => void } | null = null;
+    let disconnected = false;
+    setVncState('connecting');
+
+    void import('@novnc/novnc')
+      .then(({ default: RFB }) => {
+        if (disposed || !vncContainerRef.current) return;
+        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${wsProto}//${window.location.host}/v1/tasks/${encodeURIComponent(entry.taskId)}/vnc/ws`;
+        const rfb = new RFB(vncContainerRef.current, wsUrl, { wsProtocols: ['binary'] });
+        rfb.scaleViewport = true;
+        rfb.resizeSession = false;
+        rfb.viewOnly = true;
+        rfb.background = '#0d0d0f';
+        rfb.qualityLevel = 6;
+        rfb.compressionLevel = 2;
+        rfbRef = rfb;
+        rfb.addEventListener('connect', () => {
+          if (!disposed) setVncState('connected');
+        });
+        rfb.addEventListener('disconnect', () => {
+          disconnected = true;
+          if (!disposed) setVncState('disconnected');
+        });
+      })
+      .catch(() => {
+        if (!disposed) setVncState('disconnected');
+      });
+
+    return () => {
+      disposed = true;
+      if (rfbRef && !disconnected) {
+        try {
+          rfbRef.disconnect();
+        } catch {}
+      }
+    };
+  }, [showLiveVnc, entry.taskId]);
+
+  // Load last captured image frame for completed/inactive tasks.
+  useEffect(() => {
+    if (showLiveVnc) return;
+    if (frameSrc) {
+      setFrameLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setFrameLoading(true);
+    api<{ task?: { artifacts?: TaskArtifactSummary[] } }>(
+      `/v1/tasks/${encodeURIComponent(entry.taskId)}`,
+    )
+      .then(async (res) => {
+        if (cancelled) return;
+        const list = res.task?.artifacts ?? [];
+        let lastImg: TaskArtifactSummary | null = null;
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          if (list[i]!.kind === 'image') {
+            lastImg = list[i]!;
+            break;
+          }
+        }
+        if (!lastImg) return;
+        const artRes = await api<{ artifact?: TaskArtifact }>(
+          `/v1/tasks/${encodeURIComponent(entry.taskId)}/artifacts/${encodeURIComponent(lastImg.id)}`,
+        );
+        if (cancelled) return;
+        const content = artRes.artifact?.content;
+        if (isSafeImageSrc(content)) {
+          artifactImageCache.set(`task-frame:${entry.taskId}`, content);
+          setFrameSrc(content);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setFrameLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showLiveVnc, entry.taskId, frameSrc]);
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label="Open full task preview"
+      onClick={onExpandBig}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onExpandBig();
+        }
+      }}
+      className="relative h-full w-full cursor-pointer overflow-hidden"
+    >
+      {showLiveVnc ? (
+        <div className="relative h-full w-full bg-[#0d0d0f]">
+          <div ref={vncContainerRef} className="pointer-events-none h-full w-full" />
+          {vncState !== 'connected' ? (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0d0d0f] px-4 text-center">
+              <EeveeOrb size="sm" dark />
+              <span className="text-[12px] font-medium text-white/75">
+                {entry.status === 'queued' || entry.status === 'provisioning'
+                  ? "Waking Eevee's Machine…"
+                  : "Connecting to Eevee's Machine…"}
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : frameSrc ? (
+        <img
+          src={frameSrc}
+          alt={entry.title || entry.description}
+          draggable={false}
+          className="h-full w-full object-contain"
+        />
+      ) : frameLoading ? (
+        <div className="flex h-full w-full items-center justify-center bg-[#0d0d0f]">
+          <EeveeOrb size="sm" dark />
+        </div>
+      ) : (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0d0d0f] px-5 text-center text-white/60">
+          <TaskStatusIcon status={entry.status} size={22} />
+          <p className="m-0 line-clamp-2 max-w-[300px] text-[12.5px] leading-snug">
+            {entry.result?.trim() || entry.error || entry.description}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export const TaskBubble = memo(function TaskBubble({
+  entry,
+  isRun,
+  afterCall,
+  animate,
+  onClick,
+}: {
+  entry: TaskBubbleEntry;
+  isRun: boolean;
+  afterCall: boolean;
+  animate?: boolean;
+  onClick: (entry: TaskBubbleEntry) => void;
+}) {
+  const [inlineExpanded, setInlineExpanded] = useState(false);
+  // Keep the preview card surface & overlay mounted while shrinking back to pill size
+  // so shrink is 100% symmetric with grow (never vanishes on frame 1).
+  const [keepSurfaceMounted, setKeepSurfaceMounted] = useState(false);
+  const isRunning =
+    entry.status === 'queued' || entry.status === 'provisioning' || entry.status === 'running';
+  const label = useMemo(
+    () => deriveTaskTitle(entry.description, entry.title, 72),
+    [entry.description, entry.title],
+  );
+
+  const showExpandedSurface = inlineExpanded || keepSurfaceMounted;
+
+  const handleExpandInline = () => {
+    setKeepSurfaceMounted(true);
+    setInlineExpanded(true);
+  };
+
+  const handleMinimizeInline = (e: MouseEvent) => {
+    e.stopPropagation();
+    setInlineExpanded(false);
+  };
+
+  const pillContent = (
+    <>
+      {isRunning ? <TaskPillShader /> : null}
+      {isRunning ? (
+        <span className="relative z-10 inline-flex shrink-0 -translate-y-[1px]">
+          <MiniOrb size="2xs" dark />
+        </span>
+      ) : (
+        <TaskStatusIcon status={entry.status} size={15} />
+      )}
+      <span
+        className={`relative z-10 min-w-0 truncate ${
+          isRunning
+            ? 'eevee-task-shimmer'
+            : entry.status === 'cancelled'
+              ? 'text-white/55'
+              : 'text-white/95'
+        }`}
+      >
+        {label}
+      </span>
+    </>
+  );
+
+  return (
+    <div
+      className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex items-start ${
+        afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
+      }`}
+    >
+      {/* Never transition border-radius from 9999px (rounded-full) to 16px: 18px is already a
+          perfect pill at 36px height and interpolates 18px <-> 16px with zero corner cropping. */}
+      <SmoothResize
+        animateWidth
+        onSettled={() => {
+          if (!inlineExpanded) setKeepSurfaceMounted(false);
+        }}
+        className={
+          showExpandedSurface
+            ? `${CHAT_CARD_WIDTH_CLASS} border transition-[border-color,border-radius,background-color] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                inlineExpanded
+                  ? 'rounded-[16px] border-[var(--card-border)] bg-[var(--canvas-bg)]'
+                  : 'rounded-[18px] border-transparent bg-[var(--canvas-bg)]'
+              }`
+            : 'max-w-[86%] rounded-[18px] border border-transparent bg-transparent sm:max-w-[80%]'
+        }
+        overlay={
+          <>
+            {/* Live screen / last frame fills the animating outer box; unmounts silently after settle */}
+            {showExpandedSurface ? (
+              <div
+                className={`absolute inset-0 transition-opacity duration-250 ease-out ${
+                  inlineExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'
+                }`}
+              >
+                <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
+              </div>
+            ) : null}
+
+            {/* Single persistent task pill (never unmounts/remounts across grow, shrink, or settle — zero orb/shader flicker) */}
+            <div
+              className={`pointer-events-none absolute inset-x-0 z-10 flex items-center justify-center transition-[bottom,gap,padding] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                inlineExpanded ? 'bottom-2.5 gap-2 px-3' : 'bottom-0 gap-0 px-0'
+              }`}
+            >
+              <button
+                type="button"
+                title={inlineExpanded ? undefined : formatTimestamp(entry.createdAt)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (inlineExpanded) onClick(entry);
+                  else handleExpandInline();
+                }}
+                data-testid={`task-pill-${entry.taskId}`}
+                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
+                  isRunning ? 'pl-2.5' : 'pl-3.5 border border-white/[0.08]'
+                } ${inlineExpanded ? 'max-w-[calc(100%-42px)]' : 'max-w-full'}`}
+              >
+                {pillContent}
+              </button>
+
+              {showExpandedSurface ? (
+                <button
+                  type="button"
+                  aria-label="Minimize preview"
+                  title="Minimize"
+                  data-testid={`task-minimize-${entry.taskId}`}
+                  onClick={handleMinimizeInline}
+                  className={`pointer-events-auto inline-flex h-[34px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-[#161618]/95 text-white/85 backdrop-blur-md transition-[width,opacity,transform,background-color,color] duration-200 hover:bg-[#222226] hover:text-white active:scale-[0.94] ${
+                    inlineExpanded
+                      ? 'w-[34px] scale-100 border border-white/[0.1] opacity-100'
+                      : 'pointer-events-none w-0 scale-75 border-0 opacity-0'
+                  }`}
+                >
+                  <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M6.5 2.5V6.5H2.5M9.5 13.5V9.5H13.5"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              ) : null}
+            </div>
+          </>
+        }
+      >
+        {/* Lightweight sizer determines target dimensions for SmoothResize without duplicating orb/shader */}
+        {inlineExpanded ? (
+          <div
+            aria-hidden="true"
+            className="aspect-[16/10] w-[min(440px,calc(100vw-2rem))]"
+            data-testid={`task-inline-card-${entry.taskId}`}
+          />
+        ) : (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none invisible inline-flex max-w-full items-center gap-2.5 pr-4 py-[9px] text-[13.5px] leading-[1.3] font-medium ${
+              isRunning ? 'pl-2.5' : 'pl-3.5 border border-transparent'
+            }`}
+          >
+            <span className={`inline-block shrink-0 ${isRunning ? 'size-[18px]' : 'size-[15px]'}`} />
+            <span className="truncate">{label}</span>
+          </div>
+        )}
+      </SmoothResize>
+    </div>
+  );
+});
 
 function formatTimestamp(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -102,11 +647,11 @@ export const UserBubble = memo(function UserBubble({
   return (
     <div
       className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex flex-col items-end ${
-        afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'
+        afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
       {entry.attachments && entry.attachments.length > 0 ? (
-        <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
+        <div className="mb-2 flex flex-wrap justify-end gap-2">
           {entry.attachments.map((att) => (
             <img
               key={att.id}
@@ -169,26 +714,39 @@ export const AssistantBubble = memo(function AssistantBubble({
     />
   );
 
+  const images = entry.meta?.images ?? [];
+  const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
+
   return (
     <div
-      className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex items-end ${
-        afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'
+      className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex flex-col items-start ${
+        afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
-      {entry.streaming ? (
-        <MorphBubble
-          morphKey={entry.error ? 'error' : !entry.text ? 'typing' : 'text'}
-          data-selectable
-          title={formatTimestamp(entry.at)}
-          className={bubbleClass}
-        >
-          {body}
-        </MorphBubble>
-      ) : (
-        <div data-selectable title={formatTimestamp(entry.at)} className={bubbleClass}>
-          {body}
+      {images.length > 0 ? (
+        <div className={`${hasTextBubble ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
+          {images.map((img) => (
+            <AssistantImageAttachment key={img.id} image={img} />
+          ))}
         </div>
-      )}
+      ) : null}
+
+      {hasTextBubble ? (
+        entry.streaming ? (
+          <MorphBubble
+            morphKey={entry.error ? 'error' : !entry.text ? 'typing' : 'text'}
+            data-selectable
+            title={formatTimestamp(entry.at)}
+            className={bubbleClass}
+          >
+            {body}
+          </MorphBubble>
+        ) : (
+          <div data-selectable title={formatTimestamp(entry.at)} className={bubbleClass}>
+            {body}
+          </div>
+        )
+      ) : null}
     </div>
   );
 });

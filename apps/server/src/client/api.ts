@@ -249,6 +249,15 @@ export interface ChatAttachment {
   kind: 'image' | 'screen';
 }
 
+export interface ChatImageAttachment {
+  id: string;
+  title: string;
+  mimeType?: string;
+  url?: string;
+  taskId?: string;
+  artifactId?: string;
+}
+
 export interface SyncedChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'call';
@@ -262,6 +271,7 @@ export interface SyncedChatMessage {
     title?: string;
     dismissed?: boolean;
     mcpRequest?: McpConnectRequestView;
+    images?: ChatImageAttachment[];
   };
   at: number;
 }

@@ -162,7 +162,8 @@ export function buildCloudTaskPrompt(opts: {
   const taskProtocolHint =
     '\n\nTask progress & deliverables:\n' +
     '- Start by creating a short 2–6 step checklist using `eevee-todo set \'[{"content":"...","status":"in_progress"},{"content":"...","status":"pending"}]\'` (and optionally `eevee-todo title "<4-6 word title>"`). Update each step with `eevee-todo update <1-based-index> completed` (or `in_progress`) as you work.\n' +
-    '- When you produce a reusable deliverable (a report/summary doc, structured Markdown table, screenshot/image, or generated file), save it with `eevee-artifact save --kind doc|table|image|file --title "..." --content "..."` (or `--file /path/to/file`).\n\n' +
+    '- When you produce a reusable deliverable (a report/summary doc, structured Markdown table, screenshot/image, or generated file), save it with `eevee-artifact save --kind doc|table|image|file --title "..." --content "..."` (or `--file /path/to/file`).\n' +
+    '- Visual screenshots (REQUIRED for seat maps, seat lists, showtime/availability grids, charts, booking confirmations, webpage previews, or UI checks): ALWAYS capture a clean screenshot before finishing. Dismiss any cookie banners or popups first, wait for the content to finish rendering, crop tightly around the relevant subject (skipping empty margins and browser chrome) at crisp legible resolution, and save it with `eevee-artifact save --kind image --title "..." --file /path/to/image.png`. Saved image artifacts are attached directly to Eevee\'s chat reply so the user sees the visual directly instead of reading a long wall of text.\n\n' +
     interactiveSection;
   const resumeSection = opts.resume
     ? `\n\n[Resuming paused task on Eevee's Machine]\n` +

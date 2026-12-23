@@ -733,8 +733,9 @@ test('eval[plain-text]: runUnifiedChatTurn enforces no-markdown persona and stri
 
     assert.equal(result.ok, true);
     assert.match(capturedSystem, /NO markdown styling/i);
-    assert.doesNotMatch(result.reply, /\*\*|##|`/);
-    assert.equal(result.reply, 'Summary\nSent the invoice from billing@acme.co — all set.');
+    assert.match(capturedSystem, /HARD BAN on em-dashes/i);
+    assert.doesNotMatch(result.reply, /\*\*|##|`|—/);
+    assert.equal(result.reply, 'Summary\nSent the invoice from billing@acme.co, all set.');
   } finally {
     db.close();
   }

@@ -4,10 +4,8 @@ import { IconMicrophoneOff } from '@central-icons-react/round-filled-radius-2-st
 import { IconArrowDown } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowDown';
 import { IconArrowLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowLeft';
 import { IconArrowRotateClockwise } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowRotateClockwise';
-import { IconMagnifyingGlass2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconMagnifyingGlass2';
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
-  deriveTaskTitle,
   type ConfirmationRequest,
   type InputRequestView,
   type McpConnectRequestView,
@@ -27,7 +25,7 @@ import {
   type SessionUser,
   type SyncedChatMessage,
 } from '../api.js';
-import { AssistantBubble, CallBubble, UserBubble } from '../components/ChatBubbles.js';
+import { AssistantBubble, CallBubble, TaskBubble, UserBubble } from '../components/ChatBubbles.js';
 import { ComposerCard } from '../components/ComposerCard.js';
 import { ScrollToBottomButton } from '../components/ScrollToBottomButton.js';
 import { markMcpVerified, MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../lib/mcp-events.js';
@@ -35,7 +33,8 @@ import { InputRequestCard } from '../components/InputRequestCard.js';
 import { McpConnectCard } from '../components/McpConnectCard.js';
 import { MiniOrb } from '../components/MiniOrb.js';
 import { PausedTaskCard } from '../components/PausedTaskCard.js';
-import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot } from '../components/Primitives.js';
+import { Button } from '../components/Primitives.js';
+import { TasksPage } from '../components/TasksPage.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from '../components/SmoothHeight.js';
 import { notify } from '../components/Toast.js';
 import { controlLocalTv, getLocalBridgeStatus, type LocalBridgeStatus } from '../local-tv.js';
@@ -46,9 +45,13 @@ import type { SettingsTab } from './SettingsPage.js';
 
 const loadSettingsPage = () => import('./SettingsPage.js');
 const loadTaskDetailView = () => import('../components/TaskDetailView.js');
+const loadTaskPreviewModal = () => import('../components/TaskPreviewModal.js');
 
 const SettingsPage = lazy(() => loadSettingsPage().then((m) => ({ default: m.SettingsPage })));
 const TaskDetailView = lazy(() => loadTaskDetailView().then((m) => ({ default: m.TaskDetailView })));
+const TaskPreviewModal = lazy(() =>
+  loadTaskPreviewModal().then((m) => ({ default: m.TaskPreviewModal })),
+);
 
 type TaskStatus = 'queued' | 'provisioning' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -245,31 +248,6 @@ function formatTimestamp(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-function formatSidebarDate(ms: number): string {
-  const date = new Date(ms);
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (sameDay) return formatTimestamp(ms);
-
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (
-    date.getFullYear() === yesterday.getFullYear() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getDate() === yesterday.getDate()
-  ) {
-    return 'Yesterday';
-  }
-  const diffDays = Math.floor((now.getTime() - date.getTime()) / 86_400_000);
-  if (diffDays < 7) {
-    return date.toLocaleDateString([], { weekday: 'long' });
-  }
-  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-}
-
 function mapCloudTaskSummary(t: CloudTaskSummary): TaskChatEntry {
   return {
     id: `task-${t.id}`,
@@ -307,30 +285,13 @@ function isTaskActive(status: TaskStatus): boolean {
   return status === 'queued' || status === 'provisioning' || status === 'running' || status === 'paused';
 }
 
-function taskStatusLabel(status: TaskStatus): string {
-  switch (status) {
-    case 'queued':
-      return 'Queued';
-    case 'provisioning':
-      return 'Starting';
-    case 'running':
-      return 'Running';
-    case 'paused':
-      return 'Waiting';
-    case 'completed':
-      return 'Completed';
-    case 'failed':
-      return 'Failed';
-    case 'cancelled':
-      return 'Cancelled';
-  }
-}
-
 /** A pause this long between messages starts a new conversation (gets a time divider). */
 const SESSION_GAP_MS = 60 * 60_000;
 
 function timelineItemAt(item: TimelineItem): number {
-  return item.kind === 'call' ? item.startedAt : item.at;
+  if (item.kind === 'call') return item.startedAt;
+  if (item.kind === 'task') return item.createdAt;
+  return item.at;
 }
 
 /**
@@ -465,12 +426,14 @@ type TimelineItem =
   | UserChatEntry
   | AssistantChatEntry
   | CallChatEntry
+  | TaskChatEntry
   | InputRequestTimelineItem
   | McpRequestTimelineItem;
 
 function isAssistantTimelineItem(item: TimelineItem | undefined): boolean {
   return (
     item?.kind === 'assistant' ||
+    item?.kind === 'task' ||
     item?.kind === 'input_request' ||
     item?.kind === 'mcp_request'
   );
@@ -480,10 +443,11 @@ function isAssistantTimelineItem(item: TimelineItem | undefined): boolean {
  * Builds the unified chat timeline, keeping native `call` entries as call rows,
  * folding legacy consecutive `source === 'voice'` bubbles into call rows,
  * converting MCP connect messages into single-message cards, and interleaving
- * secure input request cards chronologically as single assistant-side messages.
+ * task pills and secure input request cards chronologically as assistant-side rows.
  */
 function buildTimelineItems(
   entries: AnyChatEntry[],
+  tasks: readonly TaskChatEntry[],
   inputRequests: readonly InputRequestView[],
   hasMoreMessages: boolean,
 ): TimelineItem[] {
@@ -581,6 +545,19 @@ function buildTimelineItems(
     merged.push(item);
   }
 
+  // Interleave task pills chronologically as compact assistant-side rows.
+  for (const task of tasks) {
+    if (
+      hasMoreMessages &&
+      Number.isFinite(oldestMessageAt) &&
+      !isTaskActive(task.status) &&
+      task.createdAt < oldestMessageAt
+    ) {
+      continue;
+    }
+    merged.push(task);
+  }
+
   // Interleave secure input request cards chronologically as single messages.
   for (const req of inputRequests) {
     if (
@@ -670,6 +647,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSection, setActiveSection] = useState<ActiveSection>(getInitialSection);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [previewTaskId, setPreviewTaskId] = useState<string | null>(null);
   const [stickToBottom, setStickToBottom] = useState(true);
   const [composerHeight, setComposerHeight] = useState(76);
   const [settingsMounted, setSettingsMounted] = useState(() => {
@@ -720,11 +698,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const notifiedMcpAuthIdsRef = useRef<Set<string>>(new Set());
   const lastMcpVerifyAtRef = useRef<number>(0);
 
-  const conversation = useMemo(
-    () => buildTimelineItems(chatState.entries, inputRequests, hasMoreMessages),
-    [chatState.entries, inputRequests, hasMoreMessages],
-  );
-
   const tasks = useMemo(() => {
     const byKey = new Map<string, TaskChatEntry>();
     for (const entry of chatState.entries) {
@@ -748,16 +721,18 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     });
   }, [chatState.entries, desktopCloudTasks, isDesktop]);
 
-  const filteredTasks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return tasks;
-    return tasks.filter(
-      (task) =>
-        task.description.toLowerCase().includes(q) ||
-        (task.output && task.output.toLowerCase().includes(q)) ||
-        taskStatusLabel(task.status).toLowerCase().includes(q),
-    );
-  }, [tasks, searchQuery]);
+  const conversation = useMemo(
+    () => buildTimelineItems(chatState.entries, tasks, inputRequests, hasMoreMessages),
+    [chatState.entries, tasks, inputRequests, hasMoreMessages],
+  );
+
+  const previewTask = useMemo(
+    () =>
+      previewTaskId
+        ? tasks.find((t) => t.id === previewTaskId || t.taskId === previewTaskId) ?? null
+        : null,
+    [tasks, previewTaskId],
+  );
 
   const selectedTask = useMemo(
     () => (selectedTaskId ? tasks.find((t) => t.id === selectedTaskId) ?? null : null),
@@ -2070,8 +2045,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   }, []);
 
   const activeTaskCount = useMemo(() => tasks.filter((t) => isTaskActive(t.status)).length, [tasks]);
-  const activeFilteredTasks = useMemo(() => filteredTasks.filter((t) => isTaskActive(t.status)), [filteredTasks]);
-  const pastFilteredTasks = useMemo(() => filteredTasks.filter((t) => !isTaskActive(t.status)), [filteredTasks]);
   const chatPausedTasks = useMemo(() => {
     const pendingInputIds = new Set(
       inputRequests.filter((r) => r.status === 'pending').map((r) => r.id),
@@ -2146,6 +2119,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                   onResume={(t, msg) => void handleResumeTask(t as TaskChatEntry, msg)}
                   onInputResolved={handleInputResolved}
                   onCancel={() => void handleCancelTask(selectedTask)}
+                  onOpenPreview={(t) => setPreviewTaskId(t.id)}
                   onOpenExternal={(url) => {
                     if (bridge?.openExternal) void bridge.openExternal(url);
                     else window.open(url, '_blank', 'noopener,noreferrer');
@@ -2156,112 +2130,17 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
             {/* Tasks list page (accessible from top rail) */}
             {!selectedTask && activeSection === 'tasks' ? (
-              <div
-                ref={tasksScrollRef}
-                onScroll={(e) => handleSettingsScrollTop(e.currentTarget.scrollTop)}
-                className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 pt-[76px] pb-8 sm:px-6 sm:pt-[84px] sm:pb-12"
-              >
-                <div className="mx-auto flex w-full max-w-[520px] flex-col gap-5">
-                  <label className="flex h-9 w-full cursor-text items-center gap-2 rounded-[10px] bg-[var(--input-bg)] px-3 text-[13.5px] text-[var(--muted)]">
-                    <IconMagnifyingGlass2 size={15} aria-hidden="true" className="shrink-0" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search tasks"
-                      aria-label="Search tasks"
-                      className="w-full cursor-text border-0 bg-transparent p-0 text-[13.5px] text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
-                    />
-                  </label>
-
-                  {filteredTasks.length === 0 ? (
-                    <SettingsSection title="Tasks">
-                      <SettingsCard>
-                        <div className="px-4 py-8 text-center">
-                          <div className="text-[13.5px] font-medium text-[var(--ink)]">
-                            {searchQuery.trim() ? 'No matching tasks' : 'No tasks yet'}
-                          </div>
-                          <div className="mt-1 text-[12.5px] text-[var(--muted)]">
-                            {searchQuery.trim()
-                              ? 'Try a different search term.'
-                              : 'Ask Eevee to run a background task on your Mac or in the cloud.'}
-                          </div>
-                        </div>
-                      </SettingsCard>
-                    </SettingsSection>
-                  ) : (
-                    <>
-                      {activeFilteredTasks.length > 0 ? (
-                        <SettingsSection title="Active">
-                          <SettingsCard>
-                            {activeFilteredTasks.map((task, idx) => (
-                              <div key={task.id}>
-                                {idx > 0 ? <RowDivider /> : null}
-                                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-[var(--row-hover)]">
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedTaskId(task.id)}
-                                    className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 border-0 bg-transparent p-0 text-left"
-                                  >
-                                    <div className="flex items-center gap-2">
-                                      <StatusDot tone={task.status === 'paused' ? 'signing_in' : 'connected'} />
-                                      <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
-                                        {deriveTaskTitle(task.description, task.title)}
-                                      </span>
-                                    </div>
-                                    <span className="text-[12px] text-[var(--muted)]">
-                                      {taskStatusLabel(task.status)}
-                                      {task.status === 'paused' && task.pauseMessage ? ` · ${task.pauseMessage}` : ''} ·{' '}
-                                      {formatSidebarDate(task.createdAt)} ·{' '}
-                                      {task.target === 'computer' ? computerTargetLabel : 'Cloud'}
-                                    </span>
-                                  </button>
-                                  {task.status === 'paused' ? (
-                                    <Button variant="primary" onClick={() => void handleResumeTask(task)}>
-                                      Continue
-                                    </Button>
-                                  ) : null}
-                                  <Button onClick={() => void handleCancelTask(task)}>Cancel</Button>
-                                </div>
-                              </div>
-                            ))}
-                          </SettingsCard>
-                        </SettingsSection>
-                      ) : null}
-
-                      {pastFilteredTasks.length > 0 ? (
-                        <SettingsSection title={activeFilteredTasks.length > 0 ? 'History' : 'Tasks'}>
-                          <SettingsCard>
-                            {pastFilteredTasks.map((task, idx) => (
-                              <div key={task.id}>
-                                {idx > 0 ? <RowDivider /> : null}
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedTaskId(task.id)}
-                                  className="flex w-full cursor-pointer items-center justify-between gap-3 border-0 bg-transparent px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--row-hover)]"
-                                >
-                                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                    <div className="flex items-center gap-2">
-                                      {task.status === 'failed' ? <StatusDot tone="error" /> : null}
-                                      <span className="truncate text-[13.5px] font-medium text-[var(--ink)]">
-                                        {task.description}
-                                      </span>
-                                    </div>
-                                    <span className="text-[12px] text-[var(--muted)]">
-                                      {taskStatusLabel(task.status)} · {formatSidebarDate(task.finishedAt ?? task.updatedAt)} ·{' '}
-                                      {task.target === 'computer' ? computerTargetLabel : 'Cloud'}
-                                    </span>
-                                  </div>
-                                </button>
-                              </div>
-                            ))}
-                          </SettingsCard>
-                        </SettingsSection>
-                      ) : null}
-                    </>
-                  )}
-                </div>
-              </div>
+              <TasksPage
+                tasks={tasks}
+                searchQuery={searchQuery}
+                onSearchQueryChange={setSearchQuery}
+                computerTargetLabel={computerTargetLabel}
+                scrollRef={tasksScrollRef}
+                onScrollTopChange={handleSettingsScrollTop}
+                onSelectTask={(taskId) => setSelectedTaskId(taskId)}
+                onResumeTask={(task) => void handleResumeTask(task as TaskChatEntry)}
+                onCancelTask={(task) => void handleCancelTask(task as TaskChatEntry)}
+              />
             ) : null}
 
             {/* Embedded Settings sections (General / Connections / Vault) */}
@@ -2402,6 +2281,20 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                               beforeDivider={nextStartsSession}
                             />
                           );
+                        } else if (entry.kind === 'task') {
+                          const isRun = !newSession && isAssistantTimelineItem(prev);
+                          const afterCall = prev?.kind === 'call' || newSession;
+                          const shouldAnimate = animatedEntryIdsRef.current.has(entry.id);
+                          row = (
+                            <TaskBubble
+                              key={entry.id}
+                              entry={entry}
+                              isRun={isRun}
+                              afterCall={afterCall}
+                              animate={shouldAnimate}
+                              onClick={(t) => setPreviewTaskId(t.id)}
+                            />
+                          );
                         } else if (entry.kind === 'input_request' || entry.kind === 'mcp_request') {
                           const isRun = !newSession && isAssistantTimelineItem(prev);
                           const afterCall = prev?.kind === 'call' || newSession;
@@ -2410,7 +2303,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                             <div
                               key={entry.id}
                               className={`chat-row ${shouldAnimate ? 'animate-rise-in ' : ''}flex items-end ${
-                                afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'
+                                afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
                               }`}
                             >
                               {entry.kind === 'input_request' ? (
@@ -2471,7 +2364,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                       })}
 
                       {chatPausedTasks.length > 0 ? (
-                        <div className="mt-1 flex flex-col gap-1">
+                        <div className="mt-2 flex flex-col gap-2">
                           {chatPausedTasks.map((task) => (
                             <div key={task.id} className="chat-row flex items-end">
                               <PausedTaskCard
@@ -2699,6 +2592,23 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           </>
         }
       />
+
+      {previewTask ? (
+        <Suspense fallback={null}>
+          <TaskPreviewModal
+            task={previewTask}
+            onClose={() => setPreviewTaskId(null)}
+            onOpenDetails={(t) => {
+              setSelectedTaskId(t.id);
+              setActiveSection('tasks');
+            }}
+            onOpenExternal={(url) => {
+              if (bridge?.openExternal) void bridge.openExternal(url);
+              else window.open(url, '_blank', 'noopener,noreferrer');
+            }}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

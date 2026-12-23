@@ -1,11 +1,15 @@
-import { rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import type { VpsWorkerConfig } from './config.js';
 import {
   executeCloudTask,
   type ClaimedCloudTask,
   type TaskExecutionResult,
 } from './executor.js';
+import { VncBridgeManager } from './vnc-bridge.js';
 
 export const VPS_WORKER_CAPABILITIES = [
   'cloud-worker',
@@ -36,12 +40,45 @@ export interface VpsCloudWorkerOptions {
   onIdleShutdown?: () => void;
 }
 
+const execFileAsync = promisify(execFile);
+
+/** Best-effort final screen capture from DISPLAY (compact JPEG data URL <= 650 KB) so completed tasks have a visual preview frame. */
+async function captureDisplayFrame(display: string | undefined, taskId: string): Promise<string | undefined> {
+  if (!display) return undefined;
+  const safeId = taskId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'task';
+  const outPath = join(tmpdir(), `eevee-frame-${safeId}-${Date.now()}.jpg`);
+  const env = { ...process.env, DISPLAY: display };
+  const attempts: Array<[string, string[]]> = [
+    ['scrot', ['-q', '78', '-o', outPath]],
+    ['import', ['-window', 'root', '-quality', '78', outPath]],
+    ['ffmpeg', ['-y', '-loglevel', 'error', '-f', 'x11grab', '-i', display, '-frames:v', '1', '-q:v', '5', outPath]],
+  ];
+  try {
+    for (const [cmd, args] of attempts) {
+      try {
+        await execFileAsync(cmd, args, { env, timeout: 2_500 });
+        const buf = readFileSync(outPath);
+        if (buf.length > 0 && buf.length <= 650_000) {
+          return `data:image/jpeg;base64,${buf.toString('base64')}`;
+        }
+        return undefined;
+      } catch {
+        // Try next available capture tool
+      }
+    }
+    return undefined;
+  } finally {
+    rmSync(outPath, { force: true });
+  }
+}
+
 export class VpsCloudWorker {
   private readonly config: VpsWorkerConfig;
   private readonly fetchImpl: typeof fetch;
   private readonly executeTask: typeof executeCloudTask;
   private readonly logger: VpsWorkerLogger;
   private readonly onIdleShutdown: (() => void) | undefined;
+  private readonly vncBridge: VncBridgeManager;
   private readonly activeTasks = new Map<string, AbortController>();
   private running = false;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -57,6 +94,7 @@ export class VpsCloudWorker {
     this.executeTask = opts.executeTask ?? executeCloudTask;
     this.logger = opts.logger ?? defaultLogger;
     this.onIdleShutdown = opts.onIdleShutdown;
+    this.vncBridge = new VncBridgeManager(this.config, this.logger);
     this.currentDelayMs = this.config.pollIntervalMs;
   }
 
@@ -132,6 +170,7 @@ export class VpsCloudWorker {
       this.logger.warn(`Stopping active task ${taskId}...`);
       ctrl.abort();
     }
+    this.vncBridge.stopAll();
   }
 
   private startWatchdog(): void {
@@ -226,19 +265,49 @@ export class VpsCloudWorker {
     const workerId = encodeURIComponent(this.config.workerId);
     const encTaskId = encodeURIComponent(taskId);
 
-    const result = await this.executeTask(this.config, claimed, {
-      signal,
-      onProgress: async (delta) => {
-        const res = await this.api<{ ok?: boolean; cancelled?: boolean }>(
-          `/v1/computers/${workerId}/tasks/${encTaskId}/progress`,
-          {
-            method: 'POST',
-            body: delta,
-          },
-        );
-        return { cancelled: Boolean(res.cancelled) };
-      },
-    });
+    const connectPendingViewers = (viewerIds: unknown) => {
+      if (!Array.isArray(viewerIds)) return;
+      for (const id of viewerIds) {
+        if (typeof id === 'string' && id) {
+          this.vncBridge.connectViewer(taskId, id);
+        }
+      }
+    };
+
+    // Poll for live VNC viewers every 1.5s while the task runs so opening the preview
+    // connects quickly even during silent model thinking periods.
+    const vncPollTimer = setInterval(() => {
+      if (signal.aborted) return;
+      void this.api<{ viewerIds?: string[] }>(
+        `/v1/computers/${workerId}/tasks/${encTaskId}/vnc/pending`,
+      )
+        .then((res) => connectPendingViewers(res.viewerIds))
+        .catch(() => {});
+    }, 1_500);
+    vncPollTimer.unref?.();
+
+    let result: TaskExecutionResult;
+    try {
+      result = await this.executeTask(this.config, claimed, {
+        signal,
+        onProgress: async (delta) => {
+          const res = await this.api<{ ok?: boolean; cancelled?: boolean; vncViewerIds?: string[] }>(
+            `/v1/computers/${workerId}/tasks/${encTaskId}/progress`,
+            {
+              method: 'POST',
+              body: delta,
+            },
+          );
+          connectPendingViewers(res.vncViewerIds);
+          return { cancelled: Boolean(res.cancelled) };
+        },
+      });
+    } finally {
+      clearInterval(vncPollTimer);
+      this.vncBridge.closeTask(taskId);
+    }
+
+    const finalFrame = await captureDisplayFrame(this.config.display, taskId).catch(() => undefined);
 
     try {
       const completeRes = await this.api<{ ok?: boolean; taskId?: string; status?: string }>(
@@ -251,6 +320,7 @@ export class VpsCloudWorker {
             stderr: result.stderr,
             exitCode: result.exitCode,
             error: result.error,
+            ...(finalFrame ? { finalFrame } : {}),
           },
         },
       );
