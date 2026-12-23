@@ -2395,10 +2395,6 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle('granola:stop-chat-stream', () => {
-    chatService.stopStreaming();
-  });
-
   ipcMain.handle('granola:cancel-chat-task', async (_event, entryId: string) => {
     await chatService.cancelTask(entryId);
   });

@@ -28,11 +28,9 @@ interface ChatApi {
   load: LoadState;
   retry(): void;
   entries: ChatEntry[];
-  streaming: boolean;
   hasMore: boolean;
   loadOlder(): void;
   send(text: string, attachments?: ChatAttachment[], replyTo?: ReplyTo): void;
-  stop(): void;
   saveCall(record: CallRecord): void;
 }
 
@@ -249,8 +247,6 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
       });
   }, [entries, hasMore]);
 
-  const stop = useCallback(() => abort.current?.abort(), []);
-
   const send = useCallback(
     (text: string, attachments: ChatAttachment[] = [], replyTo?: ReplyTo) => {
       const prompt = text.trim();
@@ -420,8 +416,8 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
   }, [bootstrap]);
 
   const chat = useMemo<ChatApi>(
-    () => ({ load, retry, entries, streaming: streamingId !== null, hasMore, loadOlder, send, stop, saveCall }),
-    [load, retry, entries, streamingId, hasMore, loadOlder, send, stop, saveCall],
+    () => ({ load, retry, entries, hasMore, loadOlder, send, saveCall }),
+    [load, retry, entries, hasMore, loadOlder, send, saveCall],
   );
   const account = useMemo<AccountApi>(
     () => ({

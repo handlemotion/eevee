@@ -12,7 +12,9 @@ import { createPortal } from 'react-dom';
 import type { ChatAttachment } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import type { AssistantBubbleEntry, UserBubbleEntry } from './ChatBubbles.js';
+import { MAX_CHAT_IMAGES, readChatImages } from '../lib/chat-images.js';
 import { ComposerCard } from './ComposerCard.js';
+import { ImageDropZone } from './ImageDropZone.js';
 import { MiniOrb } from './MiniOrb.js';
 
 export interface ActiveReplyThread {
@@ -41,21 +43,17 @@ const BUBBLE_STYLE = {
 export function ReplyThreadOverlay({
   thread,
   entries,
-  isStreaming,
   isDesktop = false,
   alignCloseLeft = false,
   onSend,
-  onStop,
   onBubbleClick,
   onClose,
 }: {
   thread: ActiveReplyThread;
   entries: Array<UserBubbleEntry | AssistantBubbleEntry>;
-  isStreaming: boolean;
   isDesktop?: boolean;
   alignCloseLeft?: boolean;
   onSend: (text: string, attachments: ChatAttachment[], replyTo: ReplyTo) => void;
-  onStop: () => void;
   onBubbleClick: (event: MouseEvent<HTMLDivElement>) => void;
   onClose: () => void;
 }) {
@@ -185,35 +183,20 @@ export function ReplyThreadOverlay({
     setAttachments([]);
   };
 
+  const addImages = (images: ChatAttachment[]) =>
+    setAttachments((prev) => [...prev, ...images].slice(0, MAX_CHAT_IMAGES));
+
+  const addFiles = (files: File[]) => {
+    void readChatImages(files, attachments.length).then(addImages);
+    inputRef.current?.focus();
+  };
+
   const handlePickImages = () => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
     input.multiple = true;
-    input.onchange = () => {
-      const files = Array.from(input.files ?? []).slice(0, 6 - attachments.length);
-      for (const file of files) {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = typeof reader.result === 'string' ? reader.result : '';
-          const comma = result.indexOf(',');
-          if (comma === -1) return;
-          setAttachments((prev) =>
-            [
-              ...prev,
-              {
-                id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                name: file.name || 'Image',
-                mimeType: file.type || 'image/jpeg',
-                dataBase64: result.slice(comma + 1),
-                kind: 'image' as const,
-              },
-            ].slice(0, 6),
-          );
-        };
-        reader.readAsDataURL(file);
-      }
-    };
+    input.onchange = () => addFiles(Array.from(input.files ?? []));
     input.click();
   };
 
@@ -326,6 +309,8 @@ export function ReplyThreadOverlay({
         </div>
       </div>
 
+      <ImageDropZone onDrop={addFiles} />
+
       {/* Bottom Reply composer: exact same width as main chat composer */}
       <div
         ref={composerRef}
@@ -338,12 +323,10 @@ export function ReplyThreadOverlay({
           attachments={attachments}
           onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
           onPickImages={handlePickImages}
-          onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
+          onAddImages={addImages}
           placeholder="Reply"
           onSubmit={handleSubmit}
-          onStop={onStop}
           onEscape={dismiss}
-          isStreaming={isStreaming}
           autoFocus={thread.autoFocus}
         />
       </div>

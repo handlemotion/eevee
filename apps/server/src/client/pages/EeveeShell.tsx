@@ -45,9 +45,11 @@ import {
   type UserBubbleEntry,
 } from '../components/ChatBubbles.js';
 import { ComposerCard } from '../components/ComposerCard.js';
+import { ImageDropZone } from '../components/ImageDropZone.js';
 import { MessageMenu } from '../components/MessageMenu.js';
 import { ReplyThreadOverlay, type ActiveReplyThread } from '../components/ReplyThreadOverlay.js';
 import { ScrollToBottomButton } from '../components/ScrollToBottomButton.js';
+import { MAX_CHAT_IMAGES, readChatImages } from '../lib/chat-images.js';
 import { markMcpVerified, MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../lib/mcp-events.js';
 import { InputRequestCard } from '../components/InputRequestCard.js';
 import { McpConnectCard } from '../components/McpConnectCard.js';
@@ -191,7 +193,6 @@ interface DesktopBridge {
     thinking: 'auto' | 'fast' | 'deep';
     attachments?: ChatAttachment[];
   }): Promise<void>;
-  stopChatStream(): Promise<void>;
   cancelChatTask(entryId: string): Promise<void>;
   deleteChatEntry?(entryId: string): Promise<void>;
   pickImageAttachments(): Promise<ChatAttachment[]>;
@@ -1629,15 +1630,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     return () => ro.disconnect();
   }, [activeSection, selectedTask, snapChatToBottom]);
 
-  const handleStopStream = useCallback(() => {
-    if (bridge) {
-      void bridge.stopChatStream();
-      return;
-    }
-    webAbortRef.current?.abort();
-    webAbortRef.current = null;
-  }, [bridge]);
-
   const handleSubmit = async (
     overrideText?: string,
     overrideAttachments?: ChatAttachment[],
@@ -1905,11 +1897,19 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     }
   };
 
+  const addImages = (images: ChatAttachment[]) =>
+    setAttachments((prev) => [...prev, ...images].slice(0, MAX_CHAT_IMAGES));
+
+  const addFiles = (files: File[]) => {
+    void readChatImages(files, attachments.length).then(addImages);
+    inputRef.current?.focus();
+  };
+
   const handlePickImages = async () => {
     if (bridge) {
       const picked = await bridge.pickImageAttachments();
       if (picked.length > 0) {
-        setAttachments((prev) => [...prev, ...picked].slice(0, 6));
+        addImages(picked);
       }
       inputRef.current?.focus();
       return;
@@ -1918,31 +1918,9 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   };
 
   const handleWebFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files ?? []).slice(0, 6);
+    const files = Array.from(event.target.files ?? []);
     event.target.value = '';
-    for (const file of files) {
-      if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) continue;
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = typeof reader.result === 'string' ? reader.result : '';
-        const comma = result.indexOf(',');
-        if (comma === -1) return;
-        setAttachments((prev) =>
-          [
-            ...prev,
-            {
-              id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              name: file.name || 'Image',
-              mimeType: file.type,
-              dataBase64: result.slice(comma + 1),
-              kind: 'image' as const,
-            },
-          ].slice(0, 6),
-        );
-      };
-      reader.readAsDataURL(file);
-    }
-    inputRef.current?.focus();
+    addFiles(files);
   };
 
   const handlePauseTask = async (task: TaskChatEntry) => {
@@ -2656,10 +2634,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                     attachments={attachments}
                     onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
                     onPickImages={() => void handlePickImages()}
-                    onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
+                    onAddImages={addImages}
                     onSubmit={() => void handleSubmit()}
-                    onStop={handleStopStream}
-                    isStreaming={chatState.streamingEntryId !== null}
                     autoFocus={!isMobileWeb}
                   />
                 </div>
@@ -2691,19 +2667,22 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         />
       ) : null}
 
+      {/* An open thread takes the drop into its own composer. */}
+      {activeThread ? null : (
+        <ImageDropZone enabled={activeSection === 'chat' && !selectedTask} onDrop={addFiles} />
+      )}
+
       {activeThread ? (
         <ReplyThreadOverlay
           thread={activeThread}
           entries={conversation.filter(
             (e): e is UserChatEntry | AssistantChatEntry => e.kind === 'user' || e.kind === 'assistant',
           )}
-          isStreaming={chatState.streamingEntryId !== null}
           isDesktop={isDesktop}
           alignCloseLeft={isWindowsDesktop}
           onSend={(text, atts, root) => {
             void handleSubmit(text, atts, root);
           }}
-          onStop={handleStopStream}
           onBubbleClick={handleBubbleClick}
           onClose={() => setActiveThread(null)}
         />

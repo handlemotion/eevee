@@ -486,7 +486,6 @@ function createPreviewBridge(mode: string): GranolaBridge {
       voiceMuted: false,
     }),
     sendChatPrompt: async () => undefined,
-    stopChatStream: async () => undefined,
     cancelChatTask: async () => undefined,
     deleteChatEntry: async () => undefined,
     insertContextDivider: async () => undefined,

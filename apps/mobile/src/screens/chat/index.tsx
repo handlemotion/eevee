@@ -225,13 +225,11 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
             <CallControls phase={call.phase} muted={call.muted} onToggleMute={call.toggleMute} onEnd={call.end} />
           ) : null}
           <Composer
-            streaming={chat.streaming}
             inputRef={input}
             onSend={(text, attachments) => {
               chat.send(text, attachments);
               scrollToEnd();
             }}
-            onStop={chat.stop}
           />
         </View>
       </KeyboardStickyView>
@@ -259,11 +257,9 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         <ReplyThreadOverlay
           thread={activeThread}
           entries={chat.entries}
-          streaming={chat.streaming}
           onSend={(text, attachments, root) => {
             chat.send(text, attachments, root);
           }}
-          onStop={chat.stop}
           onClose={() => setActiveThread(null)}
         />
       ) : null}

@@ -173,3 +173,6 @@ export const REPLY_THREAD = {
   swipeThreshold: 52,
   swipeMax: 72,
 } as const;
+
+/** The empty composer. Eevee is someone you message, not a prompt box. */
+export const COMPOSER_PLACEHOLDER = 'Message Eevee';

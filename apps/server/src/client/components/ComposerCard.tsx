@@ -1,7 +1,8 @@
 import { IconCrossSmall } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCrossSmall';
-import type { ReplyTo } from '@eevee/shared';
+import { COMPOSER_PLACEHOLDER, type ReplyTo } from '@eevee/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatAttachment } from '../api.js';
+import { readChatImages } from '../lib/chat-images.js';
 import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
 import { ReplyQuote } from './ReplyQuote.js';
 
@@ -11,22 +12,20 @@ export interface ComposerCardProps {
   attachments: ChatAttachment[];
   onRemoveAttachment: (id: string) => void;
   onPickImages: () => void;
-  onPasteImage: (att: ChatAttachment) => void;
+  onAddImages: (images: ChatAttachment[]) => void;
   /** The message being answered, quoted above the text until it is sent or removed. */
   replyTo?: ReplyTo | null;
   onCancelReply?: () => void;
   placeholder?: string;
   onSubmit: () => void;
-  onStop?: () => void;
   onEscape?: () => void;
-  isStreaming?: boolean;
   autoFocus?: boolean;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
 /**
  * Single-row concentric pill composer:
- *   [ + ]  Ask Eevee                               [  ↑  ]
+ *   [ + ]  Message Eevee                           [  ↑  ]
  */
 export function ComposerCard({
   value,
@@ -34,14 +33,12 @@ export function ComposerCard({
   attachments,
   onRemoveAttachment,
   onPickImages,
-  onPasteImage,
+  onAddImages,
   replyTo,
   onCancelReply,
-  placeholder = 'Ask Eevee',
+  placeholder = COMPOSER_PLACEHOLDER,
   onSubmit,
-  onStop,
   onEscape,
-  isStreaming = false,
   autoFocus = true,
   inputRef: externalRef,
 }: ComposerCardProps) {
@@ -68,39 +65,14 @@ export function ComposerCard({
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 32), 128)}px`;
   }, [value, textareaRef]);
 
-  const handlePrimary = () => {
-    if (isStreaming && !hasPayload) {
-      onStop?.();
-      return;
-    }
-    if (hasPayload) {
-      onSubmit();
-    }
-  };
-
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = event.clipboardData?.items;
-    if (!items) return;
-    for (const item of Array.from(items)) {
-      if (!item.type.startsWith('image/')) continue;
-      const file = item.getAsFile();
-      if (!file) continue;
-      event.preventDefault();
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = typeof reader.result === 'string' ? reader.result : '';
-        const comma = result.indexOf(',');
-        if (comma === -1) return;
-        onPasteImage({
-          id: `paste-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: file.name || 'Image',
-          mimeType: item.type,
-          dataBase64: result.slice(comma + 1),
-          kind: 'image',
-        });
-      };
-      reader.readAsDataURL(file);
-    }
+    const files = Array.from(event.clipboardData?.items ?? [])
+      .filter((item) => item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter((file) => file !== null);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void readChatImages(files, attachments.length).then(onAddImages);
   };
 
   return (
@@ -199,7 +171,7 @@ export function ComposerCard({
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault();
-                  if (hasPayload) handlePrimary();
+                  if (hasPayload) onSubmit();
                   return;
                 }
                 if (event.key === 'Escape' && onEscape) {
@@ -214,32 +186,26 @@ export function ComposerCard({
 
             <button
               type="button"
-              onClick={handlePrimary}
-              disabled={!hasPayload && !isStreaming}
-              title={isStreaming && !hasPayload ? 'Stop' : 'Send'}
-              aria-label={isStreaming && !hasPayload ? 'Stop' : 'Send'}
+              onClick={onSubmit}
+              disabled={!hasPayload}
+              title="Send"
+              aria-label="Send"
               className="ml-0.5 inline-flex h-9 min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:bg-[var(--send-disabled-bg)] disabled:text-[var(--send-disabled-fg)] sm:h-8 sm:min-w-[41px]"
             >
-              {isStreaming && !hasPayload ? (
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <rect x="3" y="3" width="18" height="18" rx="4" />
-                </svg>
-              ) : (
-                <svg
-                  width="17"
-                  height="17"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <line x1="12" y1="19" x2="12" y2="5" />
-                  <polyline points="6 11 12 5 18 11" />
-                </svg>
-              )}
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <line x1="12" y1="19" x2="12" y2="5" />
+                <polyline points="6 11 12 5 18 11" />
+              </svg>
             </button>
           </div>
       </div>
