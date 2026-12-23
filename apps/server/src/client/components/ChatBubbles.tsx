@@ -796,8 +796,9 @@ function MessageWithTime({
     >
       {children}
       <div
-        // 15px up puts it on the same baseline as the last line of text.
-        className={`absolute bottom-[15px] hidden items-center gap-1.5 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 md:flex ${
+        // 8px from the bottom centers the 32px-tall date/time against a 48px single-line bubble
+        // while keeping it anchored near the bottom of taller multi-line bubbles.
+        className={`absolute bottom-[8px] hidden items-center gap-1.5 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 md:flex ${
           side === 'left' ? 'right-full mr-3 flex-row-reverse text-right' : 'left-full ml-3 flex-row text-left'
         }`}
       >

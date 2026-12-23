@@ -32,7 +32,7 @@
     0 0 0 1px var(--surface-ring),
     0 3px 6px -2px rgba(0, 0, 0, 0.24),
     0 10px 18px -6px rgba(0, 0, 0, 0.34);
-  --backdrop-bg: rgba(0, 0, 0, 0.52);
+  --backdrop-bg: rgba(28, 28, 32, 0.76);
   --thread-backdrop: rgba(28, 28, 32, 0.88);
   --text: rgba(255, 255, 255, 0.92);
   --ink: #ffffff;
@@ -62,7 +62,7 @@
   --composer-border: rgba(255, 255, 255, 0.09);
   --composer-border-focus: rgba(255, 255, 255, 0.18);
   --user-avatar-bg: rgba(255, 255, 255, 0.11);
-  --user-bubble: #1881e4;
+  --user-bubble: #0a84ff;
   --user-bubble-fg: #ffffff;
   --dork-bubble: #2d2d32;
   --dork-bubble-fg: rgba(255, 255, 255, 0.92);
@@ -113,7 +113,7 @@
       0 0 0 1px var(--surface-ring),
       0 3px 6px -2px rgba(0, 0, 0, 0.045),
       0 10px 18px -6px rgba(0, 0, 0, 0.075);
-    --backdrop-bg: rgba(0, 0, 0, 0.28);
+    --backdrop-bg: rgba(255, 255, 255, 0.78);
   --thread-backdrop: rgba(255, 255, 255, 0.90);
     --text: rgba(0, 0, 0, 0.88);
     --ink: #000000;
@@ -139,7 +139,7 @@
     --composer-border: rgba(0, 0, 0, 0.09);
     --composer-border-focus: rgba(0, 0, 0, 0.18);
     --user-avatar-bg: #e3e3e3;
-    --user-bubble: #1881e4;
+    --user-bubble: #0a84ff;
     --user-bubble-fg: #ffffff;
     --dork-bubble: #f2f2f4;
     --dork-bubble-fg: #141416;
@@ -188,7 +188,7 @@
     0 0 0 1px var(--surface-ring),
     0 3px 6px -2px rgba(0, 0, 0, 0.045),
     0 10px 18px -6px rgba(0, 0, 0, 0.075);
-  --backdrop-bg: rgba(0, 0, 0, 0.28);
+  --backdrop-bg: rgba(255, 255, 255, 0.78);
   --thread-backdrop: rgba(255, 255, 255, 0.90);
   --text: rgba(0, 0, 0, 0.88);
   --ink: #000000;
@@ -214,7 +214,7 @@
   --composer-border: rgba(0, 0, 0, 0.09);
   --composer-border-focus: rgba(0, 0, 0, 0.18);
   --user-avatar-bg: #e3e3e3;
-  --user-bubble: #1881e4;
+  --user-bubble: #0a84ff;
   --user-bubble-fg: #ffffff;
   --dork-bubble: #f2f2f4;
   --dork-bubble-fg: #141416;

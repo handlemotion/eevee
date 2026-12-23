@@ -30,7 +30,7 @@ import { InputRequestCard } from './cards/input-request-card';
 import { McpConnectCard } from './cards/mcp-connect-card';
 import { ChatFile } from './chat-file';
 import { ChatImage } from './chat-image';
-import { CallIcon, ReplyIcon } from './icons';
+import { CallIcon, ReplyFilledIcon } from './icons';
 import { ImageViewer } from './image-viewer';
 import { Txt } from './kit';
 import { HoldMessageContext } from './message-menu';
@@ -39,7 +39,7 @@ import { RichText } from './rich-text';
 import { TaskPill } from './task/task-pill';
 
 /** Opens the blurred reply thread overlay for a message or existing thread root. */
-export const ReplyThreadContext = createContext<(target: { root: ReplyTo; autoFocus: boolean }) => void>(
+export const ReplyThreadContext = createContext<(target: { root: ReplyTo; autoFocus: boolean; originY?: number }) => void>(
   () => undefined,
 );
 
@@ -200,7 +200,14 @@ function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
   };
 
   const commitReply = () => {
-    openThread({ root: rootForEntry(entry), autoFocus: true });
+    const root = rootForEntry(entry);
+    if (ref.current) {
+      ref.current.measureInWindow((_x, y) => {
+        openThread({ root, autoFocus: true, originY: y });
+      });
+    } else {
+      openThread({ root, autoFocus: true });
+    }
   };
 
   const dragX = useSharedValue(0);
@@ -254,18 +261,16 @@ function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
           style={[
             {
               position: 'absolute',
-              left: 4,
-              width: 32,
-              height: 32,
-              borderRadius: 16,
+              left: 6,
+              width: 28,
+              height: 28,
               alignItems: 'center',
               justifyContent: 'center',
-              backgroundColor: colors.btnBg,
             },
             iconStyle,
           ]}
         >
-          <ReplyIcon size={16} color={colors.text} />
+          <ReplyFilledIcon size={20} color={colors.muted} />
         </Animated.View>
         <Animated.View style={[{ maxWidth: '86%' }, bubbleMoveStyle]}>
           <View ref={ref} collapsable={false} style={{ opacity: lifted ? 0 : 1 }}>

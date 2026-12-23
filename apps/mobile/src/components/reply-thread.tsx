@@ -8,8 +8,19 @@ import {
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Keyboard, Pressable, ScrollView, useWindowDimensions, View, type TextInput } from 'react-native';
 import { KeyboardChatScrollView, KeyboardStickyView } from 'react-native-keyboard-controller';
-import Animated, { cubicBezier, FadeIn, FadeOut, ReduceMotion, useReducedMotion } from 'react-native-reanimated';
+import Animated, {
+  Easing,
+  Extrapolation,
+  interpolate,
+  ReduceMotion,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { scheduleOnRN } from 'react-native-worklets';
 import type { ChatAttachment } from '@/api/types';
 import { useTheme } from '@/theme';
 import type { AssistantEntry, ChatEntry, UserEntry } from '@/utils/chat-timeline';
@@ -24,11 +35,14 @@ import { Orb } from './orb';
 /** Same full-screen native blur stretch used by MessageMenu so the top even band fills the screen. */
 const BLUR_STRETCH = 4.2;
 const GAP = 8;
-const EASE_OUT = cubicBezier(0.23, 1, 0.32, 1);
+const ENTER_SPRING = { damping: 24, stiffness: 320, mass: 0.85, reduceMotion: ReduceMotion.System } as const;
+const EXIT_TIMING = { duration: 180, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System } as const;
 
 export interface ActiveReplyThread {
   root: ReplyTo;
   autoFocus: boolean;
+  /** Screen Y of the message when the thread opened, so it glides smoothly into its thread slot. */
+  originY?: number;
 }
 
 /**
@@ -60,6 +74,10 @@ export function ReplyThreadOverlay({
   const bottomInset = Math.max(insets.bottom, GAP);
   const threadBackdrop = scheme === 'dark' ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.90)';
   const closeButtonBg = scheme === 'dark' ? '#2c2c30' : '#f0f0f2';
+  const progress = useSharedValue(reduced ? 1 : 0);
+  const startOffsetY = useSharedValue(24);
+  const closing = useRef(false);
+  const measured = useRef(false);
 
   const messages = useMemo(() => {
     const chatMessages = entries.filter(
@@ -75,15 +93,48 @@ export function ReplyThreadOverlay({
   }, [entries, thread.root]);
 
   useEffect(() => {
+    if (reduced) {
+      progress.set(1);
+      return;
+    }
+    // If no originY was provided, start the spring immediately with a gentle 24pt rise.
+    if (thread.originY === undefined) {
+      progress.set(withSpring(1, ENTER_SPRING));
+    }
+  }, [progress, reduced, thread.originY]);
+
+  useEffect(() => {
     if (!thread.autoFocus) return;
     const timer = setTimeout(() => inputRef.current?.focus(), 80);
     return () => clearTimeout(timer);
   }, [thread.autoFocus, thread.root.id]);
 
   const dismiss = () => {
+    if (closing.current) return;
+    closing.current = true;
     Keyboard.dismiss();
-    onClose();
+    if (reduced) {
+      onClose();
+      return;
+    }
+    progress.set(
+      withTiming(0, EXIT_TIMING, () => {
+        scheduleOnRN(onClose);
+      }),
+    );
   };
+
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(progress.get(), [0, 1], [0, 1], Extrapolation.CLAMP),
+  }));
+
+  const contentStyle = useAnimatedStyle(() => {
+    const p = progress.get();
+    return {
+      opacity: interpolate(p, [0, 0.25, 1], [0, 0.85, 1], Extrapolation.CLAMP),
+      transform: [{ translateY: interpolate(p, [0, 1], [startOffsetY.get(), 0]) }],
+    };
+  });
 
   return (
     <View accessibilityViewIsModal onAccessibilityEscape={dismiss} style={{ position: 'absolute', inset: 0 }}>
@@ -92,16 +143,13 @@ export function ReplyThreadOverlay({
         <TopEdgeBlur style={{ position: 'absolute', top: 0, left: 0, right: 0, height: window.height * BLUR_STRETCH }} />
       </View>
 
-      <Animated.View
-        entering={FadeIn.duration(220).reduceMotion(ReduceMotion.System)}
-        exiting={FadeOut.duration(160).reduceMotion(ReduceMotion.System)}
-        style={{ position: 'absolute', inset: 0, backgroundColor: threadBackdrop }}
-      >
+      <Animated.View style={[{ position: 'absolute', inset: 0, backgroundColor: threadBackdrop }, backdropStyle]}>
         <KeyboardChatScrollView
           ref={scrollRef}
           keyboardLiftBehavior="whenAtEnd"
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
           style={{ flex: 1 }}
           contentContainerStyle={{
             flexGrow: 1,
@@ -119,18 +167,15 @@ export function ReplyThreadOverlay({
             style={{ position: 'absolute', inset: 0 }}
           />
           <Animated.View
-            style={
-              reduced
-                ? null
-                : {
-                    animationName: {
-                      from: { opacity: 0, transform: [{ translateY: 12 }] },
-                      to: { opacity: 1, transform: [{ translateY: 0 }] },
-                    },
-                    animationDuration: 220,
-                    animationTimingFunction: EASE_OUT,
-                  }
-            }
+            onLayout={(e) => {
+              if (measured.current || thread.originY === undefined) return;
+              measured.current = true;
+              // Glide from the bubble's original screen Y into its thread position, just like hold-to-focus.
+              const delta = Math.max(-260, Math.min(260, thread.originY - e.nativeEvent.layout.y));
+              startOffsetY.set(delta);
+              if (!reduced) progress.set(withSpring(1, ENTER_SPRING));
+            }}
+            style={contentStyle}
           >
             {messages.map((entry, index) => {
               const prev = messages[index - 1];
