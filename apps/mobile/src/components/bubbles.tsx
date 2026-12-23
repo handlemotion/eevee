@@ -4,24 +4,42 @@ import {
   MESSAGE_BUBBLE,
   MESSAGE_GAP,
   MESSAGE_TEXT,
+  REPLY_THREAD,
+  toReplyTo,
+  type ReplyTo,
 } from '@eevee/shared';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
-import { memo, use, useRef, useState, type ComponentRef } from 'react';
+import { createContext, memo, use, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, View } from 'react-native';
-import Animated, { cubicBezier, useReducedMotion } from 'react-native-reanimated';
+import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import Animated, {
+  cubicBezier,
+  interpolate,
+  ReduceMotion,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import type { AssistantEntry, CallEntry, TimelineRow, UserEntry } from '@/utils/chat-timeline';
 import { parseChatText } from '@/utils/chat-text';
 import { fonts, useTheme } from '@/theme';
 import { InputRequestCard } from './cards/input-request-card';
 import { McpConnectCard } from './cards/mcp-connect-card';
 import { ChatImage } from './chat-image';
-import { CallIcon } from './icons';
+import { CallIcon, ReplyIcon } from './icons';
 import { Txt } from './kit';
 import { HoldMessageContext } from './message-menu';
-import { ReplyQuote } from './reply-quote';
+import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './reply-connector';
 import { RichText } from './rich-text';
 import { TaskPill } from './task/task-pill';
+
+/** Opens the blurred reply thread overlay for a message or existing thread root. */
+export const ReplyThreadContext = createContext<(target: { root: ReplyTo; autoFocus: boolean }) => void>(
+  () => undefined,
+);
 
 const riseIn = { from: { opacity: 0, transform: [{ translateY: 6 }] }, to: { opacity: 1, transform: [{ translateY: 0 }] } };
 const wave = {
@@ -31,6 +49,15 @@ const wave = {
   '100%': { opacity: 0.3, transform: [{ translateY: 0 }] },
 };
 const EASE_OUT = cubicBezier(0.23, 1, 0.32, 1);
+const SNAP_BACK = { duration: 360, dampingRatio: 0.85, reduceMotion: ReduceMotion.System } as const;
+
+const triggerSwipeHaptic = () => {
+  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+};
+
+function rootForEntry(entry: UserEntry | AssistantEntry): ReplyTo {
+  return entry.replyTo ?? toReplyTo({ id: entry.id, role: entry.kind, text: entry.text });
+}
 
 /** Every streamed token rebuilds the rows; only the ones that changed should render again. */
 function sameRow(a: { row: TimelineRow }, b: { row: TimelineRow }): boolean {
@@ -43,13 +70,17 @@ function sameRow(a: { row: TimelineRow }, b: { row: TimelineRow }): boolean {
     a.row.dividerAt === b.row.dividerAt &&
     a.row.isRun === b.row.isRun &&
     a.row.flushTop === b.row.flushTop &&
-    a.row.isFirst === b.row.isFirst
+    a.row.isFirst === b.row.isFirst &&
+    a.row.replyLink === b.row.replyLink &&
+    a.row.replyParentSide === b.row.replyParentSide &&
+    a.row.threadCount === b.row.threadCount
   );
 }
 
 /** One row of the conversation. Rows older than `freshAfter` appear without the entrance. */
 export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }: { row: TimelineRow; freshAfter: number }) {
   const reduced = useReducedMotion();
+  const openThread = use(ReplyThreadContext);
   const { item } = row;
   const divider = row.dividerAt !== null ? <SessionDivider at={row.dividerAt} isFirst={row.isFirst} /> : null;
   if (item.kind === 'call') {
@@ -61,17 +92,40 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
     );
   }
   const animate = item.at > freshAfter && !reduced;
+  const isChatMessage = item.kind === 'user' || item.kind === 'assistant';
+  const replyTo = isChatMessage ? item.replyTo : undefined;
+  const side: 'left' | 'right' = item.kind === 'user' ? 'right' : 'left';
+  const openExistingThread =
+    replyTo
+      ? () => openThread({ root: replyTo, autoFocus: false })
+      : undefined;
+
+  const topGap =
+    row.replyLink === 'adjacent'
+      ? 0
+      : row.flushTop
+        ? 0
+        : row.isRun
+          ? MESSAGE_GAP.sameSender
+          : MESSAGE_GAP.newSender;
+
   return (
     <View>
       {divider}
       <Animated.View
         style={[
-          { marginTop: row.flushTop ? 0 : row.isRun ? MESSAGE_GAP.sameSender : MESSAGE_GAP.newSender },
+          { marginTop: topGap },
           animate
             ? { animationName: riseIn, animationDuration: 220, animationTimingFunction: EASE_OUT, animationFillMode: 'backwards' }
             : null,
         ]}
       >
+        {row.replyLink === 'adjacent' && row.replyParentSide ? (
+          <ReplyConnector fromSide={row.replyParentSide} toSide={side} onPress={openExistingThread} />
+        ) : row.replyLink === 'quoted' && replyTo && openExistingThread ? (
+          <QuotedParentBubble replyTo={replyTo} toSide={side} onPress={openExistingThread} />
+        ) : null}
+
         {item.kind === 'user' ? (
           <UserBubble entry={item} />
         ) : item.kind === 'assistant' ? (
@@ -83,6 +137,10 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
         ) : (
           <McpConnectCard request={item.request} />
         )}
+
+        {row.threadCount > 0 && openExistingThread ? (
+          <ReplyCountLink count={row.threadCount} side={side} onPress={openExistingThread} />
+        ) : null}
       </Animated.View>
     </View>
   );
@@ -96,7 +154,7 @@ const bubble = {
 } as const;
 const bubbleText = { fontFamily: fonts.regular, ...MESSAGE_TEXT.phone } as const;
 
-/** A sent text message, as it looks in the chat and lifted above its menu. */
+/** A sent text message, as it looks in the chat, lifted above its menu, and inside a reply thread. */
 export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | AssistantEntry; onLongPress?: () => void }) {
   const { colors } = useTheme();
   const mine = entry.kind === 'user';
@@ -107,13 +165,6 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
       onLongPress={onLongPress}
       style={[bubble, { backgroundColor: mine ? colors.userBubble : colors.eeveeBubble }]}
     >
-      {mine && entry.replyTo ? (
-        <ReplyQuote
-          replyTo={entry.replyTo}
-          color={color}
-          style={{ marginHorizontal: -6, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14, borderCurve: 'continuous', backgroundColor: 'rgba(255,255,255,0.18)' }}
-        />
-      ) : null}
       <RichText
         blocks={parseChatText(entry.text)}
         style={{ ...bubbleText, color }}
@@ -127,11 +178,17 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
 
 function noop() {}
 
-/** Holding a message lifts it out of the chat and opens its menu. */
+/** Holding a message lifts it out of the chat; dragging right opens the reply thread. */
 function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
+  const { colors } = useTheme();
   const holdMessage = use(HoldMessageContext);
+  const openThread = use(ReplyThreadContext);
   const ref = useRef<ComponentRef<typeof View>>(null);
   const [lifted, setLifted] = useState(false);
+
+  // A reply still being written has nothing final to copy or quote.
+  const interactive = !(entry.kind === 'assistant' && entry.streaming);
+
   const hold = () => {
     ref.current?.measureInWindow((x, y, width, height) => {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -139,12 +196,81 @@ function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
       holdMessage({ entry, frame: { x, y, width, height }, onClosed: () => setLifted(false) });
     });
   };
-  // A reply still being written has nothing final to copy or quote.
-  const canHold = !(entry.kind === 'assistant' && entry.streaming);
+
+  const commitReply = () => {
+    openThread({ root: rootForEntry(entry), autoFocus: true });
+  };
+
+  const dragX = useSharedValue(0);
+  const crossed = useSharedValue(false);
+
+  const pan = usePanGesture({
+    enabled: interactive,
+    // Rightward only: never fights Home's leftward swipe to open Settings, and vertical scroll wins.
+    activeOffsetX: [14, 1000],
+    failOffsetY: [-12, 12],
+    onUpdate: (e) => {
+      const raw = Math.max(0, e.translationX);
+      const damped =
+        raw <= REPLY_THREAD.swipeThreshold
+          ? raw
+          : REPLY_THREAD.swipeThreshold + (raw - REPLY_THREAD.swipeThreshold) * 0.25;
+      dragX.set(Math.min(REPLY_THREAD.swipeMax, damped));
+      if (!crossed.get() && raw >= REPLY_THREAD.swipeThreshold) {
+        crossed.set(true);
+        scheduleOnRN(triggerSwipeHaptic);
+      } else if (crossed.get() && raw < REPLY_THREAD.swipeThreshold - 8) {
+        crossed.set(false);
+      }
+    },
+    onDeactivate: (e) => {
+      const shouldReply = crossed.get() || (e.velocityX > 650 && e.translationX > 24);
+      crossed.set(false);
+      dragX.set(withSpring(0, { ...SNAP_BACK, velocity: e.velocityX }));
+      if (shouldReply) scheduleOnRN(commitReply);
+    },
+  });
+
+  const bubbleMoveStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: dragX.get() }],
+  }));
+
+  const iconStyle = useAnimatedStyle(() => {
+    const progress = Math.min(1, dragX.get() / REPLY_THREAD.swipeThreshold);
+    return {
+      opacity: interpolate(progress, [0, 0.25, 1], [0, 0.5, 1]),
+      transform: [{ scale: interpolate(progress, [0, 1], [0.65, 1]) }],
+    };
+  });
+
   return (
-    <View ref={ref} collapsable={false} style={{ maxWidth: '86%', opacity: lifted ? 0 : 1 }}>
-      <MessageBubble entry={entry} {...(canHold ? { onLongPress: hold } : {})} />
-    </View>
+    <GestureDetector gesture={pan}>
+      <View style={{ width: '100%', alignItems: entry.kind === 'user' ? 'flex-end' : 'flex-start', justifyContent: 'center' }}>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            {
+              position: 'absolute',
+              left: 4,
+              width: 32,
+              height: 32,
+              borderRadius: 16,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: colors.btnBg,
+            },
+            iconStyle,
+          ]}
+        >
+          <ReplyIcon size={16} color={colors.text} />
+        </Animated.View>
+        <Animated.View style={[{ maxWidth: '86%' }, bubbleMoveStyle]}>
+          <View ref={ref} collapsable={false} style={{ opacity: lifted ? 0 : 1 }}>
+            <MessageBubble entry={entry} {...(interactive ? { onLongPress: hold } : {})} />
+          </View>
+        </Animated.View>
+      </View>
+    </GestureDetector>
   );
 }
 
@@ -186,7 +312,7 @@ function AssistantBubble({ entry }: { entry: AssistantEntry }) {
   );
 }
 
-function TypingBubble() {
+export function TypingBubble() {
   const { colors } = useTheme();
   const reduced = useReducedMotion();
   return (

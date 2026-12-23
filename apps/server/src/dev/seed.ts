@@ -6,6 +6,7 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
 type SeedMessage = {
+  id?: string;
   role: 'user' | 'assistant';
   text: string;
   source?: 'text' | 'voice' | 'proactive';
@@ -68,6 +69,7 @@ const MESSAGES: SeedMessage[] = [
     ago: 6 * HOUR - MIN,
   },
   {
+    id: 'payout-review',
     role: 'assistant',
     text:
       "Payout review is done. 41 payouts, $18,240 total. Two things stand out:\n\n- **Nov 14**: a $1,200 refund with no matching invoice note.\n- **Nov 27**: a payout landed 3 days later than usual.\n\nEverything else matches. Want me to draft a note to the customer behind the refund?",
@@ -78,7 +80,7 @@ const MESSAGES: SeedMessage[] = [
     text: "Yes draft it, but don't send",
     meta: {
       replyTo: {
-        id: 'dev-payout-review',
+        id: 'payout-review',
         role: 'assistant',
         text: 'Payout review is done. 41 payouts, $18,240 total. Two things stand out: Nov 14: a $1,200 refund with no matching invoice note.',
       },
@@ -88,6 +90,13 @@ const MESSAGES: SeedMessage[] = [
   {
     role: 'assistant',
     text: 'Draft is saved in Gmail as "Refund on Nov 14". It\'s short and asks them to confirm the reason so we can close it out.',
+    meta: {
+      replyTo: {
+        id: 'payout-review',
+        role: 'assistant',
+        text: 'Payout review is done. 41 payouts, $18,240 total. Two things stand out: Nov 14: a $1,200 refund with no matching invoice note.',
+      },
+    },
     ago: 4 * HOUR - MIN,
   },
   { role: 'user', text: 'Can you pull open blockers from Linear for this sprint?', ago: 35 * MIN },
@@ -360,18 +369,25 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
   const statements = [
     ...MESSAGES.map((m, i) => {
       const createdAt = now - m.ago;
-      const meta = m.meta?.mcpRequest
-        ? {
-            ...m.meta,
-            mcpRequest: {
-              ...(m.meta.mcpRequest as Omit<McpConnectRequestView, 'createdAt'>),
-              createdAt,
-            },
-          }
-        : m.meta;
+      const prefix = `${userId.slice(0, 12)}-dev-`;
+      const msgId = m.id ? `${prefix}${m.id}` : `${prefix}msg-${i}`;
+      let meta = m.meta;
+      if (meta?.mcpRequest) {
+        meta = {
+          ...meta,
+          mcpRequest: {
+            ...(meta.mcpRequest as Omit<McpConnectRequestView, 'createdAt'>),
+            createdAt,
+          },
+        };
+      }
+      if (meta?.replyTo && typeof meta.replyTo === 'object') {
+        const reply = meta.replyTo as { id: string; role: string; text: string };
+        meta = { ...meta, replyTo: { ...reply, id: `${prefix}${reply.id}` } };
+      }
       return db
         .prepare('insert or ignore into chat_messages (id, user_id, role, text, source, meta_json, created_at) values (?, ?, ?, ?, ?, ?, ?)')
-        .bind(`${userId.slice(0, 12)}-dev-msg-${i}`, userId, m.role, m.text, m.source ?? 'text', meta ? JSON.stringify(meta) : null, createdAt);
+        .bind(msgId, userId, m.role, m.text, m.source ?? 'text', meta ? JSON.stringify(meta) : null, createdAt);
     }),
     ...INPUT_REQUESTS.map((r) => {
       const createdAt = now - r.ago;

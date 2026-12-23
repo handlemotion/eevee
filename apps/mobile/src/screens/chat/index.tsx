@@ -1,4 +1,4 @@
-import { messageCopyText, toReplyTo, type ReplyTo } from '@eevee/shared';
+import { messageCopyText, toReplyTo } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import { useCallback, useRef, useState, type ComponentRef, type Ref } from 'react';
@@ -6,7 +6,7 @@ import { ActivityIndicator, FlatList, View, type ScrollView, type ScrollViewProp
 import { KeyboardChatScrollView, KeyboardController, KeyboardStickyView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { MessageBubble, TimelineRowView } from '@/components/bubbles';
+import { MessageBubble, ReplyThreadContext, TimelineRowView } from '@/components/bubbles';
 import { PausedTaskCard } from '@/components/cards/paused-task-card';
 import { HEADER, HEADER_BUTTON, HeaderButton } from '@/components/header';
 import { ArrowDownIcon, CallIcon } from '@/components/icons';
@@ -14,6 +14,7 @@ import { Avatar, Notice, Txt } from '@/components/kit';
 import { HoldMessageContext, MessageMenu, type HeldMessage } from '@/components/message-menu';
 import { Orb } from '@/components/orb';
 import { PressableScale } from '@/components/pressable-scale';
+import { ReplyThreadOverlay, type ActiveReplyThread } from '@/components/reply-thread';
 import { useVoiceCall } from '@/hooks/use-voice-call';
 import { useAccount, useChat } from '@/providers/eevee';
 import { useSettings } from '@/providers/settings';
@@ -37,7 +38,8 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const list = useRef<FlatList<TimelineRow>>(null);
   const [footerHeight, setFooterHeight] = useState(70 + insets.bottom);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
-  const [replyTo, setReplyTo] = useState<ReplyTo | null>(null);
+  const [activeThread, setActiveThread] = useState<ActiveReplyThread | null>(null);
+  const openThread = useCallback((target: ActiveReplyThread) => setActiveThread(target), []);
   const [held, setHeld] = useState<HeldMessage | null>(null);
   const holdMessage = useCallback((message: HeldMessage) => setHeld(message), []);
   const [atEnd, setAtEnd] = useState(true);
@@ -67,8 +69,9 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <HoldMessageContext value={holdMessage}>
-        <FlatList
+      <ReplyThreadContext value={openThread}>
+        <HoldMessageContext value={holdMessage}>
+          <FlatList
           ref={list}
           inverted
           data={rows}
@@ -104,7 +107,8 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
             paddingBottom: insets.top + HEADER + 16,
           }}
         />
-      </HoldMessageContext>
+        </HoldMessageContext>
+      </ReplyThreadContext>
 
       {isEmpty || chat.load.status !== 'ready' ? (
         <View
@@ -224,12 +228,9 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
           ) : null}
           <Composer
             streaming={chat.streaming}
-            replyTo={replyTo}
-            onCancelReply={() => setReplyTo(null)}
             inputRef={input}
             onSend={(text, attachments) => {
-              chat.send(text, attachments, replyTo ?? undefined);
-              setReplyTo(null);
+              chat.send(text, attachments);
               scrollToEnd();
             }}
             onStop={chat.stop}
@@ -241,10 +242,10 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         <MessageMenu
           held={held}
           onReply={() => {
-            const { id, kind, text } = held.entry;
-            setReplyTo(toReplyTo({ id, role: kind, text }));
+            const { entry } = held;
+            const root = entry.replyTo ?? toReplyTo({ id: entry.id, role: entry.kind, text: entry.text });
             closeMenu();
-            input.current?.focus();
+            setActiveThread({ root, autoFocus: true });
           }}
           onCopy={() => {
             void Clipboard.setStringAsync(messageCopyText(held.entry.kind, held.entry.text));
@@ -254,6 +255,19 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         >
           <MessageBubble entry={held.entry} />
         </MessageMenu>
+      ) : null}
+
+      {activeThread ? (
+        <ReplyThreadOverlay
+          thread={activeThread}
+          entries={chat.entries}
+          streaming={chat.streaming}
+          onSend={(text, attachments, root) => {
+            chat.send(text, attachments, root);
+          }}
+          onStop={chat.stop}
+          onClose={() => setActiveThread(null)}
+        />
       ) : null}
     </View>
   );

@@ -250,12 +250,12 @@ export function Button({
       accessibilityLabel={accessibilityLabel ?? title}
       accessibilityState={{ disabled: Boolean(off), busy: Boolean(busy) }}
       style={{
-        height: size === 'sm' ? 32 : 48,
+        height: size === 'sm' ? 34 : 48,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
         gap: 6,
-        paddingHorizontal: size === 'sm' ? 14 : 20,
+        paddingHorizontal: size === 'sm' ? 12 : 18,
         borderRadius: 24,
         backgroundColor: background,
         opacity: off ? 0.5 : 1,

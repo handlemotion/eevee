@@ -1,4 +1,5 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
+import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
 import {
   deriveTaskTitle,
   formatClock,
@@ -6,14 +7,16 @@ import {
   formatMonthDay,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
+  REPLY_THREAD,
   TASK_PILL,
+  type ReplyConnectorMode,
   type ReplyTo,
   type TaskArtifact,
   type TaskArtifactSummary,
   type TaskStep,
   type TaskUpdateItem,
 } from '@eevee/shared';
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
 import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { useHold } from './MessageMenu.js';
@@ -21,7 +24,7 @@ import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
 import { EeveeOrb } from './Orb.js';
 import { StatusDot } from './Primitives.js';
-import { ReplyQuote } from './ReplyQuote.js';
+import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './ReplyConnector.js';
 import { CHAT_CARD_WIDTH_CLASS, SmoothResize } from './SmoothResize.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
 
@@ -137,6 +140,7 @@ export interface AssistantBubbleEntry {
   at: number;
   source?: 'text' | 'voice' | 'proactive';
   meta?: SyncedChatMessage['meta'];
+  replyTo?: ReplyTo;
   streaming?: boolean;
   error?: string;
 }
@@ -624,13 +628,99 @@ const HOLDABLE_CLASS = 'pointer-coarse:select-none pointer-coarse:[-webkit-touch
  * A message plus its date and time, revealed on hover in the gutter on the sender's side. Phones and
  * narrow windows have no gutter and no hover: there, holding the bubble shows the time in its menu.
  */
+/** Touch swipe-right on a bubble to reply (mobile web). Mutates transform directly to stay 60fps. */
+function useSwipeReply(
+  onSwipeReply: (() => void) | undefined,
+  hold: HTMLAttributes<HTMLElement>,
+): {
+  handlers: HTMLAttributes<HTMLElement>;
+  iconRef: React.RefObject<HTMLDivElement | null>;
+} {
+  const iconRef = useRef<HTMLDivElement | null>(null);
+  const start = useRef({ x: 0, y: 0, dragging: false, crossed: false });
+
+  if (!onSwipeReply) return { handlers: hold, iconRef };
+
+  const reset = (el: HTMLElement) => {
+    el.style.transition = 'transform 280ms cubic-bezier(0.23, 1, 0.32, 1)';
+    el.style.transform = '';
+    if (iconRef.current) {
+      iconRef.current.style.transition = 'opacity 180ms ease-out, transform 180ms ease-out';
+      iconRef.current.style.opacity = '0';
+      iconRef.current.style.transform = 'scale(0.65)';
+    }
+    start.current.dragging = false;
+    start.current.crossed = false;
+  };
+
+  return {
+    iconRef,
+    handlers: {
+      ...hold,
+      onTouchStart: (e: TouchEvent<HTMLElement>) => {
+        hold.onTouchStart?.(e);
+        const touch = e.touches[0];
+        if (!touch || e.touches.length > 1) return;
+        start.current = { x: touch.clientX, y: touch.clientY, dragging: false, crossed: false };
+      },
+      onTouchMove: (e: TouchEvent<HTMLElement>) => {
+        hold.onTouchMove?.(e);
+        const touch = e.touches[0];
+        if (!touch) return;
+        const dx = touch.clientX - start.current.x;
+        const dy = touch.clientY - start.current.y;
+        if (!start.current.dragging) {
+          if (dx > 14 && dx > Math.abs(dy) * 1.4) {
+            start.current.dragging = true;
+            e.currentTarget.style.transition = 'none';
+            if (iconRef.current) iconRef.current.style.transition = 'none';
+          } else {
+            return;
+          }
+        }
+        const raw = Math.max(0, dx);
+        const damped =
+          raw <= REPLY_THREAD.swipeThreshold
+            ? raw
+            : REPLY_THREAD.swipeThreshold + (raw - REPLY_THREAD.swipeThreshold) * 0.25;
+        const tx = Math.min(REPLY_THREAD.swipeMax, damped);
+        e.currentTarget.style.transform = `translateX(${tx}px)`;
+        const progress = Math.min(1, tx / REPLY_THREAD.swipeThreshold);
+        if (iconRef.current) {
+          iconRef.current.style.opacity = String(progress);
+          iconRef.current.style.transform = `scale(${0.65 + progress * 0.35})`;
+        }
+        if (!start.current.crossed && raw >= REPLY_THREAD.swipeThreshold) {
+          start.current.crossed = true;
+          navigator.vibrate?.(10);
+        } else if (start.current.crossed && raw < REPLY_THREAD.swipeThreshold - 8) {
+          start.current.crossed = false;
+        }
+      },
+      onTouchEnd: (e: TouchEvent<HTMLElement>) => {
+        hold.onTouchEnd?.(e);
+        if (!start.current.dragging) return;
+        const shouldReply = start.current.crossed;
+        reset(e.currentTarget);
+        if (shouldReply) onSwipeReply();
+      },
+      onTouchCancel: (e: TouchEvent<HTMLElement>) => {
+        hold.onTouchCancel?.(e);
+        if (start.current.dragging) reset(e.currentTarget);
+      },
+    },
+  };
+}
+
 function MessageWithTime({
   side,
   at,
+  onReply,
   children,
 }: {
   side: 'left' | 'right';
   at: number;
+  onReply?: () => void;
   children: ReactNode;
 }) {
   return (
@@ -642,14 +732,25 @@ function MessageWithTime({
       {children}
       <div
         // 15px up puts it on the same baseline as the last line of text.
-        className={`pointer-events-none absolute bottom-[15px] hidden text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 md:block ${
-          side === 'left' ? 'right-full mr-6 text-right' : 'left-full ml-6 text-left'
+        className={`absolute bottom-[15px] hidden items-center gap-2 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 md:flex ${
+          side === 'left' ? 'right-full mr-5 flex-row-reverse text-right' : 'left-full ml-5 flex-row text-left'
         }`}
       >
-        <span className="block opacity-70">
-          {formatMonthDay(at)}
-        </span>
-        <span className="block">{formatClock(at)}</span>
+        {onReply ? (
+          <button
+            type="button"
+            onClick={onReply}
+            title="Reply"
+            aria-label="Reply"
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors duration-100 hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
+          >
+            <IconArrowCornerUpLeft size={15} aria-hidden="true" />
+          </button>
+        ) : null}
+        <div className="pointer-events-none">
+          <span className="block opacity-70">{formatMonthDay(at)}</span>
+          <span className="block">{formatClock(at)}</span>
+        </div>
       </div>
     </div>
   );
@@ -699,51 +800,77 @@ export const UserBubble = memo(function UserBubble({
   isRun,
   afterCall,
   animate,
+  replyLink = 'none',
+  replyParentSide = null,
+  threadCount = 0,
+  onOpenThread,
+  onReply,
   onHold,
 }: {
   entry: UserBubbleEntry;
   isRun: boolean;
   afterCall: boolean;
   animate?: boolean;
+  replyLink?: ReplyConnectorMode;
+  replyParentSide?: 'left' | 'right' | null;
+  threadCount?: number;
+  onOpenThread?: () => void;
+  onReply?: () => void;
   onHold?: MessageHoldHandler;
 }) {
   const hold = useHold(onHold && ((bubble) => onHold(entry, bubble)));
+  const { handlers, iconRef } = useSwipeReply(onReply, hold);
+  const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
   return (
-    <div
-      className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}flex flex-col items-end ${
-        afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
-      }`}
-    >
-      <MessageWithTime side="right" at={entry.at}>
-        {entry.attachments && entry.attachments.length > 0 ? (
-          <div className={`${entry.text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
-            {entry.attachments.map((att) => (
-              <img
-                key={att.id}
-                src={`data:${att.mimeType};base64,${att.dataBase64}`}
-                alt={att.name}
-                loading="lazy"
-                decoding="async"
-                className="max-h-[180px] max-w-[260px] rounded-[16px] object-cover"
-              />
-            ))}
-          </div>
-        ) : null}
+    <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-end ${topClass}`}>
+      {replyLink === 'adjacent' && replyParentSide ? (
+        <ReplyConnector fromSide={replyParentSide} toSide="right" onClick={onOpenThread} />
+      ) : replyLink === 'quoted' && entry.replyTo && onOpenThread ? (
+        <QuotedParentBubble replyTo={entry.replyTo} toSide="right" onClick={onOpenThread} />
+      ) : null}
 
-        {entry.text ? (
-          <div
-            data-selectable
-            {...hold}
-            style={MESSAGE_BUBBLE_STYLE}
-            className={`${MESSAGE_BUBBLE_CLASS} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
-          >
-            {entry.replyTo ? (
-              <ReplyQuote replyTo={entry.replyTo} className="-mx-1.5 mb-2 rounded-[14px] bg-white/18 px-3 py-2" />
-            ) : null}
-            {entry.text}
-          </div>
-        ) : null}
-      </MessageWithTime>
+      <div className="relative flex w-full items-center justify-end">
+        <div
+          ref={iconRef}
+          aria-hidden="true"
+          style={{ opacity: 0, transform: 'scale(0.65)' }}
+          className="pointer-events-none absolute left-1 flex h-8 w-8 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--text)]"
+        >
+          <IconArrowCornerUpLeft size={15} />
+        </div>
+        <MessageWithTime side="right" at={entry.at} onReply={onReply}>
+          {entry.attachments && entry.attachments.length > 0 ? (
+            <div className={`${entry.text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
+              {entry.attachments.map((att) => (
+                <img
+                  key={att.id}
+                  src={`data:${att.mimeType};base64,${att.dataBase64}`}
+                  alt={att.name}
+                  loading="lazy"
+                  decoding="async"
+                  className="max-h-[180px] max-w-[260px] rounded-[16px] object-cover"
+                />
+              ))}
+            </div>
+          ) : null}
+
+          {entry.text ? (
+            <div
+              data-selectable
+              data-msg-id={entry.id}
+              {...handlers}
+              style={MESSAGE_BUBBLE_STYLE}
+              className={`${MESSAGE_BUBBLE_CLASS} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
+            >
+              {entry.text}
+            </div>
+          ) : null}
+        </MessageWithTime>
+      </div>
+
+      {threadCount > 0 && onOpenThread ? (
+        <ReplyCountLink count={threadCount} side="right" onClick={onOpenThread} />
+      ) : null}
     </div>
   );
 });
@@ -753,6 +880,11 @@ export const AssistantBubble = memo(function AssistantBubble({
   isRun,
   afterCall,
   animate,
+  replyLink = 'none',
+  replyParentSide = null,
+  threadCount = 0,
+  onOpenThread,
+  onReply,
   onBubbleClick,
   onHold,
 }: {
@@ -760,11 +892,18 @@ export const AssistantBubble = memo(function AssistantBubble({
   isRun: boolean;
   afterCall: boolean;
   animate?: boolean;
+  replyLink?: ReplyConnectorMode;
+  replyParentSide?: 'left' | 'right' | null;
+  threadCount?: number;
+  onOpenThread?: () => void;
+  onReply?: () => void;
   onBubbleClick: (event: MouseEvent<HTMLDivElement>) => void;
   onHold?: MessageHoldHandler;
 }) {
-  const canHold = Boolean(onHold && entry.text && !entry.error);
+  const canInteract = Boolean(entry.text && !entry.error && !entry.streaming);
+  const canHold = Boolean(onHold && canInteract);
   const hold = useHold(canHold ? (bubble) => onHold?.(entry, bubble) : undefined);
+  const { handlers, iconRef } = useSwipeReply(canInteract ? onReply : undefined, hold);
   const html = useMemo(() => (entry.text ? renderChatText(entry.text) : ''), [entry.text]);
   const bubbleClass = `${MESSAGE_BUBBLE_CLASS} ${
     entry.error
@@ -790,44 +929,62 @@ export const AssistantBubble = memo(function AssistantBubble({
 
   const images = entry.meta?.images ?? [];
   const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
+  const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
 
   return (
-    <div
-      className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}flex flex-col items-start ${
-        afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
-      }`}
-    >
-      <MessageWithTime side="left" at={entry.at}>
-        {images.length > 0 ? (
-          <div className={`${hasTextBubble ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
-            {images.map((img) => (
-              <AssistantImageAttachment key={img.id} image={img} />
-            ))}
-          </div>
-        ) : null}
+    <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-start ${topClass}`}>
+      {replyLink === 'adjacent' && replyParentSide ? (
+        <ReplyConnector fromSide={replyParentSide} toSide="left" onClick={onOpenThread} />
+      ) : replyLink === 'quoted' && entry.replyTo && onOpenThread ? (
+        <QuotedParentBubble replyTo={entry.replyTo} toSide="left" onClick={onOpenThread} />
+      ) : null}
 
-        {hasTextBubble ? (
-          entry.streaming ? (
-            <MorphBubble
-              morphKey={entry.error ? 'error' : !entry.text ? 'typing' : 'text'}
-              data-selectable
-              style={MESSAGE_BUBBLE_STYLE}
-              className={bubbleClass}
-            >
-              {body}
-            </MorphBubble>
-          ) : (
-            <div
-              data-selectable
-              {...hold}
-              style={MESSAGE_BUBBLE_STYLE}
-              className={`${bubbleClass} ${canHold ? HOLDABLE_CLASS : ''}`}
-            >
-              {body}
+      <div className="relative flex w-full items-center justify-start">
+        <div
+          ref={iconRef}
+          aria-hidden="true"
+          style={{ opacity: 0, transform: 'scale(0.65)' }}
+          className="pointer-events-none absolute left-1 flex h-8 w-8 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--text)]"
+        >
+          <IconArrowCornerUpLeft size={15} />
+        </div>
+        <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined}>
+          {images.length > 0 ? (
+            <div className={`${hasTextBubble ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
+              {images.map((img) => (
+                <AssistantImageAttachment key={img.id} image={img} />
+              ))}
             </div>
-          )
-        ) : null}
-      </MessageWithTime>
+          ) : null}
+
+          {hasTextBubble ? (
+            entry.streaming ? (
+              <MorphBubble
+                morphKey={entry.error ? 'error' : !entry.text ? 'typing' : 'text'}
+                data-selectable
+                style={MESSAGE_BUBBLE_STYLE}
+                className={bubbleClass}
+              >
+                {body}
+              </MorphBubble>
+            ) : (
+              <div
+                data-selectable
+                data-msg-id={entry.id}
+                {...handlers}
+                style={MESSAGE_BUBBLE_STYLE}
+                className={`${bubbleClass} ${canHold ? HOLDABLE_CLASS : ''}`}
+              >
+                {body}
+              </div>
+            )
+          ) : null}
+        </MessageWithTime>
+      </div>
+
+      {threadCount > 0 && onOpenThread ? (
+        <ReplyCountLink count={threadCount} side="left" onClick={onOpenThread} />
+      ) : null}
     </div>
   );
 });

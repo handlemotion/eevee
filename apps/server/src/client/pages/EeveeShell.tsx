@@ -11,6 +11,8 @@ import {
   LEGACY_VOICE_CALL_GAP_MS,
   SESSION_GAP_MS,
   messageCopyText,
+  replyConnectorMode,
+  replyCountByRoot,
   toReplyTo,
   withReplyContext,
   type ConfirmationRequest,
@@ -44,6 +46,7 @@ import {
 } from '../components/ChatBubbles.js';
 import { ComposerCard } from '../components/ComposerCard.js';
 import { MessageMenu } from '../components/MessageMenu.js';
+import { ReplyThreadOverlay, type ActiveReplyThread } from '../components/ReplyThreadOverlay.js';
 import { ScrollToBottomButton } from '../components/ScrollToBottomButton.js';
 import { markMcpVerified, MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../lib/mcp-events.js';
 import { InputRequestCard } from '../components/InputRequestCard.js';
@@ -90,6 +93,7 @@ interface AssistantChatEntry {
   at: number;
   source?: 'text' | 'voice' | 'proactive';
   meta?: SyncedChatMessage['meta'];
+  replyTo?: ReplyTo;
   streaming?: boolean;
   error?: string;
 }
@@ -638,13 +642,29 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const [inputRequests, setInputRequests] = useState<InputRequestView[]>([]);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
-  const [replyTo, setReplyTo] = useState<ReplyTo | null>(null);
+  const [activeThread, setActiveThread] = useState<ActiveReplyThread | null>(null);
   const [heldMessage, setHeldMessage] = useState<{
     entry: UserBubbleEntry | AssistantBubbleEntry;
     bubble: HTMLElement;
   } | null>(null);
   const holdMessage = useCallback<MessageHoldHandler>((entry, bubble) => setHeldMessage({ entry, bubble }), []);
   const closeMessageMenu = useCallback(() => setHeldMessage(null), []);
+  const openReplyThread = useCallback(
+    (entry: UserBubbleEntry | AssistantBubbleEntry, autoFocus: boolean, bubbleEl?: HTMLElement | null) => {
+      const root = entry.replyTo ?? toReplyTo({ id: entry.id, role: entry.kind, text: entry.text });
+      const el =
+        bubbleEl ??
+        (document.querySelector(`[data-msg-id="${CSS.escape(entry.id)}"]`) as HTMLElement | null);
+      const rect = el?.getBoundingClientRect();
+      setActiveThread({
+        root,
+        autoFocus,
+        sourceId: entry.id,
+        ...(rect ? { sourceRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height } } : {}),
+      });
+    },
+    [],
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSection, setActiveSection] = useState<ActiveSection>(getInitialSection);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -726,6 +746,20 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     () => buildTimelineItems(chatState.entries, tasks, inputRequests, hasMoreMessages),
     [chatState.entries, tasks, inputRequests, hasMoreMessages],
   );
+
+  const threadMeta = useMemo(() => {
+    const msgs = conversation.filter(
+      (e): e is UserChatEntry | AssistantChatEntry => e.kind === 'user' || e.kind === 'assistant',
+    );
+    const counts = replyCountByRoot(msgs);
+    const lastReplyIndex = new Map<string, number>();
+    conversation.forEach((entry, idx) => {
+      if ((entry.kind === 'user' || entry.kind === 'assistant') && entry.replyTo) {
+        lastReplyIndex.set(entry.replyTo.id, idx);
+      }
+    });
+    return { counts, lastReplyIndex };
+  }, [conversation]);
 
   const previewTask = useMemo(
     () =>
@@ -1177,6 +1211,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               at: m.at,
               source: m.source ?? 'text',
               ...(m.meta ? { meta: m.meta } : {}),
+              ...(m.meta?.replyTo ? { replyTo: m.meta.replyTo } : {}),
               ...(m.error ? { error: m.error } : {}),
             }
           : {
@@ -1603,16 +1638,20 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     webAbortRef.current = null;
   }, [bridge]);
 
-  const handleSubmit = async (overrideText?: string) => {
+  const handleSubmit = async (
+    overrideText?: string,
+    overrideAttachments?: ChatAttachment[],
+    overrideReplyTo?: ReplyTo,
+  ) => {
     const text = (overrideText !== undefined ? overrideText : draft).trim();
-    const currentAttachments = overrideText !== undefined ? [] : [...attachments];
-    const currentReply = overrideText !== undefined ? null : replyTo;
+    const currentAttachments =
+      overrideAttachments !== undefined ? [...overrideAttachments] : overrideText !== undefined ? [] : [...attachments];
+    const currentReply = overrideReplyTo ?? null;
     if (!text && currentAttachments.length === 0) return;
 
     if (overrideText === undefined) {
       setDraft('');
       setAttachments([]);
-      setReplyTo(null);
     }
     setStickToBottom(true);
 
@@ -1658,6 +1697,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       text: '',
       at: now + 1,
       source: 'text',
+      ...(currentReply ? { replyTo: currentReply } : {}),
       streaming: true,
     };
 
@@ -1669,8 +1709,10 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         )
         .slice(-19)
         .map((e) => ({
+          id: e.id,
           role: (e.kind === 'assistant' ? 'model' : 'user') as 'user' | 'model',
           text: e.kind === 'user' ? withReplyContext(e.text, e.replyTo) : e.text,
+          ...(e.replyTo ? { replyTo: e.replyTo } : {}),
           ...(e.kind === 'user' && e.attachments?.length
             ? {
                 attachments: e.attachments.map((att) => ({
@@ -1681,8 +1723,10 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
             : {}),
         })),
       {
+        id: userId,
         role: 'user' as const,
         text: withReplyContext(text, currentReply ?? undefined),
+        ...(currentReply ? { replyTo: currentReply } : {}),
         ...(currentAttachments.length > 0
           ? {
               attachments: currentAttachments.map((att) => ({
@@ -1713,6 +1757,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
     let accumulated = '';
     let earliestCardAt = Infinity;
+    let effectiveReplyTo: ReplyTo | undefined = currentReply ?? undefined;
     const bridgeStatus = localBridgeRef.current;
     const webHasLocalTv = Boolean(
       bridgeStatus.reachable && bridgeStatus.port !== null && bridgeStatus.tv?.paired,
@@ -1727,6 +1772,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         },
         (delta, meta) => {
           if (delta) accumulated += delta;
+          if (meta?.replyTo) effectiveReplyTo = meta.replyTo;
           if (meta?.clientActions?.length && localTvPort !== null) {
             for (const action of meta.clientActions) {
               if (action.type === 'tv_control') {
@@ -1754,7 +1800,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           setChatState((prev) => {
             let entries = prev.entries.map((entry) =>
               entry.id === assistantId && entry.kind === 'assistant'
-                ? { ...entry, text: accumulated }
+                ? { ...entry, text: accumulated, ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}) }
                 : entry,
             );
             if (meta?.mcpRequests?.length) {
@@ -1822,7 +1868,16 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           messages: [
             savedUserMessage,
             ...(accumulated.trim()
-              ? [{ id: assistantId, role: 'assistant', text: accumulated, source: 'text', at: replyAt }]
+              ? [
+                  {
+                    id: assistantId,
+                    role: 'assistant',
+                    text: accumulated,
+                    source: 'text',
+                    at: replyAt,
+                    ...(effectiveReplyTo ? { meta: { replyTo: effectiveReplyTo } } : {}),
+                  },
+                ]
               : []),
           ],
         }),
@@ -2346,6 +2401,28 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                               : isAssistantTimelineItem(prev));
                           const afterCall = prev?.kind === 'call' || newSession;
                           const shouldAnimate = animatedEntryIdsRef.current.has(entry.id);
+                          const prevMsg = prev && (prev.kind === 'user' || prev.kind === 'assistant') ? prev : undefined;
+                          const replyLink = entry.replyTo ? replyConnectorMode(prevMsg, entry) : 'none';
+                          const replyParentSide: 'left' | 'right' | null =
+                            replyLink === 'adjacent' && prevMsg
+                              ? prevMsg.kind === 'user'
+                                ? 'right'
+                                : 'left'
+                              : replyLink === 'quoted' && entry.replyTo
+                                ? entry.replyTo.role === 'user'
+                                  ? 'right'
+                                  : 'left'
+                                : null;
+                          const threadCount =
+                            entry.replyTo && threadMeta.lastReplyIndex.get(entry.replyTo.id) === idx
+                              ? (threadMeta.counts.get(entry.replyTo.id) ?? 0)
+                              : 0;
+                          const openExisting = entry.replyTo
+                            ? () => openReplyThread(entry, false)
+                            : undefined;
+                          const startReply = !bridge
+                            ? () => openReplyThread(entry, true)
+                            : undefined;
                           row =
                             entry.kind === 'user' ? (
                               <UserBubble
@@ -2354,6 +2431,11 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                 isRun={isRun}
                                 afterCall={afterCall}
                                 animate={shouldAnimate}
+                                replyLink={replyLink}
+                                replyParentSide={replyParentSide}
+                                threadCount={threadCount}
+                                onOpenThread={openExisting}
+                                onReply={startReply}
                                 {...(bridge ? {} : { onHold: holdMessage })}
                               />
                             ) : (
@@ -2363,6 +2445,11 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                 isRun={isRun}
                                 afterCall={afterCall}
                                 animate={shouldAnimate}
+                                replyLink={replyLink}
+                                replyParentSide={replyParentSide}
+                                threadCount={threadCount}
+                                onOpenThread={openExisting}
+                                onReply={startReply}
                                 onBubbleClick={handleBubbleClick}
                                 {...(bridge ? {} : { onHold: holdMessage })}
                               />
@@ -2535,8 +2622,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                     onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
                     onPickImages={() => void handlePickImages()}
                     onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
-                    replyTo={replyTo}
-                    onCancelReply={() => setReplyTo(null)}
                     onSubmit={() => void handleSubmit()}
                     onStop={handleStopStream}
                     isStreaming={chatState.streamingEntryId !== null}
@@ -2557,11 +2642,10 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
             at: heldMessage.entry.at,
           }}
           onReply={() => {
-            const { id, kind, text } = heldMessage.entry;
-            setReplyTo(toReplyTo({ id, role: kind, text }));
+            const target = heldMessage.entry;
+            const bubble = heldMessage.bubble;
             closeMessageMenu();
-            // Inside the tap, so iOS opens the keyboard.
-            inputRef.current?.focus();
+            openReplyThread(target, true, bubble);
           }}
           onCopy={() => {
             const { kind, text } = heldMessage.entry;
@@ -2569,6 +2653,24 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
             closeMessageMenu();
           }}
           onClose={closeMessageMenu}
+        />
+      ) : null}
+
+      {activeThread ? (
+        <ReplyThreadOverlay
+          thread={activeThread}
+          entries={conversation.filter(
+            (e): e is UserChatEntry | AssistantChatEntry => e.kind === 'user' || e.kind === 'assistant',
+          )}
+          isStreaming={chatState.streamingEntryId !== null}
+          isDesktop={isDesktop}
+          alignCloseLeft={isWindowsDesktop}
+          onSend={(text, atts, root) => {
+            void handleSubmit(text, atts, root);
+          }}
+          onStop={handleStopStream}
+          onBubbleClick={handleBubbleClick}
+          onClose={() => setActiveThread(null)}
         />
       ) : null}
 

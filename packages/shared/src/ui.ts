@@ -107,12 +107,12 @@ export const TASK_PILL = {
   border: 'rgba(255,255,255,0.08)',
 } as const;
 
-/** The running task's label: amber, pearl and cyan move through the letters; the pill stays black. */
+/** The running task's label: 50% white-mixed amber, pearl and cyan move sparingly through the letters. */
 export const TASK_SHIMMER = {
   base: 'rgba(255,255,255,0.66)',
-  amber: '#ff8a3d',
-  pearl: '#fff5eb',
-  cyan: '#7fe0ff',
+  amber: '#ffc59e',
+  pearl: '#fffaf5',
+  cyan: '#bff0ff',
   sweepMs: 2800,
 } as const;
 
@@ -126,4 +126,18 @@ export const MESSAGE_MENU = {
   /** Date and time, at the bottom. */
   time: { height: 36, fontSize: 14 },
   height: 6 + 44 + 2 + 44 + 2 + 36 + 6,
+} as const;
+
+/** iMessage-style reply connector lines and swipe-to-reply geometry shared across surfaces. */
+export const REPLY_THREAD = {
+  strokeWidth: 2.5,
+  cornerRadius: 14,
+  edgeInset: 22,
+  height: 28,
+  topGap: 10,
+  bottomGap: 5,
+  lineOpacity: 0.34,
+  quotedOpacity: 0.5,
+  swipeThreshold: 52,
+  swipeMax: 72,
 } as const;
