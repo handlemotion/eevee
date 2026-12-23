@@ -8,9 +8,10 @@ const aps = (message: Parameters<typeof buildApnsPayload>[0]) =>
   buildApnsPayload(message).aps as { alert: { body: string }; sound?: string; 'interruption-level': string };
 
 test('urgency decides whether a message rings', () => {
-  const timer = aps({ text: "time's up: pasta", urgency: 'timely', category: 'timer' });
-  assert.equal(timer['interruption-level'], 'time-sensitive');
-  assert.equal(timer.sound, 'default');
+  // iOS labels 'time-sensitive' notifications, so even critical ones stay 'active'.
+  const critical = aps({ text: 'your flight was cancelled', urgency: 'critical' });
+  assert.equal(critical['interruption-level'], 'active');
+  assert.equal(critical.sound, 'default');
 
   const done = aps({ text: 'your report is ready', urgency: 'timely' });
   assert.equal(done['interruption-level'], 'active');

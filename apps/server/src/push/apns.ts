@@ -19,8 +19,6 @@ export type PushEnvironment = keyof typeof HOSTS;
 export interface PushMessage {
   text: string;
   urgency: ProactiveUrgency;
-  /** The watch kind, e.g. `timer` or `reminder`. */
-  category?: string;
 }
 
 export async function registerPushDevice(db: D1Database, userId: string, token: string, environment: PushEnvironment): Promise<void> {
@@ -39,14 +37,14 @@ export async function removePushDevice(db: D1Database, userId: string, token: st
   await db.prepare('delete from push_devices where token = ? and user_id = ?').bind(token, userId).run();
 }
 
-export function buildApnsPayload({ text, urgency, category }: PushMessage): Record<string, unknown> {
+export function buildApnsPayload({ text, urgency }: PushMessage): Record<string, unknown> {
   const body = text.replace(/\[([^\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, '$1').trim();
-  const breaksThroughFocus = urgency === 'critical' || category === 'timer' || category === 'reminder';
   return {
     aps: {
       alert: { body: body.length > 500 ? `${body.slice(0, 499)}…` : body },
       'thread-id': 'chat',
-      'interruption-level': breaksThroughFocus ? 'time-sensitive' : urgency === 'fyi' ? 'passive' : 'active',
+      // Never 'time-sensitive': iOS labels those, and Eevee should read like any other message.
+      'interruption-level': urgency === 'fyi' ? 'passive' : 'active',
       ...(urgency === 'fyi' ? {} : { sound: 'default' }),
     },
   };
