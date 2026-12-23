@@ -24,19 +24,33 @@ export interface AppNavProps {
   onPrefetchSettings?: () => void;
   /** Desktop app: keep the avatar clickable inside the draggable title strip. */
   windowChrome?: boolean;
-  /** Extra controls shown left of the avatar (voice status, desktop update). */
+  /** Windows desktop: anchor controls on the far left (inverted) so native caption buttons sit top-right. */
+  align?: 'right' | 'left';
+  /** Extra controls shown beside the avatar (voice call, desktop update). */
   accessory?: ReactNode;
 }
 
-/** Avatar in the top-right corner. From the chat it opens Settings; from Settings it returns to the chat. */
-export function AppNav({ current, user, connectionsAttention, onSelect, onPrefetchSettings, windowChrome = false, accessory }: AppNavProps) {
+/** Avatar in the top corner (right on web/macOS, left on Windows). Opens Settings or returns to chat. */
+export function AppNav({
+  current,
+  user,
+  connectionsAttention,
+  onSelect,
+  onPrefetchSettings,
+  windowChrome = false,
+  align = 'right',
+  accessory,
+}: AppNavProps) {
   const inChat = current === 'chat';
   const name = user ? user.name || user.email : '';
+  const isLeft = align === 'left';
   return (
     <div
-      className={`fixed z-20 flex items-center gap-2 ${
+      className={`fixed z-20 flex items-center gap-2 ${isLeft ? 'flex-row-reverse' : ''} ${
         windowChrome
-          ? 'app-no-drag top-4 right-4'
+          ? isLeft
+            ? 'app-no-drag top-4 left-4'
+            : 'app-no-drag top-4 right-4'
           : 'top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))]'
       }`}
     >
@@ -120,15 +134,21 @@ export function SectionTabs({
   connectionsAttention,
   onSelect,
   windowChrome = false,
+  windowsChrome = false,
 }: {
   current: string;
   activeTaskCount: number;
   connectionsAttention: string | null;
   onSelect: (section: AppNavSection) => void;
   windowChrome?: boolean;
+  windowsChrome?: boolean;
 }) {
   return (
-    <header className="relative z-20 flex h-[68px] shrink-0 items-center pr-16 pl-3 select-none sm:px-16">
+    <header
+      className={`relative z-20 flex h-[68px] shrink-0 items-center select-none ${
+        windowsChrome ? 'pl-14 pr-36 sm:px-36' : 'pr-16 pl-3 sm:px-16'
+      }`}
+    >
       {/* z-20 keeps the tabs above the desktop drag strip (z-10) so their top half stays clickable.
           Phones keep the row left of the avatar; wider screens center it. */}
       <nav

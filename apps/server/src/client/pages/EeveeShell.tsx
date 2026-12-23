@@ -536,6 +536,12 @@ const MOBILE_WEB_QUERY = '(max-width: 767px)';
 export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated, onSignedOut }: EeveeShellProps) {
   const bridge = getDesktopBridge();
   const isDesktop = Boolean(bridge);
+  const [desktopPlatform, setDesktopPlatform] = useState<string | undefined>(() =>
+    isDesktop && typeof navigator !== 'undefined' && /\bWindows\b/i.test(navigator.userAgent)
+      ? 'win32'
+      : undefined,
+  );
+  const isWindowsDesktop = isDesktop && desktopPlatform === 'win32';
 
   const [desktopUser, setDesktopUser] = useState<SessionUser | null>(null);
   const [desktopCloudTasks, setDesktopCloudTasks] = useState<TaskChatEntry[]>([]);
@@ -894,6 +900,9 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
     const refreshBootstrap = () => {
       void bridge.bootstrap().then((boot) => {
+        if (boot.platform) {
+          setDesktopPlatform(boot.platform);
+        }
         if (boot.updateStatus) {
           setUpdateStatus(boot.updateStatus);
         }
@@ -1867,10 +1876,13 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         onChange={handleWebFileChange}
       />
 
-      {/* Desktop: a transparent draggable title strip floats over the canvas (macOS traffic lights sit in it),
+      {/* Desktop: a transparent draggable title strip floats over the canvas (macOS traffic lights / Windows caption overlay sit in it),
           so content scrolls all the way up under the top fade; otherwise identical to web. */}
       {isDesktop ? (
-        <div className="app-drag fixed inset-x-0 top-0 z-10 h-8 select-none" aria-hidden="true" />
+        <div
+          className={`app-drag fixed inset-x-0 top-0 z-10 select-none ${isWindowsDesktop ? 'h-11' : 'h-8'}`}
+          aria-hidden="true"
+        />
       ) : null}
 
       {/* Content canvas: the chat fills the page; Settings pages get horizontal tabs on top. */}
@@ -1887,6 +1899,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               connectionsAttention={connectionsAttention}
               onSelect={(section: AppNavSection) => selectSection(section)}
               windowChrome={isDesktop}
+              windowsChrome={isWindowsDesktop}
             />
           ) : null}
 
@@ -2365,7 +2378,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         </div>
       </main>
 
-      {/* Same nav on web and desktop. */}
+      {/* Same nav on web and desktop (mirrored to top-left on Windows for native top-right caption buttons). */}
       <AppNav
         current={navCurrent}
         connectionsAttention={connectionsAttention}
@@ -2375,6 +2388,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           void loadSettingsPage();
         }}
         windowChrome={isDesktop}
+        align={isWindowsDesktop ? 'left' : 'right'}
         accessory={
           <>
             {isDesktop && updateStatus && (updateStatus.phase === 'downloading' || updateStatus.phase === 'installing') ? (

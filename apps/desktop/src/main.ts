@@ -805,7 +805,10 @@ function applySettingsPatch(
 
   if ((process.platform === 'darwin' || process.platform === 'win32') && updated.openAtLogin !== previous.openAtLogin) {
     try {
-      app.setLoginItemSettings({ openAtLogin: updated.openAtLogin });
+      app.setLoginItemSettings({
+        openAtLogin: updated.openAtLogin,
+        ...(process.platform === 'win32' ? { args: ['--hidden'] } : {}),
+      });
     } catch {
       // Ignore in unsigned dev builds where login item API may refuse.
     }
@@ -1100,6 +1103,12 @@ async function createCallButtonWindow(action: 'mute' | 'end'): Promise<BrowserWi
 async function createChatWindow(): Promise<BrowserWindow> {
   const iconPath = resolveAppIconPath();
   const isMac = process.platform === 'darwin';
+  const isWin = process.platform === 'win32';
+  const winTitleBarOverlay = () => ({
+    color: '#00000000',
+    symbolColor: nativeTheme.shouldUseDarkColors ? '#f5f5f7' : '#1d1d1f',
+    height: 44,
+  });
   const win = new BrowserWindow({
     width: CHAT_APP_WIDTH,
     height: CHAT_APP_HEIGHT,
@@ -1109,8 +1118,9 @@ async function createChatWindow(): Promise<BrowserWindow> {
     title: 'Eevee',
     ...(iconPath !== undefined ? { icon: iconPath } : {}),
     autoHideMenuBar: !isMac,
-    titleBarStyle: isMac ? 'hiddenInset' : 'default',
+    titleBarStyle: isMac ? 'hiddenInset' : isWin ? 'hidden' : 'default',
     ...(isMac ? { trafficLightPosition: { x: 14, y: 14 } } : {}),
+    ...(isWin ? { titleBarOverlay: winTitleBarOverlay() } : {}),
     hasShadow: true,
     resizable: true,
     movable: true,
@@ -1128,6 +1138,18 @@ async function createChatWindow(): Promise<BrowserWindow> {
 
   if (!isMac) {
     win.setMenuBarVisibility(false);
+  }
+
+  if (isWin) {
+    const syncTitleBarOverlay = () => {
+      if (!win.isDestroyed()) {
+        win.setTitleBarOverlay(winTitleBarOverlay());
+      }
+    };
+    nativeTheme.on('updated', syncTitleBarOverlay);
+    win.on('closed', () => {
+      nativeTheme.removeListener('updated', syncTitleBarOverlay);
+    });
   }
 
   win.on('close', (event) => {
@@ -1960,10 +1982,15 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (store?.getCloudSession() !== undefined) {
-      openWebSettings();
-    } else if (store !== undefined) {
-      void startCloudSignIn();
+    if (chatWindow !== undefined && !chatWindow.isDestroyed()) {
+      showChatWindow();
+      return;
+    }
+    if (app.isReady() && store !== undefined) {
+      void createChatWindow().then((win) => {
+        chatWindow = win;
+        showChatWindow();
+      });
     }
   });
 
@@ -2318,9 +2345,12 @@ if (!gotSingleInstanceLock) {
       void initWakeWordEngine(true);
     }
 
-    const showOnStart = !app.isPackaged && process.env.EEVEE_SHOW_ON_START === '1';
+    const launchedHidden = process.argv.includes('--hidden');
+    const showOnStart =
+      (!app.isPackaged && process.env.EEVEE_SHOW_ON_START === '1') ||
+      (process.platform === 'win32' && !launchedHidden);
     if (showOnStart) {
-      showComposerWindow();
+      showChatWindow();
     }
 
     // On first launch when not signed in, prompt via notification to sign in via browser.
