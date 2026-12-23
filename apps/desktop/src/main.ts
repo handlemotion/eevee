@@ -35,6 +35,7 @@ import {
   type DesktopClientAction,
   type DesktopContext,
   type DiscoveredTv,
+  type SyncedTvConfig,
 } from '@eevee/shared';
 import { BackendClient, BackendHttpError, type CloudComputerConfig } from './backend-client.js';
 import { ChatService } from './chat/service.js';
@@ -79,6 +80,7 @@ import {
   DesktopLgTvController,
 } from './lgtv/control.js';
 import { discoverLgTvs } from './lgtv/discover.js';
+import { readLocalTvState, saveLocalTvClientKey, syncHomeMcpTvConfig } from './lgtv/pair.js';
 import { LocalBridgeServer } from './local-bridge.js';
 import {
   DesktopHomeController,
@@ -333,7 +335,7 @@ const DESKTOP_CONTEXT_WAIT_MS = 500;
 function currentDesktopChatCapabilities(): string[] {
   return [
     'set_clipboard',
-    ...(desktopTvController?.isConfigured() ? ['tv_control'] : []),
+    ...(desktopTvController?.isPaired() ? ['tv_control'] : []),
   ];
 }
 
@@ -380,7 +382,7 @@ function applyDesktopClientActions(actions: DesktopClientAction[]): void {
     for (const action of actions) {
       if (action.type === 'set_clipboard') {
         await writeClipboardText(clipboard, action.text);
-      } else if (action.type === 'tv_control' && desktopTvController?.isConfigured()) {
+      } else if (action.type === 'tv_control' && desktopTvController?.hasConfiguredTv()) {
         const { type: _type, ...args } = action;
         try {
           const res = await desktopTvController.execute(args);
@@ -556,6 +558,91 @@ async function copyDebugInfo(): Promise<void> {
   }
 }
 
+let lastUploadedTvKeySig = '';
+let lastRegisteredTvCap = false;
+
+function syncCloudTvsToLocal(tvs: SyncedTvConfig[] | undefined): void {
+  if (!Array.isArray(tvs) || tvs.length === 0) return;
+
+  const localBefore = readLocalTvState();
+  // Persist all synced keys first so multi-TV setups never lose keys.
+  for (const tv of tvs) {
+    if (tv.ip && tv.clientKey) {
+      try {
+        saveLocalTvClientKey(tv.ip, tv.clientKey);
+      } catch {
+        // Best-effort disk write.
+      }
+    }
+  }
+
+  // Pick the best primary TV for `~/.eevee-home/config.json`:
+  // prefer the TV matching the current local IP if still registered, otherwise the first paired TV, else the first TV.
+  const primary =
+    (localBefore.ip ? tvs.find((t) => t.ip === localBefore.ip) : undefined) ??
+    tvs.find((t) => t.paired) ??
+    tvs[0];
+  if (primary) {
+    try {
+      syncHomeMcpTvConfig({
+        ip: primary.ip,
+        name: primary.name,
+        ...(primary.mac ? { mac: primary.mac } : {}),
+        ...(primary.clientKey ? { clientKey: primary.clientKey } : {}),
+      });
+    } catch {
+      // Best-effort disk write.
+    }
+  }
+
+  // If this machine already has a local clientKey for a cloud TV that isn't marked paired in cloud yet, upload it.
+  if (store.getCloudSession() !== undefined) {
+    for (const tv of tvs) {
+      if (tv.clientKey) continue;
+      const localKey = localBefore.keys[tv.ip] || (localBefore.ip === tv.ip ? localBefore.clientKey : undefined);
+      if (!localKey) continue;
+      const sig = `${tv.id}|${tv.ip}|${localKey}`;
+      if (sig === lastUploadedTvKeySig) continue;
+      lastUploadedTvKeySig = sig;
+      void backend
+        .saveTvPairKey({
+          tvId: tv.id,
+          ip: tv.ip,
+          name: tv.name,
+          ...(tv.mac ? { mac: tv.mac } : {}),
+          clientKey: localKey,
+        })
+        .catch(() => {
+          lastUploadedTvKeySig = '';
+        });
+    }
+  }
+
+  const wasPaired = desktopTvController?.isPaired() ?? false;
+  desktopTvController?.refreshConfig();
+  const isNowPaired = desktopTvController?.isPaired() ?? false;
+  if (isNowPaired !== wasPaired || isNowPaired !== lastRegisteredTvCap) {
+    void registerAndSyncCloudConfig();
+  }
+}
+
+function uploadTvPairKeyToCloud(info: { ip: string; name?: string; mac?: string; clientKey?: string }): void {
+  if (!info.clientKey || store.getCloudSession() === undefined) return;
+  const sig = `${info.ip}|${info.clientKey}`;
+  if (sig === lastUploadedTvKeySig) return;
+  lastUploadedTvKeySig = sig;
+  void backend
+    .saveTvPairKey({
+      ip: info.ip,
+      ...(info.name ? { name: info.name } : {}),
+      ...(info.mac ? { mac: info.mac } : {}),
+      clientKey: info.clientKey,
+    })
+    .catch(() => {
+      lastUploadedTvKeySig = '';
+    });
+}
+
 function applyRemoteConfig(config: CloudComputerConfig): void {
   const current = store.getSettings();
   const patch: Partial<UserSettings> = {};
@@ -583,6 +670,9 @@ function applyRemoteConfig(config: CloudComputerConfig): void {
   }
   if (Object.keys(patch).length > 0) {
     applySettingsPatch(patch, { pushRemote: false });
+  }
+  if (config.tvs) {
+    syncCloudTvsToLocal(config.tvs);
   }
 }
 
@@ -632,12 +722,19 @@ async function registerAndSyncCloudConfig(): Promise<void> {
   if (store.getCloudSession() === undefined) return;
   const settings = store.getSettings();
   const bridgePort = localBridge?.getPort();
+  const tvPaired = desktopTvController?.isPaired() ?? false;
+  lastRegisteredTvCap = tvPaired;
   try {
     const config = await backend.registerComputer({
       id: store.getOrCreateDeviceId(),
       name: defaultDeviceName(),
       platform: `${process.platform}-${process.arch}`,
-      capabilities: ['voice', 'computer-tasks', ...(cuaStatus.installed ? ['cua'] : [])],
+      capabilities: [
+        'voice',
+        'computer-tasks',
+        ...(cuaStatus.installed ? ['cua'] : []),
+        ...(tvPaired ? ['tv_control'] : []),
+      ],
       settings: {
         wakeWordEnabled: settings.wakeWordEnabled,
         wakeSensitivity: settings.wakeSensitivity,
@@ -1469,7 +1566,7 @@ function registerIpcHandlers(): void {
     const hasMcpHomeTool = mcpToolset.declarations.some(
       (t) => typeof t.name === 'string' && /(^|_)home_control$/i.test(t.name),
     );
-    const localTvReady = Boolean(desktopTvController?.isConfigured()) && !hasMcpTvTool;
+    const localTvReady = Boolean(desktopTvController?.hasConfiguredTv()) && !hasMcpTvTool;
     const localMediaReady = Boolean(desktopMediaController) && !hasMcpMediaTool;
     const localHomeReady = Boolean(desktopHomeController?.isConfigured()) && !hasMcpHomeTool;
     const mcpToolNames = new Set(mcpToolset.declarations.map((t) => t.name));
@@ -1588,7 +1685,7 @@ function registerIpcHandlers(): void {
         if (isTimerReflexToolName(input.name) && desktopTimerManager) {
           return desktopTimerManager.execute(input.name, input.arguments);
         }
-        if (input.name === DESKTOP_TV_CONTROL_TOOL_NAME && desktopTvController?.isConfigured()) {
+        if (input.name === DESKTOP_TV_CONTROL_TOOL_NAME && desktopTvController?.hasConfiguredTv()) {
           return await desktopTvController.execute(input.arguments);
         }
         if (input.name === MEDIA_CONTROL_TOOL_NAME && desktopMediaController) {
@@ -2368,7 +2465,12 @@ if (!gotSingleInstanceLock) {
     startCloudSyncPolling();
     updater.start();
 
-    desktopTvController = new DesktopLgTvController();
+    desktopTvController = new DesktopLgTvController({
+      onClientKeySaved: (info) => {
+        uploadTvPairKeyToCloud(info);
+        void registerAndSyncCloudConfig();
+      },
+    });
     desktopMediaController = new DesktopMediaController();
     desktopHomeController = new DesktopHomeController();
     desktopTimerManager = new DesktopTimerManager({
@@ -2393,8 +2495,35 @@ if (!gotSingleInstanceLock) {
     localBridge = new LocalBridgeServer({
       getAllowedOrigins: () => buildAllowedBridgeOrigins(),
       getDeviceId: () => store.getOrCreateDeviceId(),
+      getTvStatus: () =>
+        desktopTvController?.getBridgeStatus() ?? {
+          configured: false,
+          paired: false,
+          ip: null,
+          name: 'LG TV',
+          macConfigured: false,
+        },
+      controlTv: async (args) => {
+        if (!desktopTvController) {
+          return { isError: true, result: { error: 'TV controller is not initialized.' } };
+        }
+        return desktopTvController.execute(args);
+      },
       onTvsDiscovered: (tvs) => {
         void pushDiscoveredTvsToCloud(tvs);
+      },
+      onTvPaired: (result) => {
+        desktopTvController?.refreshConfig();
+        uploadTvPairKeyToCloud({
+          ip: result.ip,
+          name: result.name,
+          ...(result.mac ? { mac: result.mac } : {}),
+          ...(result.clientKey ? { clientKey: result.clientKey } : {}),
+        });
+        void registerAndSyncCloudConfig();
+      },
+      onTvConfigSynced: () => {
+        desktopTvController?.refreshConfig();
       },
     });
     await localBridge.start().catch(() => undefined);

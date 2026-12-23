@@ -24,6 +24,7 @@ export const ALLOWED_USER_SECRETS = [
   'FLY_API_TOKEN',
   'FLY_APP_NAME',
   'FLY_MACHINE_ID',
+  'LGTV_CLIENT_KEYS',
 ] as const;
 
 export type UserSecretName = (typeof ALLOWED_USER_SECRETS)[number];

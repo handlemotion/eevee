@@ -15,71 +15,24 @@
 import dgram from 'node:dgram';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { isPrivateLanIpv4, normalizeMacAddress, type LiveInteractionTool } from '@eevee/shared';
-import { defaultHomeStateDir, MinimalWebSocket, REGISTER_MANIFEST } from './pair.js';
+import {
+  TV_CONTROL_LIVE_TOOL,
+  TV_CONTROL_TOOL_NAME,
+  isPrivateLanIpv4,
+  normalizeMacAddress,
+  type LiveInteractionTool,
+  type LocalBridgeTvStatus,
+} from '@eevee/shared';
+import {
+  defaultHomeStateDir,
+  MinimalWebSocket,
+  REGISTER_MANIFEST,
+  saveLocalTvClientKey,
+} from './pair.js';
 
-export const DESKTOP_TV_CONTROL_TOOL_NAME = 'tv_control';
+export const DESKTOP_TV_CONTROL_TOOL_NAME = TV_CONTROL_TOOL_NAME;
 
-export const DESKTOP_TV_CONTROL_TOOL: LiveInteractionTool = {
-  type: 'function',
-  name: DESKTOP_TV_CONTROL_TOOL_NAME,
-  description:
-    'Instant direct LAN control of the user\'s paired LG webOS TV: power on (Wake-on-LAN), power off, launch apps (netflix, youtube, apple_music, spotify, prime, disney, max, plex, twitch, etc.), list apps, switch HDMI inputs, list inputs, set/adjust volume, mute/unmute, play/pause/stop media, show a toast, or check status. Always call directly for TV requests — never use delegate_task.',
-  parameters: {
-    type: 'object',
-    properties: {
-      action: {
-        type: 'string',
-        enum: [
-          'status',
-          'power_on',
-          'power_off',
-          'launch_app',
-          'list_apps',
-          'switch_input',
-          'list_inputs',
-          'set_volume',
-          'volume_up',
-          'volume_down',
-          'mute',
-          'unmute',
-          'play',
-          'pause',
-          'stop',
-          'toast',
-        ],
-        description: 'TV action to perform.',
-      },
-      app: {
-        type: 'string',
-        description: 'App name or webOS app ID when action="launch_app" (e.g. "netflix", "youtube", "spotify").',
-      },
-      content_id: {
-        type: 'string',
-        description: 'Optional deep-link content ID or URL when launching an app.',
-      },
-      input: {
-        type: 'string',
-        description: 'External input ID when action="switch_input" (e.g. "HDMI_1", "HDMI_2").',
-      },
-      volume: {
-        type: 'number',
-        minimum: 0,
-        maximum: 100,
-        description: 'Volume level 0-100 when action="set_volume".',
-      },
-      message: {
-        type: 'string',
-        description: 'Toast text when action="toast".',
-      },
-      wake_first: {
-        type: 'boolean',
-        description: 'When action="launch_app", automatically send Wake-on-LAN if the TV is asleep (default true).',
-      },
-    },
-    required: ['action'],
-  },
-};
+export const DESKTOP_TV_CONTROL_TOOL: LiveInteractionTool = TV_CONTROL_LIVE_TOOL;
 
 export const DESKTOP_LG_APP_ALIASES: Record<string, string> = {
   netflix: 'netflix',
@@ -194,6 +147,7 @@ interface SsapMessage {
 interface PendingWaiter {
   resolve: (msg: SsapMessage) => void;
   reject: (err: Error) => void;
+  onPrompt?: () => void;
 }
 
 interface PooledSession {
@@ -215,6 +169,7 @@ export interface DesktopLgTvControllerOptions {
     connectTimeoutMs?: number,
   ) => Promise<Record<string, unknown>>;
   sendWolImpl?: (mac: string, broadcastAddress?: string) => Promise<void>;
+  onClientKeySaved?: (info: { ip: string; name: string; mac?: string; clientKey: string }) => void;
 }
 
 class SsapCommandError extends Error {
@@ -233,6 +188,7 @@ export class DesktopLgTvController {
   private readonly listCacheTtlMs: number;
   private readonly sendWolFn: (mac: string, broadcastAddress?: string) => Promise<void>;
   private readonly customRequestFn?: DesktopLgTvControllerOptions['requestImpl'];
+  private readonly onClientKeySaved?: DesktopLgTvControllerOptions['onClientKeySaved'];
 
   private config: StoredTvConfig = { name: 'LG TV' };
   private lastConfigMtimeMs = -1;
@@ -253,6 +209,7 @@ export class DesktopLgTvController {
     this.listCacheTtlMs = options.listCacheTtlMs ?? DEFAULT_LIST_CACHE_TTL_MS;
     this.sendWolFn = options.sendWolImpl ?? sendWolPacket;
     this.customRequestFn = options.requestImpl;
+    this.onClientKeySaved = options.onClientKeySaved;
     this.refreshConfig();
   }
 
@@ -318,17 +275,29 @@ export class DesktopLgTvController {
       } catch {
         // Ignore unreadable key file.
       }
+    } else if (this.lastKeyMtimeMs !== -1) {
+      this.lastKeyMtimeMs = -1;
+      this.config.clientKey = undefined;
     }
 
     return this.config;
   }
 
-  isConfigured(): boolean {
+  hasConfiguredTv(): boolean {
+    const cfg = this.refreshConfig();
+    return Boolean(cfg.ip);
+  }
+
+  isPaired(): boolean {
     const cfg = this.refreshConfig();
     return Boolean(cfg.ip && cfg.clientKey);
   }
 
-  getStatusSummary(): Record<string, unknown> {
+  isConfigured(): boolean {
+    return this.isPaired();
+  }
+
+  getBridgeStatus(): LocalBridgeTvStatus {
     const cfg = this.refreshConfig();
     return {
       name: cfg.name,
@@ -337,6 +306,10 @@ export class DesktopLgTvController {
       ip: cfg.ip ?? null,
       macConfigured: Boolean(cfg.mac),
     };
+  }
+
+  getStatusSummary(): Record<string, unknown> {
+    return { ...this.getBridgeStatus() };
   }
 
   close(): void {
@@ -673,6 +646,7 @@ export class DesktopLgTvController {
       const waiter = pending.get(msg.id);
       if (!waiter) return;
       if (msg.type === 'response' && msg.payload?.pairingType === 'PROMPT') {
+        waiter.onPrompt?.();
         return;
       }
       pending.delete(msg.id);
@@ -703,12 +677,26 @@ export class DesktopLgTvController {
 
     try {
       const regId = `reg_${this.reqCounter++}`;
-      await new Promise<SsapMessage>((resolve, reject) => {
-        const timer = setTimeout(() => {
+      const regMsg = await new Promise<SsapMessage>((resolve, reject) => {
+        let prompted = false;
+        let timer = setTimeout(() => {
           pending.delete(regId);
           reject(new Error('LG TV registration timed out.'));
         }, 5_000);
         pending.set(regId, {
+          onPrompt: () => {
+            if (prompted) return;
+            prompted = true;
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+              pending.delete(regId);
+              reject(
+                new Error(
+                  `Pairing prompt shown on ${cfg.name}. Press "Accept" on your TV remote, then try again.`,
+                ),
+              );
+            }, 25_000);
+          },
           resolve: (msg) => {
             clearTimeout(timer);
             resolve(msg);
@@ -731,6 +719,21 @@ export class DesktopLgTvController {
           }),
         );
       });
+      const returnedKey =
+        typeof regMsg.payload?.['client-key'] === 'string' && regMsg.payload['client-key'].trim()
+          ? regMsg.payload['client-key'].trim()
+          : undefined;
+      if (returnedKey && returnedKey !== cfg.clientKey) {
+        saveLocalTvClientKey(cfg.ip, returnedKey, this.stateDir);
+        this.config.clientKey = returnedKey;
+        this.lastKeyMtimeMs = -1;
+        this.onClientKeySaved?.({
+          ip: cfg.ip,
+          name: cfg.name,
+          ...(cfg.mac ? { mac: cfg.mac } : {}),
+          clientKey: returnedKey,
+        });
+      }
     } catch (err) {
       session.closed = true;
       connected.ws.close();

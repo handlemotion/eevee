@@ -1,12 +1,15 @@
-import type {
-  DiscoveredTv,
-  InputRequestView,
-  TaskArtifact,
-  TaskArtifactSummary,
-  TaskPauseKind,
-  TaskStep,
-  TaskUpdateItem,
-  TaskUsage,
+import {
+  parseDesktopClientActions,
+  type DesktopClientAction,
+  type DesktopContext,
+  type DiscoveredTv,
+  type InputRequestView,
+  type TaskArtifact,
+  type TaskArtifactSummary,
+  type TaskPauseKind,
+  type TaskStep,
+  type TaskUpdateItem,
+  type TaskUsage,
 } from '@eevee/shared';
 
 export type {
@@ -97,6 +100,7 @@ export interface DeviceSettings {
   tvIp?: string;
   tvMac?: string;
   tvUdn?: string;
+  tvPaired?: boolean;
   discoveredTvs?: DiscoveredTv[];
   localBridgePort?: number;
 }
@@ -377,6 +381,7 @@ export function parseGeminiSseChunk(buffer: string): {
   textDelta: string;
   startedTasks: StartedTaskMeta[];
   inputRequests: InputRequestView[];
+  clientActions: DesktopClientAction[];
   remainder: string;
 } {
   const normalized = buffer.replace(/\r\n/g, '\n');
@@ -385,6 +390,7 @@ export function parseGeminiSseChunk(buffer: string): {
   let textDelta = '';
   const startedTasks: StartedTaskMeta[] = [];
   const inputRequests: InputRequestView[] = [];
+  const clientActions: DesktopClientAction[] = [];
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -403,6 +409,7 @@ export function parseGeminiSseChunk(buffer: string): {
             status?: unknown;
           }>;
           inputRequests?: InputRequestView[];
+          clientActions?: unknown;
         };
       };
       const parts = parsed.candidates?.[0]?.content?.parts;
@@ -434,12 +441,13 @@ export function parseGeminiSseChunk(buffer: string): {
           }
         }
       }
+      clientActions.push(...parseDesktopClientActions(parsed.eeveeMeta?.clientActions));
     } catch {
       // Ignore malformed chunk
     }
   }
 
-  return { textDelta, startedTasks, inputRequests, remainder };
+  return { textDelta, startedTasks, inputRequests, clientActions, remainder };
 }
 
 export async function streamWebChat(
@@ -451,8 +459,16 @@ export async function streamWebChat(
     }>;
     mode?: 'auto' | 'fast' | 'deep';
     timeZone?: string;
+    desktopContext?: DesktopContext;
   },
-  onDelta: (delta: string, meta?: { startedTasks: StartedTaskMeta[]; inputRequests: InputRequestView[] }) => void,
+  onDelta: (
+    delta: string,
+    meta?: {
+      startedTasks: StartedTaskMeta[];
+      inputRequests: InputRequestView[];
+      clientActions: DesktopClientAction[];
+    },
+  ) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch('/v1/chat/stream', {
@@ -463,6 +479,7 @@ export async function streamWebChat(
       messages: input.messages,
       mode: input.mode ?? 'auto',
       timeZone: input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(input.desktopContext ? { desktopContext: input.desktopContext } : {}),
     }),
     signal,
   });
@@ -490,11 +507,19 @@ export async function streamWebChat(
       buffer += decoder.decode(value, { stream: true });
       const parsed = parseGeminiSseChunk(buffer);
       buffer = parsed.remainder;
-      if (parsed.textDelta || parsed.startedTasks.length > 0 || parsed.inputRequests.length > 0) {
+      const hasMeta =
+        parsed.startedTasks.length > 0 ||
+        parsed.inputRequests.length > 0 ||
+        parsed.clientActions.length > 0;
+      if (parsed.textDelta || hasMeta) {
         onDelta(
           parsed.textDelta,
-          parsed.startedTasks.length > 0 || parsed.inputRequests.length > 0
-            ? { startedTasks: parsed.startedTasks, inputRequests: parsed.inputRequests }
+          hasMeta
+            ? {
+                startedTasks: parsed.startedTasks,
+                inputRequests: parsed.inputRequests,
+                clientActions: parsed.clientActions,
+              }
             : undefined,
         );
       }
@@ -502,11 +527,19 @@ export async function streamWebChat(
     buffer += decoder.decode();
     if (buffer.trim()) {
       const parsed = parseGeminiSseChunk(`${buffer}\n`);
-      if (parsed.textDelta || parsed.startedTasks.length > 0 || parsed.inputRequests.length > 0) {
+      const hasMeta =
+        parsed.startedTasks.length > 0 ||
+        parsed.inputRequests.length > 0 ||
+        parsed.clientActions.length > 0;
+      if (parsed.textDelta || hasMeta) {
         onDelta(
           parsed.textDelta,
-          parsed.startedTasks.length > 0 || parsed.inputRequests.length > 0
-            ? { startedTasks: parsed.startedTasks, inputRequests: parsed.inputRequests }
+          hasMeta
+            ? {
+                startedTasks: parsed.startedTasks,
+                inputRequests: parsed.inputRequests,
+                clientActions: parsed.clientActions,
+              }
             : undefined,
         );
       }

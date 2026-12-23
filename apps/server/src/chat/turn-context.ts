@@ -21,8 +21,17 @@ export type EeveeTurnChannel = 'chat' | 'imessage' | 'voice';
 export interface DesktopComputerSummary {
   id: string;
   name: string;
+  platform?: string;
   capabilities: string[];
   lastSeenAt: number;
+}
+
+export interface RegisteredTvSummary {
+  id: string;
+  name: string;
+  ip?: string;
+  mac?: string;
+  paired: boolean;
 }
 
 export interface ActiveTaskRow {
@@ -68,6 +77,7 @@ export interface EeveeTurnContext {
   timeContext: string;
   ambientContext: string;
   desktopComputer: DesktopComputerSummary | null;
+  tvDevices: RegisteredTvSummary[];
   runningTasks: ActiveTaskRow[];
   runtimeByTask: TaskRuntimeStateMap;
   availableInputs: AvailableInputList;
@@ -142,43 +152,109 @@ export function formatActiveTasksContext(
   return `Active/paused background work (internal only — never cite raw IDs or sandbox jargon to the user; if a task is PAUSED and the user says they completed the action, call resume_task immediately):\n${taskLines}`;
 }
 
-async function resolveDesktopComputer(
+export function formatTvDevicesContext(input: {
+  tvDevices: RegisteredTvSummary[];
+  hasTvControlTool: boolean;
+}): string {
+  if (input.tvDevices.length === 0) return '';
+  const names = input.tvDevices.map((t) => `"${t.name}"`).join(', ');
+  if (input.hasTvControlTool) {
+    return `Connected LG webOS TV available via tv_control: ${names}. Call tv_control directly for TV power, apps, HDMI inputs, volume, mute, playback, or toasts without using delegate_task.`;
+  }
+  const hasPairedTv = input.tvDevices.some((t) => t.paired);
+  if (!hasPairedTv) {
+    return `The user has an LG webOS TV (${names}) added in Settings, but it hasn't finished pairing yet (no pairing key saved). If they ask about controlling the TV, tell them it's added in Settings but needs pairing: open Settings → Devices → click Pair next to the TV (on a computer running Eevee Desktop on the same Wi-Fi) and accept the prompt on the TV.`;
+  }
+  return `The user has a paired LG webOS TV (${names}) in Settings, but this session isn't connected to a local Eevee Desktop on the same Wi-Fi (required for direct LAN TV control). If they ask to control the TV, tell them to open Eevee Desktop on a computer on the same Wi-Fi to control it directly.`;
+}
+
+function isTvPlatform(platform: string | null | undefined): boolean {
+  const p = String(platform || '').toLowerCase();
+  return p.includes('webos') || p === 'tv' || p.startsWith('tv:');
+}
+
+async function resolveDesktopAndTvDevices(
   db: D1Database,
   userId: string,
   onlineOnly: boolean,
-): Promise<DesktopComputerSummary | null> {
+): Promise<{ desktopComputer: DesktopComputerSummary | null; tvDevices: RegisteredTvSummary[] }> {
   const { results } = await db
     .prepare(
-      "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' order by last_seen_at desc limit 5",
+      'select id, name, platform, capabilities, settings_json as settingsJson, last_seen_at as lastSeenAt from computers where user_id = ? order by last_seen_at desc limit 15',
     )
     .bind(userId)
-    .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>()
+    .all<{
+      id: string;
+      name: string;
+      platform: string | null;
+      capabilities: string;
+      settingsJson: string | null;
+      lastSeenAt: number;
+    }>()
     .catch(() => ({ results: [] }));
 
-  const rows: DesktopComputerSummary[] = (results ?? [])
-    .map((r) => {
-      let capabilities: string[] = [];
+  const computerRows: DesktopComputerSummary[] = [];
+  const tvDevices: RegisteredTvSummary[] = [];
+
+  for (const r of results ?? []) {
+    if (isTvPlatform(r.platform)) {
+      let parsedSettings: Record<string, unknown> = {};
       try {
-        const parsed = JSON.parse(r.capabilities) as unknown;
-        if (Array.isArray(parsed)) capabilities = parsed.filter((x): x is string => typeof x === 'string');
+        const raw = r.settingsJson ? (JSON.parse(r.settingsJson) as unknown) : null;
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          parsedSettings = raw as Record<string, unknown>;
+        }
       } catch {
-        // Ignore malformed capabilities
+        // Ignore malformed settings
       }
-      return { id: r.id, name: r.name, capabilities, lastSeenAt: r.lastSeenAt };
-    })
-    .filter((r) => !r.capabilities.includes('cloud-worker'));
-  if (rows.length === 0) return null;
+      const ip = typeof parsedSettings.tvIp === 'string' && parsedSettings.tvIp.trim() ? parsedSettings.tvIp.trim() : undefined;
+      const mac = typeof parsedSettings.tvMac === 'string' && parsedSettings.tvMac.trim() ? parsedSettings.tvMac.trim() : undefined;
+      if (ip) {
+        tvDevices.push({
+          id: r.id,
+          name: r.name,
+          ip,
+          ...(mac ? { mac } : {}),
+          paired: parsedSettings.tvPaired === true,
+        });
+      }
+      continue;
+    }
 
-  const onlineThreshold = Date.now() - 5 * 60_000;
-  const onlineCua = rows.find(
-    (r) => r.lastSeenAt > onlineThreshold && (r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks')),
-  );
-  if (onlineCua) return onlineCua;
-  if (onlineOnly) return null;
+    let capabilities: string[] = [];
+    try {
+      const parsed = JSON.parse(r.capabilities) as unknown;
+      if (Array.isArray(parsed)) capabilities = parsed.filter((x): x is string => typeof x === 'string');
+    } catch {
+      // Ignore malformed capabilities
+    }
+    if (capabilities.includes('cloud-worker')) continue;
+    computerRows.push({
+      id: r.id,
+      name: r.name,
+      ...(r.platform ? { platform: r.platform } : {}),
+      capabilities,
+      lastSeenAt: r.lastSeenAt,
+    });
+  }
 
-  const anyCua = rows.find((r) => r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks'));
-  if (anyCua) return anyCua;
-  return rows[0] ?? null;
+  let desktopComputer: DesktopComputerSummary | null = null;
+  if (computerRows.length > 0) {
+    const onlineThreshold = Date.now() - 5 * 60_000;
+    const onlineCua = computerRows.find(
+      (r) => r.lastSeenAt > onlineThreshold && (r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks')),
+    );
+    if (onlineCua) {
+      desktopComputer = onlineCua;
+    } else if (!onlineOnly) {
+      desktopComputer =
+        computerRows.find((r) => r.capabilities.includes('cua') || r.capabilities.includes('computer-tasks')) ??
+        computerRows[0] ??
+        null;
+    }
+  }
+
+  return { desktopComputer, tvDevices };
 }
 
 /**
@@ -236,7 +312,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     memorySeed,
     crossChannelContinuity,
     { location, weather },
-    desktopComputer,
+    { desktopComputer, tvDevices },
     { runningTasks, runtimeByTask },
     availableInputs,
     vaultItems,
@@ -262,7 +338,10 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     ]),
     buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: channel }).catch(() => ''),
     locationAndWeatherPromise,
-    resolveDesktopComputer(env.DB, userId, onlineDesktopOnly).catch(() => null),
+    resolveDesktopAndTvDevices(env.DB, userId, onlineDesktopOnly).catch(() => ({
+      desktopComputer: null,
+      tvDevices: [] as RegisteredTvSummary[],
+    })),
     runningTasksWithRuntimePromise,
     includeAvailableInputs ? listAvailableInputNames(env, userId).catch(() => []) : Promise.resolve([]),
     includeVault ? listVault(env, userId).catch(() => []) : Promise.resolve([]),
@@ -283,6 +362,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     timeContext,
     ambientContext,
     desktopComputer,
+    tvDevices,
     runningTasks,
     runtimeByTask,
     availableInputs,

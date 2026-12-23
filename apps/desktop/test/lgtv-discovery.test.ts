@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { isPrivateLanIpv4, normalizeMacAddress } from '@eevee/shared';
 import { parseArpOutput, parseSsdpResponse, parseUpnpDeviceXml } from '../src/lgtv/discover.js';
-import { syncHomeMcpTvConfig } from '../src/lgtv/pair.js';
+import { readLocalTvState, syncHomeMcpTvConfig } from '../src/lgtv/pair.js';
 import { LocalBridgeServer } from '../src/local-bridge.js';
 
 describe('shared LAN IP & MAC helpers', () => {
@@ -238,6 +238,90 @@ describe('LocalBridgeServer', () => {
         name: 'OLED C3',
         mac: '34:E6:E6:0B:75:32',
       });
+    } finally {
+      await bridge.close();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes live TV status on /health, dispatches /tvs/control, and syncs clientKey locally', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'eevee-lgtv-ctrl-'));
+    const pairedCallbacks: string[] = [];
+    const controlCalls: Array<Record<string, unknown>> = [];
+
+    syncHomeMcpTvConfig(
+      {
+        ip: '192.168.1.245',
+        name: 'Living Room OLED',
+        mac: '34:E6:E6:0B:75:32',
+        clientKey: 'synced-key-999',
+      },
+      tempDir,
+    );
+    const localState = readLocalTvState(tempDir);
+    assert.equal(localState.ip, '192.168.1.245');
+    assert.equal(localState.clientKey, 'synced-key-999');
+
+    const bridge = new LocalBridgeServer({
+      ports: [0],
+      getAllowedOrigins: () => new Set(['https://eevee.work']),
+      getDeviceId: () => 'dev-win-1',
+      getTvStatus: () => ({
+        configured: true,
+        paired: true,
+        ip: '192.168.1.245',
+        name: 'Living Room OLED',
+        macConfigured: true,
+      }),
+      pairTv: async (input) => ({
+        ok: true,
+        ip: input.ip,
+        name: input.name || 'Living Room OLED',
+        mac: '34:E6:E6:0B:75:32',
+        clientKey: 'fresh-key-123',
+        paired: true,
+      }),
+      controlTv: async (args) => {
+        controlCalls.push(args);
+        return { isError: false, result: { action: args.action, tv: 'Living Room OLED' } };
+      },
+      onTvPaired: (res) => {
+        if (res.clientKey) pairedCallbacks.push(res.clientKey);
+      },
+    });
+
+    try {
+      const port = await bridge.start();
+      assert.ok(port && port > 0);
+      const base = `http://127.0.0.1:${port}`;
+
+      const healthRes = await fetch(`${base}/health`, {
+        headers: { Origin: 'https://eevee.work' },
+      });
+      assert.equal(healthRes.status, 200);
+      const health = (await healthRes.json()) as { ok: boolean; tv?: { paired: boolean; ip: string } };
+      assert.equal(health.ok, true);
+      assert.equal(health.tv?.paired, true);
+      assert.equal(health.tv?.ip, '192.168.1.245');
+
+      const pairRes = await fetch(`${base}/tvs/pair`, {
+        method: 'POST',
+        headers: { Origin: 'https://eevee.work', 'content-type': 'application/json' },
+        body: JSON.stringify({ ip: '192.168.1.245', name: 'Living Room OLED' }),
+      });
+      assert.equal(pairRes.status, 200);
+      assert.deepEqual(pairedCallbacks, ['fresh-key-123']);
+
+      const ctrlRes = await fetch(`${base}/tvs/control`, {
+        method: 'POST',
+        headers: { Origin: 'https://eevee.work', 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'launch_app', app: 'youtube' }),
+      });
+      assert.equal(ctrlRes.status, 200);
+      const ctrlJson = (await ctrlRes.json()) as { ok: boolean; action: string };
+      assert.equal(ctrlJson.ok, true);
+      assert.equal(ctrlJson.action, 'launch_app');
+      assert.equal(controlCalls.length, 1);
     } finally {
       await bridge.close();
       rmSync(tempDir, { recursive: true, force: true });

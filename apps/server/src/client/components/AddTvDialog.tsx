@@ -140,7 +140,7 @@ export function AddTvDialog({
   }, [open, runScan]);
 
   const registerTv = useCallback(
-    async (tv: { name: string; ip: string; mac?: string; udn?: string }) => {
+    async (tv: { name: string; ip: string; mac?: string; udn?: string; clientKey?: string; paired?: boolean }) => {
       const { computer } = await api<{ computer: Computer }>('/v1/computers/register', {
         method: 'POST',
         body: JSON.stringify({
@@ -151,7 +151,9 @@ export function AddTvDialog({
             tvIp: tv.ip,
             ...(tv.mac ? { tvMac: tv.mac } : {}),
             ...(tv.udn ? { tvUdn: tv.udn } : {}),
+            ...(tv.paired || tv.clientKey ? { tvPaired: true } : {}),
           },
+          ...(tv.clientKey ? { tvClientKey: tv.clientKey } : {}),
         }),
       });
       onTvAdded(computer);
@@ -178,6 +180,8 @@ export function AddTvDialog({
           ip: paired.ip || tv.ip,
           mac: paired.mac || tv.mac,
           udn: paired.udn || tv.udn,
+          ...(paired.clientKey ? { clientKey: paired.clientKey } : {}),
+          paired: paired.paired,
         });
         onOpenChange(false);
         notify.success('TV connected & paired', {

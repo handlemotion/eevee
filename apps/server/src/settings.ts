@@ -52,6 +52,7 @@ export interface DeviceSettings {
   tvIp?: string;
   tvMac?: string;
   tvUdn?: string;
+  tvPaired?: boolean;
   discoveredTvs?: DiscoveredTv[];
   localBridgePort?: number;
 }
@@ -261,6 +262,12 @@ export function normalizeDeviceSettings(
   const rawTvMac = normalizeOptionalString(input, 'tvMac', base.tvMac, 32);
   const tvMac = rawTvMac ? normalizeMacAddress(rawTvMac) ?? rawTvMac : undefined;
   const tvUdn = normalizeOptionalString(input, 'tvUdn', base.tvUdn, 120);
+  const tvPaired =
+    'tvPaired' in input
+      ? typeof input.tvPaired === 'boolean'
+        ? input.tvPaired
+        : base.tvPaired
+      : base.tvPaired;
   const discoveredTvs =
     'discoveredTvs' in input
       ? normalizeDiscoveredTvs(input.discoveredTvs) ?? base.discoveredTvs
@@ -278,6 +285,7 @@ export function normalizeDeviceSettings(
     ...(tvIp ? { tvIp } : {}),
     ...(tvMac ? { tvMac } : {}),
     ...(tvUdn ? { tvUdn } : {}),
+    ...(tvPaired !== undefined ? { tvPaired } : {}),
     ...(discoveredTvs && discoveredTvs.length > 0 ? { discoveredTvs } : {}),
     ...(localBridgePort !== undefined ? { localBridgePort } : {}),
   };

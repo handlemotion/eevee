@@ -239,3 +239,62 @@ test('createCloudLiveInteraction folds desktop context and local tool hint into 
   assert.doesNotMatch(instruction, /secret/);
   assert.match(instruction, /instant local tools: get_clipboard and set_clipboard/);
 });
+
+test('runUnifiedChatTurn and createCloudLiveInteraction surface accurate TV state from D1 when tv_control is unavailable', async () => {
+  const makeTvEnv = (tvPaired: boolean): Env => {
+    const tvRow = {
+      id: 'tv-1',
+      name: 'Living Room OLED',
+      platform: 'webos',
+      capabilities: JSON.stringify(['tv', 'apps', 'wol', 'media']),
+      settingsJson: JSON.stringify({ tvIp: '192.168.1.245', tvPaired }),
+      lastSeenAt: Date.now(),
+    };
+    const makeStmt = (sql: string) => ({
+      bind: () => ({
+        all: async () => ({ results: sql.includes('from computers') ? [tvRow] : [] }),
+        first: async () => null,
+        run: async () => ({ success: true, meta: {} }),
+      }),
+      all: async () => ({ results: sql.includes('from computers') ? [tvRow] : [] }),
+      first: async () => null,
+      run: async () => ({ success: true, meta: {} }),
+    });
+    return {
+      DB: { prepare: (sql: string) => makeStmt(sql), batch: async () => [] } as unknown as D1Database,
+      GEMINI_API_KEY: 'test-gemini-key',
+    } as unknown as Env;
+  };
+
+  let chatSystemUnpaired = '';
+  await runUnifiedChatTurn({
+    env: makeTvEnv(false),
+    userId: 'user-1',
+    apiKey: 'test-key',
+    messages: [{ role: 'user', text: 'access to lg tv?' }],
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        systemInstruction?: { parts?: Array<{ text?: string }> };
+      };
+      chatSystemUnpaired = body.systemInstruction?.parts?.[0]?.text ?? '';
+      return Response.json({ candidates: [{ content: { role: 'model', parts: [{ text: 'pair it first' }] } }] });
+    },
+  });
+  assert.match(chatSystemUnpaired, /Living Room OLED/);
+  assert.match(chatSystemUnpaired, /hasn't finished pairing yet/);
+
+  let voiceSystemPairedNoBridge = '';
+  await createCloudLiveInteraction(makeTvEnv(true), 'user-1', {
+    fetchImpl: async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/interactions')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { system_instruction?: string };
+        voiceSystemPairedNoBridge = String(body.system_instruction ?? '');
+        return Response.json({ id: 'int-tv-1' });
+      }
+      return Response.json({ auth_token: 'tok-tv-1', expires_at: '2026-12-22T18:00:00Z' });
+    },
+  });
+  assert.match(voiceSystemPairedNoBridge, /Living Room OLED/);
+  assert.match(voiceSystemPairedNoBridge, /isn't connected to a local Eevee Desktop on the same Wi-Fi/);
+});

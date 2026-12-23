@@ -1,4 +1,8 @@
-import { EEVEE_LOCAL_BRIDGE_PORTS, type DiscoveredTv } from '@eevee/shared';
+import {
+  EEVEE_LOCAL_BRIDGE_PORTS,
+  type DiscoveredTv,
+  type LocalBridgeTvStatus,
+} from '@eevee/shared';
 
 function buildCandidatePorts(preferredPorts?: number[]): number[] {
   const seen = new Set<number>();
@@ -17,6 +21,13 @@ function isAbortOrTimeout(err: unknown): boolean {
   return err.name === 'AbortError' || err.name === 'TimeoutError';
 }
 
+export interface LocalBridgeStatus {
+  reachable: boolean;
+  port: number | null;
+  deviceId?: string;
+  tv?: LocalBridgeTvStatus;
+}
+
 export interface LocalTvScanResult {
   reachable: boolean;
   port: number | null;
@@ -29,26 +40,80 @@ export interface LocalTvPairResult {
   name: string;
   mac?: string;
   udn?: string;
+  clientKey?: string;
   paired: boolean;
 }
 
-export async function probeLocalBridge(preferredPorts?: number[]): Promise<number | null> {
+function parseBridgeTvStatus(raw: unknown): LocalBridgeTvStatus | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.configured !== 'boolean' || typeof obj.paired !== 'boolean') return undefined;
+  return {
+    configured: obj.configured,
+    paired: obj.paired,
+    ip: typeof obj.ip === 'string' && obj.ip.trim() ? obj.ip.trim() : null,
+    name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : 'LG TV',
+    macConfigured: obj.macConfigured === true,
+  };
+}
+
+export async function getLocalBridgeStatus(
+  preferredPorts?: number[],
+  timeoutMs = 1_000,
+): Promise<LocalBridgeStatus> {
   for (const port of buildCandidatePorts(preferredPorts)) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/health`, {
         method: 'GET',
-        signal: AbortSignal.timeout(1_200),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) continue;
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; app?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        app?: string;
+        deviceId?: unknown;
+        tv?: unknown;
+      };
       if (data.ok === true && data.app === 'eevee-desktop') {
-        return port;
+        const tv = parseBridgeTvStatus(data.tv);
+        return {
+          reachable: true,
+          port,
+          ...(typeof data.deviceId === 'string' && data.deviceId ? { deviceId: data.deviceId } : {}),
+          ...(tv ? { tv } : {}),
+        };
       }
     } catch (err) {
       if (isAbortOrTimeout(err)) break;
     }
   }
-  return null;
+  return { reachable: false, port: null };
+}
+
+export async function probeLocalBridge(preferredPorts?: number[]): Promise<number | null> {
+  const status = await getLocalBridgeStatus(preferredPorts, 1_200);
+  return status.reachable ? status.port : null;
+}
+
+export async function controlLocalTv(
+  port: number,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const res = await fetch(`http://127.0.0.1:${port}/tvs/control`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(args),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const message =
+      (typeof data.error === 'string' && data.error) ||
+      (typeof data.message === 'string' && data.message) ||
+      `TV command failed (${res.status})`;
+    return { ok: false, error: message };
+  }
+  return data;
 }
 
 export async function scanLocalTvs(preferredPorts?: number[]): Promise<LocalTvScanResult> {
@@ -104,6 +169,9 @@ export async function pairLocalTv(
     name: typeof data.name === 'string' ? data.name : tv.name || 'LG webOS TV',
     ...(typeof data.mac === 'string' && data.mac ? { mac: data.mac } : tv.mac ? { mac: tv.mac } : {}),
     ...(typeof data.udn === 'string' && data.udn ? { udn: data.udn } : tv.udn ? { udn: tv.udn } : {}),
+    ...(typeof data.clientKey === 'string' && data.clientKey.trim()
+      ? { clientKey: data.clientKey.trim() }
+      : {}),
     paired: data.paired === true,
   };
 }

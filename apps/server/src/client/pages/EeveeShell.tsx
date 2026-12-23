@@ -35,6 +35,7 @@ import { MiniOrb } from '../components/MiniOrb.js';
 import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot } from '../components/Primitives.js';
 import { notify } from '../components/Toast.js';
+import { controlLocalTv, getLocalBridgeStatus, type LocalBridgeStatus } from '../local-tv.js';
 import { startWebVoiceCall, type WebVoiceCallHandle } from '../lib/web-voice-call.js';
 import { voiceErrorReason } from '../lib/voice-error.js';
 import { AppNav, SectionTabs, type AppNavSection } from '../components/AppNav.js';
@@ -623,6 +624,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const webAbortRef = useRef<AbortController | null>(null);
+  const localBridgeRef = useRef<LocalBridgeStatus>({ reachable: false, port: null });
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
   const wasChatVisibleRef = useRef(false);
@@ -1266,9 +1268,15 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         void loadWebState();
+        void getLocalBridgeStatus(undefined, 700).then((st) => {
+          localBridgeRef.current = st;
+        });
       }
     };
     document.addEventListener('visibilitychange', onVisible);
+    void getLocalBridgeStatus(undefined, 700).then((st) => {
+      localBridgeRef.current = st;
+    });
 
     if (initialBootstrap && initialBootstrap.user?.id === externalUser.id) {
       const msgEntries: AnyChatEntry[] = (initialBootstrap.messages ?? []).map(toEntry);
@@ -1301,6 +1309,13 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       }
     };
   }, [bridge, externalUser]);
+
+  useEffect(() => {
+    if (bridge || activeSection !== 'chat') return;
+    void getLocalBridgeStatus(undefined, 700).then((st) => {
+      localBridgeRef.current = st;
+    });
+  }, [bridge, activeSection]);
 
   // Idle-prefetch Settings and TaskDetailView chunks after initial paint so screen switches feel instant.
   useEffect(() => {
@@ -1593,11 +1608,28 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     }).catch(() => undefined);
 
     let accumulated = '';
+    const bridgeStatus = localBridgeRef.current;
+    const webHasLocalTv = Boolean(
+      bridgeStatus.reachable && bridgeStatus.port !== null && bridgeStatus.tv?.paired,
+    );
+    const localTvPort = webHasLocalTv ? bridgeStatus.port : null;
     try {
       await streamWebChat(
-        { messages: historyForModel, mode: 'auto' },
+        {
+          messages: historyForModel,
+          mode: 'auto',
+          ...(webHasLocalTv ? { desktopContext: { capabilities: ['tv_control'] } } : {}),
+        },
         (delta, meta) => {
           if (delta) accumulated += delta;
+          if (meta?.clientActions?.length && localTvPort !== null) {
+            for (const action of meta.clientActions) {
+              if (action.type === 'tv_control') {
+                const { type: _type, ...args } = action;
+                void controlLocalTv(localTvPort, args).catch(() => undefined);
+              }
+            }
+          }
           if (meta?.inputRequests?.length) {
             setInputRequests((prev) => {
               const byId = new Map<string, InputRequestView>();

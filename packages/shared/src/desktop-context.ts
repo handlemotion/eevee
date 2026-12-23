@@ -147,6 +147,26 @@ export const TV_CONTROL_CLIENT_ACTIONS = [
 ] as const;
 export type TvControlClientActionName = (typeof TV_CONTROL_CLIENT_ACTIONS)[number];
 
+export const TV_CONTROL_LIVE_ACTIONS = [
+  'status',
+  'power_on',
+  'power_off',
+  'launch_app',
+  'list_apps',
+  'switch_input',
+  'list_inputs',
+  'set_volume',
+  'volume_up',
+  'volume_down',
+  'mute',
+  'unmute',
+  'play',
+  'pause',
+  'stop',
+  'toast',
+] as const;
+export type TvControlLiveActionName = (typeof TV_CONTROL_LIVE_ACTIONS)[number];
+
 export interface TvControlClientAction {
   type: 'tv_control';
   action: TvControlClientActionName;
@@ -248,6 +268,50 @@ export const TV_CONTROL_CHAT_TOOL: LiveInteractionTool = {
       action: {
         type: 'string',
         enum: [...TV_CONTROL_CLIENT_ACTIONS],
+        description: 'TV action to perform.',
+      },
+      app: {
+        type: 'string',
+        description: 'App name or webOS app ID when action="launch_app" (e.g. "netflix", "youtube", "spotify").',
+      },
+      content_id: {
+        type: 'string',
+        description: 'Optional deep-link content ID or URL when launching an app.',
+      },
+      input: {
+        type: 'string',
+        description: 'External input ID when action="switch_input" (e.g. "HDMI_1", "HDMI_2").',
+      },
+      volume: {
+        type: 'number',
+        minimum: 0,
+        maximum: 100,
+        description: 'Volume level 0-100 when action="set_volume".',
+      },
+      message: {
+        type: 'string',
+        description: 'Toast text when action="toast".',
+      },
+      wake_first: {
+        type: 'boolean',
+        description: 'When action="launch_app", automatically send Wake-on-LAN if the TV is asleep (default true).',
+      },
+    },
+    required: ['action'],
+  },
+};
+
+export const TV_CONTROL_LIVE_TOOL: LiveInteractionTool = {
+  type: 'function',
+  name: TV_CONTROL_TOOL_NAME,
+  description:
+    'Instant direct LAN control of the user\'s paired LG webOS TV: power on (Wake-on-LAN), power off, launch apps (netflix, youtube, apple_music, spotify, prime, disney, max, plex, twitch, etc.), list apps, switch HDMI inputs, list inputs, set/adjust volume, mute/unmute, play/pause/stop media, show a toast, or check status. Always call directly for TV requests — never use delegate_task.',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: [...TV_CONTROL_LIVE_ACTIONS],
         description: 'TV action to perform.',
       },
       app: {

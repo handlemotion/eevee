@@ -34,7 +34,13 @@ import { IMessageRow, type IMessageStatus } from '../components/IMessageSection.
 import { VaultSection } from '../components/VaultSection.js';
 import { DormantOrb, EeveeOrb } from '../components/Orb.js';
 import { notify } from '../components/Toast.js';
-import { pairLocalTv, probeLocalBridge, syncLocalTvConfig } from '../local-tv.js';
+import {
+  getLocalBridgeStatus,
+  pairLocalTv,
+  probeLocalBridge,
+  syncLocalTvConfig,
+  type LocalBridgeStatus,
+} from '../local-tv.js';
 import {
   Button,
   IconBadge,
@@ -373,6 +379,19 @@ export function SettingsPage({
 
   // Edit TV pairing state
   const [editTvPairing, setEditTvPairing] = useState(false);
+  const [pairingTvId, setPairingTvId] = useState<string | null>(null);
+  const [localBridge, setLocalBridge] = useState<LocalBridgeStatus>({ reachable: false, port: null });
+
+  const refreshLocalBridge = useCallback(async (list: Computer[] | null) => {
+    const preferredPorts = (list ?? [])
+      .map((c) => c.settings?.localBridgePort)
+      .filter((p): p is number => typeof p === 'number' && Number.isInteger(p));
+    const status = await getLocalBridgeStatus(preferredPorts, 900).catch(
+      (): LocalBridgeStatus => ({ reachable: false, port: null }),
+    );
+    setLocalBridge(status);
+    return status;
+  }, []);
 
   useEffect(() => {
     document.title = 'Eevee';
@@ -574,6 +593,11 @@ export function SettingsPage({
     };
   }, [loadAccountSettings, loadAgy, loadChatGpt, loadCodex, loadClaude, loadOnePassword, loadApiKeys, loadComputers]);
 
+  useEffect(() => {
+    if (!computers) return;
+    void refreshLocalBridge(computers);
+  }, [computers, refreshLocalBridge]);
+
   // If opened via `/?device=<id>` from the desktop menu bar, open that device's edit dialog automatically.
   useEffect(() => {
     if (handledDeviceQueryRef.current || !computers) return;
@@ -704,6 +728,26 @@ export function SettingsPage({
       if (paired.mac && !editTvMac.trim()) {
         setEditTvMac(paired.mac);
       }
+      const { computer: updated } = await api<{ computer: Computer }>(
+        `/v1/computers/${encodeURIComponent(editingDevice.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: editName.trim() || editingDevice.name,
+            settings: {
+              tvIp: paired.ip || ip,
+              ...(paired.mac || editTvMac.trim() ? { tvMac: paired.mac || editTvMac.trim() } : {}),
+              tvPaired: true,
+            },
+            ...(paired.clientKey ? { tvClientKey: paired.clientKey } : {}),
+          }),
+        },
+      );
+      setComputers((prev) =>
+        prev ? prev.map((c) => (c.id === updated.id ? updated : c)) : prev,
+      );
+      setEditingDevice(updated);
+      void refreshLocalBridge(computers);
       notify.success('TV paired', {
         description: `${paired.name} (${paired.ip}) is ready to control.`,
       });
@@ -713,6 +757,61 @@ export function SettingsPage({
       notify.error('Could not pair TV', { description: msg });
     } finally {
       setEditTvPairing(false);
+    }
+  }
+
+  async function handleQuickPairTv(tv: Computer) {
+    const ip = tv.settings?.tvIp?.trim() ?? '';
+    if (!ip) {
+      openDeviceEditor(tv);
+      return;
+    }
+    setPairingTvId(tv.id);
+    try {
+      const preferredPorts = (computers ?? [])
+        .map((c) => c.settings?.localBridgePort)
+        .filter((p): p is number => typeof p === 'number' && Number.isInteger(p));
+      const port = localBridge.port ?? (await probeLocalBridge(preferredPorts));
+      if (port === null) {
+        notify.error('Open Eevee Desktop to pair', {
+          description: 'Run Eevee Desktop on a computer on the same Wi-Fi, then click Pair again.',
+        });
+        return;
+      }
+      const paired = await pairLocalTv(port, {
+        ip,
+        name: tv.name,
+        mac: tv.settings?.tvMac,
+        udn: tv.settings?.tvUdn,
+      });
+      const { computer: updated } = await api<{ computer: Computer }>(
+        `/v1/computers/${encodeURIComponent(tv.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: tv.name,
+            settings: {
+              tvIp: paired.ip || ip,
+              ...(paired.mac || tv.settings?.tvMac ? { tvMac: paired.mac || tv.settings?.tvMac } : {}),
+              tvPaired: true,
+            },
+            ...(paired.clientKey ? { tvClientKey: paired.clientKey } : {}),
+          }),
+        },
+      );
+      setComputers((prev) =>
+        prev ? prev.map((c) => (c.id === updated.id ? updated : c)) : prev,
+      );
+      void refreshLocalBridge(computers);
+      notify.success('TV paired', {
+        description: `${updated.name} is now ready in chat and voice.`,
+      });
+    } catch (err) {
+      notify.error('Could not pair TV', {
+        description: err instanceof Error ? err.message : 'Accept the prompt on your TV and try again.',
+      });
+    } finally {
+      setPairingTvId(null);
     }
   }
 
@@ -1391,15 +1490,55 @@ export function SettingsPage({
               computers.map((c, idx) => {
                 const isTv = c.kind === 'tv';
                 const isCloudWorker = isCloudWorkerDevice(c);
+                const hasOnlineDesktop = computers.some(
+                  (d) =>
+                    d.kind !== 'tv' &&
+                    !isCloudWorkerDevice(d) &&
+                    Date.now() - d.lastSeenAt < 60_000,
+                );
+                const tvIp = c.settings?.tvIp?.trim();
+                const tvPairedLocally = Boolean(
+                  isTv && tvIp && localBridge.reachable && localBridge.tv?.paired && localBridge.tv.ip === tvIp,
+                );
+                const tvPaired = Boolean(isTv && tvIp && (tvPairedLocally || c.settings?.tvPaired));
+                const tvReachable = Boolean(isTv && tvPaired && (localBridge.reachable || hasOnlineDesktop));
                 const online = isTv
-                  ? Boolean(c.settings?.tvIp)
+                  ? tvReachable
                   : Date.now() - c.lastSeenAt < (isCloudWorker ? 120_000 : 60_000);
+                const statusTone: 'online' | 'signing_in' | 'idle' = isTv
+                  ? !tvIp
+                    ? 'idle'
+                    : !tvPaired
+                      ? 'signing_in'
+                      : tvReachable
+                        ? 'online'
+                        : 'idle'
+                  : online
+                    ? 'online'
+                    : 'idle';
+                const statusLabel = isTv
+                  ? !tvIp
+                    ? 'Unconfigured'
+                    : !tvPaired
+                      ? 'Needs pairing'
+                      : tvReachable
+                        ? 'Ready'
+                        : 'Open Eevee Desktop on this Wi-Fi'
+                  : online
+                    ? 'Online'
+                    : 'Offline';
                 const provider = deviceProvider(c.platform);
                 const outputLabel = !isTv && !isCloudWorker
                   ? c.settings?.audioAlias || c.settings?.audioOutputLabel
                   : undefined;
                 const sub = isTv
-                  ? [provider.label, c.settings?.tvIp || 'Unconfigured'].filter(Boolean).join(' · ')
+                  ? !tvIp
+                    ? `${provider.label} · Unconfigured`
+                    : !tvPaired
+                      ? `${provider.label} · ${tvIp} · Needs pairing`
+                      : tvReachable
+                        ? `${provider.label} · ${tvIp} · Ready`
+                        : `${provider.label} · ${tvIp} · Paired · Desktop offline`
                   : isCloudWorker
                     ? online
                       ? 'Cloud Machine · Awake'
@@ -1410,6 +1549,7 @@ export function SettingsPage({
                         .filter(Boolean)
                         .join(' · ');
                 const copied = copiedDeviceId === c.id;
+                const isPairingThisTv = pairingTvId === c.id;
 
                 return (
                   <div key={c.id}>
@@ -1423,15 +1563,24 @@ export function SettingsPage({
                               {c.name}
                             </span>
                             <StatusDot
-                              tone={online ? 'online' : 'idle'}
-                              title={online ? 'Online' : 'Offline'}
+                              tone={statusTone}
+                              title={statusLabel}
                             />
                           </div>
                           <span className="text-[12px] text-[var(--muted)] truncate">{sub}</span>
                         </div>
                       </div>
 
-                      <Menu.Root>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isTv && tvIp && !tvPaired ? (
+                          <Button
+                            disabled={isPairingThisTv}
+                            onClick={() => void handleQuickPairTv(c)}
+                          >
+                            {isPairingThisTv ? 'Accept on TV…' : 'Pair'}
+                          </Button>
+                        ) : null}
+                        <Menu.Root>
                         <Menu.Trigger
                           aria-label={`Options for ${c.name}`}
                           className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-[7px] bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)]"
@@ -1476,7 +1625,8 @@ export function SettingsPage({
                             </Menu.Popup>
                           </Menu.Positioner>
                         </Menu.Portal>
-                      </Menu.Root>
+                        </Menu.Root>
+                      </div>
                     </div>
                   </div>
                 );

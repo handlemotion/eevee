@@ -83,6 +83,7 @@ import {
   buildEeveeTurnContext,
   captureObviousEntitiesFromTurn,
   formatActiveTasksContext,
+  formatTvDevicesContext,
   formatVaultMetadataContext,
 } from './turn-context.js';
 
@@ -254,11 +255,18 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     timeContext,
     ambientContext,
     desktopComputer,
+    tvDevices,
     runningTasks,
     runtimeByTask,
     availableInputs,
     vaultItems,
   } = turnContext;
+
+  const hasMcpTvTool = mcpToolset.declarations.some(
+    (d) => typeof d.name === 'string' && /(^|_)tv_control$/i.test(d.name),
+  );
+  const desktopCanControlTv =
+    input.desktopContext?.capabilities?.includes('tv_control') === true && !hasMcpTvTool;
 
   const activeWatchesHint = formatActiveWatchesContext(proactiveCtx.watches ?? []);
   const recentProactiveHint = formatRecentProactiveContext(proactiveCtx.recentAlerts ?? []);
@@ -284,8 +292,12 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     semiStaticSections: [
       mcpToolset.contextHint,
       desktopComputer
-        ? `Connected desktop available: "${desktopComputer.name}" (use delegate_task with target: "computer" when the user wants actions performed on their Mac).`
+        ? `Connected desktop available: "${desktopComputer.name}" (use delegate_task with target: "computer" when the user wants actions performed on their computer).`
         : '',
+      formatTvDevicesContext({
+        tvDevices,
+        hasTvControlTool: desktopCanControlTv || hasMcpTvTool,
+      }),
       formatVaultMetadataContext(vaultItems),
       availableInputs.length > 0
         ? `Sealed secure inputs already provided by the user (pass via delegate_task inputNames or resume_task; raw values are never in chat): ${availableInputs.map((i) => i.name).join(', ')}.`
@@ -489,11 +501,6 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     });
   }
 
-  const hasMcpTvTool = mcpToolset.declarations.some(
-    (d) => typeof d.name === 'string' && /(^|_)tv_control$/i.test(d.name),
-  );
-  const desktopCanControlTv =
-    input.desktopContext?.capabilities?.includes('tv_control') === true && !hasMcpTvTool;
   if (desktopCanControlTv && !seenNames.has(TV_CONTROL_TOOL_NAME)) {
     seenNames.add(TV_CONTROL_TOOL_NAME);
     declarations.push({

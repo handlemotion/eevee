@@ -324,8 +324,67 @@ function extractMacFromConnectionStatus(payload: Record<string, unknown> | undef
   return undefined;
 }
 
+export function readLocalTvState(stateDir: string = defaultHomeStateDir()): {
+  ip?: string;
+  name?: string;
+  mac?: string;
+  clientKey?: string;
+  keys: Record<string, string>;
+} {
+  const configPath = join(stateDir, 'config.json');
+  const keyPath = join(stateDir, 'lgtv-key.json');
+  const config = readJsonFile<Record<string, unknown>>(configPath) ?? {};
+  const tv =
+    config.tv && typeof config.tv === 'object' && !Array.isArray(config.tv)
+      ? (config.tv as Record<string, unknown>)
+      : {};
+  const rawIp = typeof tv.ip === 'string' ? tv.ip.trim() : '';
+  const ip = isPrivateLanIpv4(rawIp) ? rawIp : undefined;
+  const name = typeof tv.name === 'string' && tv.name.trim() ? tv.name.trim().slice(0, 80) : undefined;
+  const mac = typeof tv.mac === 'string' ? normalizeMacAddress(tv.mac) : undefined;
+  const rawKeys = readJsonFile<Record<string, unknown>>(keyPath) ?? {};
+  const keys: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawKeys)) {
+    if (typeof v === 'string' && v.trim()) {
+      keys[k] = v.trim();
+    }
+  }
+  const clientKey =
+    (ip && keys[ip]) ||
+    (typeof tv.clientKey === 'string' && tv.clientKey.trim() ? tv.clientKey.trim() : undefined) ||
+    keys.default ||
+    undefined;
+  return {
+    ...(ip ? { ip } : {}),
+    ...(name ? { name } : {}),
+    ...(mac ? { mac } : {}),
+    ...(clientKey ? { clientKey } : {}),
+    keys,
+  };
+}
+
+export function saveLocalTvClientKey(
+  ip: string,
+  clientKey: string,
+  stateDir: string = defaultHomeStateDir(),
+): void {
+  const trimmedIp = ip.trim();
+  const trimmedKey = clientKey.trim();
+  if (!isPrivateLanIpv4(trimmedIp) || !trimmedKey) return;
+  const keyStorePath = join(stateDir, 'lgtv-key.json');
+  const existingKeys = readJsonFile<Record<string, string>>(keyStorePath) ?? {};
+  if (existingKeys[trimmedIp] === trimmedKey && existingKeys.default === trimmedKey) {
+    return;
+  }
+  writeJsonFile(keyStorePath, {
+    ...existingKeys,
+    [trimmedIp]: trimmedKey,
+    default: trimmedKey,
+  });
+}
+
 export function syncHomeMcpTvConfig(
-  tv: { ip: string; name?: string; mac?: string },
+  tv: { ip: string; name?: string; mac?: string; clientKey?: string },
   stateDir: string = defaultHomeStateDir(),
 ): void {
   const ip = tv.ip.trim();
@@ -352,10 +411,20 @@ export function syncHomeMcpTvConfig(
     nextTv.mac = normalizedMac;
   }
 
-  writeJsonFile(configPath, {
-    ...existing,
-    tv: nextTv,
-  });
+  const changed =
+    existingTv.ip !== nextTv.ip ||
+    existingTv.name !== nextTv.name ||
+    existingTv.mac !== nextTv.mac;
+  if (changed || !existsSync(configPath)) {
+    writeJsonFile(configPath, {
+      ...existing,
+      tv: nextTv,
+    });
+  }
+
+  if (tv.clientKey?.trim()) {
+    saveLocalTvClientKey(ip, tv.clientKey, stateDir);
+  }
 }
 
 export interface PairLgTvInput {
@@ -371,6 +440,7 @@ export interface PairLgTvResult {
   name: string;
   mac?: string;
   udn?: string;
+  clientKey?: string;
   paired: true;
 }
 
@@ -463,6 +533,7 @@ export async function pairLgTv(
   });
 
   let resolvedMac = input.mac ? normalizeMacAddress(input.mac) : undefined;
+  let resolvedClientKey = savedKey;
 
   try {
     const regId = 'reg_1';
@@ -512,6 +583,7 @@ export async function pairLgTv(
         ? regResponse.payload['client-key']
         : undefined;
     if (newKey) {
+      resolvedClientKey = newKey;
       writeJsonFile(keyStorePath, {
         ...existingKeys,
         [ip]: newKey,
@@ -573,6 +645,7 @@ export async function pairLgTv(
     name: tvName,
     ...(resolvedMac ? { mac: resolvedMac } : {}),
     ...(input.udn ? { udn: input.udn } : {}),
+    ...(resolvedClientKey ? { clientKey: resolvedClientKey } : {}),
     paired: true,
   };
 }

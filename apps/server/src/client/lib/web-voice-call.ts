@@ -1,4 +1,6 @@
+import { TV_CONTROL_LIVE_TOOL, TV_CONTROL_TOOL_NAME } from '@eevee/shared';
 import { api } from '../api.js';
+import { controlLocalTv, getLocalBridgeStatus, type LocalBridgeStatus } from '../local-tv.js';
 
 export type WebVoicePhase = 'idle' | 'connecting' | 'live';
 
@@ -73,6 +75,12 @@ export async function startWebVoiceCall(opts: {
 
   opts.onPhaseChange('connecting');
 
+  // Probe the local desktop bridge in parallel with mic access so LAN TV control works from web voice with zero added latency.
+  const localBridgePromise: Promise<LocalBridgeStatus> = getLocalBridgeStatus(undefined, 700).catch(() => ({
+    reachable: false,
+    port: null,
+  }));
+
   let mediaStream: MediaStream;
   try {
     mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -100,6 +108,7 @@ export async function startWebVoiceCall(opts: {
 
   let closed = false;
   let interactionId = `web_${Date.now()}`;
+  let localBridgePort: number | null = null;
 
   const cleanup = () => {
     if (closed) return;
@@ -179,16 +188,21 @@ export async function startWebVoiceCall(opts: {
 
     let output: string;
     try {
-      const res = await api<unknown>('/v1/tools/call', {
-        method: 'POST',
-        body: JSON.stringify({
-          toolName: name,
-          input: args,
-          callId,
-          sessionId: interactionId,
-        }),
-      });
-      output = typeof res === 'string' ? res : JSON.stringify(res ?? { ok: true });
+      if (name === TV_CONTROL_TOOL_NAME && localBridgePort !== null) {
+        const res = await controlLocalTv(localBridgePort, args);
+        output = JSON.stringify(res);
+      } else {
+        const res = await api<unknown>('/v1/tools/call', {
+          method: 'POST',
+          body: JSON.stringify({
+            toolName: name,
+            input: args,
+            callId,
+            sessionId: interactionId,
+          }),
+        });
+        output = typeof res === 'string' ? res : JSON.stringify(res ?? { ok: true });
+      }
     } catch (err) {
       output = JSON.stringify({
         ok: false,
@@ -263,7 +277,11 @@ export async function startWebVoiceCall(opts: {
   try {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await waitForIceGathering(pc);
+    const [, localBridge] = await Promise.all([waitForIceGathering(pc), localBridgePromise]);
+    const hasLocalTv = Boolean(localBridge.reachable && localBridge.port !== null && localBridge.tv?.configured);
+    if (hasLocalTv) {
+      localBridgePort = localBridge.port;
+    }
 
     const sdpOffer = pc.localDescription?.sdp || offer.sdp || '';
     if (!sdpOffer.trim()) {
@@ -277,6 +295,12 @@ export async function startWebVoiceCall(opts: {
         sdpOffer,
         language: navigator.language,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ...(hasLocalTv
+          ? {
+              tools: [TV_CONTROL_LIVE_TOOL],
+              desktopContext: { capabilities: ['tv_control'] },
+            }
+          : {}),
       }),
     });
 

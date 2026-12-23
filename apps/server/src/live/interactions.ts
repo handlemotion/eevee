@@ -25,7 +25,7 @@ import {
   type ThinkingLevel,
   type UserLocation,
 } from '@eevee/shared';
-import { assemblePromptSections, buildEeveeTurnContext } from '../chat/turn-context.js';
+import { assemblePromptSections, buildEeveeTurnContext, formatTvDevicesContext } from '../chat/turn-context.js';
 import type { Env } from '../env.js';
 import { MemoryEngine } from '../memory/engine.js';
 import {
@@ -259,6 +259,7 @@ export async function createCloudLiveInteraction(
     timeContext,
     ambientContext,
     desktopComputer: onlineDesktopCua,
+    tvDevices,
   } = turnContext;
 
   const openAiKey = useOpenAi ? providerKey : undefined;
@@ -331,18 +332,25 @@ export async function createCloudLiveInteraction(
   const desktopCuaHint = onlineDesktopCua
     ? `The user's desktop computer ("${onlineDesktopCua.name}") is online with Cua Driver GUI & browser automation. Pass target="computer" to delegate_task when asked to open or control native apps, windows, browser tabs, or UI on their computer.`
     : '';
+  const hasTvControlTool = Array.from(seenNames).some((n) => /(^|_)tv_control$/i.test(n));
+  const tvDevicesHint = formatTvDevicesContext({
+    tvDevices,
+    hasTvControlTool,
+  });
   const desktopLocalToolsHint =
     seenNames.has(GET_CLIPBOARD_TOOL_NAME) && !baseInstruction.includes(DESKTOP_LOCAL_TOOLS_HINT)
       ? DESKTOP_LOCAL_TOOLS_HINT
       : '';
-  // Voice reads the clipboard through get_clipboard on demand, so call-start context stays window metadata only.
+  // Voice reads the clipboard through get_clipboard on demand, so call-start context stays window metadata + tv_control capability.
   const normalizedDesktopContext = normalizeDesktopContext(input.desktopContext);
+  const voiceTvCaps = normalizedDesktopContext?.capabilities?.includes('tv_control') ? ['tv_control'] : undefined;
   const desktopContextHint = formatDesktopContextHint(
     normalizedDesktopContext
       ? {
           ...(normalizedDesktopContext.app ? { app: normalizedDesktopContext.app } : {}),
           ...(normalizedDesktopContext.windowTitle ? { windowTitle: normalizedDesktopContext.windowTitle } : {}),
           ...(normalizedDesktopContext.url ? { url: normalizedDesktopContext.url } : {}),
+          ...(voiceTvCaps && !tvDevicesHint ? { capabilities: voiceTvCaps } : {}),
         }
       : undefined,
   );
@@ -355,7 +363,7 @@ export async function createCloudLiveInteraction(
       CLARIFICATION_GUIDANCE_INSTRUCTION,
       memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
     ],
-    semiStaticSections: [baseToolContextHint, desktopCuaHint, desktopLocalToolsHint],
+    semiStaticSections: [baseToolContextHint, desktopCuaHint, tvDevicesHint, desktopLocalToolsHint],
     volatileSections: [timeContext, ambientContext, desktopContextHint],
   });
 

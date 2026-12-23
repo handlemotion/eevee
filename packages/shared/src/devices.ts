@@ -7,6 +7,24 @@ export interface DiscoveredTv {
   seenAt?: number;
 }
 
+export interface LocalBridgeTvStatus {
+  configured: boolean;
+  paired: boolean;
+  ip: string | null;
+  name: string;
+  macConfigured: boolean;
+}
+
+export interface SyncedTvConfig {
+  id: string;
+  name: string;
+  ip: string;
+  mac?: string;
+  udn?: string;
+  paired: boolean;
+  clientKey?: string;
+}
+
 export const EEVEE_LOCAL_BRIDGE_PORTS = [47821, 47822, 47823] as const;
 export const EEVEE_LOCAL_BRIDGE_DEFAULT_PORT = 47821;
 export const CLOUD_WORKER_CAPABILITY = 'cloud-worker';

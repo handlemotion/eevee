@@ -11,6 +11,7 @@ import type {
   DesktopContext,
   DiscoveredTv,
   EphemeralTokenResponse,
+  SyncedTvConfig,
   ToolResult,
 } from '@eevee/shared';
 import type { LiveInteractionGrant, LiveInteractionTool } from './live/interactions.js';
@@ -82,6 +83,7 @@ export interface CloudComputerConfig {
     settings: CloudDeviceSettings;
   };
   account: CloudAccountSettings;
+  tvs?: SyncedTvConfig[];
 }
 
 export class BackendHttpError extends Error {
@@ -200,6 +202,19 @@ export class BackendClient {
     return this.request(`/v1/computers/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    });
+  }
+
+  saveTvPairKey(input: {
+    tvId?: string;
+    ip: string;
+    name?: string;
+    mac?: string;
+    clientKey: string;
+  }): Promise<{ ok: boolean; saved: boolean; matchedIds: string[] }> {
+    return this.request('/v1/tvs/pair-key', {
+      method: 'POST',
+      body: JSON.stringify(input),
     });
   }
 

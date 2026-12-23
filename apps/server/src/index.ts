@@ -3,8 +3,10 @@ import {
   deriveTaskTitle,
   formatCurrentTimeContext,
   isPlacesReflexToolName,
+  isPrivateLanIpv4,
   isTimerReflexToolName,
   normalizeDesktopContext,
+  normalizeMacAddress,
   parseStoredSteps,
   parseStoredStringList,
   parseStoredUsage,
@@ -12,6 +14,7 @@ import {
   type ConfirmationDecision,
   type InputRequestView,
   type NewConfirmationRequest,
+  type SyncedTvConfig,
   type TaskArtifactSummary,
   type TaskUpdateItem,
 } from '@eevee/shared';
@@ -431,6 +434,8 @@ app.use('/v1/settings/*', requireUser);
 app.use('/v1/settings', requireUser);
 app.use('/v1/computers/*', requireUser);
 app.use('/v1/computers', requireUser);
+app.use('/v1/tvs/*', requireUser);
+app.use('/v1/tvs', requireUser);
 app.use('/v1/sessions/*', requireUser);
 app.use('/v1/memory/*', requireUser);
 app.use('/v1/memory', requireUser);
@@ -1034,8 +1039,81 @@ function inferDeviceKind(platform: string | null | undefined): 'computer' | 'tv'
   return 'computer';
 }
 
+async function loadLgTvKeys(env: Env, userId: string): Promise<Record<string, string>> {
+  try {
+    const raw = await getSecret(env, userId, 'LGTV_CLIENT_KEYS');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) {
+        out[k] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+async function saveLgTvKey(
+  env: Env,
+  userId: string,
+  entry: { id?: string; ip?: string; clientKey: string },
+): Promise<boolean> {
+  const key = entry.clientKey.trim().slice(0, 256);
+  if (!key) return false;
+  try {
+    const existing = await loadLgTvKeys(env, userId);
+    const next: Record<string, string> = { ...existing };
+    if (entry.ip && isPrivateLanIpv4(entry.ip)) {
+      next[entry.ip.trim()] = key;
+    }
+    if (entry.id?.trim()) {
+      next[entry.id.trim()] = key;
+    }
+    await setSecret(env, userId, 'LGTV_CLIENT_KEYS', JSON.stringify(next));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function loadSyncedTvsForDesktop(env: Env, userId: string): Promise<SyncedTvConfig[]> {
+  const [rows, keys] = await Promise.all([
+    env.DB.prepare(
+      'select id, name, platform, settings_json as settingsJson from computers where user_id = ? order by last_seen_at desc limit 20',
+    )
+      .bind(userId)
+      .all<{ id: string; name: string; platform: string; settingsJson: string | null }>()
+      .then((r) => r.results ?? [])
+      .catch(() => []),
+    loadLgTvKeys(env, userId),
+  ]);
+
+  const out: SyncedTvConfig[] = [];
+  for (const row of rows) {
+    if (inferDeviceKind(row.platform) !== 'tv') continue;
+    const settings = normalizeDeviceSettings(parseSettingsJson(row.settingsJson));
+    const ip = settings.tvIp?.trim() ?? '';
+    if (!ip || !isPrivateLanIpv4(ip)) continue;
+    const clientKey = keys[row.id] || keys[ip] || undefined;
+    out.push({
+      id: row.id,
+      name: row.name,
+      ip,
+      ...(settings.tvMac ? { mac: settings.tvMac } : {}),
+      ...(settings.tvUdn ? { udn: settings.tvUdn } : {}),
+      paired: Boolean(settings.tvPaired || clientKey),
+      ...(clientKey ? { clientKey } : {}),
+    });
+  }
+  return out;
+}
+
 async function loadUserComputers(env: Env, userId: string) {
-  const [compRes, autoWakeConfigured] = await Promise.all([
+  const [compRes, autoWakeConfigured, tvKeys] = await Promise.all([
     env.DB.prepare(
       'select id, name, platform, capabilities, settings_json as settingsJson, last_seen_at as lastSeenAt, created_at as createdAt from computers where user_id = ? order by last_seen_at desc',
     )
@@ -1050,19 +1128,30 @@ async function loadUserComputers(env: Env, userId: string) {
         createdAt: number;
       }>(),
     isFlyAutoWakeConfigured(env, userId).catch(() => false),
+    loadLgTvKeys(env, userId),
   ]);
 
   const devices = sortDevicesCloudFirst(
-    compRes.results.map((r) => ({
-      id: r.id,
-      name: r.name,
-      platform: r.platform,
-      capabilities: parseCapabilitiesList(r.capabilities),
-      lastSeenAt: r.lastSeenAt,
-      createdAt: r.createdAt,
-      kind: inferDeviceKind(r.platform),
-      settings: normalizeDeviceSettings(parseSettingsJson(r.settingsJson)),
-    })),
+    compRes.results.map((r) => {
+      const kind = inferDeviceKind(r.platform);
+      const settings = normalizeDeviceSettings(parseSettingsJson(r.settingsJson));
+      if (kind === 'tv') {
+        const hasKey = Boolean(tvKeys[r.id] || (settings.tvIp && tvKeys[settings.tvIp]));
+        if (hasKey && !settings.tvPaired) {
+          settings.tvPaired = true;
+        }
+      }
+      return {
+        id: r.id,
+        name: r.name,
+        platform: r.platform,
+        capabilities: parseCapabilitiesList(r.capabilities),
+        lastSeenAt: r.lastSeenAt,
+        createdAt: r.createdAt,
+        kind,
+        settings,
+      };
+    }),
   );
 
   return { computers: devices, autoWakeConfigured };
@@ -1071,6 +1160,60 @@ async function loadUserComputers(env: Env, userId: string) {
 app.get('/v1/computers', async (c) => {
   const user = c.get('user');
   return c.json(await loadUserComputers(c.env, user.id));
+});
+
+app.post('/v1/tvs/pair-key', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    tvId?: string;
+    ip?: string;
+    name?: string;
+    mac?: string;
+    clientKey?: string;
+  }>(c);
+  const ip = typeof body.ip === 'string' ? body.ip.trim() : '';
+  const clientKey = typeof body.clientKey === 'string' ? body.clientKey.trim() : '';
+  if (!ip || !isPrivateLanIpv4(ip)) {
+    return c.json({ error: 'invalid_ip', message: 'Valid private LAN TV IP is required.' }, 400);
+  }
+  if (!clientKey) {
+    return c.json({ error: 'invalid_key', message: 'TV clientKey is required.' }, 400);
+  }
+
+  const normalizedMac = typeof body.mac === 'string' ? normalizeMacAddress(body.mac) : undefined;
+  const rows = await c.env.DB.prepare(
+    'select id, name, platform, settings_json as settingsJson from computers where user_id = ?',
+  )
+    .bind(user.id)
+    .all<{ id: string; name: string; platform: string; settingsJson: string | null }>()
+    .then((r) => r.results ?? []);
+
+  const matchedIds: string[] = [];
+  for (const row of rows) {
+    if (inferDeviceKind(row.platform) !== 'tv') continue;
+    const settings = normalizeDeviceSettings(parseSettingsJson(row.settingsJson));
+    const matches = (body.tvId && row.id === body.tvId.trim()) || settings.tvIp === ip;
+    if (!matches) continue;
+    matchedIds.push(row.id);
+    const nextSettings = normalizeDeviceSettings(
+      {
+        tvPaired: true,
+        ...(normalizedMac && !settings.tvMac ? { tvMac: normalizedMac } : {}),
+      },
+      settings,
+    );
+    await c.env.DB.prepare('update computers set settings_json = ?, last_seen_at = ? where id = ? and user_id = ?')
+      .bind(JSON.stringify(nextSettings), Date.now(), row.id, user.id)
+      .run();
+  }
+
+  const saved = await saveLgTvKey(c.env, user.id, {
+    ...(matchedIds[0] ? { id: matchedIds[0] } : body.tvId ? { id: body.tvId.trim() } : {}),
+    ip,
+    clientKey,
+  });
+
+  return c.json({ ok: true, saved, matchedIds });
 });
 
 app.post('/v1/computers/token', async (c) => {
@@ -1095,6 +1238,7 @@ app.post('/v1/computers/register', async (c) => {
     platform?: string;
     capabilities?: string[];
     settings?: Partial<DeviceSettings>;
+    tvClientKey?: string;
   }>(c);
   const id = body.id?.trim() || crypto.randomUUID();
   const name = body.name?.trim() || 'My Computer';
@@ -1103,6 +1247,7 @@ app.post('/v1/computers/register', async (c) => {
   const defaultCaps = kind === 'tv' ? ['tv', 'apps', 'wol', 'media'] : ['voice'];
   const capabilities = JSON.stringify(Array.isArray(body.capabilities) ? body.capabilities : defaultCaps);
   const now = Date.now();
+  const tvClientKey = kind === 'tv' && typeof body.tvClientKey === 'string' ? body.tvClientKey.trim() : '';
 
   const existing = await c.env.DB.prepare(
     'select name, settings_json as settingsJson from computers where id = ? and user_id = ?',
@@ -1127,10 +1272,16 @@ app.post('/v1/computers/register', async (c) => {
     ...(kind === 'tv' && body.settings?.tvIp !== undefined ? { tvIp: body.settings.tvIp } : {}),
     ...(kind === 'tv' && body.settings?.tvMac !== undefined ? { tvMac: body.settings.tvMac } : {}),
     ...(kind === 'tv' && body.settings?.tvUdn !== undefined ? { tvUdn: body.settings.tvUdn } : {}),
+    ...(kind === 'tv' && (body.settings?.tvPaired !== undefined || tvClientKey)
+      ? { tvPaired: Boolean(body.settings?.tvPaired || tvClientKey) }
+      : {}),
   };
   const effectiveSettings = existingSettings
     ? normalizeDeviceSettings(registerPatch, existingSettings)
-    : normalizeDeviceSettings(body.settings);
+    : normalizeDeviceSettings({
+        ...body.settings,
+        ...(kind === 'tv' && tvClientKey ? { tvPaired: true } : {}),
+      });
 
   await c.env.DB.prepare(
     'insert into computers (id, user_id, name, platform, capabilities, settings_json, last_seen_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?) ' +
@@ -1139,11 +1290,23 @@ app.post('/v1/computers/register', async (c) => {
     .bind(id, user.id, effectiveName, platform, capabilities, JSON.stringify(effectiveSettings), now, now)
     .run();
 
-  const account = await loadAccountSettings(c.env, user.id);
+  if (kind === 'tv' && tvClientKey) {
+    await saveLgTvKey(c.env, user.id, {
+      id,
+      ...(effectiveSettings.tvIp ? { ip: effectiveSettings.tvIp } : {}),
+      clientKey: tvClientKey,
+    });
+  }
+
+  const [account, tvs] = await Promise.all([
+    loadAccountSettings(c.env, user.id),
+    kind === 'computer' ? loadSyncedTvsForDesktop(c.env, user.id) : Promise.resolve(undefined),
+  ]);
   warmAmbientFromRequest(c, user.id);
   return c.json({
     computer: { id, name: effectiveName, platform, lastSeenAt: now, kind, settings: effectiveSettings },
     account,
+    ...(tvs ? { tvs } : {}),
   });
 });
 
@@ -1170,7 +1333,10 @@ app.get('/v1/computers/:id/config', async (c) => {
     .bind(now, computerId, user.id)
     .run();
 
-  const account = await loadAccountSettings(c.env, user.id);
+  const [account, tvs] = await Promise.all([
+    loadAccountSettings(c.env, user.id),
+    loadSyncedTvsForDesktop(c.env, user.id),
+  ]);
   return c.json({
     computer: {
       id: row.id,
@@ -1182,13 +1348,14 @@ app.get('/v1/computers/:id/config', async (c) => {
       settings: normalizeDeviceSettings(parseSettingsJson(row.settingsJson)),
     },
     account,
+    tvs,
   });
 });
 
 app.patch('/v1/computers/:id', async (c) => {
   const user = c.get('user');
   const computerId = c.req.param('id');
-  const body = await readBody<{ name?: string; settings?: Partial<DeviceSettings> }>(c);
+  const body = await readBody<{ name?: string; settings?: Partial<DeviceSettings>; tvClientKey?: string }>(c);
   const existing = await c.env.DB.prepare(
     'select id, name, platform, capabilities, settings_json as settingsJson, last_seen_at as lastSeenAt, created_at as createdAt from computers where id = ? and user_id = ?',
   )
@@ -1204,13 +1371,30 @@ app.patch('/v1/computers/:id', async (c) => {
     }>();
   if (!existing) return c.json({ error: 'not_found', message: 'Device not found' }, 404);
 
+  const kind = inferDeviceKind(existing.platform);
+  const tvClientKey = kind === 'tv' && typeof body.tvClientKey === 'string' ? body.tvClientKey.trim() : '';
   const nextName = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : existing.name;
   const currentSettings = normalizeDeviceSettings(parseSettingsJson(existing.settingsJson));
-  const nextSettings = body.settings ? normalizeDeviceSettings(body.settings, currentSettings) : currentSettings;
+  const settingsPatch: Partial<DeviceSettings> | undefined =
+    body.settings || tvClientKey
+      ? {
+          ...(body.settings ?? {}),
+          ...(tvClientKey ? { tvPaired: true } : {}),
+        }
+      : undefined;
+  const nextSettings = settingsPatch ? normalizeDeviceSettings(settingsPatch, currentSettings) : currentSettings;
 
   await c.env.DB.prepare('update computers set name = ?, settings_json = ? where id = ? and user_id = ?')
     .bind(nextName, JSON.stringify(nextSettings), computerId, user.id)
     .run();
+
+  if (kind === 'tv' && tvClientKey) {
+    await saveLgTvKey(c.env, user.id, {
+      id: existing.id,
+      ...(nextSettings.tvIp ? { ip: nextSettings.tvIp } : {}),
+      clientKey: tvClientKey,
+    });
+  }
 
   return c.json({
     computer: {
@@ -1220,7 +1404,7 @@ app.patch('/v1/computers/:id', async (c) => {
       capabilities: parseCapabilitiesList(existing.capabilities),
       lastSeenAt: existing.lastSeenAt,
       createdAt: existing.createdAt,
-      kind: inferDeviceKind(existing.platform),
+      kind,
       settings: nextSettings,
     },
   });

@@ -1,5 +1,10 @@
 import http from 'node:http';
-import { EEVEE_LOCAL_BRIDGE_PORTS, isPrivateLanIpv4, type DiscoveredTv } from '@eevee/shared';
+import {
+  EEVEE_LOCAL_BRIDGE_PORTS,
+  isPrivateLanIpv4,
+  type DiscoveredTv,
+  type LocalBridgeTvStatus,
+} from '@eevee/shared';
 import { discoverLgTvs } from './lgtv/discover.js';
 import { pairLgTv, syncHomeMcpTvConfig, type PairLgTvInput, type PairLgTvResult } from './lgtv/pair.js';
 
@@ -9,10 +14,14 @@ export interface LocalBridgeServerOptions {
   ports?: readonly number[];
   getAllowedOrigins: () => Set<string>;
   getDeviceId: () => string;
+  getTvStatus?: () => LocalBridgeTvStatus;
   scanTvs?: () => Promise<DiscoveredTv[]>;
   pairTv?: (input: PairLgTvInput) => Promise<PairLgTvResult>;
   syncTvConfig?: (input: { ip: string; name?: string; mac?: string }) => void;
+  controlTv?: (args: Record<string, unknown>) => Promise<{ isError: boolean; result: Record<string, unknown> }>;
   onTvsDiscovered?: (tvs: DiscoveredTv[]) => void;
+  onTvPaired?: (result: PairLgTvResult) => void;
+  onTvConfigSynced?: (input: { ip: string; name?: string; mac?: string }) => void;
 }
 
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -135,11 +144,13 @@ export class LocalBridgeServer {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
 
     if (req.method === 'GET' && url.pathname === '/health') {
+      const tv = this.options.getTvStatus ? this.options.getTvStatus() : undefined;
       writeJson(res, 200, {
         ok: true,
         app: 'eevee-desktop',
         deviceId: this.options.getDeviceId(),
         port: this.boundPort ?? null,
+        ...(tv ? { tv } : {}),
       });
       return;
     }
@@ -197,6 +208,11 @@ export class LocalBridgeServer {
 
       try {
         const result = await this.pairTv(input);
+        try {
+          this.options.onTvPaired?.(result);
+        } catch {
+          // Best-effort callback.
+        }
         writeJson(res, 200, result);
       } catch (err) {
         writeJson(res, 502, {
@@ -228,17 +244,66 @@ export class LocalBridgeServer {
         return;
       }
 
+      const syncInput = {
+        ip,
+        ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim().slice(0, 80) } : {}),
+        ...(typeof body.mac === 'string' && body.mac.trim() ? { mac: body.mac.trim().slice(0, 32) } : {}),
+      };
       try {
-        this.syncTvConfig({
-          ip,
-          ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim().slice(0, 80) } : {}),
-          ...(typeof body.mac === 'string' && body.mac.trim() ? { mac: body.mac.trim().slice(0, 32) } : {}),
-        });
+        this.syncTvConfig(syncInput);
+        try {
+          this.options.onTvConfigSynced?.(syncInput);
+        } catch {
+          // Best-effort callback.
+        }
         writeJson(res, 200, { ok: true });
       } catch (err) {
         writeJson(res, 500, {
           error: 'sync_failed',
           message: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/tvs/control') {
+      if (!this.options.controlTv) {
+        writeJson(res, 501, {
+          error: 'not_supported',
+          message: 'TV control is not enabled on this desktop bridge.',
+        });
+        return;
+      }
+      let body: Record<string, unknown>;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        writeJson(res, 400, {
+          error: 'invalid_body',
+          message: err instanceof Error ? err.message : 'Invalid JSON body',
+        });
+        return;
+      }
+
+      const action = typeof body.action === 'string' ? body.action.trim() : '';
+      if (!action) {
+        writeJson(res, 400, {
+          error: 'invalid_action',
+          message: 'TV control action is required.',
+        });
+        return;
+      }
+
+      try {
+        const outcome = await this.options.controlTv(body);
+        writeJson(res, outcome.isError ? 502 : 200, {
+          ok: !outcome.isError,
+          ...outcome.result,
+        });
+      } catch (err) {
+        writeJson(res, 502, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
         });
       }
       return;
