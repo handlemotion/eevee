@@ -532,24 +532,6 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
         .prepare('insert or ignore into chat_messages (id, user_id, role, text, source, meta_json, created_at) values (?, ?, ?, ?, ?, ?, ?)')
         .bind(msgId, userId, m.role, m.text, m.source ?? 'text', meta ? JSON.stringify(meta) : null, createdAt);
     }),
-    db
-      .prepare(
-        'insert or ignore into task_artifacts (id, task_id, user_id, call_key, kind, title, summary, mime_type, size_bytes, content, created_at) ' +
-          'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      )
-      .bind(
-        `${seedTask0Id}-art-pdf`,
-        seedTask0Id,
-        userId,
-        'seed-pdf',
-        'file',
-        'United Boarding Pass.pdf',
-        'PDF document',
-        'application/pdf',
-        248_320,
-        SEED_TICKET_PDF_DATA_URL,
-        now - 4 * MIN - 30_000,
-      ),
     ...INPUT_REQUESTS.map((r) => {
       const createdAt = now - r.ago;
       const decidedAt = r.status === 'provided' ? createdAt + 45_000 : null;
@@ -638,6 +620,24 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
       );
       return [taskStmt, ...artifactStmts];
     }),
+    db
+      .prepare(
+        'insert or ignore into task_artifacts (id, task_id, user_id, call_key, kind, title, summary, mime_type, size_bytes, content, created_at) ' +
+          'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        `${seedTask0Id}-art-pdf`,
+        seedTask0Id,
+        userId,
+        'seed-pdf',
+        'file',
+        'United Boarding Pass.pdf',
+        'PDF document',
+        'application/pdf',
+        248_320,
+        SEED_TICKET_PDF_DATA_URL,
+        now - 4 * MIN - 30_000,
+      ),
     ...COMPUTERS.map((c) => {
       const seenAt = now - c.ago;
       return db
