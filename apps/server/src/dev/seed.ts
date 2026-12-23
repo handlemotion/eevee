@@ -73,7 +73,18 @@ const MESSAGES: SeedMessage[] = [
       "Payout review is done. 41 payouts, $18,240 total. Two things stand out:\n\n- **Nov 14**: a $1,200 refund with no matching invoice note.\n- **Nov 27**: a payout landed 3 days later than usual.\n\nEverything else matches. Want me to draft a note to the customer behind the refund?",
     ago: 5 * HOUR,
   },
-  { role: 'user', text: "Yes draft it, but don't send", ago: 4 * HOUR },
+  {
+    role: 'user',
+    text: "Yes draft it, but don't send",
+    meta: {
+      replyTo: {
+        id: 'dev-payout-review',
+        role: 'assistant',
+        text: 'Payout review is done. 41 payouts, $18,240 total. Two things stand out: Nov 14: a $1,200 refund with no matching invoice note.',
+      },
+    },
+    ago: 4 * HOUR,
+  },
   {
     role: 'assistant',
     text: 'Draft is saved in Gmail as "Refund on Nov 14". It\'s short and asks them to confirm the reason so we can close it out.',

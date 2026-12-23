@@ -1,3 +1,4 @@
+import { withReplyContext, type ReplyTo } from '@eevee/shared';
 import * as Crypto from 'expo-crypto';
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
@@ -30,7 +31,7 @@ interface ChatApi {
   streaming: boolean;
   hasMore: boolean;
   loadOlder(): void;
-  send(text: string, attachments?: ChatAttachment[]): void;
+  send(text: string, attachments?: ChatAttachment[], replyTo?: ReplyTo): void;
   stop(): void;
   saveCall(record: CallRecord): void;
 }
@@ -251,7 +252,7 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
   const stop = useCallback(() => abort.current?.abort(), []);
 
   const send = useCallback(
-    (text: string, attachments: ChatAttachment[] = []) => {
+    (text: string, attachments: ChatAttachment[] = [], replyTo?: ReplyTo) => {
       const prompt = text.trim();
       if (!prompt && attachments.length === 0) return;
       abort.current?.abort();
@@ -272,14 +273,14 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
         .slice(-CONTEXT_MESSAGES)
         .map((e) =>
           e.kind === 'user'
-            ? { role: 'user', text: e.text, ...forModel(e.attachments) }
+            ? { role: 'user', text: withReplyContext(e.text, e.replyTo), ...forModel(e.attachments) }
             : { role: 'model', text: e.kind === 'assistant' ? e.text : '' },
         );
-      history.push({ role: 'user', text: prompt, ...forModel(attachments) });
+      history.push({ role: 'user', text: withReplyContext(prompt, replyTo), ...forModel(attachments) });
 
       setEntries((prev) => [
         ...prev,
-        { id: userId, kind: 'user', text: prompt, at: now, ...(attachments.length ? { attachments } : {}) },
+        { id: userId, kind: 'user', text: prompt, at: now, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}) },
         { id: replyId, kind: 'assistant', text: '', at: now + 1, streaming: true },
       ]);
       setStreamingId(replyId);
@@ -290,6 +291,7 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
         text: prompt || '[attachment]',
         source: 'text',
         at: now,
+        ...(replyTo ? { meta: { replyTo } } : {}),
       };
       // Saved right away so the other devices show it while Eevee is still answering.
       void saveMessages([userMessage]).catch(() => undefined);

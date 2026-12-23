@@ -6,8 +6,8 @@ import {
   formatMonthDay,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
-  MESSAGE_TIME,
   TASK_PILL,
+  type ReplyTo,
   type TaskArtifact,
   type TaskArtifactSummary,
   type TaskStep,
@@ -16,10 +16,12 @@ import {
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
+import { useHold } from './MessageMenu.js';
 import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
 import { EeveeOrb } from './Orb.js';
 import { StatusDot } from './Primitives.js';
+import { ReplyQuote } from './ReplyQuote.js';
 import { CHAT_CARD_WIDTH_CLASS, SmoothResize } from './SmoothResize.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
 
@@ -125,6 +127,7 @@ export interface UserBubbleEntry {
   at: number;
   source?: 'text' | 'voice';
   attachments?: ChatAttachment[];
+  replyTo?: ReplyTo;
 }
 
 export interface AssistantBubbleEntry {
@@ -137,6 +140,9 @@ export interface AssistantBubbleEntry {
   streaming?: boolean;
   error?: string;
 }
+
+/** A message was held on a touch screen. */
+export type MessageHoldHandler = (entry: UserBubbleEntry | AssistantBubbleEntry, bubble: HTMLElement) => void;
 
 export interface CallBubbleEntry {
   id: string;
@@ -601,7 +607,7 @@ export const TaskBubble = memo(function TaskBubble({
 });
 
 /** Message rows clip their paint (content-visibility), so they widen into the side gutters to fit the hover time. */
-const MESSAGE_ROW_CLASS = 'chat-row -mx-3.5 px-3.5 md:-mx-24 md:px-24';
+const MESSAGE_ROW_CLASS = 'chat-row md:-mx-24 md:px-24';
 
 const MESSAGE_BUBBLE_CLASS = 'max-w-full break-words';
 const MESSAGE_BUBBLE_STYLE = {
@@ -611,9 +617,12 @@ const MESSAGE_BUBBLE_STYLE = {
   lineHeight: `${MESSAGE_TEXT.desktop.lineHeight}px`,
 };
 
+/** A held bubble opens its menu, so the browser must not select its text instead. */
+const HOLDABLE_CLASS = 'pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]';
+
 /**
- * A message plus its date and time, revealed on hover: outside the column on the sender's side,
- * or in the free space across from the bubble when the window has no gutters.
+ * A message plus its date and time, revealed on hover in the gutter on the sender's side. Phones and
+ * narrow windows have no gutter and no hover: there, holding the bubble shows the time in its menu.
  */
 function MessageWithTime({
   side,
@@ -632,15 +641,9 @@ function MessageWithTime({
     >
       {children}
       <div
-        style={{
-          bottom: MESSAGE_TIME.bottom.desktop,
-          fontSize: MESSAGE_TIME.fontSize,
-          lineHeight: `${MESSAGE_TIME.lineHeight}px`,
-        }}
-        className={`pointer-events-none absolute whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 ${
-          side === 'left'
-            ? 'left-full ml-3 text-left md:right-full md:left-auto md:mr-6 md:ml-0 md:text-right'
-            : 'right-full mr-3 text-right md:right-auto md:left-full md:mr-0 md:ml-6 md:text-left'
+        // 15px up puts it on the same baseline as the last line of text.
+        className={`pointer-events-none absolute bottom-[15px] hidden text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 md:block ${
+          side === 'left' ? 'right-full mr-6 text-right' : 'left-full ml-6 text-left'
         }`}
       >
         <span className="block opacity-70">
@@ -696,12 +699,15 @@ export const UserBubble = memo(function UserBubble({
   isRun,
   afterCall,
   animate,
+  onHold,
 }: {
   entry: UserBubbleEntry;
   isRun: boolean;
   afterCall: boolean;
   animate?: boolean;
+  onHold?: MessageHoldHandler;
 }) {
+  const hold = useHold(onHold && ((bubble) => onHold(entry, bubble)));
   return (
     <div
       className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}flex flex-col items-end ${
@@ -727,9 +733,13 @@ export const UserBubble = memo(function UserBubble({
         {entry.text ? (
           <div
             data-selectable
+            {...hold}
             style={MESSAGE_BUBBLE_STYLE}
-            className={`${MESSAGE_BUBBLE_CLASS} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
+            className={`${MESSAGE_BUBBLE_CLASS} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
           >
+            {entry.replyTo ? (
+              <ReplyQuote replyTo={entry.replyTo} className="-mx-1.5 mb-2 rounded-[14px] bg-white/18 px-3 py-2" />
+            ) : null}
             {entry.text}
           </div>
         ) : null}
@@ -744,13 +754,17 @@ export const AssistantBubble = memo(function AssistantBubble({
   afterCall,
   animate,
   onBubbleClick,
+  onHold,
 }: {
   entry: AssistantBubbleEntry;
   isRun: boolean;
   afterCall: boolean;
   animate?: boolean;
   onBubbleClick: (event: MouseEvent<HTMLDivElement>) => void;
+  onHold?: MessageHoldHandler;
 }) {
+  const canHold = Boolean(onHold && entry.text && !entry.error);
+  const hold = useHold(canHold ? (bubble) => onHold?.(entry, bubble) : undefined);
   const html = useMemo(() => (entry.text ? renderChatText(entry.text) : ''), [entry.text]);
   const bubbleClass = `${MESSAGE_BUBBLE_CLASS} ${
     entry.error
@@ -803,7 +817,12 @@ export const AssistantBubble = memo(function AssistantBubble({
               {body}
             </MorphBubble>
           ) : (
-            <div data-selectable style={MESSAGE_BUBBLE_STYLE} className={bubbleClass}>
+            <div
+              data-selectable
+              {...hold}
+              style={MESSAGE_BUBBLE_STYLE}
+              className={`${bubbleClass} ${canHold ? HOLDABLE_CLASS : ''}`}
+            >
               {body}
             </div>
           )

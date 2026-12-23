@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseChatSse } from '../src/utils/chat-sse';
 import { parseChatText, parseMarkdown, plainText } from '../src/utils/chat-text';
+import { menuPosition } from '../src/utils/menu-position';
 import { shimmerChunks } from '../src/utils/shimmer';
 import { buildTimeline, mergeEntries, toEntry, toRows, type ChatEntry } from '../src/utils/chat-timeline';
 
@@ -94,4 +95,18 @@ test('a shimmering label keeps its exact text and never splits what would break'
   assert.ok(shimmerChunks(long).every((chunk) => chunk === chunk.trimEnd()));
   assert.deepEqual(shimmerChunks('Reservar ✈️ vuelo'), ['Reservar ✈️ vuelo']);
   assert.deepEqual(shimmerChunks('cafe\u0301'), ['cafe\u0301']);
+});
+
+test('a held bubble moves only as far as its menu needs, and a long one is cut', () => {
+  const screen = { menuHeight: 128, top: 60, bottom: 800 };
+  assert.deepEqual(menuPosition({ y: 300, height: 50, ...screen }), { y: 300, height: 50 });
+  assert.deepEqual(menuPosition({ y: 700, height: 50, ...screen }), { y: 614, height: 50 });
+  assert.deepEqual(menuPosition({ y: -40, height: 50, ...screen }), { y: 60, height: 50 });
+  assert.deepEqual(menuPosition({ y: -900, height: 2000, ...screen }), { y: 60, height: 604 });
+});
+
+test('a synced reply keeps the message it quotes', () => {
+  const replyTo = { id: 'a', role: 'assistant' as const, text: 'Want me to book it?' };
+  const entry = toEntry({ id: 'b', role: 'user', text: 'yes', at: 1, meta: { replyTo } });
+  assert.deepEqual(entry.kind === 'user' && entry.replyTo, replyTo);
 });

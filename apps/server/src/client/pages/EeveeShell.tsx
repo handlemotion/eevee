@@ -10,7 +10,11 @@ import {
   formatSessionDivider,
   LEGACY_VOICE_CALL_GAP_MS,
   SESSION_GAP_MS,
+  messageCopyText,
+  toReplyTo,
+  withReplyContext,
   type ConfirmationRequest,
+  type ReplyTo,
   type InputRequestView,
   type McpConnectRequestView,
   type TaskArtifactSummary,
@@ -29,8 +33,17 @@ import {
   type SessionUser,
   type SyncedChatMessage,
 } from '../api.js';
-import { AssistantBubble, CallBubble, TaskBubble, UserBubble } from '../components/ChatBubbles.js';
+import {
+  AssistantBubble,
+  CallBubble,
+  TaskBubble,
+  UserBubble,
+  type AssistantBubbleEntry,
+  type MessageHoldHandler,
+  type UserBubbleEntry,
+} from '../components/ChatBubbles.js';
 import { ComposerCard } from '../components/ComposerCard.js';
+import { MessageMenu } from '../components/MessageMenu.js';
 import { ScrollToBottomButton } from '../components/ScrollToBottomButton.js';
 import { markMcpVerified, MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../lib/mcp-events.js';
 import { InputRequestCard } from '../components/InputRequestCard.js';
@@ -67,6 +80,7 @@ interface UserChatEntry {
   at: number;
   source?: 'text' | 'voice';
   attachments?: ChatAttachment[];
+  replyTo?: ReplyTo;
 }
 
 interface AssistantChatEntry {
@@ -624,6 +638,13 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const [inputRequests, setInputRequests] = useState<InputRequestView[]>([]);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [replyTo, setReplyTo] = useState<ReplyTo | null>(null);
+  const [heldMessage, setHeldMessage] = useState<{
+    entry: UserBubbleEntry | AssistantBubbleEntry;
+    bubble: HTMLElement;
+  } | null>(null);
+  const holdMessage = useCallback<MessageHoldHandler>((entry, bubble) => setHeldMessage({ entry, bubble }), []);
+  const closeMessageMenu = useCallback(() => setHeldMessage(null), []);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSection, setActiveSection] = useState<ActiveSection>(getInitialSection);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -1164,6 +1185,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               text: m.text,
               at: m.at,
               source: m.source === 'voice' ? 'voice' : 'text',
+              ...(m.meta?.replyTo ? { replyTo: m.meta.replyTo } : {}),
             };
 
     const mergeEntries = (prev: AnyChatEntry[], incoming: AnyChatEntry[]): AnyChatEntry[] => {
@@ -1584,11 +1606,13 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const handleSubmit = async (overrideText?: string) => {
     const text = (overrideText !== undefined ? overrideText : draft).trim();
     const currentAttachments = overrideText !== undefined ? [] : [...attachments];
+    const currentReply = overrideText !== undefined ? null : replyTo;
     if (!text && currentAttachments.length === 0) return;
 
     if (overrideText === undefined) {
       setDraft('');
       setAttachments([]);
+      setReplyTo(null);
     }
     setStickToBottom(true);
 
@@ -1618,6 +1642,15 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       at: now,
       source: 'text',
       ...(currentAttachments.length > 0 ? { attachments: currentAttachments } : {}),
+      ...(currentReply ? { replyTo: currentReply } : {}),
+    };
+    const savedUserMessage = {
+      id: userId,
+      role: 'user',
+      text: text || '[attachment]',
+      source: 'text',
+      at: now,
+      ...(currentReply ? { meta: { replyTo: currentReply } } : {}),
     };
     const assistantEntry: AssistantChatEntry = {
       id: assistantId,
@@ -1637,7 +1670,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         .slice(-19)
         .map((e) => ({
           role: (e.kind === 'assistant' ? 'model' : 'user') as 'user' | 'model',
-          text: e.text,
+          text: e.kind === 'user' ? withReplyContext(e.text, e.replyTo) : e.text,
           ...(e.kind === 'user' && e.attachments?.length
             ? {
                 attachments: e.attachments.map((att) => ({
@@ -1649,7 +1682,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         })),
       {
         role: 'user' as const,
-        text,
+        text: withReplyContext(text, currentReply ?? undefined),
         ...(currentAttachments.length > 0
           ? {
               attachments: currentAttachments.map((att) => ({
@@ -1674,7 +1707,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       method: 'POST',
       headers: { 'x-eevee-device-id': webDeviceIdRef.current },
       body: JSON.stringify({
-        messages: [{ id: userId, role: 'user', text: text || '[attachment]', source: 'text', at: now }],
+        messages: [savedUserMessage],
       }),
     }).catch(() => undefined);
 
@@ -1787,7 +1820,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         headers: { 'x-eevee-device-id': webDeviceIdRef.current },
         body: JSON.stringify({
           messages: [
-            { id: userId, role: 'user', text: text || '[attachment]', source: 'text', at: now },
+            savedUserMessage,
             ...(accumulated.trim()
               ? [{ id: assistantId, role: 'assistant', text: accumulated, source: 'text', at: replyAt }]
               : []),
@@ -2321,6 +2354,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                 isRun={isRun}
                                 afterCall={afterCall}
                                 animate={shouldAnimate}
+                                {...(bridge ? {} : { onHold: holdMessage })}
                               />
                             ) : (
                               <AssistantBubble
@@ -2330,6 +2364,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                 afterCall={afterCall}
                                 animate={shouldAnimate}
                                 onBubbleClick={handleBubbleClick}
+                                {...(bridge ? {} : { onHold: holdMessage })}
                               />
                             );
                         }
@@ -2500,6 +2535,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                     onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
                     onPickImages={() => void handlePickImages()}
                     onPasteImage={(att) => setAttachments((prev) => [...prev, att].slice(0, 6))}
+                    replyTo={replyTo}
+                    onCancelReply={() => setReplyTo(null)}
                     onSubmit={() => void handleSubmit()}
                     onStop={handleStopStream}
                     isStreaming={chatState.streamingEntryId !== null}
@@ -2511,6 +2548,29 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           ) : null}
         </div>
       </main>
+
+      {heldMessage ? (
+        <MessageMenu
+          held={{
+            bubble: heldMessage.bubble,
+            side: heldMessage.entry.kind === 'user' ? 'right' : 'left',
+            at: heldMessage.entry.at,
+          }}
+          onReply={() => {
+            const { id, kind, text } = heldMessage.entry;
+            setReplyTo(toReplyTo({ id, role: kind, text }));
+            closeMessageMenu();
+            // Inside the tap, so iOS opens the keyboard.
+            inputRef.current?.focus();
+          }}
+          onCopy={() => {
+            const { kind, text } = heldMessage.entry;
+            void navigator.clipboard.writeText(messageCopyText(kind, text)).catch(() => undefined);
+            closeMessageMenu();
+          }}
+          onClose={closeMessageMenu}
+        />
+      ) : null}
 
       {/* Same nav on web and desktop (mirrored to top-left on Windows for native top-right caption buttons). */}
       <AppNav

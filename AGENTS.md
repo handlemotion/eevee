@@ -3,9 +3,11 @@
 ## Chat UI & Proactivity
 - Eevee's chat is a **chat**, not a dashboard. Keep the conversation stream strictly to **message bubbles and attachments** (plus voice call rows).
 - Do not add inline labels, captions, urgency badges, metadata headers, status text, or dismiss/action buttons above or around message bubbles—proactive alerts and check-ins render as plain assistant chat bubbles.
-- The exceptions: a centered time divider ("Today 7:53 AM") where a new conversation starts after a long pause. Hovering a message also reveals its date and time beside the bubble, on the sender's side (on iPhone, tapping it does). Assistant bubbles carry no per-message avatar; Eevee's orb floats once, top center of the chat.
+- The exceptions: a centered time divider ("Today 7:53 AM") where a new conversation starts after a long pause. With a mouse, hovering a message also reveals its date and time beside the bubble, on the sender's side. Assistant bubbles carry no per-message avatar; Eevee's orb floats once, top center of the chat.
 - Proactivity is a **core built-in behavior**, not a configurable settings panel: do not add Settings toggles/knobs for it, and do not block valuable messages with quiet-hours gates or artificial daily caps.
 - Scheduled check-ins and watches are **hidden internal plumbing** managed by Eevee through its tools—never expose them as a separate UI list or dashboard.
+- Phones (the iPhone app and phone browsers) never show the time beside a bubble. Holding a message lifts it and opens a menu with its date and time, Reply and Copy.
+- A reply quotes the message it answers inside its own bubble. The quote is stored in `meta.replyTo` and reaches the model through `withReplyContext` (`packages/shared/src/chat-reply.ts`).
 
 ## App Shell
 - The main page is just the chat: no nav rail or bottom bar. The avatar (top right) opens Settings, whose pages (General, Tasks, Connections, Vault) show as horizontal tabs along the top; the back arrow or the avatar returns to the chat.

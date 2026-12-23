@@ -16,6 +16,7 @@ export { IconScanVoice as VoiceIcon } from '@central-icons-react-native/round-fi
 export { IconSettingsGear1 as GearIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconSettingsGear1';
 export { IconTelevision as TvIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconTelevision';
 
+export { IconArrowCornerUpLeft as ReplyIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
 export { IconArrowDown as ArrowDownIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowDown';
 export { IconArrowRight as ArrowRightIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowRight';
 export { IconArrowUp as ArrowUpIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowUp';
@@ -30,4 +31,5 @@ export { IconMagnifyingGlass2 as SearchIcon } from '@central-icons-react-native/
 export { IconPlay as PlayIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconPlay';
 export { IconPlusMedium as PlusIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconPlusMedium';
 export { IconSquareArrowTopRight as ExternalLinkIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconSquareArrowTopRight';
+export { IconSquareBehindSquare2 as CopyIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconSquareBehindSquare2';
 export { IconTable as TableIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconTable';

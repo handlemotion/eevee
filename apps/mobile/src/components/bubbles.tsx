@@ -1,19 +1,15 @@
 import {
-  formatClock,
   formatDuration,
-  formatMonthDay,
   formatSessionDivider,
   MESSAGE_BUBBLE,
   MESSAGE_GAP,
   MESSAGE_TEXT,
-  MESSAGE_TIME,
 } from '@eevee/shared';
-import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
-import { memo, useEffect, useState, type ReactNode } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import Animated, { cubicBezier, FadeIn, FadeOut, ReduceMotion, useReducedMotion } from 'react-native-reanimated';
+import { memo, use, useRef, useState, type ComponentRef } from 'react';
+import { Pressable, View } from 'react-native';
+import Animated, { cubicBezier, useReducedMotion } from 'react-native-reanimated';
 import type { AssistantEntry, CallEntry, TimelineRow, UserEntry } from '@/utils/chat-timeline';
 import { parseChatText } from '@/utils/chat-text';
 import { fonts, useTheme } from '@/theme';
@@ -22,6 +18,8 @@ import { McpConnectCard } from './cards/mcp-connect-card';
 import { ChatImage } from './chat-image';
 import { CallIcon } from './icons';
 import { Txt } from './kit';
+import { HoldMessageContext } from './message-menu';
+import { ReplyQuote } from './reply-quote';
 import { RichText } from './rich-text';
 import { TaskPill } from './task/task-pill';
 
@@ -33,11 +31,6 @@ const wave = {
   '100%': { opacity: 0.3, transform: [{ translateY: 0 }] },
 };
 const EASE_OUT = cubicBezier(0.23, 1, 0.32, 1);
-
-function copy(text: string) {
-  void Clipboard.setStringAsync(text);
-  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-}
 
 /** Every streamed token rebuilds the rows; only the ones that changed should render again. */
 function sameRow(a: { row: TimelineRow }, b: { row: TimelineRow }): boolean {
@@ -103,71 +96,59 @@ const bubble = {
 } as const;
 const bubbleText = { fontFamily: fonts.regular, ...MESSAGE_TEXT.phone } as const;
 
-/** How long the time stays up after a tap. */
-const TIME_VISIBLE_MS = 3000;
-
-/**
- * A text bubble. A tap shows when it was sent in the free space beside it, the phone's version of
- * hovering on the web; a long press copies it.
- */
-function Bubble({
-  side,
-  at,
-  color,
-  onCopy,
-  children,
-}: {
-  side: 'left' | 'right';
-  at: number;
-  color: string;
-  onCopy: () => void;
-  children: (press: { onPress: () => void; onLongPress: () => void }) => ReactNode;
-}) {
+/** A sent text message, as it looks in the chat and lifted above its menu. */
+export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | AssistantEntry; onLongPress?: () => void }) {
   const { colors } = useTheme();
-  const [timeShown, setTimeShown] = useState(false);
-  useEffect(() => {
-    if (!timeShown) return;
-    const timer = setTimeout(() => setTimeShown(false), TIME_VISIBLE_MS);
-    return () => clearTimeout(timer);
-  }, [timeShown]);
-
-  const press = { onPress: () => setTimeShown(true), onLongPress: onCopy };
-  const time = {
-    fontFamily: fonts.regular,
-    fontSize: MESSAGE_TIME.fontSize,
-    lineHeight: MESSAGE_TIME.lineHeight,
-    color: colors.muted,
-    textAlign: side === 'left' ? 'left' : 'right',
-  } as const;
+  const mine = entry.kind === 'user';
+  const color = mine ? colors.userBubbleText : colors.eeveeBubbleText;
   return (
-    <View style={{ maxWidth: '86%' }}>
-      <Pressable accessible={false} {...press} style={[bubble, { backgroundColor: color }]}>
-        {children(press)}
-      </Pressable>
-      {timeShown ? (
-        <Animated.View
-          entering={FadeIn.duration(150).reduceMotion(ReduceMotion.System)}
-          exiting={FadeOut.duration(150).reduceMotion(ReduceMotion.System)}
-          pointerEvents="none"
-          style={[
-            { position: 'absolute', bottom: MESSAGE_TIME.bottom.phone, width: 60 },
-            side === 'left' ? { left: '100%', marginLeft: 8 } : { right: '100%', marginRight: 8 },
-          ]}
-        >
-          <Text numberOfLines={1} maxFontSizeMultiplier={1} style={[time, { opacity: 0.7 }]}>
-            {formatMonthDay(at)}
-          </Text>
-          <Text numberOfLines={1} maxFontSizeMultiplier={1} style={time}>
-            {formatClock(at)}
-          </Text>
-        </Animated.View>
+    <Pressable
+      accessible={false}
+      onLongPress={onLongPress}
+      style={[bubble, { backgroundColor: mine ? colors.userBubble : colors.eeveeBubble }]}
+    >
+      {mine && entry.replyTo ? (
+        <ReplyQuote
+          replyTo={entry.replyTo}
+          color={color}
+          style={{ marginHorizontal: -6, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14, borderCurve: 'continuous', backgroundColor: 'rgba(255,255,255,0.18)' }}
+        />
       ) : null}
+      <RichText
+        blocks={parseChatText(entry.text)}
+        style={{ ...bubbleText, color }}
+        {...(mine ? { linkColor: color } : {})}
+        // Always set: without it the text becomes selectable, which fights with the hold.
+        onLongPress={onLongPress ?? noop}
+      />
+    </Pressable>
+  );
+}
+
+function noop() {}
+
+/** Holding a message lifts it out of the chat and opens its menu. */
+function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
+  const holdMessage = use(HoldMessageContext);
+  const ref = useRef<ComponentRef<typeof View>>(null);
+  const [lifted, setLifted] = useState(false);
+  const hold = () => {
+    ref.current?.measureInWindow((x, y, width, height) => {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      setLifted(true);
+      holdMessage({ entry, frame: { x, y, width, height }, onClosed: () => setLifted(false) });
+    });
+  };
+  // A reply still being written has nothing final to copy or quote.
+  const canHold = !(entry.kind === 'assistant' && entry.streaming);
+  return (
+    <View ref={ref} collapsable={false} style={{ maxWidth: '86%', opacity: lifted ? 0 : 1 }}>
+      <MessageBubble entry={entry} {...(canHold ? { onLongPress: hold } : {})} />
     </View>
   );
 }
 
 function UserBubble({ entry }: { entry: UserEntry }) {
-  const { colors } = useTheme();
   return (
     <View style={{ alignItems: 'flex-end', gap: 4 }}>
       {entry.attachments?.map((a) => (
@@ -179,18 +160,7 @@ function UserBubble({ entry }: { entry: UserEntry }) {
           style={{ width: 240, height: 180, borderRadius: 16 }}
         />
       ))}
-      {entry.text ? (
-        <Bubble side="right" at={entry.at} color={colors.userBubble} onCopy={() => copy(entry.text)}>
-          {(press) => (
-            <RichText
-              blocks={parseChatText(entry.text)}
-              style={{ ...bubbleText, color: colors.userBubbleText }}
-              linkColor={colors.userBubbleText}
-              {...press}
-            />
-          )}
-        </Bubble>
-      ) : null}
+      {entry.text ? <HoldableBubble entry={entry} /> : null}
     </View>
   );
 }
@@ -201,17 +171,7 @@ function AssistantBubble({ entry }: { entry: AssistantEntry }) {
   if (!entry.text && !entry.error && !entry.images) return null;
   return (
     <View style={{ alignItems: 'flex-start', gap: 4 }}>
-      {entry.text ? (
-        <Bubble side="left" at={entry.at} color={colors.eeveeBubble} onCopy={() => copy(entry.text)}>
-          {(press) => (
-            <RichText
-              blocks={parseChatText(entry.text)}
-              style={{ ...bubbleText, color: colors.eeveeBubbleText }}
-              {...press}
-            />
-          )}
-        </Bubble>
-      ) : null}
+      {entry.text ? <HoldableBubble entry={entry} /> : null}
       {entry.images?.map((image) => (
         <ChatImage key={image.id} image={image} />
       ))}

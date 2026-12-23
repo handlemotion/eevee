@@ -1,5 +1,8 @@
+import { IconCrossSmall } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCrossSmall';
+import type { ReplyTo } from '@eevee/shared';
 import { useEffect, useRef, useState } from 'react';
 import type { ChatAttachment } from '../api.js';
+import { ReplyQuote } from './ReplyQuote.js';
 
 export interface ComposerCardProps {
   value: string;
@@ -8,6 +11,9 @@ export interface ComposerCardProps {
   onRemoveAttachment: (id: string) => void;
   onPickImages: () => void;
   onPasteImage: (att: ChatAttachment) => void;
+  /** The message being answered, quoted above the text until it is sent or removed. */
+  replyTo?: ReplyTo | null;
+  onCancelReply?: () => void;
   onSubmit: () => void;
   onStop?: () => void;
   onEscape?: () => void;
@@ -27,6 +33,8 @@ export function ComposerCard({
   onRemoveAttachment,
   onPickImages,
   onPasteImage,
+  replyTo,
+  onCancelReply,
   onSubmit,
   onStop,
   onEscape,
@@ -96,6 +104,19 @@ export function ComposerCard({
         style={focused ? { borderColor: 'var(--composer-border-focus)' } : undefined}
         className="relative flex cursor-text flex-col gap-1.5 rounded-[18px] border border-[var(--composer-border)] bg-[var(--composer-bg)] p-[7px] transition-colors duration-150"
       >
+        {replyTo ? (
+          <div className="flex items-start gap-1 rounded-[11px] bg-[var(--input-bg)] pl-3">
+            <ReplyQuote replyTo={replyTo} className="flex-1 py-2" />
+            <button
+              type="button"
+              onClick={onCancelReply}
+              aria-label="Cancel reply"
+              className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center border-0 bg-transparent p-0 text-[var(--muted)] hover:text-[var(--text)]"
+            >
+              <IconCrossSmall size={18} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
         {attachments.length > 0 ? (
           <div className="flex flex-wrap gap-1.5 px-1.5 pt-1">
             {attachments.map((att) => (

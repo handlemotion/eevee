@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { withReplyContext } from '@eevee/shared';
 import type { ChatEntry, ChatStreamMessage, DividerChatEntry } from './types.js';
 
 const MAX_ENTRIES = 500;
@@ -172,7 +173,7 @@ export class ChatStore {
         if (!entry.text.trim() && (!entry.attachments || entry.attachments.length === 0)) continue;
         messages.push({
           role: 'user',
-          text: entry.text,
+          text: withReplyContext(entry.text, entry.replyTo),
           ...(entry.attachments && entry.attachments.length > 0
             ? {
                 attachments: entry.attachments.map((att) => ({
