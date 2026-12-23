@@ -86,7 +86,11 @@
     },
     "owner": "handleui",
     "updates": {
-      "url": "https://u.expo.dev/bd98d317-e41c-4957-b790-c4bad42908f3"
+      "url": "https://u.expo.dev/bd98d317-e41c-4957-b790-c4bad42908f3",
+      "fallbackToCacheTimeout": 3000,
+      "requestHeaders": {
+        "expo-channel-name": "production"
+      }
     },
     "android": {
       "permissions": [

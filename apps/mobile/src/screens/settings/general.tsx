@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
+import { useState } from 'react';
 import { api, errorMessage } from '@/api/client';
 import type { SessionUser } from '@/api/types';
 import { Avatar, Page, Row, Section, SelectRow } from '@/components/kit';
@@ -19,6 +20,40 @@ export function General() {
   const toast = useToast();
   const { user, setUser } = useAccount();
   const { choice, setChoice } = useAppearance();
+  const updates = Updates.useUpdates();
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const checkForUpdate = async () => {
+    if (checkingUpdate || !Updates.isEnabled) return;
+    if (updates.isUpdatePending) {
+      await Updates.reloadAsync();
+      return;
+    }
+    setCheckingUpdate(true);
+    try {
+      const check = await Updates.checkForUpdateAsync();
+      if (!check.isAvailable) {
+        toast.success('Up to date');
+        return;
+      }
+      await Updates.fetchUpdateAsync();
+      await Updates.reloadAsync();
+    } catch (err) {
+      toast.error('Could not check for updates', errorMessage(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const updateValue = updates.isUpdatePending
+    ? 'Restart to update'
+    : checkingUpdate || updates.isChecking
+      ? 'Checking…'
+      : updates.isDownloading
+        ? 'Downloading…'
+        : updates.currentlyRunning.updateId
+          ? updates.currentlyRunning.updateId.slice(0, 8)
+          : 'Embedded';
 
   const save = async (patch: Partial<Pick<SessionUser, 'name' | 'email' | 'image'>>) => {
     const res = await api<{ user: SessionUser }>('/v1/auth/profile', { method: 'PATCH', body: patch });
@@ -54,7 +89,9 @@ export function General() {
       </Section>
       <Section title="About">
         <Row title="Version" value={Constants.expoConfig?.version ?? ''} />
-        {Updates.updateId ? <Row title="Update" value={Updates.updateId.slice(0, 8)} /> : null}
+        {Updates.isEnabled ? (
+          <Row title="Update" value={updateValue} onPress={() => void checkForUpdate()} />
+        ) : null}
       </Section>
     </Page>
   );

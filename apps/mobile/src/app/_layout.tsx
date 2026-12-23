@@ -11,6 +11,7 @@ import { useEffect, type ReactNode } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { PageHeader } from '@/components/header';
+import { useUpdates } from '@/hooks/use-updates';
 import { AppearanceProvider } from '@/providers/appearance';
 import { EeveeProvider } from '@/providers/eevee';
 import { SessionProvider, useSession } from '@/providers/session';
@@ -26,6 +27,7 @@ if (__DEV__) {
 }
 
 export default function RootLayout() {
+  useUpdates();
   const [loaded, error] = useFonts({ Geist_400Regular, Geist_500Medium, Geist_600SemiBold, GeistMono_400Regular });
   const ready = loaded || error !== null;
 
