@@ -97,6 +97,16 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           LANG: en_US.UTF-8
         run: |
+          # Ensure @eevee/shared is built inside EAS's isolated build directory, including when
+          # rebuilding older tags that predate eas-build-post-install in apps/mobile/package.json.
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            if (!pkg.scripts?.['eas-build-post-install']) {
+              pkg.scripts = { ...pkg.scripts, 'eas-build-post-install': 'pnpm --filter @eevee/shared build' };
+              fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+            }
+          "
           npx --yes "$EAS_CLI" build --local --platform ios --profile production --non-interactive \
             --output "$RUNNER_TEMP/eevee.ipa"
 
