@@ -20,8 +20,8 @@ interface AxisState {
   velocity: number;
 }
 
-const DEFAULT_STIFFNESS = 175;
-const DEFAULT_DAMPING = 26;
+const DEFAULT_STIFFNESS = 195;
+const DEFAULT_DAMPING = 27;
 const SETTLE_POS = 0.2;
 const SETTLE_VEL = 0.2;
 
@@ -58,6 +58,8 @@ export interface SmoothResizeProps {
    * animating bounds rather than the full target inner size), ideal for bottom-pinned controls.
    */
   overlay?: ReactNode;
+  /** Called when a spring resize animation finishes settling at its target dimensions. */
+  onSettled?: () => void;
   children: ReactNode;
 }
 
@@ -74,10 +76,13 @@ export function SmoothResize({
   animateWidth = false,
   spring,
   overlay,
+  onSettled,
   children,
 }: SmoothResizeProps) {
   const outerRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
+  const onSettledRef = useRef(onSettled);
+  onSettledRef.current = onSettled;
 
   const stiffness = spring?.stiffness ?? DEFAULT_STIFFNESS;
   const damping = spring?.damping ?? DEFAULT_DAMPING;
@@ -130,6 +135,7 @@ export function SmoothResize({
       if (!hAxis) {
         stopLoop();
         clearInline();
+        onSettledRef.current?.();
         return;
       }
 
@@ -156,6 +162,7 @@ export function SmoothResize({
       if (hDone && wDone) {
         stopLoop();
         clearInline();
+        onSettledRef.current?.();
       } else {
         rafRef.current = requestAnimationFrame(tick);
       }
@@ -193,6 +200,7 @@ export function SmoothResize({
           wAxis.velocity = 0;
         }
         clearInline();
+        onSettledRef.current?.();
         return;
       }
 

@@ -13,7 +13,7 @@ import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
 import { EeveeOrb } from './Orb.js';
 import { StatusDot } from './Primitives.js';
-import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothResize } from './SmoothResize.js';
+import { CHAT_CARD_WIDTH_CLASS, SmoothResize } from './SmoothResize.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
 import { TaskPillShader } from './TaskPillShader.js';
 
@@ -374,7 +374,7 @@ function InlineTaskPreviewScreen({
           onExpandBig();
         }
       }}
-      className="relative aspect-[16/10] w-full cursor-pointer overflow-hidden"
+      className="relative h-full w-full cursor-pointer overflow-hidden"
     >
       {showLiveVnc ? (
         <div className="relative h-full w-full bg-[#0d0d0f]">
@@ -427,12 +427,27 @@ export const TaskBubble = memo(function TaskBubble({
   onClick: (entry: TaskBubbleEntry) => void;
 }) {
   const [inlineExpanded, setInlineExpanded] = useState(false);
+  // Keep the preview card surface & overlay mounted while shrinking back to pill size
+  // so shrink is 100% symmetric with grow (never vanishes on frame 1).
+  const [keepSurfaceMounted, setKeepSurfaceMounted] = useState(false);
   const isRunning =
     entry.status === 'queued' || entry.status === 'provisioning' || entry.status === 'running';
   const label = useMemo(
     () => deriveTaskTitle(entry.description, entry.title, 72),
     [entry.description, entry.title],
   );
+
+  const showExpandedSurface = inlineExpanded || keepSurfaceMounted;
+
+  const handleExpandInline = () => {
+    setKeepSurfaceMounted(true);
+    setInlineExpanded(true);
+  };
+
+  const handleMinimizeInline = (e: MouseEvent) => {
+    e.stopPropagation();
+    setInlineExpanded(false);
+  };
 
   const pillContent = (
     <>
@@ -464,71 +479,98 @@ export const TaskBubble = memo(function TaskBubble({
         afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
+      {/* Never transition border-radius from 9999px (rounded-full) to 16px: 18px is already a
+          perfect pill at 36px height and interpolates 18px <-> 16px with zero corner cropping. */}
       <SmoothResize
         animateWidth
+        onSettled={() => {
+          if (!inlineExpanded) setKeepSurfaceMounted(false);
+        }}
         className={
-          inlineExpanded
-            ? `${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} transition-[border-color,border-radius,background-color] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)]`
-            : 'max-w-[86%] rounded-full border border-transparent bg-transparent transition-[border-color,border-radius,background-color] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] sm:max-w-[80%]'
+          showExpandedSurface
+            ? `${CHAT_CARD_WIDTH_CLASS} border transition-[border-color,border-radius,background-color] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                inlineExpanded
+                  ? 'rounded-[16px] border-[var(--card-border)] bg-[var(--canvas-bg)]'
+                  : 'rounded-[18px] border-transparent bg-[var(--canvas-bg)]'
+              }`
+            : 'max-w-[86%] rounded-[18px] border border-transparent bg-transparent sm:max-w-[80%]'
         }
         overlay={
-          inlineExpanded ? (
-            <div className="pointer-events-none absolute inset-x-3 bottom-2.5 z-10 flex items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClick(entry);
-                }}
-                data-testid={`task-pill-${entry.taskId}`}
-                className={`eevee-task-pill pointer-events-auto group relative inline-flex max-w-[calc(100%-42px)] cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pl-3 pr-4 py-[8px] text-left text-[13px] leading-[1.3] font-medium text-white transition-[background-color,transform] duration-150 active:scale-[0.985] ${
-                  isRunning ? '' : 'border border-white/[0.1]'
+          showExpandedSurface ? (
+            <>
+              {/* Live screen / last frame fills the animating outer box so it visibly resizes
+                  with the container on both grow and shrink rather than being cropped from a fixed box. */}
+              <div
+                className={`absolute inset-0 transition-opacity duration-250 ease-out ${
+                  inlineExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'
                 }`}
               >
-                {pillContent}
-              </button>
+                <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
+              </div>
 
-              <button
-                type="button"
-                aria-label="Minimize preview"
-                title="Minimize"
-                data-testid={`task-minimize-${entry.taskId}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setInlineExpanded(false);
-                }}
-                className="pointer-events-auto inline-flex size-[34px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/[0.1] bg-[#161618]/95 text-white/85 backdrop-blur-md transition-[background-color,transform,color] duration-150 hover:bg-[#222226] hover:text-white active:scale-[0.94]"
+              {/* Floating bottom-center task pill + circular minimize button ride the live bottom edge */}
+              <div
+                className={`pointer-events-none absolute inset-x-0 z-10 flex items-center justify-center transition-[bottom,gap,padding] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                  inlineExpanded ? 'bottom-2.5 gap-2 px-3' : 'bottom-0 gap-0 px-0'
+                }`}
               >
-                <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
-                  <path
-                    d="M6.5 2.5V6.5H2.5M9.5 13.5V9.5H13.5"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (inlineExpanded) onClick(entry);
+                  }}
+                  data-testid={`task-pill-${entry.taskId}`}
+                  className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pl-2.5 pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
+                    inlineExpanded ? 'max-w-[calc(100%-42px)]' : 'max-w-full'
+                  } ${isRunning ? '' : 'border border-white/[0.1]'}`}
+                >
+                  {pillContent}
+                </button>
+
+                <button
+                  type="button"
+                  aria-label="Minimize preview"
+                  title="Minimize"
+                  data-testid={`task-minimize-${entry.taskId}`}
+                  onClick={handleMinimizeInline}
+                  className={`pointer-events-auto inline-flex h-[34px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-[#161618]/95 text-white/85 backdrop-blur-md transition-[width,opacity,transform,background-color,color] duration-200 hover:bg-[#222226] hover:text-white active:scale-[0.94] ${
+                    inlineExpanded
+                      ? 'w-[34px] scale-100 border border-white/[0.1] opacity-100'
+                      : 'pointer-events-none w-0 scale-75 border-0 opacity-0'
+                  }`}
+                >
+                  <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M6.5 2.5V6.5H2.5M9.5 13.5V9.5H13.5"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              </div>
+            </>
           ) : null
         }
       >
+        {/* Inner sizer determines target dimensions for SmoothResize without clipping corners */}
         {inlineExpanded ? (
           <div
-            className="w-[min(440px,calc(100vw-2rem))]"
+            aria-hidden="true"
+            className="aspect-[16/10] w-[min(440px,calc(100vw-2rem))]"
             data-testid={`task-inline-card-${entry.taskId}`}
-          >
-            <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
-          </div>
+          />
         ) : (
           <button
             type="button"
-            onClick={() => setInlineExpanded(true)}
+            onClick={handleExpandInline}
             title={formatTimestamp(entry.createdAt)}
             data-testid={`task-pill-${entry.taskId}`}
-            className={`eevee-task-pill group relative inline-flex max-w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pl-2.5 pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[background-color,transform] duration-150 active:scale-[0.985] ${
+            className={`eevee-task-pill group relative inline-flex max-w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pl-2.5 pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[opacity,background-color,transform] duration-150 active:scale-[0.985] ${
               isRunning ? '' : 'border border-white/[0.08]'
-            }`}
+            } ${showExpandedSurface ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
           >
             {pillContent}
           </button>
