@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   deriveTaskTitle,
+  type TaskArtifact,
+  type TaskArtifactSummary,
   type TaskStep,
   type TaskUpdateItem,
 } from '@eevee/shared';
@@ -34,6 +36,10 @@ export function TaskPreviewModal({
   onOpenExternal,
 }: TaskPreviewModalProps) {
   const [hydrated, setHydrated] = useState<Partial<TaskBubbleEntry> | null>(null);
+  const [artifacts, setArtifacts] = useState<TaskArtifactSummary[]>([]);
+  const [frameSrc, setFrameSrc] = useState<string | null>(null);
+  const [frameAlt, setFrameAlt] = useState<string>('');
+  const [frameLoading, setFrameLoading] = useState(false);
   const [vncState, setVncState] = useState<VncConnectionState>('connecting');
   const [interactive, setInteractive] = useState(false);
   const [reconnectSeq, setReconnectSeq] = useState(0);
@@ -85,11 +91,15 @@ export function TaskPreviewModal({
             error?: string | null;
             steps?: TaskStep[];
             updates?: TaskUpdateItem[];
+            artifacts?: TaskArtifactSummary[];
             pauseMessage?: string | null;
           };
         }>(`/v1/tasks/${encodeURIComponent(task.taskId)}`);
         if (cancelled || !res.task) return;
         const full = res.task;
+        if (Array.isArray(full.artifacts)) {
+          setArtifacts(full.artifacts);
+        }
         setHydrated({
           ...(full.title ? { title: full.title } : {}),
           ...(full.status ? { status: full.status } : {}),
@@ -111,12 +121,56 @@ export function TaskPreviewModal({
     };
 
     setHydrated(null);
+    setArtifacts([]);
+    setFrameSrc(null);
+    setFrameAlt('');
     void load();
     return () => {
       cancelled = true;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
     };
   }, [task.taskId, task.status]);
+
+  // Pick the last (most recent) image artifact so completed/paused tasks show the agent's
+  // last captured screen frame instead of a markdown wall of text.
+  const latestImageArtifact = useMemo(() => {
+    for (let i = artifacts.length - 1; i >= 0; i -= 1) {
+      if (artifacts[i]!.kind === 'image') return artifacts[i]!;
+    }
+    return null;
+  }, [artifacts]);
+
+  useEffect(() => {
+    if (showLiveVnc || !latestImageArtifact) {
+      setFrameSrc(null);
+      setFrameLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setFrameLoading(true);
+    api<{ artifact?: TaskArtifact }>(
+      `/v1/tasks/${encodeURIComponent(task.taskId)}/artifacts/${encodeURIComponent(latestImageArtifact.id)}`,
+    )
+      .then((res) => {
+        if (cancelled) return;
+        const content = res.artifact?.content ?? '';
+        if (content.startsWith('data:image/') || /^https?:\/\//i.test(content)) {
+          setFrameSrc(content);
+          setFrameAlt(res.artifact?.title || displayTitle);
+        } else {
+          setFrameSrc(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFrameSrc(null);
+      })
+      .finally(() => {
+        if (!cancelled) setFrameLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showLiveVnc, latestImageArtifact, task.taskId, displayTitle]);
 
   // Connect live noVNC RFB stream for active cloud tasks.
   useEffect(() => {
@@ -316,6 +370,17 @@ export function TaskPreviewModal({
               </div>
             ) : null}
           </>
+        ) : frameSrc ? (
+          <img
+            src={frameSrc}
+            alt={frameAlt || displayTitle}
+            draggable={false}
+            className="h-full w-full bg-[#0d0d0f] object-contain"
+          />
+        ) : frameLoading ? (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#0d0d0f] px-6 text-center">
+            <EeveeOrb size="sm" dark />
+          </div>
         ) : (
           <div className="flex h-full w-full flex-col overflow-y-auto px-6 py-5 text-white/90">
             {effectiveTask.error ? (

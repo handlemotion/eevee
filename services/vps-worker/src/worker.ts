@@ -1,5 +1,8 @@
-import { rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import type { VpsWorkerConfig } from './config.js';
 import {
   executeCloudTask,
@@ -35,6 +38,38 @@ export interface VpsCloudWorkerOptions {
   executeTask?: typeof executeCloudTask;
   logger?: VpsWorkerLogger;
   onIdleShutdown?: () => void;
+}
+
+const execFileAsync = promisify(execFile);
+
+/** Best-effort final screen capture from DISPLAY (compact JPEG data URL <= 650 KB) so completed tasks have a visual preview frame. */
+async function captureDisplayFrame(display: string | undefined, taskId: string): Promise<string | undefined> {
+  if (!display) return undefined;
+  const safeId = taskId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'task';
+  const outPath = join(tmpdir(), `eevee-frame-${safeId}-${Date.now()}.jpg`);
+  const env = { ...process.env, DISPLAY: display };
+  const attempts: Array<[string, string[]]> = [
+    ['scrot', ['-q', '78', '-o', outPath]],
+    ['import', ['-window', 'root', '-quality', '78', outPath]],
+    ['ffmpeg', ['-y', '-loglevel', 'error', '-f', 'x11grab', '-i', display, '-frames:v', '1', '-q:v', '5', outPath]],
+  ];
+  try {
+    for (const [cmd, args] of attempts) {
+      try {
+        await execFileAsync(cmd, args, { env, timeout: 2_500 });
+        const buf = readFileSync(outPath);
+        if (buf.length > 0 && buf.length <= 650_000) {
+          return `data:image/jpeg;base64,${buf.toString('base64')}`;
+        }
+        return undefined;
+      } catch {
+        // Try next available capture tool
+      }
+    }
+    return undefined;
+  } finally {
+    rmSync(outPath, { force: true });
+  }
 }
 
 export class VpsCloudWorker {
@@ -272,6 +307,8 @@ export class VpsCloudWorker {
       this.vncBridge.closeTask(taskId);
     }
 
+    const finalFrame = await captureDisplayFrame(this.config.display, taskId).catch(() => undefined);
+
     try {
       const completeRes = await this.api<{ ok?: boolean; taskId?: string; status?: string }>(
         `/v1/computers/${workerId}/tasks/${encTaskId}/complete`,
@@ -283,6 +320,7 @@ export class VpsCloudWorker {
             stderr: result.stderr,
             exitCode: result.exitCode,
             error: result.error,
+            ...(finalFrame ? { finalFrame } : {}),
           },
         },
       );
