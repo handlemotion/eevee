@@ -159,6 +159,7 @@ type SeedTask = {
   status: 'running' | 'completed' | 'failed';
   result?: string;
   error?: string;
+  steps?: Array<{ content: string; status: 'pending' | 'in_progress' | 'completed' }>;
   ago: number;
   durationMs?: number;
 };
@@ -168,16 +169,26 @@ const TASKS: SeedTask[] = [
     title: 'Review November Stripe payouts',
     description: "Look through last month's Stripe payouts and flag anything that looks off.",
     status: 'completed',
+    steps: [
+      { content: 'Export November Stripe payouts', status: 'completed' },
+      { content: 'Cross-check payouts against invoices', status: 'completed' },
+      { content: 'Summarize discrepancies', status: 'completed' },
+    ],
     result:
       '## November payouts\n\n41 payouts, **$18,240** total.\n\n| Date | Amount | Note |\n| --- | --- | --- |\n| Nov 14 | -$1,200 | Refund with no invoice note |\n| Nov 27 | $640 | Arrived 3 days late |\n\nEverything else matches invoices.',
-    ago: 6 * HOUR,
+    ago: 6 * HOUR - 30_000,
     durationMs: 4 * MIN + 12_000,
   },
   {
-    title: 'Compare flights to Mexico City',
+    title: 'Comparing flights to Mexico City',
     description: 'Find nonstop flights SFO → MEX next Thursday, morning departure, under $500.',
     status: 'running',
-    ago: 12 * MIN,
+    steps: [
+      { content: 'Open Google Flights for SFO → MEX', status: 'completed' },
+      { content: 'Filter nonstop morning departures under $500', status: 'in_progress' },
+      { content: 'Compare carry-on fees and arrival times', status: 'pending' },
+    ],
+    ago: 2 * MIN,
   },
   {
     title: 'Renew eevee.work domain',
@@ -245,8 +256,8 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
           }
         : m.meta;
       return db
-        .prepare('insert into chat_messages (id, user_id, role, text, source, meta_json, created_at) values (?, ?, ?, ?, ?, ?, ?)')
-        .bind(`dev-msg-${i}`, userId, m.role, m.text, m.source ?? 'text', meta ? JSON.stringify(meta) : null, createdAt);
+        .prepare('insert or ignore into chat_messages (id, user_id, role, text, source, meta_json, created_at) values (?, ?, ?, ?, ?, ?, ?)')
+        .bind(`${userId.slice(0, 12)}-dev-msg-${i}`, userId, m.role, m.text, m.source ?? 'text', meta ? JSON.stringify(meta) : null, createdAt);
     }),
     ...INPUT_REQUESTS.map((r) => {
       const createdAt = now - r.ago;
@@ -258,7 +269,7 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
            values (?, ?, null, 'web-chat', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
-          r.id,
+          `${userId.slice(0, 12)}-${r.id}`,
           userId,
           r.title,
           r.description,
@@ -295,17 +306,18 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
       const finishedAt = t.status === 'running' ? null : createdAt + (t.durationMs ?? 0);
       return db
         .prepare(
-          'insert into tasks (id, user_id, title, description, status, target, runner, result, error, duration_ms, created_at, started_at, finished_at, updated_at) ' +
-            "values (?, ?, ?, ?, ?, 'boat', 'claude', ?, ?, ?, ?, ?, ?, ?)",
+          'insert or ignore into tasks (id, user_id, title, description, status, target, runner, result, error, steps_json, duration_ms, created_at, started_at, finished_at, updated_at) ' +
+            "values (?, ?, ?, ?, ?, 'boat', 'claude', ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(
-          `dev-task-${i}`,
+          `${userId.slice(0, 12)}-dev-task-${i}`,
           userId,
           t.title,
           t.description,
           t.status,
           t.result ?? '',
           t.error ?? null,
+          t.steps ? JSON.stringify(t.steps) : null,
           t.durationMs ?? null,
           createdAt,
           createdAt,
