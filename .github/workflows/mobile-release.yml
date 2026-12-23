@@ -41,6 +41,7 @@ jobs:
         working-directory: apps/mobile
     steps:
       - name: Validate tag
+        working-directory: .
         env:
           TAG: ${{ inputs.tag }}
         run: |
@@ -109,7 +110,8 @@ jobs:
 
       - name: Remove the keys
         if: always()
-        run: rm -rf "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/signing" credentials.json
+        working-directory: .
+        run: rm -rf "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/signing" apps/mobile/credentials.json
 
       # Record the native fingerprint for this version so mobile.yml knows whether later pushes can
       # ship over the air without a new TestFlight build.
