@@ -364,6 +364,39 @@ test('searchUserTasks recalls and searches past tasks by keyword, status, and ta
   assert.match(artifacts[0]!.summary, /Sala 13/);
 });
 
+test('searchUserTasks and buildEeveeTurnContext fall back to parsing stdout when result column is null or absent', async () => {
+  const { sqlite, env } = createTestEnv();
+  const now = Date.now();
+  const streamStdout = JSON.stringify({
+    event: 'result',
+    result: {
+      status: 'SUCCESS',
+      response: 'Sala 13 is wide open: all 37 seats free. Best 3-seat option: D 4+5 and 6.',
+    },
+  });
+
+  sqlite
+    .prepare(
+      `insert into tasks (id, user_id, session_id, target, description, status, result, stdout, created_at, updated_at, finished_at)
+       values (?, ?, ?, 'boat', ?, 'completed', '', ?, ?, ?, ?)`,
+    )
+    .run('task-stdout-only', 'user-1', 'web:main', 'Check Dune 8pm seats at Cinemex Manacar', streamStdout, now - 60_000, now - 10_000, now - 10_000);
+
+  const found = await searchUserTasks(env, 'user-1', { query: 'sala 13' });
+  assert.equal(found.items.length, 1);
+  assert.match(String(found.items[0]!.result), /D 4\+5 and 6/);
+
+  const ctx = await buildEeveeTurnContext({
+    env,
+    userId: 'user-1',
+    channel: 'chat',
+    location: null,
+  });
+  const formatted = formatRecentCompletedTasksContext(ctx.recentCompletedTasks, now);
+  assert.match(formatted, /Sala 13 is wide open/);
+  assert.match(formatted, /D 4\+5 and 6/);
+});
+
 test('server index and TaskCoordinator wire reportTaskCompletionToChat on task completion and watchdog timeout', () => {
   const indexSrc = readFileSync(fileURLToPath(new URL('../src/index.ts', import.meta.url)), 'utf8');
   const coordSrc = readFileSync(fileURLToPath(new URL('../src/do/task-coordinator.ts', import.meta.url)), 'utf8');

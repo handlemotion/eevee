@@ -5,7 +5,7 @@
  * Kept strictly free of `cloudflare:workers` imports so Node unit tests can import it directly.
  */
 
-import type { AmbientWeather, UserLocation } from '@eevee/shared';
+import { parseTaskStream, type AmbientWeather, type UserLocation } from '@eevee/shared';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
 import { listAvailableInputNames } from '../inputs/store.js';
@@ -48,6 +48,7 @@ export interface RecentCompletedTaskRow {
   description: string;
   status: string;
   result: string | null;
+  stdout?: string | null;
   error: string | null;
   finishedAt: number | null;
   updatedAt: number;
@@ -171,10 +172,13 @@ export function formatRecentCompletedTasksContext(
     if (remaining <= 120) break;
     const label = (t.title || t.description).replace(/\s+/g, ' ').trim().slice(0, 100);
     const age = formatRelativeAge(t.finishedAt ?? t.updatedAt, nowMs);
+    const resolvedResult =
+      (t.result || '').trim() ||
+      (t.stdout ? parseTaskStream(t.stdout).result.trim() || t.stdout.trim() : '');
     const detail =
       t.status === 'failed'
         ? `Failed (${(t.error || 'unknown error').replace(/\s+/g, ' ').trim().slice(0, 240)})`
-        : (t.result || '').trim();
+        : resolvedResult;
     if (!detail) continue;
     const clipped = detail.slice(0, Math.min(MAX_RECENT_TASK_RESULT_CHARS, remaining - 80)).trim();
     const entry = `- [${t.status}, ${age}] ${label}:\n${clipped}`;
@@ -344,13 +348,22 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
   const recentCompletedTasksPromise = includeTasks
     ? (async () => {
         const cutoff = Date.now() - RECENT_COMPLETED_TASK_WINDOW_MS;
-        return env.DB.prepare(
-          "select id, title, description, status, result, error, finished_at as finishedAt, updated_at as updatedAt from tasks where user_id = ? and status in ('completed', 'failed') and updated_at >= ? order by updated_at desc limit ?",
-        )
-          .bind(userId, cutoff, MAX_RECENT_COMPLETED_TASKS)
-          .all<RecentCompletedTaskRow>()
-          .then((r) => r.results ?? [])
-          .catch(() => [] as RecentCompletedTaskRow[]);
+        try {
+          const r = await env.DB.prepare(
+            "select id, title, description, status, result, stdout, error, finished_at as finishedAt, updated_at as updatedAt from tasks where user_id = ? and status in ('completed', 'failed') and updated_at >= ? order by updated_at desc limit ?",
+          )
+            .bind(userId, cutoff, MAX_RECENT_COMPLETED_TASKS)
+            .all<RecentCompletedTaskRow>();
+          return r.results ?? [];
+        } catch {
+          return env.DB.prepare(
+            "select id, null as title, description, status, null as result, stdout, error, finished_at as finishedAt, updated_at as updatedAt from tasks where user_id = ? and status in ('completed', 'failed') and updated_at >= ? order by updated_at desc limit ?",
+          )
+            .bind(userId, cutoff, MAX_RECENT_COMPLETED_TASKS)
+            .all<RecentCompletedTaskRow>()
+            .then((r) => r.results ?? [])
+            .catch(() => [] as RecentCompletedTaskRow[]);
+        }
       })()
     : Promise.resolve([] as RecentCompletedTaskRow[]);
 

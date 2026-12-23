@@ -5,6 +5,7 @@
  * including their actual `result`, `error`, and saved deliverables/artifacts.
  */
 
+import { parseTaskStream } from '@eevee/shared';
 import type { Env } from '../env.js';
 import { listTaskArtifacts } from './artifacts.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from './runtime-state.js';
@@ -24,15 +25,25 @@ interface TaskSearchRow {
   target: string;
   urgency?: string | null;
   result?: string | null;
+  stdout?: string | null;
   error?: string | null;
   createdAt: number;
   finishedAt: number | null;
 }
 
 const FULL_SELECT =
-  'select id, title, description, status, target, urgency, result, error, created_at as createdAt, finished_at as finishedAt from tasks';
+  'select id, title, description, status, target, urgency, result, stdout, error, created_at as createdAt, finished_at as finishedAt from tasks';
 const LEGACY_SELECT =
-  'select id, description, status, target, urgency, error, created_at as createdAt, finished_at as finishedAt from tasks';
+  'select id, description, status, target, urgency, stdout, error, created_at as createdAt, finished_at as finishedAt from tasks';
+
+function extractTaskResult(row: Pick<TaskSearchRow, 'result' | 'stdout'>): string {
+  const direct = typeof row.result === 'string' ? row.result.trim() : '';
+  if (direct) return direct;
+  const rawStdout = typeof row.stdout === 'string' ? row.stdout.trim() : '';
+  if (!rawStdout) return '';
+  const parsed = parseTaskStream(rawStdout).result.trim();
+  return parsed || rawStdout;
+}
 
 function tokenizeQuery(raw: string): string[] {
   const cleaned = raw
@@ -109,8 +120,8 @@ export async function searchUserTasks(
     } else {
       const runTokenSearch = async (joiner: 'and' | 'or', legacy = false): Promise<TaskSearchRow[]> => {
         const haystack = legacy
-          ? "lower(description || ' ' || coalesce(error, ''))"
-          : "lower(coalesce(title, '') || ' ' || description || ' ' || coalesce(result, '') || ' ' || coalesce(error, ''))";
+          ? "lower(description || ' ' || coalesce(stdout, '') || ' ' || coalesce(error, ''))"
+          : "lower(coalesce(title, '') || ' ' || description || ' ' || coalesce(result, '') || ' ' || coalesce(stdout, '') || ' ' || coalesce(error, ''))";
         const tokenSql = tokens.map(() => `${haystack} like ? escape '\\'`).join(` ${joiner} `);
         const clauses = ['user_id = ?', `(${tokenSql})`];
         const binds: unknown[] = [userId, ...tokens.map((t) => `%${escapeLike(t)}%`)];
@@ -159,7 +170,7 @@ export async function searchUserTasks(
   return {
     items: rows.map((r) => {
       const rt = rtMap.get(r.id);
-      const rawResult = typeof r.result === 'string' ? r.result.trim() : '';
+      const rawResult = extractTaskResult(r);
       const clippedResult =
         rawResult.length > maxResultChars
           ? `${rawResult.slice(0, maxResultChars - 1).trimEnd()}…`
