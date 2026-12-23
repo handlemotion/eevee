@@ -71,7 +71,6 @@ import type { ProactiveAlertRecord, ProactiveWatchRecord } from '../proactive/ty
 import { executePlacesTool } from '../reflex/places.js';
 import { executeServerTimerTool } from '../reflex/timers.js';
 import { broadcastInputRequestUpdated } from '../tasks/notify.js';
-import { resolveCloudWorkerForUser } from '../tasks/cloud-worker.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
 import {
   evaluateInlineDelegationRedirect,
@@ -292,7 +291,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     semiStaticSections: [
       mcpToolset.contextHint,
       desktopComputer
-        ? `Connected desktop available: "${desktopComputer.name}" (use delegate_task with target: "computer" when the user wants actions performed on their computer).`
+        ? `Connected desktop available: "${desktopComputer.name}" (ONLY use delegate_task with target: "computer" when the user explicitly asks to do something on their Mac/PC/computer; default all other tasks to target: "cloud").`
         : '',
       formatTvDevicesContext({
         tvDevices,
@@ -381,7 +380,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           target: {
             type: 'string',
             enum: ['auto', 'cloud', 'computer'],
-            description: 'Use "cloud" for isolated cloud work, "computer" to control the user\'s Mac, or "auto" (default).',
+            description: 'Default "cloud" / "auto" runs in the cloud. ONLY use "computer" when the user explicitly asks to run on their Mac/PC/computer.',
           },
           inputNames: {
             type: 'array',
@@ -637,16 +636,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           }
         }
 
-        let requestedTarget: 'cloud' | 'computer' = rawTarget === 'computer' ? 'computer' : 'cloud';
-        let computerId = requestedTarget === 'computer' ? desktopComputer?.id : undefined;
-
-        if (rawTarget === 'auto') {
-          const cloudWorker = await resolveCloudWorkerForUser(env.DB, userId).catch(() => null);
-          if (!cloudWorker && desktopComputer) {
-            requestedTarget = 'computer';
-            computerId = desktopComputer.id;
-          }
-        }
+        const requestedTarget: 'cloud' | 'computer' = rawTarget === 'computer' ? 'computer' : 'cloud';
+        const computerId = requestedTarget === 'computer' ? desktopComputer?.id : undefined;
 
         const taskStub = env.TASKS.get(env.TASKS.idFromName(`user:${userId}`));
         const taskRes = await taskStub.fetch('https://task-coordinator/tasks', {

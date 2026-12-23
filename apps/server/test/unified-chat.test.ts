@@ -428,7 +428,7 @@ test('runUnifiedChatTurn forwards conditional watch fields to schedule_check_in 
   assert.match(capturedSystem, /UA123 status/);
 });
 
-test('runUnifiedChatTurn routes delegate_task target=auto to connected desktop when no cloud worker exists', async () => {
+test('runUnifiedChatTurn keeps delegate_task target=auto on cloud even when a desktop is connected', async () => {
   const { evaluateInlineDelegationRedirect, selectAdaptiveThinkingLevel } = await import('../src/chat/routing.js');
   const macRow = {
     id: 'mac-1',
@@ -465,7 +465,7 @@ test('runUnifiedChatTurn routes delegate_task target=auto to connected desktop w
     ...makeStubEnv({
       onTaskCreate: (payload) => {
         capturedPayloads.push(payload);
-        return { status: 202, body: { taskId: 'task-mac-1', status: 'queued' } };
+        return { status: 202, body: { taskId: 'task-cloud-1', status: 'queued' } };
       },
     }),
     DB: {
@@ -538,8 +538,8 @@ test('runUnifiedChatTurn routes delegate_task target=auto to connected desktop w
 
   assert.equal(result.ok, true);
   assert.equal(capturedPayloads.length, 1);
-  assert.equal(capturedPayloads[0]!.target, 'computer');
-  assert.equal(capturedPayloads[0]!.computerId, 'mac-1');
+  assert.equal(capturedPayloads[0]!.target, 'cloud');
+  assert.equal(capturedPayloads[0]!.computerId, undefined);
   assert.equal(result.startedTasks.length, 1);
-  assert.equal(result.startedTasks[0]!.target, 'computer');
+  assert.equal(result.startedTasks[0]!.target, 'cloud');
 });

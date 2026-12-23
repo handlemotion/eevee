@@ -157,7 +157,7 @@ export class TaskCoordinator extends DurableObject<Env> {
 
   private async liveCloudTaskCount(userId: string): Promise<number> {
     const row = await this.env.DB.prepare(
-      "select count(*) as c from tasks where user_id = ? and target = 'cloud' and status in ('queued', 'running')",
+      "select count(*) as c from tasks where user_id = ? and target in ('cloud', 'boat') and status in ('queued', 'running')",
     )
       .bind(userId)
       .first<{ c: number }>()
@@ -202,47 +202,62 @@ export class TaskCoordinator extends DurableObject<Env> {
     const description = input.description.trim();
     const title = deriveTaskTitle(description, input.title);
 
+    const insertTaskRow = async (dbTarget: 'cloud' | 'boat' | 'computer'): Promise<void> => {
+      try {
+        await this.env.DB.prepare(
+          'insert into tasks (id, user_id, session_id, title, description, status, target, computer_id, runner, model, urgency, created_at, updated_at) ' +
+            'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+          .bind(
+            taskId,
+            input.userId,
+            sessionId,
+            title,
+            description,
+            'queued',
+            dbTarget,
+            input.computerId ?? null,
+            'claude',
+            model,
+            urgency,
+            now,
+            now,
+          )
+          .run();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/check constraint/i.test(msg)) throw err;
+        await this.env.DB.prepare(
+          'insert into tasks (id, user_id, session_id, description, status, target, computer_id, runner, model, urgency, created_at, updated_at) ' +
+            'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+          .bind(
+            taskId,
+            input.userId,
+            sessionId,
+            description,
+            'queued',
+            dbTarget,
+            input.computerId ?? null,
+            'claude',
+            model,
+            urgency,
+            now,
+            now,
+          )
+          .run();
+      }
+    };
+
     try {
-      await this.env.DB.prepare(
-        'insert into tasks (id, user_id, session_id, title, description, status, target, computer_id, runner, model, urgency, created_at, updated_at) ' +
-          'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      )
-        .bind(
-          taskId,
-          input.userId,
-          sessionId,
-          title,
-          description,
-          'queued',
-          target,
-          input.computerId ?? null,
-          'claude',
-          model,
-          urgency,
-          now,
-          now,
-        )
-        .run();
-    } catch {
-      await this.env.DB.prepare(
-        'insert into tasks (id, user_id, session_id, description, status, target, computer_id, runner, model, urgency, created_at, updated_at) ' +
-          'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      )
-        .bind(
-          taskId,
-          input.userId,
-          sessionId,
-          description,
-          'queued',
-          target,
-          input.computerId ?? null,
-          'claude',
-          model,
-          urgency,
-          now,
-          now,
-        )
-        .run();
+      await insertTaskRow(target);
+    } catch (err) {
+      // Legacy D1 schema (`0003_tasks_and_secrets.sql`) constrains target to ('boat', 'computer').
+      if (target === 'cloud') {
+        await insertTaskRow('boat');
+      } else {
+        throw err;
+      }
     }
 
     this.ctx.storage.sql.exec('insert into start_timestamps (ts) values (?)', now);
@@ -676,7 +691,7 @@ export class TaskCoordinator extends DurableObject<Env> {
     if (!userId) return;
 
     const { results } = await this.env.DB.prepare(
-      "select id, status, updated_at as updatedAt, created_at as createdAt from tasks where user_id = ? and target = 'cloud' and status in ('queued', 'running')",
+      "select id, status, updated_at as updatedAt, created_at as createdAt from tasks where user_id = ? and target in ('cloud', 'boat') and status in ('queued', 'running')",
     )
       .bind(userId)
       .all<{ id: string; status: string; updatedAt: number; createdAt: number }>()

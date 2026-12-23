@@ -622,6 +622,10 @@ export class ChatService {
     if (event.type === 'chat.clear') {
       this.deps.chatStore.clearHistory();
       this.emit();
+      return;
+    }
+    if (event.type === 'task.updated') {
+      void this.syncFromCloud();
     }
   }
 

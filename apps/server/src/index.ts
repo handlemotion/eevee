@@ -499,20 +499,37 @@ const TASK_SUMMARY_COLUMNS =
   "steps_json as stepsJson, tools_used_json as toolsUsedJson, duration_ms as durationMs, usage_json as usageJson, " +
   "exit_code as exitCode, error, created_at as createdAt, started_at as startedAt, finished_at as finishedAt, updated_at as updatedAt";
 
+const TASK_LEGACY_SELECT_COLUMNS =
+  "id, session_id as sessionId, null as title, description, status, target, computer_id as computerId, " +
+  "sandbox_id as sandboxId, command_id as commandId, runner, model, urgency, '' as result, stdout, stderr, " +
+  "'[]' as stepsJson, '[]' as toolsUsedJson, null as durationMs, null as usageJson, " +
+  'exit_code as exitCode, error, created_at as createdAt, started_at as startedAt, finished_at as finishedAt, updated_at as updatedAt';
+
 async function fetchTaskList(
   env: Env,
   userId: string,
   opts: { limit: number; summary?: boolean },
 ) {
   const columns = opts.summary ? TASK_SUMMARY_COLUMNS : TASK_SELECT_COLUMNS;
-  const { results } = await env.DB.prepare(
-    `select ${columns} from tasks where user_id = ? order by created_at desc limit ?`,
-  )
-    .bind(userId, opts.limit)
-    .all<RawTaskRow>();
+  let results: RawTaskRow[] = [];
+  try {
+    const res = await env.DB.prepare(
+      `select ${columns} from tasks where user_id = ? order by created_at desc limit ?`,
+    )
+      .bind(userId, opts.limit)
+      .all<RawTaskRow>();
+    results = res.results ?? [];
+  } catch {
+    const res = await env.DB.prepare(
+      `select ${TASK_LEGACY_SELECT_COLUMNS} from tasks where user_id = ? order by created_at desc limit ?`,
+    )
+      .bind(userId, opts.limit)
+      .all<RawTaskRow>();
+    results = res.results ?? [];
+  }
   const taskIds = results.map((r) => r.id);
   const [artifactsByTask, runtimeByTask] = await Promise.all([
-    listArtifactCountsByTask(env, userId, taskIds),
+    listArtifactCountsByTask(env, userId, taskIds).catch(() => new Map<string, TaskArtifactSummary[]>()),
     listTaskRuntimeStatesByTaskIds(env, userId, taskIds).catch(() => new Map<string, TaskRuntimeState>()),
   ]);
   return results.map((row) =>
@@ -547,7 +564,7 @@ function serializeTaskRow(
     title: deriveTaskTitle(row.description, row.title),
     description: row.description,
     status: effectiveStatus,
-    target: row.target,
+    target: row.target === 'computer' ? 'computer' : 'cloud',
     computerId: row.computerId,
     sandboxId: row.sandboxId,
     commandId: row.commandId,
@@ -591,14 +608,23 @@ app.get('/v1/tasks', async (c) => {
 app.get('/v1/tasks/:id', async (c) => {
   const user = c.get('user');
   const taskId = c.req.param('id');
-  const row = await c.env.DB.prepare(
-    `select ${TASK_SELECT_COLUMNS} from tasks where id = ? and user_id = ?`,
-  )
-    .bind(taskId, user.id)
-    .first<RawTaskRow>();
+  let row: RawTaskRow | null = null;
+  try {
+    row = await c.env.DB.prepare(
+      `select ${TASK_SELECT_COLUMNS} from tasks where id = ? and user_id = ?`,
+    )
+      .bind(taskId, user.id)
+      .first<RawTaskRow>();
+  } catch {
+    row = await c.env.DB.prepare(
+      `select ${TASK_LEGACY_SELECT_COLUMNS} from tasks where id = ? and user_id = ?`,
+    )
+      .bind(taskId, user.id)
+      .first<RawTaskRow>();
+  }
   if (!row) return c.json({ error: 'not_found' }, 404);
   const [artifacts, runtimeMap, updates, inputs] = await Promise.all([
-    listTaskArtifacts(c.env, user.id, taskId),
+    listTaskArtifacts(c.env, user.id, taskId).catch(() => [] as TaskArtifactSummary[]),
     listTaskRuntimeStatesByTaskIds(c.env, user.id, [taskId]).catch(() => new Map<string, TaskRuntimeState>()),
     listTaskUpdates(c.env, user.id, taskId).catch(() => [] as TaskUpdateItem[]),
     listInputRequests(c.env, user.id, { taskId, limit: 20 }).catch(() => [] as InputRequestView[]),
@@ -1633,7 +1659,7 @@ app.get('/v1/computers/:id/poll', async (c) => {
   // Desktop computers claim queued `computer` tasks (matching computerId or unassigned).
   const candidate = isCloudWorker
     ? await c.env.DB.prepare(
-        "select id, description, runner, model, session_id as sessionId, urgency, target from tasks where user_id = ? and status = 'queued' and ((target = 'cloud' and (computer_id is null or computer_id = ?)) or (target = 'computer' and computer_id = ?)) order by created_at asc limit 1",
+        "select id, description, runner, model, session_id as sessionId, urgency, target from tasks where user_id = ? and status = 'queued' and ((target in ('cloud', 'boat') and (computer_id is null or computer_id = ?)) or (target = 'computer' and computer_id = ?)) order by created_at asc limit 1",
       )
         .bind(user.id, computerId, computerId)
         .first<{
@@ -2329,15 +2355,6 @@ app.post('/v1/tools/call', async (c) => {
       }
       target = 'computer';
       computerId = comp.id;
-    } else if (requestedTarget === 'auto') {
-      const cloudWorker = await resolveCloudWorkerForUser(c.env.DB, user.id).catch(() => null);
-      if (!cloudWorker) {
-        const comp = await resolveDesktopComputerForTask(c.env.DB, user.id);
-        if (comp) {
-          target = 'computer';
-          computerId = comp.id;
-        }
-      }
     }
 
     const res = await taskStub(c.env, user.id).fetch('https://task-coordinator/tasks', {

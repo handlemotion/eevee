@@ -557,6 +557,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       : undefined,
   );
   const isWindowsDesktop = isDesktop && desktopPlatform === 'win32';
+  const computerTargetLabel = isDesktop ? (isWindowsDesktop ? 'This PC' : 'This Mac') : 'Computer';
 
   const [desktopUser, setDesktopUser] = useState<SessionUser | null>(null);
   const [desktopCloudTasks, setDesktopCloudTasks] = useState<TaskChatEntry[]>([]);
@@ -1985,6 +1986,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 <TaskDetailView
                   task={selectedTask}
                   taskInputs={inputRequests}
+                  computerTargetLabel={computerTargetLabel}
                   scrollRef={taskDetailScrollRef}
                   onScrollTopChange={handleSettingsScrollTop}
                   onBack={() => {
@@ -2062,7 +2064,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                       {taskStatusLabel(task.status)}
                                       {task.status === 'paused' && task.pauseMessage ? ` · ${task.pauseMessage}` : ''} ·{' '}
                                       {formatSidebarDate(task.createdAt)} ·{' '}
-                                      {task.target === 'computer' ? 'This Mac' : 'Cloud'}
+                                      {task.target === 'computer' ? computerTargetLabel : 'Cloud'}
                                     </span>
                                   </button>
                                   {task.status === 'paused' ? (
@@ -2098,7 +2100,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                     </div>
                                     <span className="text-[12px] text-[var(--muted)]">
                                       {taskStatusLabel(task.status)} · {formatSidebarDate(task.finishedAt ?? task.updatedAt)} ·{' '}
-                                      {task.target === 'computer' ? 'This Mac' : 'Cloud'}
+                                      {task.target === 'computer' ? computerTargetLabel : 'Cloud'}
                                     </span>
                                   </div>
                                 </button>

@@ -321,6 +321,8 @@ export interface TaskDetailViewProps {
   onBack?: () => void;
   scrollRef?: RefObject<HTMLDivElement | null>;
   onScrollTopChange?: (scrollTop: number) => void;
+  /** Platform-aware label for `target === 'computer'` (e.g. "This PC", "This Mac", or "Computer"). */
+  computerTargetLabel?: string;
 }
 
 export function TaskDetailView({
@@ -334,6 +336,7 @@ export function TaskDetailView({
   onBack,
   scrollRef,
   onScrollTopChange,
+  computerTargetLabel = 'Computer',
 }: TaskDetailViewProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [showFullPrompt, setShowFullPrompt] = useState(false);
@@ -388,45 +391,83 @@ export function TaskDetailView({
     setTaskUpdates(task.updates ?? []);
   }, [task.taskId]);
 
-  // Fetch full task details (result, stdout, stderr, updates, inputs) in one request when viewing a task.
+  // Fetch full task details (status, result, stdout, stderr, steps, updates, inputs) and
+  // poll every 3s while active so live progress is always visible instead of opaque.
   useEffect(() => {
     let cancelled = false;
-    void api<{
-      task?: {
-        result?: string | null;
-        stdout?: string | null;
-        stderr?: string | null;
-        error?: string | null;
-        steps?: TaskStep[];
-        toolsUsed?: string[];
-        artifacts?: TaskArtifactSummary[];
-        updates?: TaskUpdateItem[];
-        inputs?: InputRequestView[];
-        durationMs?: number | null;
-        usage?: TaskUsage | null;
-      };
-    }>(`/v1/tasks/${encodeURIComponent(task.taskId)}`)
-      .then((res) => {
+    let pollTimer: number | null = null;
+
+    const loadDetails = async () => {
+      try {
+        const res = await api<{
+          task?: {
+            status?: TaskViewStatus;
+            target?: 'cloud' | 'computer' | 'boat';
+            model?: string | null;
+            result?: string | null;
+            stdout?: string | null;
+            stderr?: string | null;
+            error?: string | null;
+            steps?: TaskStep[];
+            toolsUsed?: string[];
+            artifacts?: TaskArtifactSummary[];
+            updates?: TaskUpdateItem[];
+            inputs?: InputRequestView[];
+            pauseKind?: TaskPauseKind | null;
+            pauseMessage?: string | null;
+            pauseInputRequestId?: string | null;
+            durationMs?: number | null;
+            usage?: TaskUsage | null;
+            startedAt?: number | null;
+            finishedAt?: number | null;
+            updatedAt?: number | null;
+          };
+        }>(`/v1/tasks/${encodeURIComponent(task.taskId)}`);
         if (cancelled || !res.task) return;
         const full = res.task;
         if (Array.isArray(full.updates)) setTaskUpdates(full.updates);
-        setHydratedTask({
+        setHydratedTask((prev) => ({
           ...task,
+          ...(prev && prev.taskId === task.taskId ? prev : {}),
+          ...(full.status ? { status: full.status } : {}),
+          ...(full.target ? { target: full.target } : {}),
+          ...(full.model ? { model: full.model } : {}),
           ...(full.result ? { result: full.result } : {}),
           ...(full.stdout ? { output: full.stdout } : {}),
           ...(full.stderr ? { stderr: full.stderr } : {}),
-          ...(full.error ? { error: full.error } : {}),
+          ...(full.error !== undefined ? { error: full.error ?? undefined } : {}),
           ...(full.steps && full.steps.length > 0 ? { steps: full.steps } : {}),
           ...(full.toolsUsed && full.toolsUsed.length > 0 ? { toolsUsed: full.toolsUsed } : {}),
           ...(full.artifacts && full.artifacts.length > 0 ? { artifacts: full.artifacts } : {}),
           ...(full.inputs && full.inputs.length > 0 ? { inputs: full.inputs } : {}),
+          ...(full.pauseKind !== undefined ? { pauseKind: full.pauseKind } : {}),
+          ...(full.pauseMessage !== undefined ? { pauseMessage: full.pauseMessage } : {}),
+          ...(full.pauseInputRequestId !== undefined ? { pauseInputRequestId: full.pauseInputRequestId } : {}),
           ...(typeof full.durationMs === 'number' ? { durationMs: full.durationMs } : {}),
           ...(full.usage ? { usage: full.usage } : {}),
-        });
-      })
-      .catch(() => {});
+          ...(typeof full.startedAt === 'number' ? { startedAt: full.startedAt } : {}),
+          ...(typeof full.finishedAt === 'number' ? { finishedAt: full.finishedAt } : {}),
+          ...(typeof full.updatedAt === 'number' ? { updatedAt: full.updatedAt } : {}),
+        }));
+        const nextStatus = full.status ?? task.status;
+        if (isTaskActive(nextStatus)) {
+          pollTimer = window.setTimeout(() => {
+            void loadDetails();
+          }, 3_000);
+        }
+      } catch {
+        if (!cancelled && isTaskActive(task.status)) {
+          pollTimer = window.setTimeout(() => {
+            void loadDetails();
+          }, 5_000);
+        }
+      }
+    };
+
+    void loadDetails();
     return () => {
       cancelled = true;
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
     };
   }, [task.taskId, task.status, task.updatedAt]);
 
@@ -608,14 +649,14 @@ export function TaskDetailView({
       {/* Row 1: Image-2 style metadata pills */}
       <div className="mt-4 flex flex-wrap items-center gap-1.5" data-testid="task-metadata-pills">
         <MetadataPill
-          icon={<span className={`size-2 rounded-full ${statusDotClass(task.status)}`} aria-hidden="true" />}
+          icon={<span className={`size-2 rounded-full ${statusDotClass(effectiveTask.status)}`} aria-hidden="true" />}
         >
-          {taskStatusLabel(task.status, task.pauseKind)}
+          {taskStatusLabel(effectiveTask.status, effectiveTask.pauseKind)}
         </MetadataPill>
 
         <MetadataPill
           icon={
-            task.target === 'computer' ? (
+            effectiveTask.target === 'computer' ? (
               <svg aria-hidden="true" className="size-3.5 text-[var(--muted)]" viewBox="0 0 16 16" fill="none">
                 <rect x="2" y="3" width="12" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
                 <path d="M1 12.5H15" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
@@ -632,7 +673,7 @@ export function TaskDetailView({
             )
           }
         >
-          {task.target === 'computer' ? 'This Mac' : 'Cloud'}
+          {effectiveTask.target === 'computer' ? computerTargetLabel : 'Cloud'}
         </MetadataPill>
 
         {task.model ? (
@@ -726,12 +767,12 @@ export function TaskDetailView({
             </div>
           ) : null}
 
-          {task.error ? (
+          {effectiveTask.error ? (
             <div
               data-selectable
               className="flex items-start justify-between gap-3 rounded-[12px] bg-[var(--error-bubble-bg)] px-4 py-3 text-[13.5px] leading-[1.45] text-[var(--err)]"
             >
-              <span className="min-w-0 break-words">{task.error}</span>
+              <span className="min-w-0 break-words">{effectiveTask.error}</span>
               {hasLogs ? (
                 <button
                   type="button"
@@ -818,11 +859,32 @@ export function TaskDetailView({
               />
             </section>
           ) : active && !paused ? (
-            <div className="flex items-center gap-2.5 rounded-[12px] border border-[var(--card-border)] bg-[var(--card-bg)] px-4 py-3.5 text-[13.5px] text-[var(--muted)]">
-              <span className="size-2 rounded-full bg-[var(--warn)] animate-pulse" aria-hidden="true" />
-              <span>Working on it…</span>
+            <div className="flex flex-col gap-2 rounded-[12px] border border-[var(--card-border)] bg-[var(--card-bg)] px-4 py-3.5 text-[13.5px] text-[var(--muted)]">
+              <div className="flex items-center gap-2.5">
+                <span className="size-2 shrink-0 rounded-full bg-[var(--warn)] animate-pulse" aria-hidden="true" />
+                <span>
+                  {effectiveTask.status === 'queued'
+                    ? effectiveTask.target === 'computer'
+                      ? nowTick - effectiveTask.createdAt > 20_000
+                        ? `Still queued — waiting for ${computerTargetLabel} to come online and claim this task.`
+                        : `Waiting for ${computerTargetLabel} to pick up this task…`
+                      : nowTick - effectiveTask.createdAt > 20_000
+                        ? 'Still queued — waking cloud worker…'
+                        : 'Waiting for cloud worker to claim this task…'
+                    : effectiveTask.status === 'provisioning'
+                      ? 'Starting worker environment…'
+                      : taskUpdates.length > 0
+                        ? taskUpdates[taskUpdates.length - 1]!.message
+                        : steps.find((s) => s.status === 'in_progress')?.content ?? 'Running…'}
+                </span>
+              </div>
+              {effectiveTask.output && effectiveTask.output.trim() ? (
+                <pre className="m-0 max-h-[140px] overflow-auto rounded-[8px] bg-[var(--input-bg)] px-3 py-2 font-mono text-[11.5px] leading-[1.45] text-[var(--text)] whitespace-pre-wrap break-words">
+                  {effectiveTask.output.trim().split('\n').slice(-6).join('\n')}
+                </pre>
+              ) : null}
             </div>
-          ) : !task.error && !paused ? (
+          ) : !effectiveTask.error && !paused ? (
             <div className="rounded-[12px] border border-[var(--card-border)] bg-[var(--card-bg)] px-4 py-3.5 text-[13.5px] text-[var(--muted)]">
               No final output recorded.
             </div>
