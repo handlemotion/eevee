@@ -12,11 +12,14 @@
 
 import {
   EEVEE_CHAT_SYSTEM_INSTRUCTION,
+  findRecommendedMcp,
   formatDesktopContextHint,
   isLegacyDefaultChatInstruction,
   isPlacesReflexToolName,
   isTimerReflexToolName,
+  normalizeMcpUrl,
   PLACES_REFLEX_TOOLS,
+  RECOMMENDED_MCPS,
   MAX_SET_CLIPBOARD_CHARS,
   SET_CLIPBOARD_TOOL,
   SET_CLIPBOARD_TOOL_NAME,
@@ -25,6 +28,8 @@ import {
   validateTvControlClientAction,
   type DesktopClientAction,
   type DesktopContext,
+  type McpAuthMode,
+  type McpConnectRequestView,
   secretRef,
   stripChatMarkdown,
   TIMER_REFLEX_TOOLS,
@@ -48,7 +53,8 @@ import {
   type GeminiFunctionDeclaration,
   type ThinkingLevel,
 } from './edge-chat.js';
-import { createMcpTurnExecutor } from '../mcp/store.js';
+import { isAllowedRemoteUrl } from '../mcp/oauth.js';
+import { createMcpTurnExecutor, listMcpConnections } from '../mcp/store.js';
 import { maybeConsolidateChatTurns } from '../memory/chat-consolidation.js';
 import { MemoryEngine } from '../memory/engine.js';
 import type { SessionTranscriptTurn } from '../memory/types.js';
@@ -70,7 +76,7 @@ import { executeCheckInTool, isCheckInToolName } from '../proactive/check-in-too
 import type { ProactiveAlertRecord, ProactiveWatchRecord } from '../proactive/types.js';
 import { executePlacesTool } from '../reflex/places.js';
 import { executeServerTimerTool } from '../reflex/timers.js';
-import { broadcastInputRequestUpdated } from '../tasks/notify.js';
+import { broadcastInputRequestUpdated, postMcpConnectCard } from '../tasks/notify.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
 import {
   evaluateInlineDelegationRedirect,
@@ -129,6 +135,7 @@ export interface UnifiedChatResult {
   searchQueries: string[];
   startedTasks: StartedTaskNotice[];
   inputRequests: InputRequestView[];
+  mcpRequests?: McpConnectRequestView[];
   /** Local actions for the desktop to run (e.g. put text on the clipboard). */
   clientActions?: DesktopClientAction[];
   roundsUsed: number;
@@ -290,6 +297,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     ],
     semiStaticSections: [
       mcpToolset.contextHint,
+      `Built-in MCP integrations you can request inline with request_mcp_connection (or configure any custom https:// remote MCP server for the user and send the auth prompt): ${RECOMMENDED_MCPS.map((p) => p.id).join(', ')}. Use request_mcp_connection whenever the user needs an unconnected service or needs to re-authenticate an MCP server instead of telling them to go to Settings.`,
       desktopComputer
         ? `Connected desktop available: "${desktopComputer.name}" (ONLY use delegate_task with target: "computer" when the user explicitly asks to do something on their Mac/PC/computer; default all other tasks to target: "cloud").`
         : '',
@@ -367,6 +375,31 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           taskId: { type: 'string', description: 'Optional paused task ID to resume automatically once answered.' },
         },
         required: ['title', 'fields'],
+      }),
+    },
+    {
+      name: 'request_mcp_connection',
+      description:
+        'Show an inline MCP connection card in chat so the user can connect or sign in to a remote MCP server in one click. Pass presetId for a pre-configured service (gmail, google-calendar, google-drive, linear, notion, vercel, cloudflare, github, supabase, sentry, figma, stripe) OR provide name and https:// url to configure any custom remote MCP server for the user.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          presetId: {
+            type: 'string',
+            description: 'Pre-configured MCP server ID (e.g. "cloudflare", "linear", "github", "figma", "stripe", "notion", "vercel", "supabase", "sentry", "gmail", "google-calendar", "google-drive").',
+          },
+          name: { type: 'string', description: 'Display name of the MCP server (required for custom servers).' },
+          url: { type: 'string', description: 'Remote https:// Streamable HTTP MCP server URL (required for custom servers).' },
+          description: { type: 'string', description: 'Short 1-line summary of what this server provides.' },
+          authMode: {
+            type: 'string',
+            enum: ['auto', 'oauth', 'token', 'none'],
+            description: 'Auth mode (defaults to "auto" or the preset default).',
+          },
+          authHeaderName: { type: 'string', description: 'Optional header name when authMode is "token".' },
+          oauthClientId: { type: 'string', description: 'Optional OAuth Client ID if required by the provider.' },
+          oauthScopes: { type: 'string', description: 'Optional space-separated OAuth scopes.' },
+        },
       }),
     },
     {
@@ -529,6 +562,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       searchQueries: [],
       startedTasks: [],
       inputRequests: [],
+      mcpRequests: [],
       roundsUsed: 0,
       toolCallsUsed: 0,
       error: 'No valid user messages provided.',
@@ -538,6 +572,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const searchQueries: string[] = [];
   const startedTasks: StartedTaskNotice[] = [];
   const inputRequests: InputRequestView[] = [];
+  const mcpRequests: McpConnectRequestView[] = [];
   const clientActions: DesktopClientAction[] = [];
   const sessionId = input.sessionId?.trim() || 'web-chat';
   const useChatGpt = Boolean(input.chatgptAccessToken);
@@ -607,6 +642,90 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
             error: err instanceof InputError ? err.message : err instanceof Error ? err.message : 'Invalid secure input request.',
           };
         }
+      }
+
+      if (name === 'request_mcp_connection') {
+        const rawPresetId = typeof args.presetId === 'string' ? args.presetId.trim() : '';
+        const rawName = typeof args.name === 'string' ? args.name.trim().slice(0, 80) : '';
+        const rawUrl = typeof args.url === 'string' ? args.url.trim() : '';
+        const rawDescription = typeof args.description === 'string' ? args.description.trim().slice(0, 160) : '';
+        const rawAuthMode =
+          args.authMode === 'auto' || args.authMode === 'oauth' || args.authMode === 'token' || args.authMode === 'none'
+            ? (args.authMode as McpAuthMode)
+            : undefined;
+        const rawAuthHeaderName = typeof args.authHeaderName === 'string' ? args.authHeaderName.trim().slice(0, 80) : '';
+        const rawOAuthClientId = typeof args.oauthClientId === 'string' ? args.oauthClientId.trim().slice(0, 200) : '';
+        const rawOAuthScopes = typeof args.oauthScopes === 'string' ? args.oauthScopes.trim().slice(0, 400) : '';
+
+        const existingConns = await listMcpConnections(env, userId).catch(() => []);
+        const preset = findRecommendedMcp({ presetId: rawPresetId, url: rawUrl, name: rawName });
+        const matchedByName =
+          !preset && !rawUrl && rawName
+            ? existingConns.find((c) => c.name.toLowerCase() === rawName.toLowerCase())
+            : undefined;
+
+        const resolvedName = rawName || preset?.name || matchedByName?.name || '';
+        const resolvedUrl = rawUrl || preset?.url || matchedByName?.url || '';
+        if (!resolvedName || !resolvedUrl) {
+          return {
+            error: 'Provide a presetId (e.g. "cloudflare", "linear") or both name and https:// url for a custom MCP server.',
+          };
+        }
+        if (!isAllowedRemoteUrl(resolvedUrl, env.DEV === '1')) {
+          return { error: 'MCP server URL must start with https://' };
+        }
+
+        const normUrl = normalizeMcpUrl(resolvedUrl);
+        const existing =
+          existingConns.find((c) => normalizeMcpUrl(c.url) === normUrl) ??
+          existingConns.find((c) => c.name.toLowerCase() === resolvedName.toLowerCase());
+
+        if (existing && existing.enabled && existing.state === 'connected') {
+          return {
+            ok: true,
+            alreadyConnected: true,
+            name: existing.name,
+            toolCount: existing.tools.filter((t) => t.enabled).length,
+            note: `${existing.name} is already connected and ready to use.`,
+          };
+        }
+
+        const req: McpConnectRequestView = {
+          id: `mcp-req-${crypto.randomUUID()}`,
+          ...(preset ? { presetId: preset.id } : {}),
+          ...(existing ? { connectionId: existing.id } : {}),
+          name: existing?.name || resolvedName,
+          url: existing?.url || resolvedUrl,
+          ...(rawDescription || preset?.description
+            ? { description: rawDescription || preset?.description }
+            : {}),
+          ...(preset?.faviconUrl ? { faviconUrl: preset.faviconUrl } : {}),
+          authMode: rawAuthMode ?? existing?.authMode ?? preset?.authMode ?? 'auto',
+          ...(rawAuthHeaderName || existing?.authHeaderName
+            ? { authHeaderName: rawAuthHeaderName || existing?.authHeaderName }
+            : {}),
+          ...(rawOAuthClientId || existing?.oauthClientId
+            ? { oauthClientId: rawOAuthClientId || existing?.oauthClientId }
+            : {}),
+          ...(rawOAuthScopes || existing?.oauthScopes
+            ? { oauthScopes: rawOAuthScopes || existing?.oauthScopes }
+            : {}),
+          ...(preset?.requiresOAuthClient && !rawOAuthClientId && !existing?.oauthClientId
+            ? { requiresOAuthClient: true }
+            : {}),
+          createdAt: Date.now(),
+        };
+
+        mcpRequests.push(req);
+        await postMcpConnectCard(env, userId, req);
+        return {
+          ok: true,
+          requestId: req.id,
+          name: req.name,
+          url: req.url,
+          alreadyConfigured: Boolean(existing),
+          note: 'An inline MCP connection card is now shown in chat. Briefly ask the user to click Connect/Sign in on the card, and let them know you can continue once connected.',
+        };
       }
 
       if (name === 'delegate_task') {
@@ -910,6 +1029,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         searchQueries,
         startedTasks,
         inputRequests,
+        mcpRequests,
         ...(clientActions.length > 0 ? { clientActions } : {}),
         roundsUsed: cgResult.roundsUsed,
         toolCallsUsed: cgResult.toolCallsUsed,
@@ -926,6 +1046,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         searchQueries: [],
         startedTasks: [],
         inputRequests: [],
+        mcpRequests: [],
         roundsUsed: 0,
         toolCallsUsed: 0,
         error: 'Connect Sign in with ChatGPT or configure a Gemini API key in Settings.',
@@ -958,6 +1079,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       searchQueries,
       startedTasks,
       inputRequests,
+      mcpRequests,
       ...(clientActions.length > 0 ? { clientActions } : {}),
       roundsUsed: result.roundsUsed,
       toolCallsUsed: result.toolCallsUsed,

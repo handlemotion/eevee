@@ -7,7 +7,8 @@
 import { useState } from 'react';
 import { deriveTaskTitle, type TaskPauseKind } from '@eevee/shared';
 import { PlayIcon } from '../icons.js';
-import { Button } from './Primitives.js';
+import { Button, RowDivider, StatusDot, TextInput } from './SettingsKit.js';
+import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from './SmoothHeight.js';
 
 export interface PausedTaskCardProps {
   taskId: string;
@@ -33,7 +34,6 @@ export function PausedTaskCard({
   const [busy, setBusy] = useState(false);
 
   const displayTitle = deriveTaskTitle(description, title);
-  const badgeText = pauseKind === 'user' ? 'Paused' : 'Waiting on you';
   const bodyText =
     pauseMessage?.trim() ||
     (pauseKind === 'user'
@@ -53,55 +53,58 @@ export function PausedTaskCard({
   };
 
   return (
-    <form
-      role="alert"
-      data-testid="paused-task-card"
-      onSubmit={(e) => void submitResume(e)}
-      className="animate-rise-in my-2 flex min-w-0 flex-col gap-3 rounded-[14px] border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="size-2 shrink-0 rounded-full bg-[var(--warn)]" aria-hidden="true" />
-            <span className="text-[11.5px] font-medium text-[var(--warn)]">{badgeText}</span>
-            <span className="text-[11.5px] text-[var(--muted)]">·</span>
-            <span className="truncate text-[12.5px] text-[var(--muted)]">{displayTitle}</span>
+    <SmoothHeight className={`${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} min-w-0`}>
+      <form
+        role="region"
+        aria-label={displayTitle}
+        data-testid="paused-task-card"
+        onSubmit={(e) => void submitResume(e)}
+      >
+        <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <StatusDot tone="signing_in" />
+              <span className="truncate text-[14px] font-medium leading-[1.3] text-[var(--ink)]">
+                {displayTitle}
+              </span>
+            </div>
+            <p className="m-0 text-[12.5px] leading-[1.35] text-[var(--muted)]">{bodyText}</p>
           </div>
-          <p className="m-0 mt-1.5 text-[13.5px] leading-[1.45] font-medium text-[var(--ink)]">{bodyText}</p>
+          {onOpenTask ? (
+            <Button type="button" onClick={onOpenTask}>
+              View
+            </Button>
+          ) : null}
         </div>
-        {onOpenTask ? (
-          <button
-            type="button"
-            onClick={onOpenTask}
-            className="shrink-0 cursor-pointer rounded-[6px] border-0 bg-transparent px-2 py-1 text-[12px] text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
-          >
-            View task
-          </button>
-        ) : null}
-      </div>
 
-      <input
-        type="text"
-        value={note}
-        disabled={busy}
-        onChange={(e) => setNote(e.target.value)}
-        placeholder="Optional note (e.g. Clicked yes on Gmail)"
-        aria-label="Optional continuation message"
-        className="h-8 w-full rounded-[8px] border border-transparent bg-[var(--input-bg)] px-2.5 text-[13px] text-[var(--text)] placeholder:text-[var(--muted)] outline-none transition-[border-color] duration-150 focus:border-[var(--accent-ring)]"
-      />
+        <RowDivider />
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" variant="primary" disabled={busy}>
-          <PlayIcon />
-          <span>{busy ? 'Resuming…' : 'Continue'}</span>
-        </Button>
-        {onCancel ? (
-          <Button type="button" disabled={busy} onClick={() => void onCancel()}>
-            Cancel
-          </Button>
-        ) : null}
-        <span className="ml-auto text-[11.5px] text-[var(--muted)]">Progress &amp; session saved</span>
-      </div>
-    </form>
+        <div className="flex flex-col gap-3 px-3.5 py-3">
+          <TextInput
+            type="text"
+            value={note}
+            disabled={busy}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Optional note (e.g. Clicked yes on Gmail)"
+            aria-label="Optional continuation message"
+          />
+
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="text-[11.5px] text-[var(--muted)]">Progress saved</span>
+            <div className="flex items-center gap-2">
+              {onCancel ? (
+                <Button type="button" disabled={busy} onClick={() => void onCancel()}>
+                  Cancel
+                </Button>
+              ) : null}
+              <Button type="submit" variant="primary" disabled={busy}>
+                <PlayIcon />
+                <span>{busy ? 'Resuming…' : 'Continue'}</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      </form>
+    </SmoothHeight>
   );
 }

@@ -422,7 +422,7 @@ export function ChatEngineDialog({
               href={chatgptAuthUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-[7px] bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
+              className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
             >
               <span>Open ChatGPT</span>
               <ExternalLinkIcon className="text-[var(--muted)]" />
@@ -1254,7 +1254,7 @@ export function TaskEngineDialog({
               href={codex.verificationUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-[7px] bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
+              className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
             >
               <span>Open OpenAI device login</span>
               <ExternalLinkIcon className="text-[var(--muted)]" />
@@ -1312,7 +1312,7 @@ export function TaskEngineDialog({
             href={agy.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-[7px] bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
+            className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
           >
             <span>Open Google</span>
             <ExternalLinkIcon className="text-[var(--muted)]" />

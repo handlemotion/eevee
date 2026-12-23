@@ -206,6 +206,7 @@ function parseSyncedChatEntry(m: SyncedChatMessage): UserChatEntry | AssistantCh
       text: m.text,
       at: m.at,
       source: m.source === 'voice' ? 'voice' : 'text',
+      ...(m.meta ? { meta: m.meta } : {}),
       ...(m.error ? { error: m.error } : {}),
     };
   }

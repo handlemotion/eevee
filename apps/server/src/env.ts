@@ -17,6 +17,12 @@ export interface Env {
   TEXT_SESSIONS: DurableObjectNamespace;
   BETTER_AUTH_SECRET?: string;
   BETTER_AUTH_URL?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  APPLE_CLIENT_ID?: string;
+  APPLE_CLIENT_SECRET?: string;
   SECRETS_KEK?: string;
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;

@@ -1,18 +1,24 @@
 /**
- * Inline Secure Input Request card (adapted 1:1 from handlemotion/dorks InputRequest.tsx
- * for Eevee's tactile macOS-inspired design tokens).
+ * Inline Secure Input Request card matching Eevee's MCP connection card anatomy
+ * and SettingsKit dialog form cleanliness.
  *
- * While pending: compact form with masked secret toggle, OTP numeric tracking, optional
- * per-field https links, "Save to Vault" checkbox (skipped for OTPs), and privacy notice.
- * Once answered/dismissed/expired: collapses to a quiet single-line trace.
+ * Pending: compact header + clean SettingsKit inputs, Save to Vault toggle, and pill actions.
+ * Answered/dismissed/expired: smoothly collapses into the same single-row card with a status pill.
  * Raw values are cleared immediately after submit and never enter chat history.
  */
 
 import { useId, useState } from 'react';
 import type { InputField, InputRequestView } from '@eevee/shared';
 import { api } from '../api.js';
-import { CheckIcon, ExternalLinkIcon, KeyIcon, VaultIcon } from '../icons.js';
-import { Button } from './Primitives.js';
+import { ExternalLinkIcon, KeyIcon, VaultIcon } from '../icons.js';
+import {
+  Button,
+  RowDivider,
+  ServiceFavicon,
+  TextInput,
+  ToggleSwitch,
+} from './SettingsKit.js';
+import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from './SmoothHeight.js';
 import { notify } from './Toast.js';
 
 function EyeIcon({ off }: { off?: boolean }) {
@@ -72,57 +78,13 @@ export interface InputRequestCardProps {
 }
 
 export function InputRequestCard({ request, onResolved, onOpenExternal }: InputRequestCardProps) {
-  if (request.status !== 'pending') {
-    const label =
-      request.status === 'provided'
-        ? `You provided ${request.title}`
-        : request.status === 'dismissed'
-          ? `You dismissed ${request.title}`
-          : `${request.title} was not answered in time`;
-
-    return (
-      <div
-        role="status"
-        data-testid="input-request"
-        data-status={request.status}
-        title={request.status === 'provided' ? 'Eevee can use these values but never sees them' : undefined}
-        className="my-1.5 flex items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-[12.5px] text-[var(--muted)]"
-      >
-        <span className="inline-flex size-4 shrink-0 items-center justify-center text-[var(--muted)]">
-          {request.status === 'provided' ? (
-            <KeyIcon />
-          ) : request.status === 'dismissed' ? (
-            <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
-              <path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
-          ) : (
-            <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
-              <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.35" />
-              <path d="M8 4.8V8.2L10.3 9.6" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-            </svg>
-          )}
-        </span>
-        <span className="min-w-0 truncate">{label}</span>
-        {request.status === 'provided' && request.savedVaultName ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[var(--ok)]">
-            <CheckIcon />
-            <span>Saved to Vault</span>
-          </span>
-        ) : null}
-      </div>
-    );
-  }
-
-  return <InputRequestForm request={request} onResolved={onResolved} onOpenExternal={onOpenExternal} />;
-}
-
-function InputRequestForm({ request, onResolved, onOpenExternal }: InputRequestCardProps) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const keepable = request.fields.some((f) => f.kind !== 'otp');
   const [saveToVault, setSaveToVault] = useState(keepable);
 
+  const isPending = request.status === 'pending';
   const anyFilled = Object.values(values).some((v) => v !== '');
   const allOptional = !request.fields.some((f) => !f.optional);
   const ready =
@@ -130,6 +92,7 @@ function InputRequestForm({ request, onResolved, onOpenExternal }: InputRequestC
     (anyFilled || !allOptional);
 
   const linkHost = request.link ? hostOf(request.link.url) : null;
+  const serviceUrl = request.link?.url ?? request.fields.find((f) => f.url)?.url ?? null;
 
   const openUrl = (url: string) => {
     if (onOpenExternal) onOpenExternal(url);
@@ -138,7 +101,7 @@ function InputRequestForm({ request, onResolved, onOpenExternal }: InputRequestC
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!ready || pending) return;
+    if (!ready || pending || !isPending) return;
     setPending(true);
     setError(null);
     try {
@@ -173,7 +136,7 @@ function InputRequestForm({ request, onResolved, onOpenExternal }: InputRequestC
   };
 
   const handleDismiss = async () => {
-    if (pending) return;
+    if (pending || !isPending) return;
     setPending(true);
     setError(null);
     try {
@@ -195,91 +158,143 @@ function InputRequestForm({ request, onResolved, onOpenExternal }: InputRequestC
     }
   };
 
+  const subtitle = isPending
+    ? request.description?.trim() || 'Encrypted · Eevee never sees this'
+    : request.status === 'provided'
+      ? request.savedVaultName
+        ? 'Saved to Vault · Never shown in chat'
+        : 'Provided · Never shown in chat'
+      : request.status === 'dismissed'
+        ? 'Dismissed'
+        : 'Expired';
+
+  const statusPill =
+    request.status === 'provided'
+      ? request.savedVaultName
+        ? 'Saved'
+        : 'Provided'
+      : request.status === 'dismissed'
+        ? 'Dismissed'
+        : request.status === 'expired'
+          ? 'Expired'
+          : null;
+
   return (
-    <form
-      role="alert"
-      data-testid="input-request"
-      data-status="pending"
-      autoComplete="off"
-      onSubmit={(e) => void handleSubmit(e)}
-      className="animate-rise-in my-2 flex min-w-0 flex-col gap-3 rounded-[14px] border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5"
-    >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <div className="flex items-center gap-2">
-          <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-[6px] bg-[var(--icon-bg)] text-[var(--muted)]">
-            <KeyIcon />
-          </span>
-          <p className="m-0 min-w-0 truncate text-[14px] font-medium text-[var(--ink)]">{request.title}</p>
+    <SmoothHeight className={`${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} min-w-0`}>
+      <div
+        role={isPending ? 'region' : 'status'}
+        aria-label={request.title}
+        data-testid="input-request"
+        data-status={request.status}
+      >
+        <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <span
+              aria-hidden="true"
+              className="inline-flex size-7 shrink-0 items-center justify-center text-[var(--muted)] [&_svg]:size-[20px]"
+            >
+              {serviceUrl ? (
+                <ServiceFavicon url={serviceUrl} size={26} className="rounded-[6px]" fallback={<KeyIcon />} />
+              ) : (
+                <KeyIcon />
+              )}
+            </span>
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="truncate text-[14px] font-medium leading-[1.3] text-[var(--ink)]">
+                {request.title}
+              </span>
+              <span title={subtitle} className="truncate text-[12.5px] leading-[1.35] text-[var(--muted)]">
+                {subtitle}
+              </span>
+            </div>
+          </div>
+
+          {statusPill ? (
+            <span className="inline-flex h-[28px] shrink-0 items-center rounded-full bg-[var(--btn-bg)] px-3 text-[13px] leading-none text-[var(--muted)] select-none">
+              {statusPill}
+            </span>
+          ) : null}
         </div>
-        {request.description ? (
-          <p className="m-0 pt-0.5 text-[12.5px] leading-relaxed text-[var(--muted)]">{request.description}</p>
+
+        {isPending ? (
+          <>
+            <RowDivider />
+            <form
+              autoComplete="off"
+              onSubmit={(e) => void handleSubmit(e)}
+              className="flex flex-col gap-3 px-3.5 py-3"
+            >
+              {request.fields.map((field) => (
+                <FieldInput
+                  key={field.name}
+                  field={field}
+                  anyOne={allOptional}
+                  value={values[field.name] ?? ''}
+                  disabled={pending}
+                  onChange={(next) => {
+                    setValues((prev) => ({ ...prev, [field.name]: next }));
+                    if (error) setError(null);
+                  }}
+                  onOpenUrl={openUrl}
+                />
+              ))}
+
+              {keepable ? (
+                <div className="flex items-center justify-between gap-3 px-0.5 pt-0.5">
+                  <span className="text-[12.5px] text-[var(--muted)]">Save to Vault</span>
+                  <ToggleSwitch
+                    ariaLabel="Save to Vault for future tasks"
+                    checked={saveToVault}
+                    disabled={pending}
+                    onChange={setSaveToVault}
+                  />
+                </div>
+              ) : null}
+
+              {error ? (
+                <div role="alert" className="text-[12.5px] leading-snug text-[var(--err)]">
+                  {error}
+                </div>
+              ) : null}
+
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                {request.link && linkHost ? (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    title={linkHost}
+                    onClick={() => openUrl(request.link!.url)}
+                    className="inline-flex min-w-0 cursor-pointer items-center gap-1 border-0 bg-transparent px-0.5 py-0 text-[12px] text-[var(--muted)] transition-colors hover:text-[var(--ink)] disabled:opacity-45"
+                  >
+                    <span className="truncate">{request.link.label}</span>
+                    <ExternalLinkIcon className="shrink-0" />
+                  </button>
+                ) : (
+                  <span className="inline-flex min-w-0 items-center gap-1.5 px-0.5 text-[11.5px] text-[var(--muted)]">
+                    <VaultIcon className="shrink-0 opacity-75" />
+                    <span className="truncate">Never shown in chat</span>
+                  </span>
+                )}
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button type="button" disabled={pending} onClick={() => void handleDismiss()}>
+                    Dismiss
+                  </Button>
+                  <Button type="submit" variant="primary" disabled={pending || !ready}>
+                    {pending ? 'Saving…' : 'Continue'}
+                  </Button>
+                </div>
+              </div>
+            </form>
+          </>
         ) : null}
       </div>
-
-      <div className="flex flex-col gap-2.5">
-        {request.fields.map((field) => (
-          <FieldInput
-            key={field.name}
-            field={field}
-            labelled={request.fields.length > 1}
-            anyOne={allOptional}
-            value={values[field.name] ?? ''}
-            disabled={pending}
-            onChange={(next) => setValues((prev) => ({ ...prev, [field.name]: next }))}
-            onOpenUrl={openUrl}
-          />
-        ))}
-      </div>
-
-      {keepable ? (
-        <label className="inline-flex w-fit cursor-pointer items-center gap-2 text-[12.5px] text-[var(--muted)] select-none hover:text-[var(--text)]">
-          <input
-            type="checkbox"
-            checked={saveToVault}
-            disabled={pending}
-            onChange={(e) => setSaveToVault(e.target.checked)}
-            className="size-3.5 cursor-pointer accent-[var(--ink)]"
-          />
-          <span>Save to Vault for future tasks</span>
-        </label>
-      ) : null}
-
-      {error ? (
-        <div className="rounded-[8px] bg-[var(--error-bubble-bg)] px-2.5 py-1.5 text-[12.5px] text-[var(--err)]">
-          {error}
-        </div>
-      ) : null}
-
-      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-        <Button type="submit" variant="primary" disabled={pending || !ready}>
-          {pending ? 'Saving…' : 'Continue'}
-        </Button>
-        {request.link && linkHost ? (
-          <Button
-            type="button"
-            disabled={pending}
-            title={linkHost}
-            onClick={() => openUrl(request.link!.url)}
-          >
-            <span>{request.link.label}</span>
-            <ExternalLinkIcon />
-          </Button>
-        ) : null}
-        <Button type="button" disabled={pending} onClick={() => void handleDismiss()}>
-          Dismiss
-        </Button>
-        <p className="m-0 ml-auto flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--muted)]">
-          <VaultIcon className="shrink-0 opacity-80" />
-          <span className="truncate">Eevee can use these but never sees them</span>
-        </p>
-      </div>
-    </form>
+    </SmoothHeight>
   );
 }
 
 function FieldInput({
   field,
-  labelled,
   anyOne,
   value,
   disabled,
@@ -287,7 +302,6 @@ function FieldInput({
   onOpenUrl,
 }: {
   field: InputField;
-  labelled: boolean;
   anyOne: boolean;
   value: string;
   disabled: boolean;
@@ -300,19 +314,30 @@ function FieldInput({
   const host = field.url ? hostOf(field.url) : null;
 
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      {labelled ? (
-        <label htmlFor={id} className="text-[12.5px] font-medium text-[var(--text)]">
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <label htmlFor={id} className="text-[12px] text-[var(--muted)]">
           {field.label}
-          {field.optional && !anyOne ? <span className="font-normal text-[var(--muted)]"> (optional)</span> : null}
+          {field.optional && !anyOne ? ' (optional)' : ''}
         </label>
-      ) : null}
+        {host && field.url ? (
+          <button
+            type="button"
+            onClick={() => onOpenUrl(field.url!)}
+            title={field.url}
+            className="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11.5px] text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
+          >
+            <span>{host}</span>
+            <ExternalLinkIcon />
+          </button>
+        ) : null}
+      </div>
+
       <div className="relative flex items-center">
-        <input
+        <TextInput
           id={id}
           name={field.name}
-          aria-label={labelled ? undefined : field.label}
-          placeholder={field.description ?? (labelled ? '' : field.label)}
+          placeholder={field.description ?? ''}
           title={field.description}
           type={field.kind === 'email' ? 'email' : masked ? 'password' : 'text'}
           inputMode={field.kind === 'otp' ? 'numeric' : undefined}
@@ -324,9 +349,8 @@ function FieldInput({
           disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
           className={[
-            'h-8 w-full rounded-[8px] border border-transparent bg-[var(--input-bg)] px-2.5 text-[var(--text)] placeholder:text-[var(--muted)] outline-none transition-[border-color,background-color] duration-150 focus:border-[var(--accent-ring)]',
             field.kind === 'secret' ? 'pr-8' : '',
-            field.kind === 'otp' ? 'font-mono text-[13.5px] tracking-[0.18em]' : 'text-[13px]',
+            field.kind === 'otp' ? 'font-mono text-[13.5px] tracking-[0.18em]' : '',
           ].join(' ')}
         />
         {field.kind === 'secret' ? (
@@ -336,23 +360,12 @@ function FieldInput({
             aria-pressed={shown}
             disabled={disabled}
             onClick={() => setShown((s) => !s)}
-            className="absolute right-1 inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
+            className="absolute right-1 inline-flex size-6 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
           >
             <EyeIcon off={shown} />
           </button>
         ) : null}
       </div>
-      {host && field.url ? (
-        <button
-          type="button"
-          onClick={() => onOpenUrl(field.url!)}
-          title={field.url}
-          className="mt-0.5 inline-flex w-fit cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11.5px] text-[var(--muted)] hover:text-[var(--ink)] hover:underline"
-        >
-          <span>{host}</span>
-          <ExternalLinkIcon />
-        </button>
-      ) : null}
     </div>
   );
 }

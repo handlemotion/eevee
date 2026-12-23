@@ -68,6 +68,12 @@
   --send-disabled-bg: rgba(255, 255, 255, 0.14);
   --send-disabled-fg: rgba(255, 255, 255, 0.42);
   --link: #8aabff;
+  --auth-bg: #0a0a0a;
+  --auth-field-bg: #171717;
+  --auth-field-hover: #1f1f1f;
+  --auth-field-active: #262626;
+  --auth-field-border: rgba(255, 255, 255, 0.1);
+  --auth-err: #f87171;
 
   color-scheme: dark;
   -webkit-tap-highlight-color: transparent;
@@ -133,6 +139,12 @@
     --send-disabled-bg: #e5e5e7;
     --send-disabled-fg: #717177;
     --link: #2f5fd6;
+    --auth-bg: #ffffff;
+    --auth-field-bg: #ffffff;
+    --auth-field-hover: #fafafa;
+    --auth-field-active: #f5f5f5;
+    --auth-field-border: #e8e8e8;
+    --auth-err: #dc2626;
     color-scheme: light;
   }
 }
@@ -196,6 +208,12 @@
   --send-disabled-bg: #e5e5e7;
   --send-disabled-fg: #717177;
   --link: #2f5fd6;
+  --auth-bg: #ffffff;
+  --auth-field-bg: #ffffff;
+  --auth-field-hover: #fafafa;
+  --auth-field-active: #f5f5f5;
+  --auth-field-border: #e8e8e8;
+  --auth-err: #dc2626;
   color-scheme: light;
 }
 
@@ -435,6 +453,33 @@
 }
 .orb-sm .orb-rim-outer {
   padding: 1px;
+}
+
+.orb-auth {
+  width: 48px;
+  height: 48px;
+}
+.orb-auth .orb-orange {
+  left: 6.3px;
+  top: 20.6px;
+  width: 35.4px;
+  height: 18.3px;
+  filter: blur(6px);
+}
+.orb-auth .orb-cyan {
+  left: 10.9px;
+  top: 29.7px;
+  width: 26.3px;
+  height: 12.6px;
+  filter: blur(5px);
+}
+.orb-auth .orb-rim-inner {
+  box-shadow:
+    inset 0 -2px 4px rgba(102, 219, 255, 0.55),
+    inset 0 -4px 6px rgba(255, 115, 15, 0.42);
+}
+.orb-auth .orb-rim-outer {
+  padding: 1.1px;
 }
 
 /* Floating live Eevee orb above the composer during an active voice call */

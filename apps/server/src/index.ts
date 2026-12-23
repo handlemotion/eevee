@@ -101,7 +101,7 @@ import {
   pollCodexSignIn,
   startCodexSignIn,
 } from './openai/codex-sign-in.js';
-import { checkSession, getAuth, validateProfileImage, type AuthedUser } from './auth/auth.js';
+import { checkSession, getAuth, signInMethods, validateProfileImage, type AuthedUser } from './auth/auth.js';
 import { createDeviceCode, DeviceFlowError, exchangeDeviceCode } from './auth/device.js';
 import {
   extractLocationFromRequest,
@@ -261,6 +261,8 @@ if (IS_LOCAL_DEV) app.route('/api/dev', devRoutes);
 
 app.all('/api/auth/*', (c) => getAuth(c.env).handler(c.req.raw));
 
+app.get('/v1/sign-in-methods', (c) => c.json(signInMethods(c.env)));
+
 app.get('/v1/auth/session', async (c) => {
   const session = await checkSession(c.req.raw, c.env);
   if (!session.ok) return c.json({ error: 'unauthorized', message: 'Sign in required' }, 401);
@@ -275,13 +277,14 @@ app.get('/v1/bootstrap', async (c) => {
   const rawTaskLimit = Number(c.req.query('taskLimit') ?? 30);
   const taskLimit = Number.isFinite(rawTaskLimit) ? Math.min(Math.max(Math.trunc(rawTaskLimit), 1), 100) : 30;
 
-  const [chatPage, tasks, inputs] = await Promise.all([
+  const [chatPage, tasks, inputs, mcpConnections] = await Promise.all([
     fetchChatMessagesPage(c.env.DB, session.user.id, { limit: msgLimit }).catch(() => ({
       messages: [],
       hasMore: false,
     })),
     fetchTaskList(c.env, session.user.id, { limit: taskLimit, summary: true }).catch(() => []),
     listInputRequests(c.env, session.user.id, { limit: 30 }).catch(() => [] as InputRequestView[]),
+    listMcpConnections(c.env, session.user.id).catch(() => []),
   ]);
 
   return c.json({
@@ -290,6 +293,7 @@ app.get('/v1/bootstrap', async (c) => {
     hasMoreMessages: chatPage.hasMore,
     tasks,
     inputs,
+    mcpConnections,
   });
 });
 
@@ -2950,6 +2954,7 @@ app.post('/v1/chat/stream', async (c) => {
             thinkingLevel: result.thinkingLevel,
             startedTasks: result.startedTasks,
             ...(result.inputRequests.length > 0 ? { inputRequests: result.inputRequests } : {}),
+            ...(result.mcpRequests && result.mcpRequests.length > 0 ? { mcpRequests: result.mcpRequests } : {}),
             ...(result.clientActions && result.clientActions.length > 0 ? { clientActions: result.clientActions } : {}),
           },
         };

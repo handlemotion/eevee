@@ -1497,7 +1497,7 @@ export function SettingsPage({
             <button
               type="button"
               onClick={() => setAddTvOpen(true)}
-              className="inline-flex items-center gap-1 h-6 px-2 rounded-[6px] border-0 bg-transparent text-[12px] text-[var(--muted)] cursor-pointer select-none transition-[background-color,color] duration-150 ease-out hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
+              className="inline-flex items-center gap-1 h-6 px-2.5 rounded-full border-0 bg-transparent text-[12px] text-[var(--muted)] cursor-pointer select-none transition-[background-color,color] duration-150 ease-out hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
             >
               <span>+ Add TV</span>
             </button>
@@ -1616,7 +1616,7 @@ export function SettingsPage({
                         <Menu.Root>
                         <Menu.Trigger
                           aria-label={`Options for ${c.name}`}
-                          className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-[7px] bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)]"
+                          className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-full bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)]"
                         >
                           <EllipsisIcon />
                         </Menu.Trigger>
@@ -2183,7 +2183,7 @@ export function SettingsPage({
               href="https://start.1password.com/developer-tools/directory"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-[7px] bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
+              className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-full bg-[var(--btn-prominent-bg)] text-[var(--text)] text-[13px] no-underline select-none transition-[background-color,transform] duration-150 ease-out hover:bg-[var(--btn-prominent-hover)] active:scale-[0.98]"
             >
               <span>Create Service Account in 1Password</span>
               <ExternalLinkIcon className="text-[var(--muted)]" />

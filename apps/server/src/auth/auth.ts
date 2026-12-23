@@ -14,16 +14,47 @@ function trustedOrigins(env: Env): string[] {
     env.DEV === '1' || IS_LOCAL_DEV
       ? ['http://localhost:8787', 'http://127.0.0.1:8787', 'http://localhost:5173', 'https://*.on.boat.dev']
       : [];
-  return [...new Set(['eevee://', ...configured, ...dev])];
+  return [...new Set(['eevee://', 'https://appleid.apple.com', ...configured, ...dev])];
+}
+
+export function signInMethods(env: Env) {
+  return {
+    google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
+    github: Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET),
+    appleWeb: Boolean(env.APPLE_CLIENT_SECRET),
+    email: Boolean(env.EMAIL_FROM || IS_LOCAL_DEV || env.DEV === '1'),
+  };
 }
 
 function createAuth(env: Env) {
+  const socialProviders: Record<string, Record<string, unknown>> = {};
+  if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET) {
+    socialProviders.google = {
+      clientId: env.GOOGLE_CLIENT_ID,
+      clientSecret: env.GOOGLE_CLIENT_SECRET,
+      prompt: 'select_account',
+    };
+  }
+  if (env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET) {
+    socialProviders.github = {
+      clientId: env.GITHUB_CLIENT_ID,
+      clientSecret: env.GITHUB_CLIENT_SECRET,
+    };
+  }
+  if (env.APPLE_CLIENT_SECRET) {
+    socialProviders.apple = {
+      clientId: env.APPLE_CLIENT_ID || 'work.eevee.web',
+      clientSecret: env.APPLE_CLIENT_SECRET,
+    };
+  }
+
   return betterAuth({
     database: env.DB,
     secret: env.BETTER_AUTH_SECRET ?? 'development-secret-change-me-32chars-minimum',
     baseURL: env.BETTER_AUTH_URL ?? 'https://eevee.work',
     basePath: '/api/auth',
     trustedOrigins: trustedOrigins(env),
+    ...(Object.keys(socialProviders).length > 0 ? { socialProviders } : {}),
     session: {
       expiresIn: 60 * 60 * 24 * 30,
       updateAge: 60 * 60 * 24,

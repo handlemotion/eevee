@@ -493,3 +493,78 @@ test('runUnifiedChatTurn supports request_secure_input, passing inputNames to de
     sqlite.close();
   }
 });
+
+test('runUnifiedChatTurn supports request_mcp_connection for both presets and custom MCP servers', async () => {
+  const { env, sqlite, broadcasted } = createTestEnv();
+  try {
+    let call = 0;
+    const mockFetch: typeof fetch = async () => {
+      call += 1;
+      if (call === 1) {
+        return Response.json({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  {
+                    functionCall: {
+                      name: 'request_mcp_connection',
+                      args: { presetId: 'cloudflare' },
+                    },
+                  },
+                  {
+                    functionCall: {
+                      name: 'request_mcp_connection',
+                      args: {
+                        name: 'Internal Metrics',
+                        url: 'https://mcp.internal.example.com/mcp',
+                        description: 'Query production dashboards and metrics',
+                        authMode: 'token',
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      }
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [{ text: 'Connect Cloudflare or Internal Metrics below and I will continue.' }],
+            },
+          },
+        ],
+      });
+    };
+
+    const res = await runUnifiedChatTurn({
+      env,
+      userId: 'user-1',
+      apiKey: 'test-key',
+      messages: [{ role: 'user', text: 'check my cloudflare worker secrets and metrics' }],
+      fetchImpl: mockFetch,
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.mcpRequests?.length, 2);
+    assert.equal(res.mcpRequests?.[0]?.presetId, 'cloudflare');
+    assert.equal(res.mcpRequests?.[0]?.name, 'Cloudflare');
+    assert.equal(res.mcpRequests?.[0]?.url, 'https://mcp.cloudflare.com/mcp');
+    assert.equal(res.mcpRequests?.[0]?.faviconUrl, 'https://cloudflare.com');
+    assert.equal(res.mcpRequests?.[1]?.name, 'Internal Metrics');
+    assert.equal(res.mcpRequests?.[1]?.authMode, 'token');
+    assert.ok(
+      broadcasted.some((b) => {
+        const ev = b.event as { type?: string; messages?: Array<{ meta?: { mcpRequest?: { name?: string } } }> };
+        return ev?.type === 'chat.upsert' && ev.messages?.[0]?.meta?.mcpRequest?.name === 'Cloudflare';
+      }),
+    );
+  } finally {
+    sqlite.close();
+  }
+});

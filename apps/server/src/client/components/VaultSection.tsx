@@ -629,7 +629,7 @@ export function VaultSection() {
                         <Menu.Root>
                           <Menu.Trigger
                             aria-label={`Options for ${item.title}`}
-                            className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-[7px] bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)]"
+                            className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-full bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)]"
                           >
                             <EllipsisIcon />
                           </Menu.Trigger>

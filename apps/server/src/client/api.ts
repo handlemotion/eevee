@@ -4,6 +4,7 @@ import {
   type DesktopContext,
   type DiscoveredTv,
   type InputRequestView,
+  type McpConnectRequestView,
   type TaskArtifact,
   type TaskArtifactSummary,
   type TaskPauseKind,
@@ -15,6 +16,7 @@ import {
 export type {
   DiscoveredTv,
   InputRequestView,
+  McpConnectRequestView,
   TaskArtifact,
   TaskArtifactSummary,
   TaskPauseKind,
@@ -36,6 +38,7 @@ export interface BootstrapPayload {
   hasMoreMessages: boolean;
   tasks: CloudTaskSummary[];
   inputs: InputRequestView[];
+  mcpConnections?: McpConnection[];
 }
 
 export interface AntigravityStatus {
@@ -258,6 +261,7 @@ export interface SyncedChatMessage {
     category?: string;
     title?: string;
     dismissed?: boolean;
+    mcpRequest?: McpConnectRequestView;
   };
   at: number;
 }
@@ -381,6 +385,7 @@ export function parseGeminiSseChunk(buffer: string): {
   textDelta: string;
   startedTasks: StartedTaskMeta[];
   inputRequests: InputRequestView[];
+  mcpRequests: McpConnectRequestView[];
   clientActions: DesktopClientAction[];
   remainder: string;
 } {
@@ -390,6 +395,7 @@ export function parseGeminiSseChunk(buffer: string): {
   let textDelta = '';
   const startedTasks: StartedTaskMeta[] = [];
   const inputRequests: InputRequestView[] = [];
+  const mcpRequests: McpConnectRequestView[] = [];
   const clientActions: DesktopClientAction[] = [];
 
   for (const rawLine of lines) {
@@ -409,6 +415,7 @@ export function parseGeminiSseChunk(buffer: string): {
             status?: unknown;
           }>;
           inputRequests?: InputRequestView[];
+          mcpRequests?: McpConnectRequestView[];
           clientActions?: unknown;
         };
       };
@@ -441,13 +448,21 @@ export function parseGeminiSseChunk(buffer: string): {
           }
         }
       }
+      const mcpReqs = parsed.eeveeMeta?.mcpRequests;
+      if (Array.isArray(mcpReqs)) {
+        for (const r of mcpReqs) {
+          if (r && typeof r.id === 'string' && typeof r.name === 'string' && typeof r.url === 'string') {
+            mcpRequests.push(r);
+          }
+        }
+      }
       clientActions.push(...parseDesktopClientActions(parsed.eeveeMeta?.clientActions));
     } catch {
       // Ignore malformed chunk
     }
   }
 
-  return { textDelta, startedTasks, inputRequests, clientActions, remainder };
+  return { textDelta, startedTasks, inputRequests, mcpRequests, clientActions, remainder };
 }
 
 export async function streamWebChat(
@@ -466,6 +481,7 @@ export async function streamWebChat(
     meta?: {
       startedTasks: StartedTaskMeta[];
       inputRequests: InputRequestView[];
+      mcpRequests: McpConnectRequestView[];
       clientActions: DesktopClientAction[];
     },
   ) => void,
@@ -510,6 +526,7 @@ export async function streamWebChat(
       const hasMeta =
         parsed.startedTasks.length > 0 ||
         parsed.inputRequests.length > 0 ||
+        parsed.mcpRequests.length > 0 ||
         parsed.clientActions.length > 0;
       if (parsed.textDelta || hasMeta) {
         onDelta(
@@ -518,6 +535,7 @@ export async function streamWebChat(
             ? {
                 startedTasks: parsed.startedTasks,
                 inputRequests: parsed.inputRequests,
+                mcpRequests: parsed.mcpRequests,
                 clientActions: parsed.clientActions,
               }
             : undefined,
@@ -530,6 +548,7 @@ export async function streamWebChat(
       const hasMeta =
         parsed.startedTasks.length > 0 ||
         parsed.inputRequests.length > 0 ||
+        parsed.mcpRequests.length > 0 ||
         parsed.clientActions.length > 0;
       if (parsed.textDelta || hasMeta) {
         onDelta(
@@ -538,6 +557,7 @@ export async function streamWebChat(
             ? {
                 startedTasks: parsed.startedTasks,
                 inputRequests: parsed.inputRequests,
+                mcpRequests: parsed.mcpRequests,
                 clientActions: parsed.clientActions,
               }
             : undefined,

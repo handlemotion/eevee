@@ -1,7 +1,8 @@
-export function EeveeOrb({ size = 'md' }: { size?: 'md' | 'sm' }) {
+export function EeveeOrb({ size = 'md' }: { size?: 'md' | 'sm' | 'auth' }) {
+  const sizeClass = size === 'sm' ? 'orb-sm' : size === 'auth' ? 'orb-auth' : '';
   return (
     <div
-      className={`orb ${size === 'sm' ? 'orb-sm' : ''} select-none pointer-events-none`}
+      className={`orb ${sizeClass} select-none pointer-events-none`}
       aria-hidden="true"
     >
       <div className="orb-orange" />

@@ -6,7 +6,7 @@
  * ("I need you to click yes on gmail"), requests a secure input, or finishes.
  */
 
-import type { InputRequestView } from '@eevee/shared';
+import type { InputRequestView, McpConnectRequestView } from '@eevee/shared';
 import type { Env } from '../env.js';
 
 const ensuredChatDbs = new WeakSet<D1Database>();
@@ -22,10 +22,15 @@ async function ensureChatMessagesTable(db: D1Database): Promise<void> {
         text text not null default '',
         source text not null default 'text',
         error text,
+        meta_json text,
         created_at integer not null
       )`,
     )
     .run();
+  await db
+    .prepare('alter table chat_messages add column meta_json text')
+    .run()
+    .catch(() => {});
   ensuredChatDbs.add(db);
 }
 
@@ -108,5 +113,41 @@ export async function broadcastInputRequestUpdated(
   await broadcastUserChatEvent(env, userId, {
     type: 'input.updated',
     request,
+  });
+}
+
+/**
+ * Persists an inline MCP connection request card into `chat_messages` and broadcasts `chat.upsert`
+ * so Web and Desktop chat windows show the card immediately as a single message.
+ */
+export async function postMcpConnectCard(
+  env: Env,
+  userId: string,
+  request: McpConnectRequestView,
+): Promise<void> {
+  const meta = { mcpRequest: request };
+  try {
+    await ensureChatMessagesTable(env.DB);
+    await env.DB.prepare(
+      'insert or replace into chat_messages (id, user_id, role, text, source, error, meta_json, created_at) values (?, ?, ?, ?, ?, null, ?, ?)',
+    )
+      .bind(request.id, userId, 'assistant', '', 'text', JSON.stringify(meta), request.createdAt)
+      .run();
+  } catch {
+    // Non-fatal in minimal test envs without chat_messages table.
+  }
+
+  await broadcastUserChatEvent(env, userId, {
+    type: 'chat.upsert',
+    messages: [
+      {
+        id: request.id,
+        role: 'assistant',
+        text: '',
+        source: 'text',
+        meta,
+        at: request.createdAt,
+      },
+    ],
   });
 }

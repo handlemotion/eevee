@@ -293,7 +293,7 @@ function TabPill({
       type="button"
       onClick={onClick}
       className={[
-        'inline-flex cursor-pointer items-center gap-1.5 rounded-[9px] border px-2.5 py-[5px] text-[12.5px] leading-none font-medium transition-colors',
+        'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-[5px] text-[12.5px] leading-none font-medium transition-colors',
         active
           ? 'border-[var(--composer-border-focus)] bg-[var(--sidebar-item-active)] text-[var(--ink)]'
           : 'border-[var(--card-border)] bg-[var(--card-bg)] text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]',
@@ -592,7 +592,7 @@ export function TaskDetailView({
         <button
           type="button"
           onClick={onBack}
-          className="mb-4 inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-[7px] border-0 bg-transparent px-1.5 py-1 -ml-1.5 text-[13px] font-normal text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
+          className="mb-4 inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border-0 bg-transparent px-2.5 py-1 -ml-2 text-[13px] font-normal text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
         >
           <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
             <path
@@ -777,7 +777,7 @@ export function TaskDetailView({
                 <button
                   type="button"
                   onClick={() => setActiveTab('logs')}
-                  className="shrink-0 cursor-pointer rounded-[7px] bg-[var(--btn-bg)] px-2.5 py-1 text-[12px] font-medium text-[var(--text)] hover:bg-[var(--btn-hover)]"
+                  className="shrink-0 cursor-pointer rounded-full bg-[var(--btn-bg)] px-3 py-1 text-[12px] font-medium text-[var(--text)] hover:bg-[var(--btn-hover)]"
                 >
                   View logs
                 </button>
@@ -967,7 +967,7 @@ export function TaskDetailView({
                   type="button"
                   onClick={() => setSelectedArtifactId(art.id)}
                   className={[
-                    'inline-flex cursor-pointer items-center gap-1.5 rounded-[9px] border px-2.5 py-1.5 text-[12.5px] font-medium transition-colors',
+                    'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12.5px] font-medium transition-colors',
                     selectedArtifactId === art.id
                       ? 'border-[var(--composer-border-focus)] bg-[var(--sidebar-item-active)] text-[var(--ink)]'
                       : 'border-[var(--card-border)] bg-[var(--card-bg)] text-[var(--muted)] hover:bg-[var(--row-hover)] hover:text-[var(--text)]',
@@ -1000,7 +1000,7 @@ export function TaskDetailView({
                   <button
                     type="button"
                     onClick={() => copyText(selectedArtifact.content, selectedArtifact.title)}
-                    className="cursor-pointer rounded-[7px] bg-[var(--btn-bg)] px-2.5 py-1 text-[12px] font-medium text-[var(--text)] hover:bg-[var(--btn-hover)]"
+                    className="cursor-pointer rounded-full bg-[var(--btn-bg)] px-3 py-1 text-[12px] font-medium text-[var(--text)] hover:bg-[var(--btn-hover)]"
                   >
                     Copy
                   </button>

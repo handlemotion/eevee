@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  normalizeMcpUrl,
+  RECOMMENDED_MCP_SECTIONS,
+  RECOMMENDED_MCPS,
+  type RecommendedMcp,
+} from '@eevee/shared';
 import { api, openOAuthUrl, type McpAuthMode, type McpConnection } from '../api.js';
 import {
   EllipsisIcon,
@@ -32,152 +38,6 @@ const AUTH_MODE_OPTIONS: Array<{ value: McpAuthMode; label: string }> = [
   { value: 'token', label: 'Bearer token' },
   { value: 'none', label: 'None' },
 ];
-
-type RecommendedCategory = 'productivity' | 'developer' | 'product';
-
-interface RecommendedMcp {
-  id: string;
-  category: RecommendedCategory;
-  name: string;
-  url: string;
-  faviconUrl: string;
-  description: string;
-  authMode: McpAuthMode;
-  requiresOAuthClient?: boolean;
-}
-
-const RECOMMENDED_SECTIONS: ReadonlyArray<{ id: RecommendedCategory; title: string }> = [
-  { id: 'productivity', title: 'Productivity' },
-  { id: 'developer', title: 'Developer' },
-  { id: 'product', title: 'Design & Payments' },
-];
-
-const RECOMMENDED_MCPS: readonly RecommendedMcp[] = [
-  // Productivity
-  {
-    id: 'gmail',
-    category: 'productivity',
-    name: 'Gmail',
-    url: 'https://gmailmcp.googleapis.com/mcp/v1',
-    faviconUrl: 'https://mail.google.com',
-    description: 'Search, read, and send email',
-    authMode: 'oauth',
-    requiresOAuthClient: true,
-  },
-  {
-    id: 'google-calendar',
-    category: 'productivity',
-    name: 'Google Calendar',
-    url: 'https://calendarmcp.googleapis.com/mcp/v1',
-    faviconUrl: 'https://calendar.google.com',
-    description: 'Check schedule and manage events',
-    authMode: 'oauth',
-    requiresOAuthClient: true,
-  },
-  {
-    id: 'google-drive',
-    category: 'productivity',
-    name: 'Google Drive',
-    url: 'https://drivemcp.googleapis.com/mcp/v1',
-    faviconUrl: 'https://drive.google.com',
-    description: 'Search and read Drive files',
-    authMode: 'oauth',
-    requiresOAuthClient: true,
-  },
-  {
-    id: 'linear',
-    category: 'productivity',
-    name: 'Linear',
-    url: 'https://mcp.linear.app/mcp',
-    faviconUrl: 'https://linear.app',
-    description: 'Issues, projects, and cycles',
-    authMode: 'auto',
-  },
-  {
-    id: 'notion',
-    category: 'productivity',
-    name: 'Notion',
-    url: 'https://mcp.notion.com/mcp',
-    faviconUrl: 'https://notion.so',
-    description: 'Pages, docs, and databases',
-    authMode: 'auto',
-  },
-  // Developer
-  {
-    id: 'vercel',
-    category: 'developer',
-    name: 'Vercel',
-    url: 'https://mcp.vercel.com',
-    faviconUrl: 'https://vercel.com',
-    description: 'Deployments, logs, and projects',
-    authMode: 'auto',
-  },
-  {
-    id: 'cloudflare',
-    category: 'developer',
-    name: 'Cloudflare',
-    url: 'https://mcp.cloudflare.com/mcp',
-    faviconUrl: 'https://cloudflare.com',
-    description: 'Workers, D1, KV, R2, and DNS',
-    authMode: 'auto',
-  },
-  {
-    id: 'github',
-    category: 'developer',
-    name: 'GitHub',
-    url: 'https://api.githubcopilot.com/mcp/',
-    faviconUrl: 'https://github.com',
-    description: 'Repositories, issues, and pull requests',
-    authMode: 'auto',
-  },
-  {
-    id: 'supabase',
-    category: 'developer',
-    name: 'Supabase',
-    url: 'https://mcp.supabase.com/mcp',
-    faviconUrl: 'https://supabase.com',
-    description: 'Postgres, auth, and edge functions',
-    authMode: 'auto',
-  },
-  {
-    id: 'sentry',
-    category: 'developer',
-    name: 'Sentry',
-    url: 'https://mcp.sentry.dev/mcp',
-    faviconUrl: 'https://sentry.io',
-    description: 'Errors, issues, and traces',
-    authMode: 'auto',
-  },
-  // Design & Payments
-  {
-    id: 'figma',
-    category: 'product',
-    name: 'Figma',
-    url: 'https://mcp.figma.com/mcp',
-    faviconUrl: 'https://figma.com',
-    description: 'Files, frames, and design tokens',
-    authMode: 'auto',
-  },
-  {
-    id: 'stripe',
-    category: 'product',
-    name: 'Stripe',
-    url: 'https://mcp.stripe.com',
-    faviconUrl: 'https://stripe.com',
-    description: 'Customers, invoices, and payments',
-    authMode: 'auto',
-  },
-];
-
-function normalizeMcpUrl(rawUrl: string): string {
-  try {
-    const u = new URL(rawUrl.trim());
-    const pathname = u.pathname.replace(/\/+$/, '');
-    return `${u.protocol}//${u.host.toLowerCase()}${pathname}`;
-  } catch {
-    return rawUrl.trim().replace(/\/+$/, '').toLowerCase();
-  }
-}
 
 function hostOf(rawUrl: string): string {
   try {
@@ -690,7 +550,7 @@ export function ConnectionsSection({
             <Menu.Trigger
               aria-label={`Options for ${conn.name}`}
               disabled={isBusy}
-              className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-[7px] bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)] disabled:opacity-45"
+              className="inline-flex items-center justify-center w-7 h-7 p-0 border-0 rounded-full bg-transparent text-[var(--muted)] cursor-pointer shrink-0 transition-[background-color,color] duration-150 ease-out hover:bg-[var(--btn-bg)] hover:text-[var(--text)] data-[popup-open]:bg-[var(--btn-bg)] data-[popup-open]:text-[var(--text)] disabled:opacity-45"
             >
               <EllipsisIcon />
             </Menu.Trigger>
@@ -846,7 +706,7 @@ export function ConnectionsSection({
           </SettingsSection>
 
           {/* Built-in recommended MCP sections grouped by kind */}
-          {RECOMMENDED_SECTIONS.map((section) => {
+          {RECOMMENDED_MCP_SECTIONS.map((section) => {
             const presets = RECOMMENDED_MCPS.filter((p) => p.category === section.id);
             const hasExtra = section.id === 'productivity' && Boolean(productivityExtraRow);
             const connectedCount =

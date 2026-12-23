@@ -34,6 +34,7 @@ export interface AssistantChatEntry {
   source: 'text' | 'voice';
   streaming?: boolean;
   error?: string;
+  meta?: Record<string, unknown>;
   traces?: ChatTrace[];
 }
 

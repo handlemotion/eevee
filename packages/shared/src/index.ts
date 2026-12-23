@@ -10,5 +10,6 @@ export * from './devices.js';
 export * from './dictation.js';
 export * from './tasks.js';
 export * from './inputs.js';
+export * from './mcp-presets.js';
 export * from './desktop-context.js';
 export * from './speaker.js';

@@ -10,6 +10,7 @@ import {
   deriveTaskTitle,
   type ConfirmationRequest,
   type InputRequestView,
+  type McpConnectRequestView,
   type TaskArtifactSummary,
   type TaskPauseKind,
   type TaskStep,
@@ -31,9 +32,11 @@ import { ComposerCard } from '../components/ComposerCard.js';
 import { ScrollToBottomButton } from '../components/ScrollToBottomButton.js';
 import { markMcpVerified, MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../lib/mcp-events.js';
 import { InputRequestCard } from '../components/InputRequestCard.js';
+import { McpConnectCard } from '../components/McpConnectCard.js';
 import { MiniOrb } from '../components/MiniOrb.js';
 import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button, RowDivider, SettingsCard, SettingsSection, StatusDot } from '../components/Primitives.js';
+import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from '../components/SmoothHeight.js';
 import { notify } from '../components/Toast.js';
 import { controlLocalTv, getLocalBridgeStatus, type LocalBridgeStatus } from '../local-tv.js';
 import { startWebVoiceCall, type WebVoiceCallHandle } from '../lib/web-voice-call.js';
@@ -197,6 +200,9 @@ function getInitialSection(): ActiveSection {
   if (path === '/settings') return 'general';
 
   const params = new URLSearchParams(window.location.search);
+  if (params.get('mcp_from') === 'chat') {
+    return 'chat';
+  }
   const tab = params.get('tab');
   if (tab === 'tasks' || tab === 'connections' || tab === 'vault' || tab === 'general') {
     return tab;
@@ -441,15 +447,49 @@ function parseSyncedCallEntry(m: SyncedChatMessage): CallChatEntry {
   }
 }
 
-type TimelineItem = UserChatEntry | AssistantChatEntry | CallChatEntry;
+interface InputRequestTimelineItem {
+  id: string;
+  kind: 'input_request';
+  request: InputRequestView;
+  at: number;
+}
+
+interface McpRequestTimelineItem {
+  id: string;
+  kind: 'mcp_request';
+  request: McpConnectRequestView;
+  at: number;
+}
+
+type TimelineItem =
+  | UserChatEntry
+  | AssistantChatEntry
+  | CallChatEntry
+  | InputRequestTimelineItem
+  | McpRequestTimelineItem;
+
+function isAssistantTimelineItem(item: TimelineItem | undefined): boolean {
+  return (
+    item?.kind === 'assistant' ||
+    item?.kind === 'input_request' ||
+    item?.kind === 'mcp_request'
+  );
+}
 
 /**
- * Builds the chat timeline, keeping native `call` entries as WhatsApp-style call bubbles
- * and automatically folding legacy consecutive `source === 'voice'` bubbles into call cards.
+ * Builds the unified chat timeline, keeping native `call` entries as call rows,
+ * folding legacy consecutive `source === 'voice'` bubbles into call rows,
+ * converting MCP connect messages into single-message cards, and interleaving
+ * secure input request cards chronologically as single assistant-side messages.
  */
-function buildTimelineItems(entries: AnyChatEntry[]): TimelineItem[] {
+function buildTimelineItems(
+  entries: AnyChatEntry[],
+  inputRequests: readonly InputRequestView[],
+  hasMoreMessages: boolean,
+): TimelineItem[] {
   const out: TimelineItem[] = [];
   let legacyCall: CallChatEntry | null = null;
+  let oldestMessageAt = Infinity;
 
   const flushLegacy = () => {
     if (!legacyCall) return;
@@ -466,6 +506,7 @@ function buildTimelineItems(entries: AnyChatEntry[]): TimelineItem[] {
   for (const entry of entries) {
     if (entry.kind === 'call') {
       flushLegacy();
+      if (entry.startedAt < oldestMessageAt) oldestMessageAt = entry.startedAt;
       // Active calls are already represented by the floating call orb above the composer.
       if (entry.status !== 'active') {
         out.push(entry);
@@ -475,6 +516,19 @@ function buildTimelineItems(entries: AnyChatEntry[]): TimelineItem[] {
     if (entry.kind !== 'user' && entry.kind !== 'assistant') {
       continue;
     }
+    if (entry.at < oldestMessageAt) oldestMessageAt = entry.at;
+
+    if (entry.kind === 'assistant' && entry.meta?.mcpRequest) {
+      flushLegacy();
+      out.push({
+        id: entry.id,
+        kind: 'mcp_request',
+        request: entry.meta.mcpRequest,
+        at: entry.at,
+      });
+      continue;
+    }
+
     if (entry.source === 'voice' && !(entry.kind === 'assistant' && entry.error)) {
       const turn: CallTranscriptTurn = {
         source: entry.kind === 'user' ? 'user' : 'model',
@@ -526,6 +580,26 @@ function buildTimelineItems(entries: AnyChatEntry[]): TimelineItem[] {
     }
     merged.push(item);
   }
+
+  // Interleave secure input request cards chronologically as single messages.
+  for (const req of inputRequests) {
+    if (
+      hasMoreMessages &&
+      Number.isFinite(oldestMessageAt) &&
+      req.status !== 'pending' &&
+      req.createdAt < oldestMessageAt
+    ) {
+      continue;
+    }
+    merged.push({
+      id: `input-${req.id}`,
+      kind: 'input_request',
+      request: req,
+      at: req.createdAt,
+    });
+  }
+
+  merged.sort((a, b) => timelineItemAt(a) - timelineItemAt(b));
   return merged;
 }
 
@@ -639,13 +713,16 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   hasMoreMessagesRef.current = hasMoreMessages;
   const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const animatedEntryIdsRef = useRef<Set<string>>(new Set());
+  const [mcpConnections, setMcpConnections] = useState<McpConnection[]>(
+    () => initialBootstrap?.mcpConnections ?? [],
+  );
   const [mcpAuthRequired, setMcpAuthRequired] = useState<McpConnection[]>([]);
   const notifiedMcpAuthIdsRef = useRef<Set<string>>(new Set());
   const lastMcpVerifyAtRef = useRef<number>(0);
 
   const conversation = useMemo(
-    () => buildTimelineItems(chatState.entries),
-    [chatState.entries],
+    () => buildTimelineItems(chatState.entries, inputRequests, hasMoreMessages),
+    [chatState.entries, inputRequests, hasMoreMessages],
   );
 
   const tasks = useMemo(() => {
@@ -812,9 +889,11 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     }
   }, []);
 
-  // Automatically monitor connected MCP servers so expired/revoked sessions surface immediately.
+  // Automatically monitor connected MCP servers so expired/revoked sessions surface immediately,
+  // and keep inline MCP connect cards synchronized with live connection states.
   useEffect(() => {
     if (!activeUser) {
+      setMcpConnections([]);
       setMcpAuthRequired([]);
       notifiedMcpAuthIdsRef.current.clear();
       return;
@@ -825,6 +904,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
     const applyConnections = (list: McpConnection[], newlyAuthRequired: McpConnection[] = []) => {
       if (cancelled) return;
+      setMcpConnections(list);
       const needingAuth = list.filter((c) => c.enabled && c.state === 'auth_required');
       setMcpAuthRequired(needingAuth);
 
@@ -884,6 +964,38 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         void runVerify(60_000);
       }
     };
+
+    // Handle OAuth return directly back into Chat when initiated from an inline MCP card.
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mcp_from') === 'chat') {
+      const connectedName = params.get('mcp_connected');
+      const mcpErr = params.get('mcp_error');
+      if (connectedName) {
+        notify.success(`${connectedName} connected`);
+      } else if (mcpErr) {
+        notify.error('MCP sign-in failed', { description: mcpErr });
+      }
+      params.delete('mcp_from');
+      params.delete('mcp_connected');
+      params.delete('mcp_error');
+      const nextSearch = params.toString();
+      const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+      void api<{ connections: McpConnection[] }>('/v1/mcp/connections')
+        .then((res) => {
+          if (cancelled) return;
+          applyConnections(res.connections);
+          publishMcpConnections(res.connections);
+        })
+        .catch(() => {});
+    } else if (!initialBootstrap?.mcpConnections) {
+      void api<{ connections: McpConnection[] }>('/v1/mcp/connections')
+        .then((res) => {
+          if (cancelled) return;
+          applyConnections(res.connections);
+        })
+        .catch(() => {});
+    }
 
     // Defer initial MCP verification until after startup paint/network settles.
     const idleTimer = window.setTimeout(() => {
@@ -1286,6 +1398,9 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       if (Array.isArray(initialBootstrap.inputs)) {
         setInputRequests(initialBootstrap.inputs);
       }
+      if (Array.isArray(initialBootstrap.mcpConnections)) {
+        setMcpConnections(initialBootstrap.mcpConnections);
+      }
       setChatState((prev) => ({
         ...prev,
         entries: mergeEntries(
@@ -1609,6 +1724,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     }).catch(() => undefined);
 
     let accumulated = '';
+    let earliestCardAt = Infinity;
     const bridgeStatus = localBridgeRef.current;
     const webHasLocalTv = Boolean(
       bridgeStatus.reachable && bridgeStatus.port !== null && bridgeStatus.tv?.paired,
@@ -1632,6 +1748,9 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
             }
           }
           if (meta?.inputRequests?.length) {
+            for (const req of meta.inputRequests) {
+              if (req.createdAt < earliestCardAt) earliestCardAt = req.createdAt;
+            }
             setInputRequests((prev) => {
               const byId = new Map<string, InputRequestView>();
               for (const item of prev) byId.set(item.id, item);
@@ -1639,12 +1758,35 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               return Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt);
             });
           }
+          if (meta?.mcpRequests?.length) {
+            for (const req of meta.mcpRequests) {
+              if (req.createdAt < earliestCardAt) earliestCardAt = req.createdAt;
+            }
+          }
           setChatState((prev) => {
             let entries = prev.entries.map((entry) =>
               entry.id === assistantId && entry.kind === 'assistant'
                 ? { ...entry, text: accumulated }
                 : entry,
             );
+            if (meta?.mcpRequests?.length) {
+              for (const req of meta.mcpRequests) {
+                if (!entries.some((e) => e.id === req.id)) {
+                  animatedEntryIdsRef.current.add(req.id);
+                  entries = [
+                    ...entries,
+                    {
+                      id: req.id,
+                      kind: 'assistant' as const,
+                      text: '',
+                      at: req.createdAt,
+                      source: 'text' as const,
+                      meta: { mcpRequest: req },
+                    },
+                  ];
+                }
+              }
+            }
             if (meta?.startedTasks?.length) {
               const nowTs = Date.now();
               for (const t of meta.startedTasks) {
@@ -1671,13 +1813,16 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         controller.signal,
       );
 
-      const replyAt = Date.now();
+      const rawReplyAt = Date.now();
+      const replyAt = Number.isFinite(earliestCardAt)
+        ? Math.min(rawReplyAt, earliestCardAt - 1)
+        : rawReplyAt;
       setChatState((prev) => ({
         ...prev,
         streamingEntryId: prev.streamingEntryId === assistantId ? null : prev.streamingEntryId,
         entries: prev.entries.map((entry) =>
           entry.id === assistantId && entry.kind === 'assistant'
-            ? { ...entry, text: accumulated, streaming: false }
+            ? { ...entry, text: accumulated, at: replyAt, streaming: false }
             : entry,
         ),
       }));
@@ -1913,16 +2058,20 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     mcpAuthRequired.length > 0
       ? `${mcpAuthRequired.map((c) => c.name).join(', ')} need${mcpAuthRequired.length === 1 ? 's' : ''} sign-in`
       : null;
+  const handleMcpConnectionUpdated = useCallback((connection: McpConnection) => {
+    setMcpConnections((prev) => {
+      const exists = prev.some((c) => c.id === connection.id);
+      const next = exists
+        ? prev.map((c) => (c.id === connection.id ? connection : c))
+        : [...prev, connection];
+      queueMicrotask(() => publishMcpConnections(next));
+      return next;
+    });
+  }, []);
+
   const activeTaskCount = useMemo(() => tasks.filter((t) => isTaskActive(t.status)).length, [tasks]);
   const activeFilteredTasks = useMemo(() => filteredTasks.filter((t) => isTaskActive(t.status)), [filteredTasks]);
   const pastFilteredTasks = useMemo(() => filteredTasks.filter((t) => !isTaskActive(t.status)), [filteredTasks]);
-  const chatInputCards = useMemo(() => {
-    const cutoff = Date.now() - 2 * 60 * 60_000;
-    return inputRequests
-      .filter((r) => r.status === 'pending' || (r.decidedAt ?? r.createdAt) >= cutoff)
-      .slice(0, 6)
-      .reverse();
-  }, [inputRequests]);
   const chatPausedTasks = useMemo(() => {
     const pendingInputIds = new Set(
       inputRequests.filter((r) => r.status === 'pending').map((r) => r.id),
@@ -2211,7 +2360,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 >
                   {conversation.length === 0 &&
                   pendingConfirmations.length === 0 &&
-                  chatInputCards.length === 0 &&
                   chatPausedTasks.length === 0 ? (
                     <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
                       <MiniOrb size="sm" />
@@ -2254,9 +2402,42 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                               beforeDivider={nextStartsSession}
                             />
                           );
+                        } else if (entry.kind === 'input_request' || entry.kind === 'mcp_request') {
+                          const isRun = !newSession && isAssistantTimelineItem(prev);
+                          const afterCall = prev?.kind === 'call' || newSession;
+                          const shouldAnimate = animatedEntryIdsRef.current.has(entry.id);
+                          row = (
+                            <div
+                              key={entry.id}
+                              className={`chat-row ${shouldAnimate ? 'animate-rise-in ' : ''}flex items-end ${
+                                afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'
+                              }`}
+                            >
+                              {entry.kind === 'input_request' ? (
+                                <InputRequestCard
+                                  request={entry.request}
+                                  onResolved={handleInputResolved}
+                                  onOpenExternal={(url) => {
+                                    if (bridge?.openExternal) void bridge.openExternal(url);
+                                    else window.open(url, '_blank', 'noopener,noreferrer');
+                                  }}
+                                />
+                              ) : (
+                                <McpConnectCard
+                                  request={entry.request}
+                                  connections={mcpConnections}
+                                  onConnectionUpdated={handleMcpConnectionUpdated}
+                                />
+                              )}
+                            </div>
+                          );
                         } else {
                           // Back-to-back messages from the same sender sit tight; a long pause already gets a divider.
-                          const isRun = !newSession && prev?.kind === entry.kind;
+                          const isRun =
+                            !newSession &&
+                            (entry.kind === 'user'
+                              ? prev?.kind === 'user'
+                              : isAssistantTimelineItem(prev));
                           const afterCall = prev?.kind === 'call' || newSession;
                           const shouldAnimate = animatedEntryIdsRef.current.has(entry.id);
                           row =
@@ -2289,69 +2470,62 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                         );
                       })}
 
-                      {chatInputCards.length > 0 ? (
-                        <div className="mt-3 flex flex-col gap-1">
-                          {chatInputCards.map((req) => (
-                            <InputRequestCard
-                              key={req.id}
-                              request={req}
-                              onResolved={handleInputResolved}
-                              onOpenExternal={(url) => {
-                                if (bridge?.openExternal) void bridge.openExternal(url);
-                                else window.open(url, '_blank', 'noopener,noreferrer');
-                              }}
-                            />
-                          ))}
-                        </div>
-                      ) : null}
-
                       {chatPausedTasks.length > 0 ? (
-                        <div className="mt-2 flex flex-col gap-1">
+                        <div className="mt-1 flex flex-col gap-1">
                           {chatPausedTasks.map((task) => (
-                            <PausedTaskCard
-                              key={task.id}
-                              taskId={task.taskId}
-                              title={task.title}
-                              description={task.description}
-                              pauseKind={task.pauseKind}
-                              pauseMessage={task.pauseMessage}
-                              onResume={(msg) => handleResumeTask(task, msg)}
-                              onCancel={() => handleCancelTask(task)}
-                              onOpenTask={() => setSelectedTaskId(task.id)}
-                            />
+                            <div key={task.id} className="chat-row flex items-end">
+                              <PausedTaskCard
+                                taskId={task.taskId}
+                                title={task.title}
+                                description={task.description}
+                                pauseKind={task.pauseKind}
+                                pauseMessage={task.pauseMessage}
+                                onResume={(msg) => handleResumeTask(task, msg)}
+                                onCancel={() => handleCancelTask(task)}
+                                onOpenTask={() => setSelectedTaskId(task.id)}
+                              />
+                            </div>
                           ))}
                         </div>
                       ) : null}
 
                       {pendingConfirmations.length > 0 ? (
-                        <div className="mt-3 flex flex-col gap-2">
+                        <div className="mt-1 flex flex-col gap-1">
                           {pendingConfirmations.map((req) => (
-                            <div key={req.id} className="rounded-[16px] bg-[var(--dork-bubble)] p-3.5">
-                              <div className="text-[13.5px] font-medium text-[var(--ink)]">{req.summary}</div>
-                              {req.details ? (
-                                <div className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--muted)]">
-                                  {req.details}
+                            <div key={req.id} className="chat-row flex items-end">
+                              <SmoothHeight
+                                className={`${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} min-w-0`}
+                              >
+                                <div className="px-3.5 py-3">
+                                  <div className="text-[14px] font-medium leading-[1.3] text-[var(--ink)]">
+                                    {req.summary}
+                                  </div>
+                                  {req.details ? (
+                                    <div className="mt-1 whitespace-pre-wrap text-[12.5px] leading-[1.35] text-[var(--muted)]">
+                                      {req.details}
+                                    </div>
+                                  ) : null}
+                                  <div className="mt-3 flex justify-end gap-2">
+                                    <Button
+                                      onClick={() => {
+                                        setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
+                                        void bridge?.decide(req.id, 'denied');
+                                      }}
+                                    >
+                                      Deny
+                                    </Button>
+                                    <Button
+                                      variant="primary"
+                                      onClick={() => {
+                                        setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
+                                        void bridge?.decide(req.id, 'approved');
+                                      }}
+                                    >
+                                      Approve
+                                    </Button>
+                                  </div>
                                 </div>
-                              ) : null}
-                              <div className="mt-2.5 flex justify-end gap-2">
-                                <Button
-                                  onClick={() => {
-                                    setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
-                                    void bridge?.decide(req.id, 'denied');
-                                  }}
-                                >
-                                  Deny
-                                </Button>
-                                <Button
-                                  variant="primary"
-                                  onClick={() => {
-                                    setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
-                                    void bridge?.decide(req.id, 'approved');
-                                  }}
-                                >
-                                  Approve
-                                </Button>
-                              </div>
+                              </SmoothHeight>
                             </div>
                           ))}
                         </div>

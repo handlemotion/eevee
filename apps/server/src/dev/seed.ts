@@ -1,10 +1,38 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import type { InputField, McpConnectRequestView } from '@eevee/shared';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-type SeedMessage = { role: 'user' | 'assistant'; text: string; source?: 'text' | 'voice' | 'proactive'; ago: number };
+type SeedMessage = {
+  role: 'user' | 'assistant';
+  text: string;
+  source?: 'text' | 'voice' | 'proactive';
+  meta?: Record<string, unknown>;
+  ago: number;
+};
+
+const LINEAR_MCP_REQUEST: Omit<McpConnectRequestView, 'createdAt'> = {
+  id: 'dev-mcp-req-linear',
+  presetId: 'linear',
+  connectionId: 'dev-mcp-linear',
+  name: 'Linear',
+  url: 'https://mcp.linear.app/mcp',
+  faviconUrl: 'https://linear.app',
+  description: 'Issues, projects, and cycles',
+  authMode: 'auto',
+};
+
+const CLOUDFLARE_MCP_REQUEST: Omit<McpConnectRequestView, 'createdAt'> = {
+  id: 'dev-mcp-req-cloudflare',
+  presetId: 'cloudflare',
+  name: 'Cloudflare',
+  url: 'https://mcp.cloudflare.com/mcp',
+  faviconUrl: 'https://cloudflare.com',
+  description: 'Workers, D1, KV, R2, and DNS',
+  authMode: 'auto',
+};
 
 /** A few days of believable history so the dev UI renders like a real account. */
 const MESSAGES: SeedMessage[] = [
@@ -30,7 +58,7 @@ const MESSAGES: SeedMessage[] = [
   },
   {
     role: 'user',
-    text: 'Look through last month\'s Stripe payouts and tell me if anything looks off',
+    text: "Look through last month's Stripe payouts and tell me if anything looks off",
     ago: 6 * HOUR,
   },
   {
@@ -45,18 +73,83 @@ const MESSAGES: SeedMessage[] = [
       "Payout review is done. 41 payouts, $18,240 total. Two things stand out:\n\n- **Nov 14**: a $1,200 refund with no matching invoice note.\n- **Nov 27**: a payout landed 3 days later than usual.\n\nEverything else matches. Want me to draft a note to the customer behind the refund?",
     ago: 5 * HOUR,
   },
-  { role: 'user', text: 'Yes draft it, but don\'t send', ago: 4 * HOUR },
+  { role: 'user', text: "Yes draft it, but don't send", ago: 4 * HOUR },
   {
     role: 'assistant',
     text: 'Draft is saved in Gmail as "Refund on Nov 14". It\'s short and asks them to confirm the reason so we can close it out.',
     ago: 4 * HOUR - MIN,
   },
-  { role: 'user', text: 'What\'s on my plate today?', ago: 25 * MIN },
+  { role: 'user', text: 'Can you pull open blockers from Linear for this sprint?', ago: 35 * MIN },
   {
     role: 'assistant',
-    text:
-      "Three things:\n\n1. **10:30** standup (15 min)\n2. **2:00 PM** design sync, moved from 11\n3. Reply to Ana about the review agenda. She asked for it yesterday.\n\nThe rest of the afternoon is free.",
-    ago: 24 * MIN,
+    text: 'Connect Linear and I can pull your sprint issues directly:',
+    ago: 34 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: '',
+    meta: { mcpRequest: LINEAR_MCP_REQUEST },
+    ago: 34 * MIN - 10_000,
+  },
+  {
+    role: 'assistant',
+    text: "Two blockers in the current cycle: **ENG-412** (OAuth token rotation) and **ENG-419** (desktop updater signing).",
+    ago: 32 * MIN,
+  },
+  { role: 'user', text: 'Nice. Also check if there are any old secrets on the eevee Cloudflare Worker and renew eevee.work', ago: 12 * MIN },
+  {
+    role: 'assistant',
+    text: 'To check your Workers and clean up old secrets, connect Cloudflare first:',
+    ago: 11 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: '',
+    meta: { mcpRequest: CLOUDFLARE_MCP_REQUEST },
+    ago: 11 * MIN - 10_000,
+  },
+  {
+    role: 'assistant',
+    text: 'And for renewing eevee.work, drop your registrar login below so the background task can sign in without me ever seeing your password:',
+    ago: 10 * MIN,
+  },
+];
+
+type SeedInputRequest = {
+  id: string;
+  title: string;
+  description: string;
+  fields: InputField[];
+  link?: { label: string; url: string };
+  status: 'pending' | 'provided';
+  providedNames?: string[];
+  savedVaultName?: string;
+  ago: number;
+};
+
+const INPUT_REQUESTS: SeedInputRequest[] = [
+  {
+    id: 'dev-input-stripe',
+    title: 'Stripe dashboard',
+    description: 'Read-only API key to reconcile November payouts.',
+    fields: [{ name: 'stripe_key', label: 'API key', kind: 'secret', description: 'rk_live_…' }],
+    link: { label: 'API keys', url: 'https://dashboard.stripe.com/apikeys' },
+    status: 'provided',
+    providedNames: ['stripe_key'],
+    savedVaultName: 'stripe_dashboard',
+    ago: 6 * HOUR - 30_000,
+  },
+  {
+    id: 'dev-input-registrar',
+    title: 'Domain registrar login',
+    description: 'Sign in to renew eevee.work for another year.',
+    fields: [
+      { name: 'registrar_email', label: 'Email', kind: 'email', description: 'you@example.com' },
+      { name: 'registrar_password', label: 'Password', kind: 'secret', description: 'Account password' },
+    ],
+    link: { label: 'Open dashboard', url: 'https://dash.cloudflare.com' },
+    status: 'pending',
+    ago: 10 * MIN - 10_000,
   },
 ];
 
@@ -140,11 +233,63 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
 
   const now = Date.now();
   const statements = [
-    ...MESSAGES.map((m, i) =>
-      db
-        .prepare('insert into chat_messages (id, user_id, role, text, source, created_at) values (?, ?, ?, ?, ?, ?)')
-        .bind(`dev-msg-${i}`, userId, m.role, m.text, m.source ?? 'text', now - m.ago),
-    ),
+    ...MESSAGES.map((m, i) => {
+      const createdAt = now - m.ago;
+      const meta = m.meta?.mcpRequest
+        ? {
+            ...m.meta,
+            mcpRequest: {
+              ...(m.meta.mcpRequest as Omit<McpConnectRequestView, 'createdAt'>),
+              createdAt,
+            },
+          }
+        : m.meta;
+      return db
+        .prepare('insert into chat_messages (id, user_id, role, text, source, meta_json, created_at) values (?, ?, ?, ?, ?, ?, ?)')
+        .bind(`dev-msg-${i}`, userId, m.role, m.text, m.source ?? 'text', meta ? JSON.stringify(meta) : null, createdAt);
+    }),
+    ...INPUT_REQUESTS.map((r) => {
+      const createdAt = now - r.ago;
+      const decidedAt = r.status === 'provided' ? createdAt + 45_000 : null;
+      return db
+        .prepare(
+          `insert or ignore into input_requests
+            (id, user_id, task_id, session_id, title, description, fields_json, link_json, status, provided_names_json, saved_vault_name, expires_at, created_at, decided_at)
+           values (?, ?, null, 'web-chat', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          r.id,
+          userId,
+          r.title,
+          r.description,
+          JSON.stringify(r.fields),
+          r.link ? JSON.stringify(r.link) : null,
+          r.status,
+          JSON.stringify(r.providedNames ?? []),
+          r.savedVaultName ?? null,
+          now + 24 * HOUR,
+          createdAt,
+          decidedAt,
+        );
+    }),
+    db
+      .prepare(
+        `insert or ignore into mcp_connections
+          (id, user_id, name, url, transport, auth_mode, enabled, state, tools_json, disabled_tools_json, last_connected_at, created_at, updated_at)
+         values (?, ?, 'Linear', 'https://mcp.linear.app/mcp', 'http', 'auto', 1, 'connected', ?, '[]', ?, ?, ?)`,
+      )
+      .bind(
+        'dev-mcp-linear',
+        userId,
+        JSON.stringify([
+          { name: 'list_issues', description: 'List Linear issues' },
+          { name: 'create_issue', description: 'Create a Linear issue' },
+          { name: 'list_cycles', description: 'List active cycles' },
+        ]),
+        now - 30 * MIN,
+        now - 34 * MIN,
+        now - 30 * MIN,
+      ),
     ...TASKS.map((t, i) => {
       const createdAt = now - t.ago;
       const finishedAt = t.status === 'running' ? null : createdAt + (t.durationMs ?? 0);

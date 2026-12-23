@@ -1,24 +1,40 @@
 import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 
-export type ButtonVariant = 'default' | 'primary' | 'danger';
+export type ButtonVariant = 'default' | 'primary' | 'danger' | 'outline' | 'ink';
+export type ButtonSize = 'default' | 'sm' | 'lg';
 
 export function Button({
   variant = 'default',
+  size = 'default',
   className = '',
   type = 'button',
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+}) {
   const variantClass =
     variant === 'primary'
-      ? 'bg-[var(--btn-prominent-bg)] text-[var(--text)] hover:enabled:bg-[var(--btn-prominent-hover)] active:enabled:bg-[var(--btn-pressed)]'
+      ? 'border-transparent bg-[var(--btn-prominent-bg)] text-[var(--text)] hover:enabled:bg-[var(--btn-prominent-hover)] active:enabled:bg-[var(--btn-pressed)]'
       : variant === 'danger'
-        ? 'bg-[var(--danger-bg)] text-[var(--danger-fg)] hover:enabled:bg-[var(--danger-hover)] active:enabled:opacity-85'
-        : 'bg-[var(--btn-bg)] text-[var(--text)] hover:enabled:bg-[var(--btn-hover)] active:enabled:bg-[var(--btn-pressed)]';
+        ? 'border-transparent bg-[var(--danger-bg)] text-[var(--danger-fg)] hover:enabled:bg-[var(--danger-hover)] active:enabled:opacity-85'
+        : variant === 'outline'
+          ? 'border-[var(--auth-field-border)] bg-[var(--auth-field-bg)] text-[var(--ink)] hover:enabled:bg-[var(--auth-field-hover)] active:enabled:bg-[var(--auth-field-active)]'
+          : variant === 'ink'
+            ? 'border-transparent bg-[var(--send-bg)] text-[var(--send-fg)] hover:enabled:bg-[var(--send-hover)] active:enabled:opacity-90'
+            : 'border-transparent bg-[var(--btn-bg)] text-[var(--text)] hover:enabled:bg-[var(--btn-hover)] active:enabled:bg-[var(--btn-pressed)]';
+
+  const sizeClass =
+    size === 'lg'
+      ? 'relative h-11 w-full gap-2.5 px-11 text-[14px]'
+      : size === 'sm'
+        ? 'h-8 gap-1.5 px-3.5 text-[13px]'
+        : 'h-[28px] gap-1.5 px-3 text-[13px]';
 
   return (
     <button
       type={type}
-      className={`inline-flex items-center justify-center gap-1.5 h-[28px] px-[8px] rounded-[7px] border-0 text-[13px] font-normal leading-none whitespace-nowrap cursor-pointer select-none transition-[background-color,transform,opacity] duration-150 ease-out active:enabled:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed ${variantClass} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center rounded-full border font-normal leading-none whitespace-nowrap cursor-pointer select-none transition-[background-color,border-color,color,transform,opacity] duration-150 ease-out active:enabled:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed ${sizeClass} ${variantClass} ${className}`}
       {...props}
     />
   );

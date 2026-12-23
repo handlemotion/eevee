@@ -22,6 +22,7 @@ export {
   StatusDot,
   TextInput,
   UserAvatar,
+  type ButtonSize,
   type ButtonVariant,
 } from './Primitives.js';
 
@@ -40,9 +41,13 @@ function faviconUrlFor(rawUrl: string): string | null {
 
 export function ServiceFavicon({
   url,
+  size = 18,
+  className = '',
   fallback,
 }: {
   url: string;
+  size?: number;
+  className?: string;
   fallback?: ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
@@ -59,14 +64,15 @@ export function ServiceFavicon({
   return (
     <img
       src={src}
-      width={18}
-      height={18}
+      width={size}
+      height={size}
       alt=""
       aria-hidden="true"
       draggable={false}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className="w-[18px] h-[18px] rounded-[4px] object-contain block select-none pointer-events-none"
+      style={{ width: size, height: size }}
+      className={`rounded-[5px] object-contain block select-none pointer-events-none shrink-0 ${className}`}
     />
   );
 }
@@ -129,7 +135,7 @@ export function SegmentedControl<T extends string>({
       role="radiogroup"
       aria-label={ariaLabel}
       style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
-      className="grid gap-0.5 rounded-[9px] bg-[var(--input-bg)] p-[3px]"
+      className="grid gap-0.5 rounded-full bg-[var(--input-bg)] p-[3px]"
     >
       {options.map((opt) => {
         const selected = opt.value === value;
@@ -141,7 +147,7 @@ export function SegmentedControl<T extends string>({
             aria-checked={selected}
             disabled={disabled}
             onClick={() => onChange(opt.value)}
-            className={`h-[28px] px-2 rounded-[7px] border-0 text-[12.5px] leading-none truncate cursor-pointer select-none transition-[background-color,color,transform] duration-150 ease-out active:enabled:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed ${
+            className={`h-[28px] px-2.5 rounded-full border-0 text-[12.5px] leading-none truncate cursor-pointer select-none transition-[background-color,color,transform] duration-150 ease-out active:enabled:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed ${
               selected
                 ? 'bg-[var(--card-bg)] text-[var(--text)] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.12)] ring-[0.75px] ring-[var(--card-border)]'
                 : 'bg-transparent text-[var(--muted)] font-normal hover:enabled:text-[var(--text)]'
@@ -183,7 +189,7 @@ export function ThemeSelect({
     >
       <Select.Trigger
         aria-label="Theme"
-        className="inline-flex items-center gap-[6px] h-[28px] pl-[10px] pr-[7px] rounded-[7px] border-0 bg-transparent text-[var(--text)] text-[13px] leading-none cursor-pointer select-none transition-colors duration-150 ease-out hover:bg-[var(--btn-bg)] data-[popup-open]:bg-[var(--btn-bg)]"
+        className="inline-flex items-center gap-[6px] h-[28px] pl-3 pr-2 rounded-full border-0 bg-transparent text-[var(--text)] text-[13px] leading-none cursor-pointer select-none transition-colors duration-150 ease-out hover:bg-[var(--btn-bg)] data-[popup-open]:bg-[var(--btn-bg)]"
       >
         <span className="inline-flex items-center justify-center text-[var(--muted)] shrink-0">
           {current.icon}
@@ -249,7 +255,7 @@ export function InlineSelect<T extends string>({
     >
       <Select.Trigger
         aria-label={ariaLabel}
-        className="inline-flex items-center gap-[6px] h-[28px] pl-[10px] pr-[7px] rounded-[7px] border-0 bg-transparent text-[var(--text)] text-[13px] leading-none cursor-pointer select-none transition-colors duration-150 ease-out hover:enabled:bg-[var(--btn-bg)] data-[popup-open]:bg-[var(--btn-bg)] disabled:opacity-45 disabled:cursor-not-allowed"
+        className="inline-flex items-center gap-[6px] h-[28px] pl-3 pr-2 rounded-full border-0 bg-transparent text-[var(--text)] text-[13px] leading-none cursor-pointer select-none transition-colors duration-150 ease-out hover:enabled:bg-[var(--btn-bg)] data-[popup-open]:bg-[var(--btn-bg)] disabled:opacity-45 disabled:cursor-not-allowed"
       >
         {current?.icon ? (
           <span className="inline-flex items-center justify-center text-[var(--muted)] shrink-0">
