@@ -31,17 +31,11 @@ import {
   DESKTOP_LOCAL_TOOLS_HINT,
   DESKTOP_LOCAL_TOOL_NAMES,
   LIVE_INTERACTIONS_API_BASE,
-  MAX_VOICE_PROFILE_EMBEDDINGS,
-  SPEAKER_EMBEDDING_MODEL_ID,
   formatDesktopContextHint,
-  summarizeVoiceProfile,
-  validateVoiceEmbeddings,
   type DesktopClientAction,
   type DesktopContext,
   type DiscoveredTv,
-  type SpeakerConversationState,
   type SyncedTvConfig,
-  type VoiceProfile,
 } from '@eevee/shared';
 import { BackendClient, BackendHttpError, type CloudComputerConfig } from './backend-client.js';
 import { ChatService } from './chat/service.js';
@@ -59,7 +53,6 @@ import type {
   OrbUpdatePayload,
   RendererStateReport,
   SettingsTab,
-  SpeakerEngineState,
   WakeWordEngineState,
 } from './bridge.js';
 import { loadDesktopConfig } from './config.js';
@@ -115,13 +108,6 @@ import { TrayController } from './tray.js';
 import { UpdateController, type AutoUpdaterLike, type UpdateStatus } from './updater.js';
 import { HeyGranolaWakeWordEngine } from './wakeword/kws-engine.js';
 import { downloadKwsModel, findExistingKwsModel } from './wakeword/model-manager.js';
-import { downloadSpeakerModels, findExistingSpeakerModels } from './speaker/model-manager.js';
-import {
-  LiveSpeakerPipeline,
-  OnnxSpeakerEngine,
-  WakeAudioRingBuffer,
-} from './speaker/onnx-engine.js';
-import { VoiceProfileStore } from './speaker/profile-store.js';
 
 /**
  * Electron main process for Granola (macOS native menu-bar duplex voice app).
@@ -198,22 +184,6 @@ let orbHideTimer: NodeJS.Timeout | undefined;
 let wakeEngine: HeyGranolaWakeWordEngine | undefined;
 let wakeStatus: WakeWordEngineState = { status: 'loading', detail: 'Initializing wake word…' };
 let wakeDownloadInFlight: Promise<WakeWordEngineState> | undefined;
-let voiceProfileStore: VoiceProfileStore | undefined;
-let speakerEngine: OnnxSpeakerEngine | undefined;
-let speakerStatus: SpeakerEngineState = { status: 'loading', detail: 'Initializing voice recognition…' };
-let speakerDownloadInFlight: Promise<SpeakerEngineState> | undefined;
-const wakeAudioRing = new WakeAudioRingBuffer(2_600);
-const speakerPipeline = new LiveSpeakerPipeline({
-  onContextHint: (hint, state) => {
-    sendToRenderer('granola:speaker-context-hint', { hint, state });
-  },
-  onStateChange: (state) => {
-    sendToRenderer('granola:speaker-state-changed', state);
-  },
-  onLog: (msg) => {
-    debugLog.record('info', 'app', msg);
-  },
-});
 let confirmationPoll: NodeJS.Timeout | undefined;
 let cloudSyncTimer: NodeJS.Timeout | undefined;
 let tvDiscoveryTimer: NodeJS.Timeout | undefined;
@@ -279,9 +249,7 @@ function sendToRenderer(channel: string, ...args: unknown[]): void {
     settingsWindow.webContents.send(channel, ...args);
   }
   if (
-    (channel === 'granola:update-status' ||
-      channel === 'granola:api-key-changed' ||
-      channel === 'granola:speaker-engine-status') &&
+    (channel === 'granola:update-status' || channel === 'granola:api-key-changed') &&
     chatWindow !== undefined &&
     !chatWindow.isDestroyed()
   ) {
@@ -1168,116 +1136,6 @@ async function initWakeWordEngine(allowDownload: boolean): Promise<WakeWordEngin
   }
 }
 
-function setSpeakerStatus(next: SpeakerEngineState): void {
-  speakerStatus = next;
-  sendToRenderer('granola:speaker-engine-status', next);
-}
-
-async function initSpeakerEngine(allowDownload: boolean): Promise<SpeakerEngineState> {
-  if (speakerEngine?.isReady) {
-    setSpeakerStatus({ status: 'ready' });
-    return { status: 'ready' };
-  }
-  if (speakerDownloadInFlight !== undefined) return speakerDownloadInFlight;
-
-  const task = (async (): Promise<SpeakerEngineState> => {
-    const userDataDir = app.getPath('userData');
-    const explicitDir = process.env.EEVEE_SPEAKER_MODEL_DIR?.trim();
-
-    let modelPaths = findExistingSpeakerModels({
-      resourcesPath: process.resourcesPath,
-      userDataDir,
-      ...(explicitDir !== undefined && explicitDir !== '' ? { explicitDir } : {}),
-    });
-
-    if (modelPaths === undefined) {
-      if (!allowDownload) {
-        const missing: SpeakerEngineState = {
-          status: 'unavailable',
-          detail: 'Voice recognition models not downloaded yet.',
-        };
-        setSpeakerStatus(missing);
-        return missing;
-      }
-
-      setSpeakerStatus({
-        status: 'downloading',
-        percent: 0,
-        detail: 'Downloading offline voice recognition models (~30 MB)…',
-      });
-      try {
-        modelPaths = await downloadSpeakerModels(join(userDataDir, 'models', 'speaker'), (progress) => {
-          const label = progress.stage === 'vad' ? 'voice detector' : 'speaker model';
-          setSpeakerStatus({
-            status: 'downloading',
-            percent: progress.percent,
-            detail:
-              progress.percent !== null
-                ? `Downloading ${label} (${progress.percent}%)…`
-                : `Downloading ${label}…`,
-          });
-        });
-      } catch (error) {
-        const failed: SpeakerEngineState = {
-          status: 'unavailable',
-          detail: error instanceof Error ? error.message : String(error),
-        };
-        setSpeakerStatus(failed);
-        return failed;
-      }
-    }
-
-    try {
-      speakerEngine?.dispose();
-      const engine = new OnnxSpeakerEngine(modelPaths);
-      engine.init();
-      speakerEngine = engine;
-      speakerPipeline.attachEngine(engine);
-      setSpeakerStatus({ status: 'ready' });
-      return { status: 'ready' };
-    } catch (error) {
-      const failed: SpeakerEngineState = {
-        status: 'unavailable',
-        detail: error instanceof Error ? error.message : String(error),
-      };
-      setSpeakerStatus(failed);
-      return failed;
-    }
-  })();
-
-  speakerDownloadInFlight = task;
-  try {
-    return await task;
-  } finally {
-    speakerDownloadInFlight = undefined;
-  }
-}
-
-async function syncVoiceProfileFromCloud(): Promise<void> {
-  if (!voiceProfileStore) return;
-  const local = voiceProfileStore.get();
-  if (local) {
-    speakerPipeline.setOwnerProfile(local);
-  }
-  if (store.getCloudSession() === undefined) return;
-  try {
-    const res = await backend.getVoiceProfile();
-    if (res?.profile && res.profile.embeddings.length > 0) {
-      if (!local || res.profile.updatedAt >= local.updatedAt) {
-        const saved = voiceProfileStore.save(res.profile);
-        speakerPipeline.setOwnerProfile(saved);
-      } else {
-        // Local profile is newer -> push up to cloud.
-        await backend.saveVoiceProfile(local).catch(() => undefined);
-      }
-    } else if (local) {
-      await backend.saveVoiceProfile(local).catch(() => undefined);
-    }
-  } catch {
-    // Offline or older server without voice-profile route; keep local store.
-  }
-}
-
 async function createSettingsWindow(): Promise<BrowserWindow> {
   const iconPath = resolveAppIconPath();
   const win = new BrowserWindow({
@@ -1739,30 +1597,21 @@ function registerIpcHandlers(): void {
     const combinedContextHint = [mcpToolset.contextHint, ...localReflexHints].filter(Boolean).join(' ');
     const desktopContext = buildDesktopContext({ window: await currentActiveWindow() });
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const voiceProfile = voiceProfileStore?.get() ?? null;
-    const cloudUser = store.getCloudSession();
-    const ownerName = voiceProfile?.label || cloudUser?.name?.split(/\s+/)[0] || 'the account owner';
-    const speakerRecognition = {
-      enabled: true,
-      ownerName,
-      enrolled: voiceProfile !== null && voiceProfile.embeddings.length > 0,
-      protectSensitiveTools: voiceProfile ? voiceProfile.requireVoiceAuth : false,
-    };
 
     // Primary path: mint the ephemeral voice grant from the cloud server so no Gemini API key is needed locally.
     // The cloud server automatically loads cross-device memory and registers memory tools.
-    if (cloudUser !== undefined) {
+    if (store.getCloudSession() !== undefined) {
       return backend.createLiveInteraction({
         model: settings.model,
         voice: settings.voice,
         timeZone,
         thinkingLevel: settings.thinkingLevel,
-        systemInstruction: buildEffectiveSystemInstruction(settings.systemInstruction, tools, {
-          toolContextHint: combinedContextHint,
-          speakerRecognition,
-        }),
+        systemInstruction: buildEffectiveSystemInstruction(
+          settings.systemInstruction,
+          tools,
+          combinedContextHint,
+        ),
         tools,
-        speakerRecognition,
         ...(opts?.sdpOffer ? { sdpOffer: opts.sdpOffer } : {}),
         ...(desktopContext ? { desktopContext } : {}),
       });
@@ -1780,9 +1629,7 @@ function registerIpcHandlers(): void {
       voice: settings.voice,
       timeZone,
       thinkingLevel: settings.thinkingLevel,
-      systemInstruction: buildEffectiveSystemInstruction(settings.systemInstruction, tools, {
-        speakerRecognition,
-      }),
+      systemInstruction: settings.systemInstruction,
       tools,
       toolContextHint: [combinedContextHint, formatDesktopContextHint(desktopContext)].filter(Boolean).join('\n\n'),
       ...(memoryContext !== undefined ? { memoryContext } : {}),
@@ -1826,34 +1673,6 @@ function registerIpcHandlers(): void {
       input: { callId: string; name: string; arguments: Record<string, unknown>; sessionId: string },
     ) => {
       try {
-        // Hard deterministic voice authorization gate: blocks purchases, delegated tasks,
-        // and private account/MCP tools whenever an owner voiceprint is enrolled and the
-        // triggering utterance did not match the owner above the strict threshold.
-        const voiceAuth = speakerPipeline.authorizeToolCall(input.name, input.arguments);
-        if (!voiceAuth.allowed) {
-          const ownerName = speakerPipeline.getState().ownerLabel || 'the account owner';
-          debugLog.record(
-            'warn',
-            'app',
-            `Voice auth blocked "${input.name}" (${voiceAuth.reason}, speaker=${voiceAuth.speakerLabel}, score=${voiceAuth.confidence}, voicedMs=${voiceAuth.voicedMs})`,
-          );
-          return {
-            isError: true,
-            result: {
-              ok: false,
-              error: 'voice_not_verified',
-              reason: voiceAuth.reason,
-              speakerRole: voiceAuth.speakerRole,
-              speakerLabel: voiceAuth.speakerLabel,
-              isFinancialOrIrreversible: voiceAuth.isFinancialOrIrreversible,
-              message:
-                voiceAuth.reason === 'guest_speaker'
-                  ? `Blocked: the speaker (${voiceAuth.speakerLabel}) is not ${ownerName}. Only ${ownerName}'s verified voice can authorize purchases, tasks, or private account actions.`
-                  : `Voice verification did not reach high confidence for ${ownerName} (${voiceAuth.reason}). Ask ${ownerName} to repeat the request clearly to authorize it.`,
-            },
-          };
-        }
-
         if (DESKTOP_LOCAL_TOOL_NAMES.has(input.name) && !mcpManager.hasQualifiedTool(input.name)) {
           const local = await executeDesktopLocalTool(input.name, input.arguments ?? {}, {
             clipboard,
@@ -1902,13 +1721,6 @@ function registerIpcHandlers(): void {
           toolName: input.name,
           toolInput: input.arguments,
           sessionId: input.sessionId,
-          voiceAuth: {
-            verified: voiceAuth.allowed,
-            speakerRole: voiceAuth.speakerRole,
-            speakerLabel: voiceAuth.speakerLabel,
-            confidence: voiceAuth.confidence,
-            voicedMs: voiceAuth.voicedMs,
-          },
         });
         if (
           input.name === 'delegate_task' &&
@@ -1996,159 +1808,7 @@ function registerIpcHandlers(): void {
       rawBytes.byteOffset % 4 === 0
         ? new Float32Array(rawBytes.buffer, rawBytes.byteOffset, Math.floor(rawBytes.byteLength / 4))
         : new Float32Array(rawBytes.slice().buffer);
-    wakeAudioRing.push(aligned);
     wakeEngine.processFrame(aligned, 16_000);
-  });
-
-  ipcMain.on('granola:call-audio', (_event, rawBytes: Uint8Array) => {
-    if (!(rawBytes instanceof Uint8Array) || rawBytes.byteLength < 4) return;
-    const aligned =
-      rawBytes.byteOffset % 4 === 0
-        ? new Float32Array(rawBytes.buffer, rawBytes.byteOffset, Math.floor(rawBytes.byteLength / 4))
-        : new Float32Array(rawBytes.slice().buffer);
-    speakerPipeline.processFrame(aligned);
-  });
-
-  ipcMain.on('granola:call-session-active', (_event, payload: { active?: boolean; trigger?: string }) => {
-    if (payload?.active) {
-      if (!speakerEngine?.isReady) {
-        void initSpeakerEngine(true);
-      }
-      const preAudio = payload.trigger === 'wake word' ? wakeAudioRing.snapshot() : undefined;
-      wakeAudioRing.clear();
-      speakerPipeline.startSession(preAudio);
-    } else {
-      speakerPipeline.stopSession();
-    }
-  });
-
-  ipcMain.on('granola:call-model-speaking', (_event, speaking: boolean) => {
-    speakerPipeline.setModelSpeaking(speaking === true);
-  });
-
-  ipcMain.on('granola:call-user-transcript', (_event, text: string) => {
-    if (typeof text === 'string' && text.trim()) {
-      speakerPipeline.noteUserTranscript(text);
-    }
-  });
-
-  ipcMain.on('granola:call-signoff-state', (_event, pending: boolean) => {
-    if (pending) speakerPipeline.noteSignOffStarted();
-    else speakerPipeline.clearSignOff();
-  });
-
-  ipcMain.handle('granola:voice-profile-status', async () => {
-    const profile = voiceProfileStore?.get() ?? null;
-    return {
-      engine: speakerStatus,
-      profile: summarizeVoiceProfile(profile),
-    };
-  });
-
-  ipcMain.handle('granola:ensure-speaker-models', () => initSpeakerEngine(true));
-
-  ipcMain.handle('granola:extract-speaker-embedding', async (_event, rawBytes: Uint8Array) => {
-    if (!(rawBytes instanceof Uint8Array) || rawBytes.byteLength < 4) {
-      return { ok: false, voicedMs: 0, error: 'Empty audio recording.' };
-    }
-    const status = await initSpeakerEngine(true);
-    if (status.status !== 'ready' || !speakerEngine?.isReady) {
-      return {
-        ok: false,
-        voicedMs: 0,
-        error: status.status === 'unavailable' ? status.detail : 'Voice recognition model is still loading.',
-      };
-    }
-    const aligned =
-      rawBytes.byteOffset % 4 === 0
-        ? new Float32Array(rawBytes.buffer, rawBytes.byteOffset, Math.floor(rawBytes.byteLength / 4))
-        : new Float32Array(rawBytes.slice().buffer);
-    return speakerEngine.extractFromClip(aligned, { minVoicedMs: 750 });
-  });
-
-  ipcMain.handle(
-    'granola:save-voice-profile',
-    async (
-      _event,
-      input: {
-        label?: string;
-        embeddings?: number[][];
-        dim?: number;
-        modelId?: string;
-        requireVoiceAuth?: boolean;
-        append?: boolean;
-      },
-    ) => {
-      if (!voiceProfileStore) {
-        return { ok: false, error: 'Voice profile store is not initialized.' };
-      }
-      const existing = input.append ? voiceProfileStore.get() : null;
-      const mergedEmbeddings = existing
-        ? [...existing.embeddings, ...(Array.isArray(input.embeddings) ? input.embeddings : [])].slice(
-            -MAX_VOICE_PROFILE_EMBEDDINGS,
-          )
-        : input.embeddings;
-      const valid = validateVoiceEmbeddings(mergedEmbeddings, input.dim ?? existing?.dim);
-      if (!valid.ok) {
-        return { ok: false, error: valid.error };
-      }
-      const cloudName = store.getCloudSession()?.name?.split(/\s+/)[0];
-      const profile: VoiceProfile = {
-        label: input.label?.trim() || existing?.label || cloudName || 'Owner',
-        modelId: input.modelId?.trim() || existing?.modelId || SPEAKER_EMBEDDING_MODEL_ID,
-        dim: valid.dim,
-        embeddings: valid.embeddings,
-        requireVoiceAuth: input.requireVoiceAuth ?? existing?.requireVoiceAuth ?? true,
-        updatedAt: Date.now(),
-      };
-      const saved = voiceProfileStore.save(profile);
-      speakerPipeline.setOwnerProfile(saved);
-      if (store.getCloudSession() !== undefined) {
-        await backend.saveVoiceProfile(saved).catch(() => undefined);
-      }
-      return { ok: true, profile: summarizeVoiceProfile(saved) };
-    },
-  );
-
-  ipcMain.handle('granola:set-voice-auth-required', async (_event, required: boolean) => {
-    if (!voiceProfileStore) return { ok: false };
-    const updated = voiceProfileStore.setRequireVoiceAuth(required === true);
-    speakerPipeline.setOwnerProfile(updated);
-    if (updated && store.getCloudSession() !== undefined) {
-      await backend.updateVoiceProfileSettings({ requireVoiceAuth: updated.requireVoiceAuth }).catch(() => undefined);
-    }
-    return { ok: Boolean(updated), profile: summarizeVoiceProfile(updated) };
-  });
-
-  ipcMain.handle('granola:clear-voice-profile', async () => {
-    voiceProfileStore?.clear();
-    speakerPipeline.setOwnerProfile(null);
-    if (store.getCloudSession() !== undefined) {
-      await backend.deleteVoiceProfile().catch(() => undefined);
-    }
-    return { ok: true };
-  });
-
-  ipcMain.handle('granola:test-voice-profile', async (_event, rawBytes: Uint8Array) => {
-    if (!(rawBytes instanceof Uint8Array) || rawBytes.byteLength < 4) {
-      return { ok: false, matched: false, similarity: 0, voicedMs: 0, label: '', error: 'Empty audio recording.' };
-    }
-    const status = await initSpeakerEngine(true);
-    if (status.status !== 'ready' || !speakerEngine?.isReady) {
-      return {
-        ok: false,
-        matched: false,
-        similarity: 0,
-        voicedMs: 0,
-        label: '',
-        error: status.status === 'unavailable' ? status.detail : 'Voice recognition model is still loading.',
-      };
-    }
-    const aligned =
-      rawBytes.byteOffset % 4 === 0
-        ? new Float32Array(rawBytes.buffer, rawBytes.byteOffset, Math.floor(rawBytes.byteLength / 4))
-        : new Float32Array(rawBytes.slice().buffer);
-    return speakerPipeline.testVoiceClip(aligned);
   });
 
   ipcMain.on('granola:wake-reset', () => {
@@ -2929,15 +2589,9 @@ if (!gotSingleInstanceLock) {
       console.warn(`[eevee] failed to register debug info shortcut: ${DEBUG_INFO_SHORTCUT}`);
     }
 
-    // Initialize local voiceprint store and sync with cloud when signed in.
-    voiceProfileStore = new VoiceProfileStore(app.getPath('userData'));
-    speakerPipeline.setOwnerProfile(voiceProfileStore.get());
-    void syncVoiceProfileFromCloud();
-
-    // Boot offline wake-word & speaker-recognition engines in the background (download once if missing).
+    // Boot offline wake-word engine in the background (downloads once if missing).
     if (process.env.EEVEE_SKIP_WAKEWORD !== '1') {
       void initWakeWordEngine(true);
-      void initSpeakerEngine(true);
     }
 
     const launchedHidden = process.argv.includes('--hidden');
@@ -2983,8 +2637,6 @@ if (!gotSingleInstanceLock) {
     if (orbHideTimer !== undefined) clearTimeout(orbHideTimer);
     desktopTvController?.close();
     desktopTimerManager?.dispose();
-    speakerPipeline.stopSession();
-    speakerEngine?.dispose();
     void localBridge?.close();
     computerTaskRunner?.dispose();
     chatService?.dispose();
