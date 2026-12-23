@@ -9,6 +9,13 @@ export interface IdleWatchdogOptions {
   timeoutMs: number;
   onSilence: () => void;
   /**
+   * Hard cap (ms) without semantic conversation activity (`noteActivity` /
+   * transcripts / model speech / tool calls), even if raw mic levels stay above
+   * `silenceThreshold` due to room noise, music, or TV.
+   * Defaults to `Math.max(timeoutMs * 2, 45_000)`.
+   */
+  maxNoActivityMs?: number;
+  /**
    * Normalized visualizer level (0..1) below which audio counts as silence.
    * Default 0.045 ignores steady room/fan noise while still detecting speech.
    */
@@ -22,26 +29,40 @@ export interface IdleWatchdogOptions {
 export class IdleWatchdog {
   private timer: ReturnType<typeof setInterval> | undefined;
   private lastSoundAt: number;
+  private lastActivityAt: number;
   private busyCount = 0;
   private timeoutMs: number;
+  private readonly explicitMaxNoActivityMs: number | undefined;
   private readonly threshold: number;
   private readonly pollIntervalMs: number;
   private readonly now: () => number;
 
   constructor(private readonly options: IdleWatchdogOptions) {
     this.timeoutMs = options.timeoutMs;
+    this.explicitMaxNoActivityMs = options.maxNoActivityMs;
     this.threshold = options.silenceThreshold ?? 0.045;
     this.pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 500);
     this.now = options.now ?? (() => Date.now());
-    this.lastSoundAt = this.now();
+    const startNow = this.now();
+    this.lastSoundAt = startNow;
+    this.lastActivityAt = startNow;
+  }
+
+  private get effectiveMaxNoActivityMs(): number {
+    return this.explicitMaxNoActivityMs ?? Math.max(this.timeoutMs * 2, 45_000);
   }
 
   start(): void {
     this.stop();
-    this.lastSoundAt = this.now();
+    const now = this.now();
+    this.lastSoundAt = now;
+    this.lastActivityAt = now;
     this.timer = globalThis.setInterval(() => {
       if (this.busyCount > 0) return;
-      if (this.now() - this.lastSoundAt >= this.timeoutMs) {
+      const current = this.now();
+      const soundIdle = current - this.lastSoundAt >= this.timeoutMs;
+      const activityIdle = current - this.lastActivityAt >= this.effectiveMaxNoActivityMs;
+      if (soundIdle || activityIdle) {
         this.stop();
         this.options.onSilence();
       }
@@ -60,7 +81,9 @@ export class IdleWatchdog {
    */
   beginBusy(): void {
     this.busyCount += 1;
-    this.lastSoundAt = this.now();
+    const now = this.now();
+    this.lastSoundAt = now;
+    this.lastActivityAt = now;
   }
 
   /** Resume silence tracking when a unit of work finishes, giving a fresh window. */
@@ -68,21 +91,25 @@ export class IdleWatchdog {
     if (this.busyCount > 0) {
       this.busyCount -= 1;
     }
-    this.lastSoundAt = this.now();
+    const now = this.now();
+    this.lastSoundAt = now;
+    this.lastActivityAt = now;
   }
 
   get isBusy(): boolean {
     return this.busyCount > 0;
   }
 
-  /** Call on every audio frame. Anything above the noise floor resets the clock. */
+  /** Call on every audio frame. Anything above the noise floor resets the sound clock (not the semantic activity cap). */
   noteLevel(level: number): void {
     if (level > this.threshold) this.lastSoundAt = this.now();
   }
 
   /** Call when the assistant speaks or emits transcript/status activity. */
   noteActivity(): void {
-    this.lastSoundAt = this.now();
+    const now = this.now();
+    this.lastSoundAt = now;
+    this.lastActivityAt = now;
   }
 
   stop(): void {

@@ -34,10 +34,18 @@ import {
   MEMORY_LIVE_TOOLS,
   SOFT_MEMORY_GUIDANCE_INSTRUCTION,
 } from '../memory/tools.js';
-import { DEFAULT_CHATGPT_MODEL } from '../openai/responses-chat.js';
 import { PROACTIVE_FOLLOW_THROUGH_GUIDANCE, PROACTIVE_LIVE_TOOLS } from '../proactive/tools.js';
 import { getSecret } from '../secrets.js';
 import { TokenNotConfiguredError } from '../token.js';
+
+/** Default Responses delegation model for GPT-Live (`gpt-5.4-mini` is ~3.3x cheaper and faster than `gpt-5.4`). */
+export const DEFAULT_GPT_LIVE_DELEGATION_MODEL = 'gpt-5.4-mini';
+/** Seconds of silence before GPT-Live drops from $0.05/min active billing to $0.02/min WebRTC standby. */
+export const DEFAULT_GPT_LIVE_STANDBY_IDLE_SECONDS = 10;
+/** Cap per-tool description length sent in OpenAI voice schemas to reduce delegated input tokens. */
+export const MAX_OPENAI_TOOL_DESCRIPTION_CHARS = 240;
+/** Upper bound on output tokens (including low-effort reasoning) per delegated voice turn. */
+export const DEFAULT_GPT_LIVE_MAX_OUTPUT_TOKENS = 1024;
 
 export {
   VoicePostHangupQueue,
@@ -359,17 +367,21 @@ export async function createCloudLiveInteraction(
       : undefined,
   );
   const staticVoiceInstruction = buildEffectiveVoiceSystemInstruction(baseInstruction, mergedTools);
+  const staticSections = [
+    staticVoiceInstruction,
+    SEND_CHAT_MESSAGE_GUIDANCE,
+    PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
+    POST_HANGUP_FOLLOW_THROUGH_GUIDANCE,
+    CLARIFICATION_GUIDANCE_INSTRUCTION,
+    memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
+  ];
+  const semiStaticSections = [baseToolContextHint, desktopCuaHint, tvDevicesHint, desktopLocalToolsHint];
+  const volatileSections = [timeContext, ambientContext, desktopContextHint];
+
   const effectiveSystemInstruction = assemblePromptSections({
-    staticSections: [
-      staticVoiceInstruction,
-      SEND_CHAT_MESSAGE_GUIDANCE,
-      PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
-      POST_HANGUP_FOLLOW_THROUGH_GUIDANCE,
-      CLARIFICATION_GUIDANCE_INSTRUCTION,
-      memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
-    ],
-    semiStaticSections: [baseToolContextHint, desktopCuaHint, tvDevicesHint, desktopLocalToolsHint],
-    volatileSections: [timeContext, ambientContext, desktopContextHint],
+    staticSections,
+    semiStaticSections,
+    volatileSections,
   });
 
   const combinedMemoryContext = [
@@ -388,12 +400,18 @@ export async function createCloudLiveInteraction(
       : DEFAULT_OPENAI_VOICE;
     const openAiTools = mergedTools
       .filter((t) => t.type === 'function' && typeof t.name === 'string')
-      .map((t) => ({
-        type: 'function',
-        name: t.name,
-        description: typeof t.description === 'string' ? t.description : t.name,
-        parameters: sanitizeParametersForOpenAi(t.parameters),
-      }));
+      .map((t) => {
+        const rawDesc = typeof t.description === 'string' ? t.description.replace(/\s+/g, ' ').trim() : String(t.name);
+        return {
+          type: 'function',
+          name: t.name,
+          description:
+            rawDesc.length > MAX_OPENAI_TOOL_DESCRIPTION_CHARS
+              ? `${rawDesc.slice(0, MAX_OPENAI_TOOL_DESCRIPTION_CHARS - 1).trimEnd()}…`
+              : rawDesc,
+          parameters: sanitizeParametersForOpenAi(t.parameters),
+        };
+      });
     // OpenAI's Responses API defaults `strict` to `true` on function tools, which rejects
     // optional parameters and schemas without `additionalProperties: false` (including all
     // built-in and MCP tools), causing async `responses_validation_failed` in GPT-Live.
@@ -401,7 +419,13 @@ export async function createCloudLiveInteraction(
       ...t,
       strict: false,
     }));
-    const fullInstructions = [effectiveSystemInstruction, combinedMemoryContext].filter(Boolean).join('\n\n');
+    // Keep memory/continuity BEFORE volatile time/weather/window context so OpenAI's
+    // prompt cache (90% off cached input) stays warm across turns and sessions.
+    const fullInstructions = assemblePromptSections({
+      staticSections,
+      semiStaticSections: [...semiStaticSections, combinedMemoryContext],
+      volatileSections,
+    });
 
     if (isOpenAiGptLiveModel(model)) {
       const sdpOffer = typeof input.sdpOffer === 'string' ? input.sdpOffer : '';
@@ -411,9 +435,15 @@ export async function createCloudLiveInteraction(
         );
       }
 
+      const delegationModel = env.GPT_LIVE_DELEGATION_MODEL?.trim() || DEFAULT_GPT_LIVE_DELEGATION_MODEL;
       const gptLiveFrontendHint =
-        'All connected MCP tools, sending messages to chat (send_chat_message), web search, memory tools, task delegation, and end_call are wired through your backend delegation. Whenever the user asks about a connected service/MCP tool, sending something to chat, current information, memory, or ending the call, immediately delegate to the backend instead of saying tools are unavailable or not wired.';
-      const liveFrontendInstructions = [fullInstructions, gptLiveFrontendHint].filter(Boolean).join('\n\n');
+        'Answer casual conversation, general knowledge, and anything already in your instructions or context (current date/time, approximate location, current local weather, memory) directly in voice WITHOUT delegating. ' +
+        'All connected MCP tools, sending messages to chat (send_chat_message), live web search, memory saves/lookups, timers/places/device control, task delegation, and end_call are wired through your backend delegation — only delegate when you actually need one of those tools or fresh live information, and never claim tools are unavailable.';
+      const liveFrontendInstructions = assemblePromptSections({
+        staticSections: [...staticSections, gptLiveFrontendHint],
+        semiStaticSections: [...semiStaticSections, combinedMemoryContext],
+        volatileSections,
+      });
 
       const liveRes = await fetchImpl('https://api.openai.com/v1/live/sessions', {
         method: 'POST',
@@ -430,17 +460,23 @@ export async function createCloudLiveInteraction(
                 voice: resolvedOpenAiVoice,
               },
             },
+            wake_policy: {
+              type: 'speech',
+            },
+            idle_timeout_s: DEFAULT_GPT_LIVE_STANDBY_IDLE_SECONDS,
             client: {
               data_channel: { allowed_server_events: GPT_LIVE_CLIENT_SERVER_EVENTS },
             },
             delegation: {
               type: 'responses',
               responses: {
-                model: DEFAULT_CHATGPT_MODEL,
+                model: delegationModel,
                 instructions:
                   fullInstructions ||
                   'Use tools when needed and return concise, grounded results for a spoken conversation.',
-                tools: [{ type: 'web_search' }, ...openAiResponsesTools],
+                reasoning: { effort: 'low' },
+                max_output_tokens: DEFAULT_GPT_LIVE_MAX_OUTPUT_TOKENS,
+                tools: [{ type: 'web_search', search_context_size: 'low' }, ...openAiResponsesTools],
                 tool_choice: 'auto',
                 parallel_tool_calls: true,
               },

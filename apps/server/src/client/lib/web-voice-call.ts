@@ -1,8 +1,21 @@
-import { TV_CONTROL_LIVE_TOOL, TV_CONTROL_TOOL_NAME } from '@eevee/shared';
+import { DEFAULT_IDLE_TIMEOUT_MS } from '@eevee/shared';
 import { api } from '../api.js';
-import { controlLocalTv, getLocalBridgeStatus, type LocalBridgeStatus } from '../local-tv.js';
 
 export type WebVoicePhase = 'idle' | 'connecting' | 'live';
+
+const EXPLICIT_HANG_UP =
+  /(?:^|[\s,¡!¿?.;:])(?:hang up|end(?: the)? call|close(?: the)? call|stop listening|colgar|cuelga(?:le)?|cu[eé]lgale|cuelga(?: la)? llamada|termina(?:r)?(?: la)? llamada|cierra(?: la)? llamada|corta(?:r)?(?: la)? llamada|deja de escuchar|(?:ya )?puedes colgar)(?=$|[\s,!.?.;:])/i;
+
+const EXPLICIT_SIGN_OFF =
+  /(?:^|[\s,¡!¿?.;:])(?:thanks (?:eevee|granola)|thank you (?:eevee|granola)|gracias (?:eevee|granola)|that'?s all|that is all|we'?re done|i'?m done|goodbye|bye (?:eevee|granola)|bye[- ]?bye|see ya|talk(?: to you)? later|catch you later|good ?night(?: (?:eevee|granola))?|adi[oó]s|chao|chau|hasta luego|hasta pronto|nos vemos|ya es todo|eso es todo|hablamos luego|hablamos pronto|buenas noches(?: (?:eevee|granola))?)(?=$|[\s,!.?.;:])/i;
+
+const FAREWELL_CORE =
+  '(?:bye[- ]?bye|bye|goodbye|talk(?: to you)? (?:later|soon)|speak(?: to you)? (?:later|soon)|chat (?:later|soon)|see (?:ya|you)(?: (?:later|soon))?|catch you later|take care|have a (?:good|great|nice) (?:one|day|night|evening)|good ?night|later|adi[oó]s|chao|chau|nos vemos|hasta luego|hasta pronto|cu[ií]date|que descanses|buenas noches|hablamos (?:luego|pronto))';
+
+const MODEL_FAREWELL = new RegExp(
+  `^[¡!]*(?:(?:oh|ok|okay|okey|alright|all right|cool|great|awesome|perfect|perfecto|got it|sounds good|sure|no problem|anytime|you'?re welcome|of course|happy to help|listo|claro|sale|vale|con gusto|de nada|por supuesto|bueno)[,!¡.\\s]+)*${FAREWELL_CORE}(?:[,!¡.\\s]+${FAREWELL_CORE})*(?:\\s+(?:for now|then|por ahora)|,\\s*[\\p{L}][\\p{L}'-]{0,20})?[.!?\\u2026]*$`,
+  'iu',
+);
 
 interface CloudLiveGrant {
   provider: 'gemini' | 'openai';
@@ -63,23 +76,18 @@ function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 1500, candidateG
 /**
  * Connects a live WebRTC voice call directly from the web browser to Eevee's
  * `/v1/live/interactions` endpoint (OpenAI GPT-Live / Realtime) and wires
- * cloud tool execution (`/v1/tools/call`) + `end_call`.
+ * cloud tool execution (`/v1/tools/call`) + `end_call` + idle auto-close.
  */
 export async function startWebVoiceCall(opts: {
   onPhaseChange: (phase: WebVoicePhase) => void;
   onError?: (message: string) => void;
+  idleTimeoutMs?: number;
 }): Promise<WebVoiceCallHandle> {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('Microphone access is not available in this browser.');
   }
 
   opts.onPhaseChange('connecting');
-
-  // Probe the local desktop bridge in parallel with mic access so LAN TV control works from web voice with zero added latency.
-  const localBridgePromise: Promise<LocalBridgeStatus> = getLocalBridgeStatus(undefined, 700).catch(() => ({
-    reachable: false,
-    port: null,
-  }));
 
   let mediaStream: MediaStream;
   try {
@@ -106,13 +114,48 @@ export async function startWebVoiceCall(opts: {
   audioEl.style.display = 'none';
   document.body.appendChild(audioEl);
 
+  for (const track of mediaStream.getTracks()) {
+    pc.addTrack(track, mediaStream);
+  }
+
+  const dc = pc.createDataChannel('oai-events');
+  const sendDc = (payload: Record<string, unknown>) => {
+    if (dc.readyState === 'open') {
+      dc.send(JSON.stringify(payload));
+    }
+  };
+
+  const idleTimeoutMs = Math.max(10_000, Math.min(120_000, opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS));
   let closed = false;
   let interactionId = `web_${Date.now()}`;
-  let localBridgePort: number | null = null;
+  let lastActivityAt = Date.now();
+  let activeToolCalls = 0;
+  let idleInterval: number | undefined;
+  let autoCloseTimer: number | undefined;
+  const transcriptBuffers: Record<'user' | 'model', { text: string; timer: number | undefined }> = {
+    user: { text: '', timer: undefined },
+    model: { text: '', timer: undefined },
+  };
+
+  const clearAutoClose = () => {
+    if (autoCloseTimer !== undefined) {
+      window.clearTimeout(autoCloseTimer);
+      autoCloseTimer = undefined;
+    }
+  };
 
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    clearAutoClose();
+    if (idleInterval !== undefined) {
+      window.clearInterval(idleInterval);
+      idleInterval = undefined;
+    }
+    if (transcriptBuffers.user.timer !== undefined) window.clearTimeout(transcriptBuffers.user.timer);
+    if (transcriptBuffers.model.timer !== undefined) window.clearTimeout(transcriptBuffers.model.timer);
+    window.removeEventListener('pagehide', onPageUnload);
+    window.removeEventListener('beforeunload', onPageUnload);
     for (const track of mediaStream.getTracks()) {
       try {
         track.stop();
@@ -135,6 +178,73 @@ export async function startWebVoiceCall(opts: {
     opts.onPhaseChange('idle');
   };
 
+  const sendCloseAndCleanup = (graceMs = 250) => {
+    if (closed) return;
+    if (dc.readyState === 'open') {
+      try {
+        dc.send(JSON.stringify({ type: 'session.close' }));
+      } catch {
+        // ignore
+      }
+      if (graceMs > 0) {
+        window.setTimeout(cleanup, graceMs);
+        return;
+      }
+    }
+    cleanup();
+  };
+
+  function onPageUnload() {
+    sendCloseAndCleanup(0);
+  }
+  window.addEventListener('pagehide', onPageUnload);
+  window.addEventListener('beforeunload', onPageUnload);
+
+  const scheduleAutoClose = (delayMs: number) => {
+    if (closed) return;
+    clearAutoClose();
+    autoCloseTimer = window.setTimeout(() => {
+      autoCloseTimer = undefined;
+      sendCloseAndCleanup(250);
+    }, delayMs);
+  };
+
+  const flushTranscriptTurn = (source: 'user' | 'model') => {
+    const buf = transcriptBuffers[source];
+    if (buf.timer !== undefined) {
+      window.clearTimeout(buf.timer);
+      buf.timer = undefined;
+    }
+    const text = buf.text.trim();
+    buf.text = '';
+    if (!text || closed) return;
+
+    if (source === 'user') {
+      if (EXPLICIT_HANG_UP.test(text)) {
+        scheduleAutoClose(700);
+      } else if (EXPLICIT_SIGN_OFF.test(text)) {
+        scheduleAutoClose(1_500);
+      }
+    } else if (source === 'model') {
+      if (autoCloseTimer !== undefined) {
+        scheduleAutoClose(350);
+      } else if (activeToolCalls === 0 && MODEL_FAREWELL.test(text)) {
+        scheduleAutoClose(350);
+      }
+    }
+  };
+
+  const startIdleWatchdog = () => {
+    lastActivityAt = Date.now();
+    if (idleInterval !== undefined) return;
+    idleInterval = window.setInterval(() => {
+      if (closed || activeToolCalls > 0) return;
+      if (Date.now() - lastActivityAt >= idleTimeoutMs) {
+        sendCloseAndCleanup(250);
+      }
+    }, 1000);
+  };
+
   pc.ontrack = (event) => {
     const stream = event.streams[0] ?? (event.track ? new MediaStream([event.track]) : null);
     if (stream) {
@@ -149,19 +259,11 @@ export async function startWebVoiceCall(opts: {
     }
   };
 
-  for (const track of mediaStream.getTracks()) {
-    pc.addTrack(track, mediaStream);
-  }
-
-  const dc = pc.createDataChannel('oai-events');
-  const sendDc = (payload: Record<string, unknown>) => {
-    if (dc.readyState === 'open') {
-      dc.send(JSON.stringify(payload));
-    }
-  };
-
   dc.onopen = () => {
-    if (!closed) opts.onPhaseChange('live');
+    if (!closed) {
+      startIdleWatchdog();
+      opts.onPhaseChange('live');
+    }
   };
 
   dc.onclose = () => {
@@ -169,6 +271,7 @@ export async function startWebVoiceCall(opts: {
   };
 
   const handleToolCall = async (callId: string, name: string, args: Record<string, unknown>) => {
+    lastActivityAt = Date.now();
     if (name === 'end_call') {
       if (callId) {
         sendDc({
@@ -177,37 +280,32 @@ export async function startWebVoiceCall(opts: {
           item: { type: 'function_call_output', call_id: callId, output: JSON.stringify({ ok: true }) },
         });
       }
-      window.setTimeout(() => {
-        if (!closed) {
-          sendDc({ type: 'session.close' });
-          window.setTimeout(cleanup, 350);
-        }
-      }, 1200);
+      scheduleAutoClose(1_200);
       return;
     }
 
+    clearAutoClose();
+    activeToolCalls += 1;
     let output: string;
     try {
-      if (name === TV_CONTROL_TOOL_NAME && localBridgePort !== null) {
-        const res = await controlLocalTv(localBridgePort, args);
-        output = JSON.stringify(res);
-      } else {
-        const res = await api<unknown>('/v1/tools/call', {
-          method: 'POST',
-          body: JSON.stringify({
-            toolName: name,
-            input: args,
-            callId,
-            sessionId: interactionId,
-          }),
-        });
-        output = typeof res === 'string' ? res : JSON.stringify(res ?? { ok: true });
-      }
+      const res = await api<unknown>('/v1/tools/call', {
+        method: 'POST',
+        body: JSON.stringify({
+          toolName: name,
+          input: args,
+          callId,
+          sessionId: interactionId,
+        }),
+      });
+      output = typeof res === 'string' ? res : JSON.stringify(res ?? { ok: true });
     } catch (err) {
       output = JSON.stringify({
         ok: false,
         error: err instanceof Error ? err.message : 'Tool execution failed',
       });
+    } finally {
+      activeToolCalls = Math.max(0, activeToolCalls - 1);
+      lastActivityAt = Date.now();
     }
 
     if (!closed && callId) {
@@ -233,11 +331,33 @@ export async function startWebVoiceCall(opts: {
     const type = typeof ev.type === 'string' ? ev.type : '';
 
     if (type === 'session.started' || type === 'session.created' || type === 'session.updated') {
-      if (!closed) opts.onPhaseChange('live');
+      if (!closed) {
+        startIdleWatchdog();
+        opts.onPhaseChange('live');
+      }
+      return;
+    }
+
+    if (type === 'session.input_transcript.delta' || type === 'session.output_transcript.delta') {
+      const delta = typeof ev.delta === 'string' ? ev.delta : '';
+      if (delta) {
+        lastActivityAt = Date.now();
+        const source: 'user' | 'model' = type === 'session.input_transcript.delta' ? 'user' : 'model';
+        const other: 'user' | 'model' = source === 'user' ? 'model' : 'user';
+        if (source === 'user' && autoCloseTimer !== undefined) {
+          clearAutoClose();
+        }
+        flushTranscriptTurn(other);
+        const buf = transcriptBuffers[source];
+        buf.text += delta;
+        if (buf.timer !== undefined) window.clearTimeout(buf.timer);
+        buf.timer = window.setTimeout(() => flushTranscriptTurn(source), 900);
+      }
       return;
     }
 
     if (type === 'response.event' && ev.event && typeof ev.event === 'object') {
+      lastActivityAt = Date.now();
       const nested = ev.event as Record<string, unknown>;
       if (nested.type === 'response.output_item.done' && nested.item && typeof nested.item === 'object') {
         const item = nested.item as Record<string, unknown>;
@@ -277,11 +397,7 @@ export async function startWebVoiceCall(opts: {
   try {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    const [, localBridge] = await Promise.all([waitForIceGathering(pc), localBridgePromise]);
-    const hasLocalTv = Boolean(localBridge.reachable && localBridge.port !== null && localBridge.tv?.configured);
-    if (hasLocalTv) {
-      localBridgePort = localBridge.port;
-    }
+    await waitForIceGathering(pc);
 
     const sdpOffer = pc.localDescription?.sdp || offer.sdp || '';
     if (!sdpOffer.trim()) {
@@ -295,12 +411,6 @@ export async function startWebVoiceCall(opts: {
         sdpOffer,
         language: navigator.language,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        ...(hasLocalTv
-          ? {
-              tools: [TV_CONTROL_LIVE_TOOL],
-              desktopContext: { capabilities: ['tv_control'] },
-            }
-          : {}),
       }),
     });
 

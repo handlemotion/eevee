@@ -394,11 +394,12 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
     model: 'gpt-live-1.2',
     voice: 'marin',
     sdpOffer: 'v=0\r\ns=offer\r\n',
+    memoryContext: 'User prefers concise spoken answers.',
     tools: [
       {
         type: 'function',
         name: 'mcp_wok_list_items',
-        description: '[wok] List items',
+        description: `[wok] List items ${'x'.repeat(400)}`,
         parameters: {
           type: 'object',
           properties: {
@@ -417,6 +418,8 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
   const transport = calls[0]!.body.transport as Record<string, unknown>;
   assert.equal(session.model, 'gpt-live-1.2');
   assert.deepEqual(session.audio, { output: { voice: 'marin' } });
+  assert.deepEqual(session.wake_policy, { type: 'speech' });
+  assert.equal(session.idle_timeout_s, 10);
   // Events that echo the session config carry every tool schema and overflow the data channel.
   const { data_channel: dataChannel } = session.client as {
     data_channel: { allowed_server_events: Array<{ type: string; response_event?: string }> };
@@ -433,13 +436,29 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
   );
   const delegation = session.delegation as {
     type: string;
-    responses: { tools: Array<Record<string, unknown>> };
+    responses: {
+      model: string;
+      instructions: string;
+      reasoning?: { effort: string };
+      max_output_tokens?: number;
+      tools: Array<Record<string, unknown>>;
+    };
   };
   assert.equal(delegation.type, 'responses');
+  assert.equal(delegation.responses.model, 'gpt-5.4-mini');
+  assert.deepEqual(delegation.responses.reasoning, { effort: 'low' });
+  assert.equal(delegation.responses.max_output_tokens, 1024);
+  // Semi-static memory must appear before volatile Current local time so prompt caching stays warm.
+  const memIdx = delegation.responses.instructions.indexOf('User prefers concise spoken answers.');
+  const timeIdx = delegation.responses.instructions.indexOf('Current local time:');
+  assert.ok(memIdx >= 0 && timeIdx > memIdx, 'memory context should precede volatile time context');
+  const webSearchTool = delegation.responses.tools.find((t) => t.type === 'web_search');
+  assert.deepEqual(webSearchTool, { type: 'web_search', search_context_size: 'low' });
   const fnTools = delegation.responses.tools.filter((t) => t.type === 'function');
   assert.equal(fnTools.length >= 2, true);
   for (const fnTool of fnTools) {
     assert.equal(fnTool.strict, false);
+    assert.ok(typeof fnTool.description === 'string' && fnTool.description.length <= 240);
   }
   const wokTool = fnTools.find((t) => t.name === 'mcp_wok_list_items');
   assert.ok(wokTool);

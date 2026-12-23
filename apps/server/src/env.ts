@@ -37,6 +37,7 @@ export interface Env {
   EMAIL_FROM?: string;
   ALLOWED_ORIGIN?: string;
   LIVE_MODEL?: string;
+  GPT_LIVE_DELEGATION_MODEL?: string;
   CHAT_MODEL?: string;
   CHATGPT_MODEL?: string;
   CODEX_MODEL?: string;

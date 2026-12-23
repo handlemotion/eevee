@@ -2649,9 +2649,15 @@ app.post('/v1/chat/stream', async (c) => {
     resolveOpenAiApiKey(c.env, user.id).catch(() => undefined),
     resolveVoiceKey(c.env, user.id).catch(() => undefined),
   ]);
-  const chatgptAccessToken = chatgptOAuthToken || openAiApiKey;
   const parsedSettings = parseSettingsJson(settingsRow?.settings_json);
   const accountSettings = normalizeAccountSettings(parsedSettings);
+  // In `auto` mode, prefer ChatGPT OAuth (subscription), then Gemini API key, and only fall back
+  // to paid OPENAI_API_KEY when no Gemini key is configured (so adding OPENAI_API_KEY for GPT-Live
+  // voice does not silently bill text chat to gpt-5.4).
+  const chatgptAccessToken =
+    accountSettings.chatEngine === 'chatgpt'
+      ? chatgptOAuthToken || openAiApiKey
+      : chatgptOAuthToken || (!resolvedGeminiKey ? openAiApiKey : undefined);
   const useChatGpt =
     Boolean(chatgptAccessToken) &&
     (accountSettings.chatEngine === 'chatgpt' || accountSettings.chatEngine === 'auto');

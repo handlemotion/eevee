@@ -245,6 +245,18 @@ test('connectOpenAiLive exchanges WebRTC SDP via /v1/live/sessions and translate
     }),
   });
 
+  // Normal tool results trigger response.create so GPT-Live can speak the tool result.
+  await connection.send({
+    event_type: 'function_result',
+    call_id: 'call_timer_1',
+    name: 'set_timer',
+    result: { ok: true },
+  } as never);
+
+  assert.equal(sentMessages[0]?.type, 'response.item.create');
+  assert.equal(sentMessages[1]?.type, 'response.create');
+
+  // end_call must NOT emit response.create (which would trigger an extra billed backend turn right at hangup).
   await connection.send({
     event_type: 'function_result',
     call_id: 'call_end_1',
@@ -252,12 +264,12 @@ test('connectOpenAiLive exchanges WebRTC SDP via /v1/live/sessions and translate
     result: { ended: true },
   } as never);
 
-  assert.equal(sentMessages[0]?.type, 'response.item.create');
-  assert.equal(sentMessages[1]?.type, 'response.create');
+  assert.equal(sentMessages[2]?.type, 'response.item.create');
+  assert.equal(sentMessages.length, 3);
 
   // Graceful close sends session.close and closes cleanly when session.closed arrives.
   const completePromise = connection.complete();
-  assert.equal(sentMessages[2]?.type, 'session.close');
+  assert.equal(sentMessages[3]?.type, 'session.close');
   dcHandlers.onmessage?.({ data: JSON.stringify({ type: 'session.closed', reason: 'close_requested' }) });
   await completePromise;
   await collectDone;

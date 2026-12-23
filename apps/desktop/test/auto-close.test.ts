@@ -475,6 +475,40 @@ test('IdleWatchdog suspends silence timeout while busy and resets countdown afte
   assert.equal(silenceCount, 1);
 });
 
+test('IdleWatchdog fires onSilence after maxNoActivityMs even when noisy mic keeps calling noteLevel', async () => {
+  let fakeNow = 20_000;
+  let silenceCount = 0;
+
+  const watchdog = new IdleWatchdog({
+    timeoutMs: 1_000,
+    maxNoActivityMs: 2_000,
+    pollIntervalMs: 30,
+    now: () => fakeNow,
+    onSilence: () => {
+      silenceCount += 1;
+    },
+  });
+
+  watchdog.start();
+  // Continuous room noise keeps noteLevel above threshold every 500ms, without any transcript/activity.
+  fakeNow += 800;
+  watchdog.noteLevel(0.2);
+  await sleep(50);
+  assert.equal(silenceCount, 0);
+
+  fakeNow += 800;
+  watchdog.noteLevel(0.2);
+  await sleep(50);
+  assert.equal(silenceCount, 0);
+
+  // Exceeding maxNoActivityMs (2000ms) fires onSilence even though noteLevel just fired.
+  fakeNow += 600;
+  watchdog.noteLevel(0.2);
+  await sleep(70);
+  watchdog.stop();
+  assert.equal(silenceCount, 1);
+});
+
 test('LiveSession keeps watchdog busy during long tool calls and blocks premature auto-close', async () => {
   const fake = createFakeConnection();
   let fakeNow = 50_000;

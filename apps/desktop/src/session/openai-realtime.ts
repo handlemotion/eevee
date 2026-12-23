@@ -269,6 +269,7 @@ export async function connectOpenAiRealtime(
       const eventType = typeof ev.event_type === 'string' ? ev.event_type : '';
       if (eventType === 'function_result' || typeof ev.call_id === 'string') {
         const callId = typeof ev.call_id === 'string' ? ev.call_id : '';
+        const toolName = typeof ev.name === 'string' ? ev.name : '';
         const scheduling = typeof ev.scheduling === 'string' ? ev.scheduling : 'WHEN_IDLE';
         const output =
           typeof ev.result === 'string' ? ev.result : JSON.stringify(ev.result ?? { ok: true });
@@ -281,7 +282,7 @@ export async function connectOpenAiRealtime(
               output,
             },
           });
-          if (scheduling !== 'SILENT') {
+          if (scheduling !== 'SILENT' && toolName !== 'end_call') {
             sendDc({ type: 'response.create' });
           }
         }
@@ -618,6 +619,7 @@ export async function connectOpenAiLive(
       const eventType = typeof ev.event_type === 'string' ? ev.event_type : '';
       if (eventType === 'function_result' || typeof ev.call_id === 'string') {
         const callId = typeof ev.call_id === 'string' ? ev.call_id : '';
+        const toolName = typeof ev.name === 'string' ? ev.name : '';
         const scheduling = typeof ev.scheduling === 'string' ? ev.scheduling : 'WHEN_IDLE';
         const output =
           typeof ev.result === 'string' ? ev.result : JSON.stringify(ev.result ?? { ok: true });
@@ -631,7 +633,7 @@ export async function connectOpenAiLive(
               output,
             },
           });
-          if (scheduling !== 'SILENT') {
+          if (scheduling !== 'SILENT' && toolName !== 'end_call') {
             sendDc({
               type: 'response.create',
               event_id: makeEventId('continue'),

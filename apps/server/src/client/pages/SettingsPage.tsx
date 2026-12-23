@@ -1053,13 +1053,13 @@ export function SettingsPage({
   const chatEngine = accountSettings.chatEngine ?? 'auto';
   const chatResolvedOpenAi =
     chatEngine === 'chatgpt' ||
-    (chatEngine === 'auto' && (Boolean(chatgpt?.connected) || hasOpenAiKey || !hasGeminiKey));
+    (chatEngine === 'auto' && (Boolean(chatgpt?.connected) || (!hasGeminiKey && hasOpenAiKey) || (!hasGeminiKey && !hasOpenAiKey)));
   const chatEngineReady =
     chatEngine === 'chatgpt'
       ? Boolean(chatgpt?.connected) || hasOpenAiKey
       : chatEngine === 'gemini'
         ? hasGeminiKey
-        : Boolean(chatgpt?.connected) || hasOpenAiKey || hasGeminiKey;
+        : Boolean(chatgpt?.connected) || hasGeminiKey || hasOpenAiKey;
   const chatEngineSubtitle =
     chatEngine === 'chatgpt'
       ? chatgpt?.connected
@@ -1073,10 +1073,10 @@ export function SettingsPage({
           : 'Gemini · Add API key'
         : chatgpt?.connected
           ? 'Auto · ChatGPT subscription'
-          : hasOpenAiKey
-            ? 'Auto · OpenAI API key'
-            : hasGeminiKey
-              ? 'Auto · Gemini API key'
+          : hasGeminiKey
+            ? 'Auto · Gemini API key'
+            : hasOpenAiKey
+              ? 'Auto · OpenAI API key'
               : 'Auto · Add subscription or API key';
 
   const voiceIsOpenAi = accountSettings.model.startsWith('gpt-');

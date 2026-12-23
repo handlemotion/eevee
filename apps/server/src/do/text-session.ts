@@ -887,8 +887,13 @@ export class TextSession extends DurableObject<Env> {
       resolveOpenAiApiKey(this.env, st.userId).catch(() => undefined),
       resolveVoiceKey(this.env, st.userId).catch(() => undefined),
     ]);
-    const chatgptAccessToken = chatgptOAuthToken || openAiApiKey;
     const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
+    // In `auto` mode, prefer ChatGPT OAuth (subscription), then Gemini API key, and only fall back
+    // to paid OPENAI_API_KEY when no Gemini key is configured.
+    const chatgptAccessToken =
+      accountSettings.chatEngine === 'chatgpt'
+        ? chatgptOAuthToken || openAiApiKey
+        : chatgptOAuthToken || (!apiKey ? openAiApiKey : undefined);
     const useChatGpt =
       Boolean(chatgptAccessToken) &&
       (accountSettings.chatEngine === 'chatgpt' || accountSettings.chatEngine === 'auto');
