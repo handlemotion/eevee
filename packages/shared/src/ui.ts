@@ -122,11 +122,43 @@ export const MESSAGE_MENU = {
   padding: 6,
   borderRadius: 18,
   gap: 2,
+  /** Space between the focused bubble and the menu card below it. */
+  menuGap: 10,
+  /** Subtle lift scale applied to the held bubble when it fits comfortably. */
+  focusScale: 1.04,
+  /** Maximum fraction of the usable viewport height a focused bubble may sit away from center. */
+  focusDriftRatio: 0.16,
   row: { height: 44, paddingX: 12, borderRadius: 12, gap: 12, fontSize: 16, icon: 20 },
   /** Date and time, at the bottom. */
   time: { height: 36, fontSize: 14 },
   height: 6 + 44 + 2 + 44 + 2 + 36 + 6,
 } as const;
+
+/**
+ * Where a held bubble goes so its menu fits below it, between `top` and `bottom`.
+ * Stays put when already near the middle; glides closer to center if too close to an edge;
+ * clips long messages at the bottom so the menu always shows.
+ */
+export function menuPosition(input: {
+  y: number;
+  height: number;
+  menuHeight: number;
+  top: number;
+  bottom: number;
+}): { y: number; height: number; scale: number } {
+  const gap = MESSAGE_MENU.menuGap;
+  const available = Math.max(0, input.bottom - input.top);
+  const lowest = input.bottom - input.menuHeight - gap;
+  const maxHeight = Math.max(0, lowest - input.top);
+  const height = Math.min(input.height, maxHeight);
+  const groupHeight = height + gap + input.menuHeight;
+  const idealY = input.top + Math.max(0, available - groupHeight) / 2;
+  const maxDrift = Math.round(available * MESSAGE_MENU.focusDriftRatio);
+  const centeredY = Math.max(idealY - maxDrift, Math.min(input.y, idealY + maxDrift));
+  const y = Math.round(Math.max(input.top, Math.min(centeredY, lowest - height)));
+  const scale = input.height <= maxHeight - 16 ? MESSAGE_MENU.focusScale : 1;
+  return { y, height, scale };
+}
 
 /** iMessage-style reply connector lines and swipe-to-reply geometry shared across surfaces. */
 export const REPLY_THREAD = {

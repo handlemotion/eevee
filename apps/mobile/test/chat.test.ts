@@ -97,12 +97,22 @@ test('a shimmering label keeps its exact text and never splits what would break'
   assert.deepEqual(shimmerChunks('cafe\u0301'), ['cafe\u0301']);
 });
 
-test('a held bubble moves only as far as its menu needs, and a long one is cut', () => {
+test('a held bubble stays put near center, pulls toward center from edges, and clips long messages', () => {
   const screen = { menuHeight: 128, top: 60, bottom: 800 };
-  assert.deepEqual(menuPosition({ y: 300, height: 50, ...screen }), { y: 300, height: 50 });
-  assert.deepEqual(menuPosition({ y: 700, height: 50, ...screen }), { y: 614, height: 50 });
-  assert.deepEqual(menuPosition({ y: -40, height: 50, ...screen }), { y: 60, height: 50 });
-  assert.deepEqual(menuPosition({ y: -900, height: 2000, ...screen }), { y: 60, height: 604 });
+  // Near center: stays put and upscales slightly.
+  assert.deepEqual(menuPosition({ y: 300, height: 50, ...screen }), { y: 300, height: 50, scale: 1.04 });
+  // Too close to the bottom: pulled closer to center.
+  const fromBottom = menuPosition({ y: 700, height: 50, ...screen });
+  assert.equal(fromBottom.height, 50);
+  assert.equal(fromBottom.scale, 1.04);
+  assert.ok(fromBottom.y < 500 && fromBottom.y > 350, `expected centered bottom y, got ${fromBottom.y}`);
+  // Too close to the top: pulled closer to center.
+  const fromTop = menuPosition({ y: -40, height: 50, ...screen });
+  assert.equal(fromTop.height, 50);
+  assert.equal(fromTop.scale, 1.04);
+  assert.ok(fromTop.y > 150 && fromTop.y < 300, `expected centered top y, got ${fromTop.y}`);
+  // Huge message: clipped to fit above the menu, without upscaling.
+  assert.deepEqual(menuPosition({ y: -900, height: 2000, ...screen }), { y: 60, height: 602, scale: 1 });
 });
 
 test('a synced reply keeps the message it quotes', () => {
