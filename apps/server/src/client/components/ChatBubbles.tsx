@@ -13,7 +13,7 @@ import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
 import { EeveeOrb } from './Orb.js';
 import { StatusDot } from './Primitives.js';
-import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from './SmoothHeight.js';
+import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothResize } from './SmoothResize.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
 import { TaskPillShader } from './TaskPillShader.js';
 
@@ -374,7 +374,7 @@ function InlineTaskPreviewScreen({
           onExpandBig();
         }
       }}
-      className={`relative aspect-[16/10] w-full cursor-pointer overflow-hidden ${CHAT_CARD_SURFACE_CLASS}`}
+      className="relative aspect-[16/10] w-full cursor-pointer overflow-hidden"
     >
       {showLiveVnc ? (
         <div className="relative h-full w-full bg-[#0d0d0f]">
@@ -464,12 +464,15 @@ export const TaskBubble = memo(function TaskBubble({
         afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
-      <SmoothHeight className={inlineExpanded ? CHAT_CARD_WIDTH_CLASS : 'max-w-[86%] sm:max-w-[80%]'}>
-        {inlineExpanded ? (
-          <div className="relative" data-testid={`task-inline-card-${entry.taskId}`}>
-            <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
-
-            {/* Floating bottom-center task pill + circular minimize button inside the card */}
+      <SmoothResize
+        animateWidth
+        className={
+          inlineExpanded
+            ? `${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} transition-[border-color,border-radius,background-color] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)]`
+            : 'max-w-[86%] rounded-full border border-transparent bg-transparent transition-[border-color,border-radius,background-color] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] sm:max-w-[80%]'
+        }
+        overlay={
+          inlineExpanded ? (
             <div className="pointer-events-none absolute inset-x-3 bottom-2.5 z-10 flex items-center justify-center gap-2">
               <button
                 type="button"
@@ -507,6 +510,15 @@ export const TaskBubble = memo(function TaskBubble({
                 </svg>
               </button>
             </div>
+          ) : null
+        }
+      >
+        {inlineExpanded ? (
+          <div
+            className="w-[min(440px,calc(100vw-2rem))]"
+            data-testid={`task-inline-card-${entry.taskId}`}
+          >
+            <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
           </div>
         ) : (
           <button
@@ -521,7 +533,7 @@ export const TaskBubble = memo(function TaskBubble({
             {pillContent}
           </button>
         )}
-      </SmoothHeight>
+      </SmoothResize>
     </div>
   );
 });
