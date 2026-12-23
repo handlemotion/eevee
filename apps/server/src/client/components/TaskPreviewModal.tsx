@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   deriveTaskTitle,
   type TaskStep,
@@ -7,6 +7,7 @@ import {
 import { api } from '../api.js';
 import { renderChatMarkdown } from '../lib/chat-markdown.js';
 import { TaskStatusIcon, type TaskBubbleEntry } from './ChatBubbles.js';
+import { EeveeOrb } from './Orb.js';
 import { TaskPillShader } from './TaskPillShader.js';
 
 type VncConnectionState = 'connecting' | 'connected' | 'disconnected';
@@ -36,9 +37,12 @@ export function TaskPreviewModal({
   const [vncState, setVncState] = useState<VncConnectionState>('connecting');
   const [interactive, setInteractive] = useState(false);
   const [reconnectSeq, setReconnectSeq] = useState(0);
+  const [stepsHovered, setStepsHovered] = useState(false);
+  const [pillWidth, setPillWidth] = useState<number | null>(null);
 
   const vncContainerRef = useRef<HTMLDivElement | null>(null);
   const rfbRef = useRef<{ viewOnly: boolean; disconnect: () => void } | null>(null);
+  const stepMeasureRef = useRef<HTMLSpanElement | null>(null);
 
   const effectiveTask = useMemo<TaskBubbleEntry>(
     () => (hydrated ? { ...task, ...hydrated } : task),
@@ -235,6 +239,23 @@ export function TaskPreviewModal({
     };
   }, [effectiveTask, displayTitle]);
 
+  const steps = effectiveTask.steps ?? [];
+
+  // Measure the step pill's natural content width so width transitions smoothly as step text changes.
+  useLayoutEffect(() => {
+    const el = stepMeasureRef.current;
+    if (!el) return;
+    const update = () => {
+      // Use offsetWidth (unscaled layout width) so parent entry scale transforms never under-measure.
+      const w = Math.ceil(el.offsetWidth) + 2;
+      if (w > 2) setPillWidth(w);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [stepSummary.label, stepSummary.counter, active]);
+
   const resultHtml = useMemo(() => {
     const text = (effectiveTask.result ?? '').trim();
     return text ? renderChatMarkdown(text) : '';
@@ -274,8 +295,8 @@ export function TaskPreviewModal({
               className={`h-full w-full ${interactive ? 'cursor-default' : 'pointer-events-none'}`}
             />
             {vncState !== 'connected' ? (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-[#0d0d0f] px-6 text-center">
-                <TaskStatusIcon status={effectiveTask.status} size={28} />
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0d0d0f] px-6 text-center">
+                <EeveeOrb size="sm" />
                 <div className="text-[13.5px] font-medium text-white/85">
                   {effectiveTask.status === 'queued' || effectiveTask.status === 'provisioning'
                     ? "Waking Eevee's Machine…"
@@ -320,39 +341,139 @@ export function TaskPreviewModal({
         )}
       </div>
 
-      {/* Small step pill underneath */}
-      <div className="eevee-preview-dialog mt-3 flex max-w-[min(78vw,680px)] max-sm:max-w-[92vw] items-center gap-2">
-        <button
-          type="button"
-          data-testid="task-preview-step-pill"
-          onClick={() => {
-            onClose();
-            onOpenDetails(effectiveTask);
+      {/* Small step pill underneath (animated width + hover popover with full step list) */}
+      <div className="eevee-preview-dialog relative mt-3 flex max-w-[min(78vw,680px)] max-sm:max-w-[92vw] items-center gap-2">
+        <div
+          className="relative flex max-w-full flex-col items-center"
+          onMouseEnter={() => setStepsHovered(true)}
+          onMouseLeave={() => setStepsHovered(false)}
+          onFocus={() => setStepsHovered(true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setStepsHovered(false);
+            }
           }}
-          title="Open task details"
-          className={`eevee-task-pill relative inline-flex min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-full px-4 py-[8px] text-[12.5px] leading-none font-medium text-white transition-colors ${
-            active ? '' : 'border border-white/[0.08]'
-          }`}
         >
-          {active ? <TaskPillShader /> : null}
-          {!active ? <TaskStatusIcon status={effectiveTask.status} size={15} /> : null}
+          {/* Hover popover showing the full task checklist */}
+          {stepsHovered && steps.length > 0 ? (
+            <div
+              role="tooltip"
+              data-testid="task-preview-steps-popover"
+              className="eevee-steps-popover absolute bottom-full left-1/2 z-20 mb-2.5 w-[min(360px,86vw)] -translate-x-1/2 rounded-[14px] border border-white/[0.1] bg-[#141416]/95 px-3.5 py-2.5 text-left backdrop-blur-xl"
+            >
+              <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-medium text-white/45">
+                <span className="truncate">{displayTitle}</span>
+                <span className="shrink-0 tabular-nums">
+                  {steps.filter((s) => s.status === 'completed').length} / {steps.length}
+                </span>
+              </div>
+              <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
+                {steps.map((step, idx) => (
+                  <li
+                    key={`${idx}-${step.content}`}
+                    className="flex items-start gap-2 text-[12.5px] leading-[1.35]"
+                  >
+                    {step.status === 'completed' ? (
+                      <svg
+                        aria-hidden="true"
+                        className="mt-[2px] size-3.5 shrink-0 text-[#30d158]"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                      >
+                        <path
+                          d="M3.2 8.4L6.4 11.5L12.8 4.8"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    ) : step.status === 'in_progress' ? (
+                      <span
+                        aria-hidden="true"
+                        className="mt-[5px] ml-[3px] mr-[3px] size-2 shrink-0 rounded-full bg-[#ff9f0a] shadow-[0_0_6px_rgba(255,159,10,0.7)]"
+                      />
+                    ) : (
+                      <svg
+                        aria-hidden="true"
+                        className="mt-[2px] size-3.5 shrink-0 text-white/30"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                      >
+                        <circle
+                          cx="8"
+                          cy="8"
+                          r="5.5"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                          strokeDasharray="2.4 2.2"
+                        />
+                      </svg>
+                    )}
+                    <span
+                      className={
+                        step.status === 'in_progress'
+                          ? 'font-medium text-white/95'
+                          : step.status === 'completed'
+                            ? 'text-white/55'
+                            : 'text-white/45'
+                      }
+                    >
+                      {step.content}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ) : null}
+
+          {/* Invisible natural-width sizer so the pill width animates cleanly */}
           <span
-            className={`relative z-10 min-w-0 truncate ${
-              effectiveTask.status === 'queued' ||
-              effectiveTask.status === 'provisioning' ||
-              effectiveTask.status === 'running'
-                ? 'eevee-task-shimmer'
-                : 'text-white/90'
+            ref={stepMeasureRef}
+            aria-hidden="true"
+            className="pointer-events-none invisible fixed -top-[9999px] left-0 inline-flex items-center gap-2 whitespace-nowrap px-4 py-[8px] text-[12.5px] leading-none font-medium"
+          >
+            {!active ? <span className="inline-block size-[15px] shrink-0" /> : null}
+            <span>{stepSummary.label}</span>
+            {stepSummary.counter ? (
+              <span className="tabular-nums text-[11.5px]">{stepSummary.counter}</span>
+            ) : null}
+          </span>
+
+          <button
+            type="button"
+            data-testid="task-preview-step-pill"
+            onClick={() => {
+              onClose();
+              onOpenDetails(effectiveTask);
+            }}
+            title={steps.length > 0 ? undefined : 'Open task details'}
+            style={pillWidth ? { width: pillWidth } : undefined}
+            className={`eevee-task-pill relative inline-flex max-w-full cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-full px-4 py-[8px] text-[12.5px] leading-none font-medium text-white transition-[width,background-color] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+              active ? '' : 'border border-white/[0.08]'
             }`}
           >
-            {stepSummary.label}
-          </span>
-          {stepSummary.counter ? (
-            <span className="relative z-10 shrink-0 tabular-nums text-[11.5px] text-white/45">
-              {stepSummary.counter}
+            {active ? <TaskPillShader /> : null}
+            {!active ? <TaskStatusIcon status={effectiveTask.status} size={15} /> : null}
+            <span
+              key={stepSummary.label}
+              className={`animate-text-in relative z-10 min-w-0 truncate ${
+                effectiveTask.status === 'queued' ||
+                effectiveTask.status === 'provisioning' ||
+                effectiveTask.status === 'running'
+                  ? 'eevee-task-shimmer'
+                  : 'text-white/90'
+              }`}
+            >
+              {stepSummary.label}
             </span>
-          ) : null}
-        </button>
+            {stepSummary.counter ? (
+              <span className="relative z-10 shrink-0 tabular-nums text-[11.5px] text-white/45">
+                {stepSummary.counter}
+              </span>
+            ) : null}
+          </button>
+        </div>
 
         {showLiveVnc && vncState === 'connected' ? (
           <button
