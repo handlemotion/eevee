@@ -1,4 +1,4 @@
-import { formatSessionDivider } from '@eevee/shared';
+import { formatSessionDivider, MESSAGE_MENU } from '@eevee/shared';
 import { createContext, type ReactNode } from 'react';
 import { Pressable, useWindowDimensions, View } from 'react-native';
 import { KeyboardController } from 'react-native-keyboard-controller';
@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/theme';
 import type { AssistantEntry, UserEntry } from '@/utils/chat-timeline';
 import { MENU_GAP, menuPosition } from '@/utils/menu-position';
+import { TopEdgeBlur } from '../../modules/eevee-blur';
 import { CopyIcon, ReplyIcon } from './icons';
 import { Txt } from './kit';
 
@@ -21,13 +22,14 @@ export interface HeldMessage {
 /** Opens the menu for a held bubble. */
 export const HoldMessageContext = createContext<(held: HeldMessage) => void>(() => undefined);
 
-const MENU_WIDTH = 220;
-const HEADER = 36;
-const ROW = 46;
-const MENU_HEIGHT = HEADER + ROW * 2;
+/**
+ * The header's native blur fades out towards its bottom, but its top quarter is even. Drawn this
+ * many times taller than the screen and cropped, only that part shows.
+ */
+const BLUR_STRETCH = 4.2;
 const EASE_OUT = cubicBezier(0.23, 1, 0.32, 1);
 
-/** The held bubble lifted over the dimmed chat, with when it was sent and what can be done with it. */
+/** The held bubble lifted over the blurred chat, with when it was sent and what can be done with it. */
 export function MessageMenu({
   held,
   onReply,
@@ -52,7 +54,7 @@ export function MessageMenu({
   const { y, height } = menuPosition({
     y: frame.y,
     height: frame.height,
-    menuHeight: MENU_HEIGHT,
+    menuHeight: MESSAGE_MENU.height,
     top: insets.top + 8,
     bottom: window.height - Math.max(insets.bottom, keyboard) - 8,
   });
@@ -61,58 +63,64 @@ export function MessageMenu({
     reduced ? null : { animationName: { from, to }, animationDuration: 220, animationTimingFunction: EASE_OUT };
 
   return (
-    <Animated.View
-      entering={FadeIn.duration(160).reduceMotion(ReduceMotion.System)}
-      exiting={FadeOut.duration(130).reduceMotion(ReduceMotion.System)}
-      accessibilityViewIsModal
-      onAccessibilityEscape={onClose}
-      style={{ position: 'absolute', inset: 0 }}
-    >
-      <Pressable
-        onPress={onClose}
-        accessibilityLabel="Close menu"
-        style={{ position: 'absolute', inset: 0, backgroundColor: 'rgba(0,0,0,0.45)' }}
-      />
+    <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={{ position: 'absolute', inset: 0 }}>
+      {/* Outside the fade: iOS draws no blur inside a view that is partly transparent. */}
+      <View pointerEvents="none" style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
+        <TopEdgeBlur style={{ position: 'absolute', top: 0, left: 0, right: 0, height: window.height * BLUR_STRETCH }} />
+      </View>
       <Animated.View
-        pointerEvents="none"
-        style={[
-          // A point of slack, so rounding never wraps the text differently from the original.
-          { position: 'absolute', top: y, ...edge, height, minWidth: frame.width, maxWidth: frame.width + 1, overflow: 'hidden', borderRadius: 24 },
-          move({ transform: [{ translateY: frame.y - y }] }, { transform: [{ translateY: 0 }] }),
-        ]}
+        entering={FadeIn.duration(160).reduceMotion(ReduceMotion.System)}
+        exiting={FadeOut.duration(130).reduceMotion(ReduceMotion.System)}
+        style={{ position: 'absolute', inset: 0 }}
       >
-        {children}
+        <Pressable
+          onPress={onClose}
+          accessibilityLabel="Close menu"
+          style={{ position: 'absolute', inset: 0, backgroundColor: colors.backdropBg }}
+        />
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            // A point of slack, so rounding never wraps the text differently from the original.
+            { position: 'absolute', top: y, ...edge, height, minWidth: frame.width, maxWidth: frame.width + 1, overflow: 'hidden', borderRadius: 24 },
+            move({ transform: [{ translateY: frame.y - y }] }, { transform: [{ translateY: 0 }] }),
+          ]}
+        >
+          {children}
+        </Animated.View>
+        <Animated.View
+          style={[
+            {
+              position: 'absolute',
+              top: y + height + MENU_GAP,
+              ...edge,
+              width: MESSAGE_MENU.width,
+              height: MESSAGE_MENU.height,
+              padding: MESSAGE_MENU.padding,
+              gap: MESSAGE_MENU.gap,
+              borderRadius: MESSAGE_MENU.borderRadius,
+              borderCurve: 'continuous',
+              backgroundColor: colors.surfaceElevated,
+              boxShadow: `0 0 0 1px ${colors.cardBorder}, ${colors.shadow}`,
+              transformOrigin: mine ? 'top right' : 'top left',
+            },
+            move({ transform: [{ scale: 0.9 }] }, { transform: [{ scale: 1 }] }),
+          ]}
+        >
+          <MenuItem label="Reply" icon={<ReplyIcon size={MESSAGE_MENU.row.icon} color={colors.muted} />} onPress={onReply} />
+          <MenuItem label="Copy" icon={<CopyIcon size={MESSAGE_MENU.row.icon} color={colors.muted} />} onPress={onCopy} />
+          <View style={{ height: MESSAGE_MENU.time.height, justifyContent: 'center', paddingHorizontal: MESSAGE_MENU.row.paddingX }}>
+            <Txt size={MESSAGE_MENU.time.fontSize} color="muted" numberOfLines={1} maxFontSizeMultiplier={1.2}>
+              {formatSessionDivider(entry.at)}
+            </Txt>
+          </View>
+        </Animated.View>
       </Animated.View>
-      <Animated.View
-        style={[
-          {
-            position: 'absolute',
-            top: y + height + MENU_GAP,
-            ...edge,
-            width: MENU_WIDTH,
-            height: MENU_HEIGHT,
-            borderRadius: 16,
-            borderCurve: 'continuous',
-            backgroundColor: colors.surfaceElevated,
-            boxShadow: colors.shadow,
-            transformOrigin: mine ? 'top right' : 'top left',
-          },
-          move({ transform: [{ scale: 0.9 }] }, { transform: [{ scale: 1 }] }),
-        ]}
-      >
-        <View style={{ height: HEADER, justifyContent: 'center', paddingHorizontal: 16 }}>
-          <Txt size={12.5} color="muted" maxFontSizeMultiplier={1.2}>
-            {formatSessionDivider(entry.at)}
-          </Txt>
-        </View>
-        <MenuItem label="Reply" icon={<ReplyIcon size={18} color={colors.text} />} onPress={onReply} />
-        <MenuItem label="Copy" icon={<CopyIcon size={18} color={colors.text} />} onPress={onCopy} last />
-      </Animated.View>
-    </Animated.View>
+    </View>
   );
 }
 
-function MenuItem({ label, icon, onPress, last }: { label: string; icon: ReactNode; onPress: () => void; last?: boolean }) {
+function MenuItem({ label, icon, onPress }: { label: string; icon: ReactNode; onPress: () => void }) {
   const { colors } = useTheme();
   return (
     <Pressable
@@ -120,21 +128,20 @@ function MenuItem({ label, icon, onPress, last }: { label: string; icon: ReactNo
       accessibilityRole="menuitem"
       accessibilityLabel={label}
       style={({ pressed }) => ({
-        height: ROW,
+        height: MESSAGE_MENU.row.height,
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 16,
-        borderTopWidth: 1,
-        borderColor: colors.rowDivider,
-        ...(last ? { borderBottomLeftRadius: 16, borderBottomRightRadius: 16 } : {}),
+        gap: MESSAGE_MENU.row.gap,
+        paddingHorizontal: MESSAGE_MENU.row.paddingX,
+        borderRadius: MESSAGE_MENU.row.borderRadius,
+        borderCurve: 'continuous',
         backgroundColor: pressed ? colors.rowPressed : 'transparent',
       })}
     >
-      <Txt size={16} maxFontSizeMultiplier={1.2}>
+      {icon}
+      <Txt size={MESSAGE_MENU.row.fontSize} maxFontSizeMultiplier={1.2}>
         {label}
       </Txt>
-      {icon}
     </Pressable>
   );
 }

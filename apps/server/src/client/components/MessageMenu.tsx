@@ -1,14 +1,12 @@
 import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
 import { IconSquareBehindSquare2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconSquareBehindSquare2';
-import { formatSessionDivider } from '@eevee/shared';
+import { formatSessionDivider, MESSAGE_MENU } from '@eevee/shared';
 import { useEffect, useLayoutEffect, useRef, type HTMLAttributes, type ReactNode, type TouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 
 const HOLD_MS = 420;
 /** A finger that moves this far is scrolling, not holding. */
 const MOVE_TOLERANCE = 10;
-const MENU_WIDTH = 220;
-const MENU_HEIGHT = 124;
 const GAP = 8;
 const EDGE = 12;
 const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
@@ -59,7 +57,7 @@ export interface HeldMessage {
   at: number;
 }
 
-/** The held bubble lifted over the dimmed chat, with when it was sent and what can be done with it. */
+/** The held bubble lifted over the blurred chat, with when it was sent and what can be done with it. */
 export function MessageMenu({
   held,
   onReply,
@@ -85,14 +83,14 @@ export function MessageMenu({
     const top = (view?.offsetTop ?? 0) + EDGE;
     const bottom = (view?.offsetTop ?? 0) + (view?.height ?? window.innerHeight) - EDGE;
     // A message too long to fit is cut at the bottom, so the menu always shows.
-    const height = Math.min(rect.height, bottom - top - GAP - MENU_HEIGHT);
-    const y = Math.max(top, Math.min(rect.top, bottom - MENU_HEIGHT - GAP - height));
+    const height = Math.min(rect.height, bottom - top - GAP - MESSAGE_MENU.height);
+    const y = Math.max(top, Math.min(rect.top, bottom - MESSAGE_MENU.height - GAP - height));
 
     slot.replaceChildren(bubble.cloneNode(true));
     Object.assign(slot.style, { top: `${y}px`, left: `${rect.left}px`, width: `${rect.width}px`, height: `${height}px` });
-    const x = side === 'left' ? rect.left : rect.right - MENU_WIDTH;
+    const x = side === 'left' ? rect.left : rect.right - MESSAGE_MENU.width;
     menu.current.style.top = `${y + height + GAP}px`;
-    menu.current.style.left = `${Math.max(EDGE, Math.min(x, window.innerWidth - MENU_WIDTH - EDGE))}px`;
+    menu.current.style.left = `${Math.max(EDGE, Math.min(x, window.innerWidth - MESSAGE_MENU.width - EDGE))}px`;
 
     bubble.style.visibility = 'hidden';
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -100,7 +98,7 @@ export function MessageMenu({
       slot.animate([{ transform: `translateY(${rect.top - y}px)` }, { transform: 'none' }], timing);
       menu.current.animate([{ opacity: 0, transform: 'scale(0.9)' }, { opacity: 1, transform: 'none' }], timing);
     }
-    layer.current.animate([{ backgroundColor: 'rgba(0,0,0,0)' }, {}], { duration: 180, easing: 'ease-out' });
+    layer.current.animate([{ backgroundColor: 'rgba(0,0,0,0)', backdropFilter: 'blur(0px)' }, {}], { duration: 200, easing: 'ease-out' });
     return () => {
       bubble.style.visibility = '';
     };
@@ -119,18 +117,30 @@ export function MessageMenu({
   }, [onClose]);
 
   return createPortal(
-    <div ref={layer} onClick={onClose} className="fixed inset-0 z-50 touch-none bg-black/45 select-none">
+    <div ref={layer} onClick={onClose} className="fixed inset-0 z-50 touch-none bg-[var(--backdrop-bg)] backdrop-blur-md select-none">
       <div ref={lifted} aria-hidden="true" className="pointer-events-none absolute overflow-hidden rounded-[24px]" />
       <div
         ref={menu}
         role="menu"
         aria-label="Message"
-        style={{ width: MENU_WIDTH, height: MENU_HEIGHT, transformOrigin: side === 'left' ? 'top left' : 'top right' }}
-        className="absolute overflow-hidden rounded-[16px] bg-[var(--surface-elevated)] text-[var(--text)] shadow-[0_6px_24px_rgba(0,0,0,0.2)]"
+        style={{
+          width: MESSAGE_MENU.width,
+          height: MESSAGE_MENU.height,
+          padding: MESSAGE_MENU.padding,
+          gap: MESSAGE_MENU.gap,
+          borderRadius: MESSAGE_MENU.borderRadius,
+          transformOrigin: side === 'left' ? 'top left' : 'top right',
+        }}
+        className="absolute flex flex-col bg-[var(--surface-elevated)] text-[var(--text)] [box-shadow:var(--popup-shadow)]"
       >
-        <div className="flex h-9 items-center px-4 text-[12.5px] text-[var(--muted)]">{formatSessionDivider(at)}</div>
-        <MenuItem label="Reply" icon={<IconArrowCornerUpLeft size={18} aria-hidden="true" />} onClick={onReply} />
-        <MenuItem label="Copy" icon={<IconSquareBehindSquare2 size={18} aria-hidden="true" />} onClick={onCopy} />
+        <MenuItem label="Reply" icon={<IconArrowCornerUpLeft size={MESSAGE_MENU.row.icon} aria-hidden="true" />} onClick={onReply} />
+        <MenuItem label="Copy" icon={<IconSquareBehindSquare2 size={MESSAGE_MENU.row.icon} aria-hidden="true" />} onClick={onCopy} />
+        <div
+          style={{ height: MESSAGE_MENU.time.height, paddingInline: MESSAGE_MENU.row.paddingX, fontSize: MESSAGE_MENU.time.fontSize }}
+          className="flex items-center whitespace-nowrap text-[var(--muted)] tabular-nums"
+        >
+          {formatSessionDivider(at)}
+        </div>
       </div>
     </div>,
     document.body,
@@ -143,10 +153,17 @@ function MenuItem({ label, icon, onClick }: { label: string; icon: ReactNode; on
       type="button"
       role="menuitem"
       onClick={onClick}
-      className="flex h-11 w-full cursor-pointer items-center justify-between border-0 border-t border-solid border-[var(--row-divider)] bg-transparent px-4 text-[16px] text-[var(--text)] active:bg-[var(--row-hover)]"
+      style={{
+        height: MESSAGE_MENU.row.height,
+        paddingInline: MESSAGE_MENU.row.paddingX,
+        gap: MESSAGE_MENU.row.gap,
+        borderRadius: MESSAGE_MENU.row.borderRadius,
+        fontSize: MESSAGE_MENU.row.fontSize,
+      }}
+      className="flex w-full shrink-0 cursor-pointer items-center border-0 bg-transparent text-left text-[var(--text)] transition-colors duration-100 hover:bg-[var(--row-hover)] active:bg-[var(--row-hover)]"
     >
+      <span className="inline-flex shrink-0 text-[var(--muted)]">{icon}</span>
       {label}
-      {icon}
     </button>
   );
 }

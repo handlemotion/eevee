@@ -17,6 +17,7 @@ const dark = {
   btnProminent: 'rgba(255,255,255,0.18)',
   inputBg: 'rgba(255,255,255,0.08)',
   surfaceElevated: '#2c2c2e',
+  backdropBg: 'rgba(0,0,0,0.52)',
   text: 'rgba(255,255,255,0.92)',
   ink: '#ffffff',
   muted: 'rgba(255,255,255,0.55)',
@@ -52,6 +53,7 @@ const light: UiColors = {
   btnProminent: 'rgba(0,0,0,0.11)',
   inputBg: 'rgba(0,0,0,0.055)',
   surfaceElevated: '#ffffff',
+  backdropBg: 'rgba(0,0,0,0.28)',
   text: 'rgba(0,0,0,0.88)',
   ink: '#000000',
   muted: 'rgba(0,0,0,0.52)',
@@ -112,4 +114,16 @@ export const TASK_SHIMMER = {
   pearl: '#fff5eb',
   cyan: '#7fe0ff',
   sweepMs: 2800,
+} as const;
+
+/** The menu of a held message: the web's dropdown menus at touch size. Rows sit inside the padding. */
+export const MESSAGE_MENU = {
+  width: 208,
+  padding: 6,
+  borderRadius: 18,
+  gap: 2,
+  row: { height: 44, paddingX: 12, borderRadius: 12, gap: 12, fontSize: 16, icon: 20 },
+  /** Date and time, at the bottom. */
+  time: { height: 36, fontSize: 14 },
+  height: 6 + 44 + 2 + 44 + 2 + 36 + 6,
 } as const;
