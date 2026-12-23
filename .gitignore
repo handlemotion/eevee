@@ -42,3 +42,6 @@ pnpm-debug.log*
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# iOS signing, written by apps/mobile/scripts/write-signing-files.mjs
+apps/mobile/credentials.json
