@@ -1,12 +1,21 @@
+import {
+  formatClock,
+  formatDuration,
+  formatMonthDay,
+  formatSessionDivider,
+  MESSAGE_BUBBLE,
+  MESSAGE_GAP,
+  MESSAGE_TEXT,
+  MESSAGE_TIME,
+} from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
-import { memo } from 'react';
-import { View } from 'react-native';
-import Animated, { cubicBezier, useReducedMotion } from 'react-native-reanimated';
+import { memo, useEffect, useState, type ReactNode } from 'react';
+import { Pressable, Text, View } from 'react-native';
+import Animated, { cubicBezier, FadeIn, FadeOut, ReduceMotion, useReducedMotion } from 'react-native-reanimated';
 import type { AssistantEntry, CallEntry, TimelineRow, UserEntry } from '@/utils/chat-timeline';
 import { parseChatText } from '@/utils/chat-text';
-import { formatDuration, formatSessionDivider } from '@/utils/format';
 import { fonts, useTheme } from '@/theme';
 import { InputRequestCard } from './cards/input-request-card';
 import { McpConnectCard } from './cards/mcp-connect-card';
@@ -64,7 +73,7 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
       {divider}
       <Animated.View
         style={[
-          { marginTop: row.flushTop ? 0 : row.isRun ? 8 : 20 },
+          { marginTop: row.flushTop ? 0 : row.isRun ? MESSAGE_GAP.sameSender : MESSAGE_GAP.newSender },
           animate
             ? { animationName: riseIn, animationDuration: 220, animationTimingFunction: EASE_OUT, animationFillMode: 'backwards' }
             : null,
@@ -87,13 +96,75 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
 }, sameRow);
 
 const bubble = {
-  maxWidth: '86%',
-  paddingHorizontal: 16,
-  paddingVertical: 9,
-  borderRadius: 20,
+  paddingHorizontal: MESSAGE_BUBBLE.paddingX,
+  paddingVertical: MESSAGE_BUBBLE.paddingY,
+  borderRadius: MESSAGE_BUBBLE.borderRadius,
   borderCurve: 'continuous',
 } as const;
-const bubbleText = { fontFamily: fonts.regular, fontSize: 16, lineHeight: 22 } as const;
+const bubbleText = { fontFamily: fonts.regular, ...MESSAGE_TEXT.phone } as const;
+
+/** How long the time stays up after a tap. */
+const TIME_VISIBLE_MS = 3000;
+
+/**
+ * A text bubble. A tap shows when it was sent in the free space beside it, the phone's version of
+ * hovering on the web; a long press copies it.
+ */
+function Bubble({
+  side,
+  at,
+  color,
+  onCopy,
+  children,
+}: {
+  side: 'left' | 'right';
+  at: number;
+  color: string;
+  onCopy: () => void;
+  children: (press: { onPress: () => void; onLongPress: () => void }) => ReactNode;
+}) {
+  const { colors } = useTheme();
+  const [timeShown, setTimeShown] = useState(false);
+  useEffect(() => {
+    if (!timeShown) return;
+    const timer = setTimeout(() => setTimeShown(false), TIME_VISIBLE_MS);
+    return () => clearTimeout(timer);
+  }, [timeShown]);
+
+  const press = { onPress: () => setTimeShown(true), onLongPress: onCopy };
+  const time = {
+    fontFamily: fonts.regular,
+    fontSize: MESSAGE_TIME.fontSize,
+    lineHeight: MESSAGE_TIME.lineHeight,
+    color: colors.muted,
+    textAlign: side === 'left' ? 'left' : 'right',
+  } as const;
+  return (
+    <View style={{ maxWidth: '86%' }}>
+      <Pressable accessible={false} {...press} style={[bubble, { backgroundColor: color }]}>
+        {children(press)}
+      </Pressable>
+      {timeShown ? (
+        <Animated.View
+          entering={FadeIn.duration(150).reduceMotion(ReduceMotion.System)}
+          exiting={FadeOut.duration(150).reduceMotion(ReduceMotion.System)}
+          pointerEvents="none"
+          style={[
+            { position: 'absolute', bottom: MESSAGE_TIME.bottom.phone, width: 60 },
+            side === 'left' ? { left: '100%', marginLeft: 8 } : { right: '100%', marginRight: 8 },
+          ]}
+        >
+          <Text numberOfLines={1} maxFontSizeMultiplier={1} style={[time, { opacity: 0.7 }]}>
+            {formatMonthDay(at)}
+          </Text>
+          <Text numberOfLines={1} maxFontSizeMultiplier={1} style={time}>
+            {formatClock(at)}
+          </Text>
+        </Animated.View>
+      ) : null}
+    </View>
+  );
+}
 
 function UserBubble({ entry }: { entry: UserEntry }) {
   const { colors } = useTheme();
@@ -109,14 +180,16 @@ function UserBubble({ entry }: { entry: UserEntry }) {
         />
       ))}
       {entry.text ? (
-        <View style={[bubble, { backgroundColor: colors.userBubble }]}>
-          <RichText
-            blocks={parseChatText(entry.text)}
-            style={{ ...bubbleText, color: colors.userBubbleText }}
-            linkColor={colors.userBubbleText}
-            onLongPress={() => copy(entry.text)}
-          />
-        </View>
+        <Bubble side="right" at={entry.at} color={colors.userBubble} onCopy={() => copy(entry.text)}>
+          {(press) => (
+            <RichText
+              blocks={parseChatText(entry.text)}
+              style={{ ...bubbleText, color: colors.userBubbleText }}
+              linkColor={colors.userBubbleText}
+              {...press}
+            />
+          )}
+        </Bubble>
       ) : null}
     </View>
   );
@@ -129,19 +202,21 @@ function AssistantBubble({ entry }: { entry: AssistantEntry }) {
   return (
     <View style={{ alignItems: 'flex-start', gap: 4 }}>
       {entry.text ? (
-        <View style={[bubble, { backgroundColor: colors.eeveeBubble }]}>
-          <RichText
-            blocks={parseChatText(entry.text)}
-            style={{ ...bubbleText, color: colors.eeveeBubbleText }}
-            onLongPress={() => copy(entry.text)}
-          />
-        </View>
+        <Bubble side="left" at={entry.at} color={colors.eeveeBubble} onCopy={() => copy(entry.text)}>
+          {(press) => (
+            <RichText
+              blocks={parseChatText(entry.text)}
+              style={{ ...bubbleText, color: colors.eeveeBubbleText }}
+              {...press}
+            />
+          )}
+        </Bubble>
       ) : null}
       {entry.images?.map((image) => (
         <ChatImage key={image.id} image={image} />
       ))}
       {entry.error ? (
-        <View style={[bubble, { backgroundColor: colors.errorBubble }]}>
+        <View style={[bubble, { maxWidth: '86%', backgroundColor: colors.errorBubble }]}>
           <Txt size={16} color="err" selectable>
             {entry.error}
           </Txt>
@@ -160,7 +235,7 @@ function TypingBubble() {
       accessibilityLabel="Eevee is typing"
       style={[
         bubble,
-        { alignSelf: 'flex-start', height: 40, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: colors.eeveeBubble },
+        { alignSelf: 'flex-start', height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: colors.eeveeBubble },
       ]}
     >
       {[0, 180, 360].map((delay) => (

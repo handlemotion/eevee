@@ -1,3 +1,4 @@
+import { MESSAGE_TEXT } from '@eevee/shared';
 import { Host } from '@expo/ui';
 import { Button as MenuButton, Image as SymbolImage, Menu } from '@expo/ui/swift-ui';
 import { accessibilityLabel, contentShape, frame, shapes } from '@expo/ui/swift-ui/modifiers';
@@ -54,8 +55,8 @@ export function Composer({ streaming, onSend, onStop }: { streaming: boolean; on
     <View
       style={{
         gap: 6,
-        padding: 6,
-        borderRadius: 22,
+        padding: 7,
+        borderRadius: 25,
         borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: colors.composerBorder,
@@ -103,9 +104,9 @@ export function Composer({ streaming, onSend, onStop }: { streaming: boolean; on
             label={
               <SymbolImage
                 systemName="plus"
-                size={16}
+                size={18}
                 color={colors.muted}
-                modifiers={[frame({ width: 40, height: 36 }), contentShape(shapes.rectangle())]}
+                modifiers={[frame({ width: 44, height: 40 }), contentShape(shapes.rectangle())]}
               />
             }
             modifiers={[accessibilityLabel('Attach image')]}
@@ -124,14 +125,13 @@ export function Composer({ streaming, onSend, onStop }: { streaming: boolean; on
           selectionColor={colors.link}
           style={{
             flex: 1,
-            minHeight: 36,
-            maxHeight: 132,
+            minHeight: 40,
+            maxHeight: 150,
             paddingHorizontal: 2,
-            paddingTop: 7,
-            paddingBottom: 7,
+            paddingTop: 9,
+            paddingBottom: 9,
             fontFamily: fonts.regular,
-            fontSize: 16,
-            lineHeight: 22,
+            ...MESSAGE_TEXT.phone,
             color: colors.ink,
           }}
         />
@@ -141,20 +141,20 @@ export function Composer({ streaming, onSend, onStop }: { streaming: boolean; on
           hitSlop={6}
           accessibilityLabel={stops ? 'Stop' : 'Send'}
           style={{
-            width: 42,
-            height: 34,
+            width: 48,
+            height: 38,
             marginLeft: 6,
             marginBottom: 1,
             alignItems: 'center',
             justifyContent: 'center',
-            borderRadius: 17,
+            borderRadius: 19,
             backgroundColor: active ? colors.sendBg : colors.sendDisabledBg,
           }}
         >
           {stops ? (
-            <View style={{ width: 11, height: 11, borderRadius: 2.5, backgroundColor: colors.sendFg }} />
+            <View style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: colors.sendFg }} />
           ) : (
-            <ArrowUpIcon size={18} color={active ? colors.sendFg : colors.sendDisabledFg} />
+            <ArrowUpIcon size={20} color={active ? colors.sendFg : colors.sendDisabledFg} />
           )}
         </PressableScale>
       </View>

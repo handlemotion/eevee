@@ -1,0 +1,118 @@
+/**
+ * The look of Eevee on every surface. Web and desktop draw with the DOM and iPhone with React
+ * Native, so components cannot be shared; the values they draw with live here instead.
+ *
+ * The web reads colors from CSS variables, which cannot import this file. A test
+ * (apps/server/test/ui-tokens.test.ts) fails when styles.css and these values differ.
+ */
+
+const dark = {
+  bg: '#232327',
+  cardBg: '#252526',
+  cardBorder: 'rgba(255,255,255,0.08)',
+  rowDivider: 'rgba(255,255,255,0.075)',
+  rowPressed: 'rgba(255,255,255,0.055)',
+  iconBg: 'rgba(255,255,255,0.09)',
+  btnBg: 'rgba(255,255,255,0.115)',
+  btnProminent: 'rgba(255,255,255,0.18)',
+  inputBg: 'rgba(255,255,255,0.08)',
+  surfaceElevated: '#2c2c2e',
+  text: 'rgba(255,255,255,0.92)',
+  ink: '#ffffff',
+  muted: 'rgba(255,255,255,0.55)',
+  tertiary: 'rgba(255,255,255,0.3)',
+  ok: '#30d158',
+  warn: '#ff9f0a',
+  err: '#ff453a',
+  composerBorder: 'rgba(255,255,255,0.09)',
+  userBubble: '#1881e4',
+  userBubbleText: '#ffffff',
+  eeveeBubble: '#2d2d32',
+  eeveeBubbleText: 'rgba(255,255,255,0.92)',
+  errorBubble: 'rgba(255,69,58,0.14)',
+  sendBg: '#f4f4f5',
+  sendFg: '#141416',
+  sendDisabledFg: 'rgba(255,255,255,0.42)',
+  link: '#8aabff',
+  authBg: '#0a0a0a',
+  authFieldBg: '#171717',
+  authFieldBorder: 'rgba(255,255,255,0.1)',
+};
+
+export type UiColors = typeof dark;
+
+const light: UiColors = {
+  bg: '#ffffff',
+  cardBg: '#ffffff',
+  cardBorder: 'rgba(0,0,0,0.075)',
+  rowDivider: 'rgba(0,0,0,0.07)',
+  rowPressed: 'rgba(0,0,0,0.045)',
+  iconBg: 'rgba(0,0,0,0.055)',
+  btnBg: 'rgba(0,0,0,0.065)',
+  btnProminent: 'rgba(0,0,0,0.11)',
+  inputBg: 'rgba(0,0,0,0.055)',
+  surfaceElevated: '#ffffff',
+  text: 'rgba(0,0,0,0.88)',
+  ink: '#000000',
+  muted: 'rgba(0,0,0,0.52)',
+  tertiary: 'rgba(0,0,0,0.28)',
+  ok: '#28a745',
+  warn: '#d97706',
+  err: '#d70015',
+  composerBorder: 'rgba(0,0,0,0.09)',
+  userBubble: '#1881e4',
+  userBubbleText: '#ffffff',
+  eeveeBubble: '#f2f2f4',
+  eeveeBubbleText: '#141416',
+  errorBubble: '#fff0f0',
+  sendBg: '#1c1c1e',
+  sendFg: '#ffffff',
+  sendDisabledFg: '#717177',
+  link: '#2f5fd6',
+  authBg: '#ffffff',
+  authFieldBg: '#ffffff',
+  authFieldBorder: '#e8e8e8',
+};
+
+export const UI_COLORS = { dark, light } as const;
+
+/** Message text is a step larger on the phone, which is read at arm's length and has no zoom. */
+export const MESSAGE_TEXT = {
+  desktop: { fontSize: 15, lineHeight: 20 },
+  phone: { fontSize: 16, lineHeight: 22 },
+} as const;
+
+export const MESSAGE_BUBBLE = { paddingX: 16, paddingY: 14, borderRadius: 24 } as const;
+
+/** Date and time beside a message. `bottom` puts it on the same baseline as the last line of text. */
+export const MESSAGE_TIME = { fontSize: 12, lineHeight: 16, bottom: { desktop: 15, phone: 16 } } as const;
+
+/** Space above a message: tight after one from the same sender, wider when the speaker changes. */
+export const MESSAGE_GAP = { sameSender: 8, newSender: 20 } as const;
+
+/**
+ * The task pill in the chat. Insets run from the pill's outer edge to the mark, so the mark has
+ * the same space on its left as above and below it: (height - mark) / 2.
+ */
+export const TASK_PILL = {
+  height: 44,
+  fontSize: 15,
+  lineHeight: 20,
+  gap: 10,
+  /** Eevee's orb, while the task runs. */
+  orb: { size: 18, inset: 13 },
+  /** The status mark, once it stops. */
+  icon: { size: 15, inset: 15 },
+  endInset: 17,
+  background: '#141416',
+  border: 'rgba(255,255,255,0.08)',
+} as const;
+
+/** The running task's label: amber, pearl and cyan move through the letters; the pill stays black. */
+export const TASK_SHIMMER = {
+  base: 'rgba(255,255,255,0.66)',
+  amber: '#ff8a3d',
+  pearl: '#fff5eb',
+  cyan: '#7fe0ff',
+  sweepMs: 2800,
+} as const;

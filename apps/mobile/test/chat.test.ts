@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseChatSse } from '../src/utils/chat-sse';
 import { parseChatText, parseMarkdown, plainText } from '../src/utils/chat-text';
+import { shimmerChunks } from '../src/utils/shimmer';
 import { buildTimeline, mergeEntries, toEntry, toRows, type ChatEntry } from '../src/utils/chat-timeline';
 
 const HOUR = 3_600_000;
@@ -84,4 +85,13 @@ test('a reply chunk split mid-line is finished by the next read', () => {
 
 test('a task preview shows its result without markdown', () => {
   assert.equal(plainText("**There's no 10 PM show.** Closest is 9:45.\n\nSee [seats](https://a.dev/x)"), "There's no 10 PM show. Closest is 9:45. See seats");
+});
+
+test('a shimmering label keeps its exact text and never splits what would break', () => {
+  const long = 'Compare nonstop morning flights to Mexico City under $500 — “best” options';
+  assert.equal(shimmerChunks(long).join(''), long);
+  assert.ok(shimmerChunks(long).length <= 40);
+  assert.ok(shimmerChunks(long).every((chunk) => chunk === chunk.trimEnd()));
+  assert.deepEqual(shimmerChunks('Reservar ✈️ vuelo'), ['Reservar ✈️ vuelo']);
+  assert.deepEqual(shimmerChunks('cafe\u0301'), ['cafe\u0301']);
 });

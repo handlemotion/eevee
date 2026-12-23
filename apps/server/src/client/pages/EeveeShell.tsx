@@ -6,6 +6,10 @@ import { IconArrowLeft } from '@central-icons-react/round-outlined-radius-2-stro
 import { IconArrowRotateClockwise } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowRotateClockwise';
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
+  formatDuration,
+  formatSessionDivider,
+  LEGACY_VOICE_CALL_GAP_MS,
+  SESSION_GAP_MS,
   type ConfirmationRequest,
   type InputRequestView,
   type McpConnectRequestView,
@@ -244,10 +248,6 @@ function mapTaskStatus(raw: string): TaskStatus {
   }
 }
 
-function formatTimestamp(ms: number): string {
-  return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-}
-
 function mapCloudTaskSummary(t: CloudTaskSummary): TaskChatEntry {
   return {
     id: `task-${t.id}`,
@@ -284,9 +284,6 @@ function mapCloudTaskSummary(t: CloudTaskSummary): TaskChatEntry {
 function isTaskActive(status: TaskStatus): boolean {
   return status === 'queued' || status === 'provisioning' || status === 'running' || status === 'paused';
 }
-
-/** A pause this long between messages starts a new conversation (gets a time divider). */
-const SESSION_GAP_MS = 60 * 60_000;
 
 function timelineItemAt(item: TimelineItem): number {
   if (item.kind === 'call') return item.startedAt;
@@ -347,31 +344,8 @@ function FadeLayers() {
   );
 }
 
-/** "Today 7:53 AM", "Yesterday 4:10 PM", "Monday 9:02 AM", then "Dec 14, 3:00 PM". */
-function formatSessionDivider(ms: number): string {
-  const date = new Date(ms);
-  const time = formatTimestamp(ms);
-  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((startOfDay(new Date()) - startOfDay(date)) / 86_400_000);
-  if (days === 0) return `Today ${time}`;
-  if (days === 1) return `Yesterday ${time}`;
-  if (days > 1 && days < 7) return `${date.toLocaleDateString([], { weekday: 'long' })} ${time}`;
-  const sameYear = date.getFullYear() === new Date().getFullYear();
-  return `${date.toLocaleDateString([], { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) })}, ${time}`;
-}
-const LEGACY_VOICE_CALL_GAP_MS = 3 * 60_000;
-
-function formatDurationMs(durationMs: number): string {
-  const secs = Math.max(0, Math.round(durationMs / 1000));
-  if (secs < 60) return `${secs} ${secs === 1 ? 'sec' : 'secs'}`;
-  const mins = Math.floor(secs / 60);
-  const rem = secs % 60;
-  const minLabel = `${mins} ${mins === 1 ? 'min' : 'mins'}`;
-  return rem > 0 ? `${minLabel} ${rem}s` : minLabel;
-}
-
 function formatCallDuration(startedAt: number, endedAt?: number): string {
-  return formatDurationMs((endedAt ?? Date.now()) - startedAt);
+  return formatDuration((endedAt ?? Date.now()) - startedAt);
 }
 
 function parseSyncedCallEntry(m: SyncedChatMessage): CallChatEntry {
