@@ -208,9 +208,10 @@ function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
 
   const pan = usePanGesture({
     enabled: interactive,
-    // Rightward only: never fights Home's leftward swipe to open Settings, and vertical scroll wins.
-    activeOffsetX: [14, 1000],
-    failOffsetY: [-12, 12],
+    // Rightward only: never fights Home's leftward swipe to open Settings, and vertical/diagonal scroll wins.
+    activeOffsetX: 20,
+    failOffsetX: -10,
+    failOffsetY: [-8, 8],
     onUpdate: (e) => {
       const raw = Math.max(0, e.translationX);
       const damped =
