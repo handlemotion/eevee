@@ -37,6 +37,24 @@ Do not hand-edit `apps/desktop/package.json` version numbers or `apps/desktop/CH
 
 To rebuild or retry any existing tag, open **Actions → Desktop release → Run workflow** and enter the tag (e.g. `desktop-v0.2.0`).
 
+## iPhone App
+
+`.github/workflows/mobile.yml` ships `apps/mobile` from GitHub's macOS runners on every push to `main` that touches it. Expo stores the signing credentials, build counter and over-the-air updates; it never runs a build.
+
+| Change | What happens |
+| --- | --- |
+| JavaScript, styles or images | Published as an over-the-air update. Phones download it on one launch and run it on the next. |
+| `version` raised in `apps/mobile/app.json` | Built, uploaded to TestFlight and tagged `mobile-vX.Y.Z`. |
+| Native code without a new `version` | The job fails and asks for a new version, because an update cannot carry native code. |
+
+To upload another build of the same version, open **Actions → Mobile → Run workflow**.
+
+Required repository secrets: `EXPO_TOKEN`, `ASC_API_KEY_P8` (the `.p8` text), `ASC_KEY_ID`, `ASC_ISSUER_ID` and `APPLE_TEAM_ID`. The App Store Connect key must be a team key. Set them in Doppler (project `eevee`, config `ci`), which syncs them to GitHub; do not edit them in GitHub.
+
+Notifications need the Worker secrets `APNS_KEY_P8`, `APNS_KEY_ID` and `APPLE_TEAM_ID`. Without them the server sends none.
+
+The App Store Connect listing is named "Eevee Work" because "Eevee" was taken. The name under the icon is Eevee.
+
 ## Optional Secrets
 
 Releases work out of the box with zero extra secrets (unsigned builds still publish `.dmg`, `.zip`, `.exe`, `latest-mac.yml`, and `latest.yml`). Add these repository secrets when you are ready for signed / notarized builds:

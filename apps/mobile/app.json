@@ -1,0 +1,97 @@
+{
+  "expo": {
+    "name": "Eevee",
+    "slug": "eevee",
+    "version": "1.0.0",
+    "platforms": [
+      "ios"
+    ],
+    "orientation": "portrait",
+    "icon": "./assets/images/icon-dark.png",
+    "scheme": "eevee",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.handlemotion.eevee",
+      "supportsTablet": false,
+      "icon": {
+        "light": "./assets/images/icon-light.png",
+        "dark": "./assets/images/icon-dark.png"
+      },
+      "config": {
+        "usesNonExemptEncryption": false
+      },
+      "infoPlist": {
+        "CFBundleDisplayName": "Eevee",
+        "CADisableMinimumFrameDurationOnPhone": true,
+        "NSMicrophoneUsageDescription": "Eevee uses the microphone so you can talk to it during a voice call.",
+        "NSCameraUsageDescription": "Eevee uses the camera when you take a photo to send in the chat.",
+        "UIBackgroundModes": [
+          "audio"
+        ]
+      },
+      "runtimeVersion": {
+        "policy": "appVersion"
+      },
+      "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true
+      }
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/images/splash-light.png",
+          "imageWidth": 120,
+          "backgroundColor": "#ffffff",
+          "dark": {
+            "image": "./assets/images/splash-dark.png",
+            "backgroundColor": "#232327"
+          }
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Eevee reads the photos you choose to send in the chat or use as your picture.",
+          "cameraPermission": "Eevee uses the camera when you take a photo to send in the chat.",
+          "microphonePermission": "Eevee uses the microphone so you can talk to it during a voice call."
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
+      "expo-font",
+      "expo-image",
+      "expo-web-browser",
+      "expo-notifications",
+      "./plugins/with-compile-cache"
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "bd98d317-e41c-4957-b790-c4bad42908f3"
+      }
+    },
+    "owner": "handleui",
+    "updates": {
+      "url": "https://u.expo.dev/bd98d317-e41c-4957-b790-c4bad42908f3"
+    },
+    "android": {
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
+    }
+  }
+}

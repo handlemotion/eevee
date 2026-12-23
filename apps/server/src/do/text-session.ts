@@ -29,6 +29,7 @@ import { resolveProactiveModelAdapter } from '../proactive/model.js';
 import { DurableObjectProactiveStorage } from '../proactive/sql-storage.js';
 import { buildWatchRecordFromInput } from '../proactive/tools.js';
 import type { ProactiveAlertStatus, ProactiveDeliveryPayload, ProactiveRunSummary } from '../proactive/types.js';
+import { sendPush } from '../push/apns.js';
 import { executeGetTravelTime } from '../reflex/places.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 
@@ -388,6 +389,7 @@ export class TextSession extends DurableObject<Env> {
         },
       ],
     });
+    await sendPush(this.env, userId, payload);
   }
 
   private async handleProactiveSchedule(userId: string): Promise<{ ok: true; nextCheckAt: number | null }> {

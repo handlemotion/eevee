@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parseChatSse } from '../src/utils/chat-sse';
+import { parseChatText, parseMarkdown, plainText } from '../src/utils/chat-text';
+import { buildTimeline, mergeEntries, toEntry, toRows, type ChatEntry } from '../src/utils/chat-timeline';
+
+const HOUR = 3_600_000;
+const user = (id: string, at: number, extra = {}): ChatEntry => ({ id, kind: 'user', text: id, at, ...extra });
+const eevee = (id: string, at: number, extra = {}): ChatEntry => ({ id, kind: 'assistant', text: id, at, ...extra });
+
+test('a server refresh never overwrites a reply that is still streaming', () => {
+  const prev = [eevee('a', 1, { text: 'partial', streaming: true })];
+  const merged = mergeEntries(prev, [eevee('a', 1, { text: 'stale' })]);
+  assert.equal(merged[0]!.kind === 'assistant' && merged[0]!.text, 'partial');
+});
+
+test('images sent from this phone survive the server echo, which has no attachments', () => {
+  const attachments = [{ id: 'i', name: 'a.jpg', mimeType: 'image/jpeg', dataBase64: 'x' }];
+  const merged = mergeEntries([user('u', 1, { text: '', attachments })], [user('u', 1, { text: '[attachment]' })]);
+  assert.deepEqual(merged[0], user('u', 1, { text: '', attachments }));
+});
+
+test('back-to-back calls become one row with the combined length, and a live call has no row', () => {
+  const call = (id: string, startedAt: number, endedAt: number, status = 'ended') =>
+    toEntry({ id, role: 'call', at: startedAt, text: JSON.stringify({ startedAt, endedAt, status }) });
+  const items = buildTimeline([call('1', 0, 5_000), call('2', 9_000, 12_000), call('3', 20_000, 20_000, 'active')], [], [], false);
+  assert.equal(items.length, 1);
+  assert.ok(items[0]!.kind === 'call' && items[0]!.callCount === 2 && items[0]!.durationMs === 8_000);
+});
+
+test('spoken turns stored as bubbles fold into a call row', () => {
+  const items = buildTimeline(
+    [user('v1', 0, { voice: true }), eevee('v2', 60_000, { voice: true }), user('typed', 90_000)],
+    [],
+    [],
+    false,
+  );
+  assert.deepEqual(items.map((i) => i.kind), ['call', 'user']);
+});
+
+test('tasks sit where they started; finished ones above the loaded page wait for it', () => {
+  const task = (id: string, createdAt: number, status: string) =>
+    ({ id, createdAt, status, description: id, target: 'cloud' }) as never;
+  const tasks = [task('new', 6_000, 'completed'), task('old', 1_000, 'completed'), task('old-running', 2_000, 'running')];
+  const ids = (hasMore: boolean) => buildTimeline([user('a', 5_000), eevee('b', 7_000)], tasks, [], hasMore).map((i) => i.id);
+  assert.deepEqual(ids(true), ['task-old-running', 'a', 'task-new', 'b']);
+  assert.deepEqual(ids(false), ['task-old', 'task-old-running', 'a', 'task-new', 'b']);
+});
+
+test('an hour of silence starts a new conversation; replies in a row sit together', () => {
+  const rows = toRows([user('a', 0), eevee('b', 1_000), eevee('c', 2_000), user('d', 2_000 + HOUR)] as never);
+  assert.deepEqual(rows.map((r) => r.dividerAt !== null), [true, false, false, true]);
+  assert.deepEqual(rows.map((r) => r.isRun), [false, false, true, false]);
+});
+
+test('chat bubbles strip markdown but keep links tappable', () => {
+  const [p] = parseChatText('## Hi **Ana**, see [docs](https://a.dev/x) or https://b.dev/y_z.');
+  assert.ok(p?.kind === 'paragraph');
+  assert.deepEqual(p.spans, [
+    { text: 'Hi Ana, see ' },
+    { text: 'docs', href: 'https://a.dev/x' },
+    { text: ' or ' },
+    { text: 'https://b.dev/y_z', href: 'https://b.dev/y_z' },
+    { text: '.' },
+  ]);
+});
+
+test('script links are shown as text, never opened', () => {
+  const [p] = parseChatText('[tap](javascript:alert(1))');
+  assert.ok(p?.kind === 'paragraph' && p.spans.every((s) => !s.href));
+});
+
+test('task results keep code blocks and tables', () => {
+  const blocks = parseMarkdown('# Done\n- one\n- two\n\n```ts\nconst a = 1;\n```\n\n| A | B |\n|---|---|\n| 1 | **2** |');
+  assert.deepEqual(blocks.map((b) => b.kind), ['heading', 'list', 'code', 'table']);
+});
+
+test('a reply chunk split mid-line is finished by the next read', () => {
+  const line = 'data: {"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}\n';
+  const first = parseChatSse(line.slice(0, 30));
+  assert.equal(first.event, null);
+  assert.equal(parseChatSse(first.remainder + line.slice(30)).event?.text, 'hello');
+});
+
+test('a task preview shows its result without markdown', () => {
+  assert.equal(plainText("**There's no 10 PM show.** Closest is 9:45.\n\nSee [seats](https://a.dev/x)"), "There's no 10 PM show. Closest is 9:45. See seats");
+});

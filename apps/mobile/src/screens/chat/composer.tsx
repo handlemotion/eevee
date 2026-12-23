@@ -1,0 +1,163 @@
+import { Host } from '@expo/ui';
+import { Button as MenuButton, Image as SymbolImage, Menu } from '@expo/ui/swift-ui';
+import { accessibilityLabel, contentShape, frame, shapes } from '@expo/ui/swift-ui/modifiers';
+import * as Haptics from 'expo-haptics';
+import { Image } from 'expo-image';
+import { useState } from 'react';
+import { Pressable, TextInput, View } from 'react-native';
+import { errorMessage } from '@/api/client';
+import type { ChatAttachment } from '@/api/types';
+import { ArrowUpIcon, CrossIcon } from '@/components/icons';
+import { PressableScale } from '@/components/pressable-scale';
+import { useToast } from '@/providers/toast';
+import { fonts, useTheme } from '@/theme';
+import { pickChatImages } from '@/utils/pick-images';
+
+const MAX_ATTACHMENTS = 6;
+
+export function Composer({ streaming, onSend, onStop }: { streaming: boolean; onSend: (text: string, attachments: ChatAttachment[]) => void; onStop: () => void }) {
+  const { colors, scheme } = useTheme();
+  const toast = useToast();
+  const [text, setText] = useState('');
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const hasPayload = text.trim() !== '' || attachments.length > 0;
+  const stops = streaming && !hasPayload;
+  const active = hasPayload || streaming;
+
+  const attach = async (source: 'library' | 'camera') => {
+    const left = MAX_ATTACHMENTS - attachments.length;
+    if (left <= 0) {
+      toast.error(`You can send up to ${MAX_ATTACHMENTS} images at a time`);
+      return;
+    }
+    try {
+      const picked = await pickChatImages(source, left);
+      setAttachments((prev) => [...prev, ...picked].slice(0, MAX_ATTACHMENTS));
+    } catch (err) {
+      toast.error('Could not add that image', errorMessage(err));
+    }
+  };
+
+  const submit = () => {
+    if (stops) {
+      onStop();
+      return;
+    }
+    if (!hasPayload) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    onSend(text, attachments);
+    setText('');
+    setAttachments([]);
+  };
+
+  return (
+    <View
+      style={{
+        gap: 6,
+        padding: 6,
+        borderRadius: 22,
+        borderCurve: 'continuous',
+        borderWidth: 1,
+        borderColor: colors.composerBorder,
+        backgroundColor: colors.bg,
+      }}
+    >
+      {attachments.length > 0 ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, padding: 6, paddingBottom: 2 }}>
+          {attachments.map((a) => (
+            <View key={a.id}>
+              <Image
+                source={`data:${a.mimeType};base64,${a.dataBase64}`}
+                accessibilityLabel={a.name}
+                contentFit="cover"
+                style={{ width: 56, height: 56, borderRadius: 12 }}
+              />
+              <Pressable
+                onPress={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${a.name}`}
+                hitSlop={11}
+                style={{
+                  position: 'absolute',
+                  top: -7,
+                  right: -7,
+                  width: 22,
+                  height: 22,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: 11,
+                  borderWidth: 1,
+                  borderColor: colors.cardBorder,
+                  backgroundColor: colors.surfaceElevated,
+                }}
+              >
+                <CrossIcon size={14} color={colors.text} />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      ) : null}
+      <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
+        <Host matchContents colorScheme={scheme}>
+          <Menu
+            label={
+              <SymbolImage
+                systemName="plus"
+                size={16}
+                color={colors.muted}
+                modifiers={[frame({ width: 40, height: 36 }), contentShape(shapes.rectangle())]}
+              />
+            }
+            modifiers={[accessibilityLabel('Attach image')]}
+          >
+            <MenuButton label="Photo Library" systemImage="photo.on.rectangle" onPress={() => void attach('library')} />
+            <MenuButton label="Take Photo" systemImage="camera" onPress={() => void attach('camera')} />
+          </Menu>
+        </Host>
+        <TextInput
+          multiline
+          value={text}
+          onChangeText={setText}
+          placeholder="Ask Eevee"
+          accessibilityLabel="Ask Eevee"
+          placeholderTextColor={colors.muted}
+          selectionColor={colors.link}
+          style={{
+            flex: 1,
+            minHeight: 36,
+            maxHeight: 132,
+            paddingHorizontal: 2,
+            paddingTop: 7,
+            paddingBottom: 7,
+            fontFamily: fonts.regular,
+            fontSize: 16,
+            lineHeight: 22,
+            color: colors.ink,
+          }}
+        />
+        <PressableScale
+          onPress={submit}
+          disabled={!active}
+          hitSlop={6}
+          accessibilityLabel={stops ? 'Stop' : 'Send'}
+          style={{
+            width: 42,
+            height: 34,
+            marginLeft: 6,
+            marginBottom: 1,
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: 17,
+            backgroundColor: active ? colors.sendBg : colors.sendDisabledBg,
+          }}
+        >
+          {stops ? (
+            <View style={{ width: 11, height: 11, borderRadius: 2.5, backgroundColor: colors.sendFg }} />
+          ) : (
+            <ArrowUpIcon size={18} color={active ? colors.sendFg : colors.sendDisabledFg} />
+          )}
+        </PressableScale>
+      </View>
+    </View>
+  );
+}

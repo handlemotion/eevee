@@ -8,6 +8,7 @@
 
 import { stripChatMarkdown, type InputRequestView, type McpConnectRequestView } from '@eevee/shared';
 import type { Env } from '../env.js';
+import { sendPush } from '../push/apns.js';
 
 export interface ChatImageAttachment {
   id: string;
@@ -111,6 +112,7 @@ export async function postEeveeChatMessage(
     type: 'chat.upsert',
     messages: [{ id, role: 'assistant', text: cleaned, source: 'text', ...(meta ? { meta } : {}), at }],
   });
+  await sendPush(env, userId, { text: cleaned || 'Sent you an image', urgency: 'timely' });
   return { id, at };
 }
 

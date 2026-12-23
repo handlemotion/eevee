@@ -23,6 +23,9 @@ export interface Env {
   GITHUB_CLIENT_SECRET?: string;
   APPLE_CLIENT_ID?: string;
   APPLE_CLIENT_SECRET?: string;
+  APPLE_TEAM_ID?: string;
+  APNS_KEY_ID?: string;
+  APNS_KEY_P8?: string;
   SECRETS_KEK?: string;
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
