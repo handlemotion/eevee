@@ -49,7 +49,7 @@ const OAUTH_STATE_TTL_MS = 15 * 60_000;
 const REFRESH_LOCK_TTL_MS = 20_000;
 const REFRESH_WAIT_TIMEOUT_MS = 6_000;
 const REFRESH_POLL_INTERVAL_MS = 150;
-const RESERVED_LIVE_TOOL_NAMES = ['end_call', 'delegate_task'];
+const RESERVED_LIVE_TOOL_NAMES = ['end_call', 'delegate_task', 'list_tasks'];
 const MCP_HOT_CACHE_TTL_MS = 30_000;
 
 interface CachedUserMcpState {

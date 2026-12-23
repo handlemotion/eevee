@@ -32,6 +32,7 @@ import {
   wakeFlyMachineIfConfigured,
 } from '../tasks/cloud-worker.js';
 import { resolveAutoPauseDecision } from '../tasks/computer-progress.js';
+import { reportTaskCompletionToChat } from '../tasks/completion-reply.js';
 import {
   broadcastTaskUpdated,
   postEeveeChatMessage,
@@ -691,10 +692,10 @@ export class TaskCoordinator extends DurableObject<Env> {
     if (!userId) return;
 
     const { results } = await this.env.DB.prepare(
-      "select id, status, updated_at as updatedAt, created_at as createdAt from tasks where user_id = ? and target in ('cloud', 'boat') and status in ('queued', 'running')",
+      "select id, status, description, updated_at as updatedAt, created_at as createdAt from tasks where user_id = ? and target in ('cloud', 'boat') and status in ('queued', 'running')",
     )
       .bind(userId)
-      .all<{ id: string; status: string; updatedAt: number; createdAt: number }>()
+      .all<{ id: string; status: string; description: string; updatedAt: number; createdAt: number }>()
       .catch(() => ({ results: [] }));
 
     const active = results ?? [];
@@ -708,18 +709,38 @@ export class TaskCoordinator extends DurableObject<Env> {
       const ageMs = now - (row.updatedAt || row.createdAt || now);
       if (row.status === 'queued') {
         if (ageMs >= QUEUED_TIMEOUT_MS) {
-          await this.failTask(row.id, "Eevee's Machine did not wake in time to claim this task.");
+          const timeoutMsg = "Eevee's Machine did not wake in time to claim this task.";
+          await this.failTask(row.id, timeoutMsg);
           await deleteTaskInputValues(this.env, userId, row.id).catch(() => {});
           await broadcastTaskUpdated(this.env, userId, { taskId: row.id, status: 'failed' });
+          await reportTaskCompletionToChat({
+            env: this.env,
+            userId,
+            taskId: row.id,
+            status: 'failed',
+            previousStatus: row.status,
+            description: row.description ?? '',
+            error: timeoutMsg,
+          }).catch(() => {});
         } else {
           if (ageMs >= QUEUED_RETRY_WAKE_MS) needsWakeRetry = true;
           remaining++;
         }
       } else if (row.status === 'running') {
         if (ageMs >= RUNNING_STALE_HEARTBEAT_MS) {
-          await this.failTask(row.id, "Eevee's Machine stopped responding mid-task (crash or timeout).");
+          const staleMsg = "Eevee's Machine stopped responding mid-task (crash or timeout).";
+          await this.failTask(row.id, staleMsg);
           await deleteTaskInputValues(this.env, userId, row.id).catch(() => {});
           await broadcastTaskUpdated(this.env, userId, { taskId: row.id, status: 'failed' });
+          await reportTaskCompletionToChat({
+            env: this.env,
+            userId,
+            taskId: row.id,
+            status: 'failed',
+            previousStatus: row.status,
+            description: row.description ?? '',
+            error: staleMsg,
+          }).catch(() => {});
         } else {
           remaining++;
         }

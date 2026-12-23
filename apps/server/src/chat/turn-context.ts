@@ -10,7 +10,7 @@ import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '
 import type { Env } from '../env.js';
 import { listAvailableInputNames } from '../inputs/store.js';
 import { getCloudMcpLiveToolset } from '../mcp/store.js';
-import { buildCrossChannelContinuityContext } from '../memory/continuity.js';
+import { buildCrossChannelContinuityContext, formatRelativeAge } from '../memory/continuity.js';
 import { MemoryEngine } from '../memory/engine.js';
 import { upsertPerson, type PersonRecord } from '../memory/people.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
@@ -40,6 +40,17 @@ export interface ActiveTaskRow {
   description: string;
   status: string;
   target: string;
+}
+
+export interface RecentCompletedTaskRow {
+  id: string;
+  title: string | null;
+  description: string;
+  status: string;
+  result: string | null;
+  error: string | null;
+  finishedAt: number | null;
+  updatedAt: number;
 }
 
 export type CloudMcpToolset = Awaited<ReturnType<typeof getCloudMcpLiveToolset>>;
@@ -79,6 +90,7 @@ export interface EeveeTurnContext {
   desktopComputer: DesktopComputerSummary | null;
   tvDevices: RegisteredTvSummary[];
   runningTasks: ActiveTaskRow[];
+  recentCompletedTasks: RecentCompletedTaskRow[];
   runtimeByTask: TaskRuntimeStateMap;
   availableInputs: AvailableInputList;
   vaultItems: VaultItemList;
@@ -140,6 +152,38 @@ export function formatActiveTasksContext(
     .join('\n');
 
   return `Active/paused background work (internal only — never cite raw IDs or sandbox jargon to the user; if a task is PAUSED and the user says they completed the action, call resume_task immediately):\n${taskLines}`;
+}
+
+const RECENT_COMPLETED_TASK_WINDOW_MS = 2 * 60 * 60 * 1000;
+const MAX_RECENT_COMPLETED_TASKS = 4;
+const MAX_RECENT_TASK_RESULT_CHARS = 1_400;
+const MAX_RECENT_TASKS_BLOCK_CHARS = 3_200;
+
+export function formatRecentCompletedTasksContext(
+  recentCompletedTasks: RecentCompletedTaskRow[],
+  nowMs = Date.now(),
+): string {
+  if (recentCompletedTasks.length === 0) return '';
+  const blocks: string[] = [];
+  let remaining = MAX_RECENT_TASKS_BLOCK_CHARS;
+
+  for (const t of recentCompletedTasks) {
+    if (remaining <= 120) break;
+    const label = (t.title || t.description).replace(/\s+/g, ' ').trim().slice(0, 100);
+    const age = formatRelativeAge(t.finishedAt ?? t.updatedAt, nowMs);
+    const detail =
+      t.status === 'failed'
+        ? `Failed (${(t.error || 'unknown error').replace(/\s+/g, ' ').trim().slice(0, 240)})`
+        : (t.result || '').trim();
+    if (!detail) continue;
+    const clipped = detail.slice(0, Math.min(MAX_RECENT_TASK_RESULT_CHARS, remaining - 80)).trim();
+    const entry = `- [${t.status}, ${age}] ${label}:\n${clipped}`;
+    blocks.push(entry);
+    remaining -= entry.length + 1;
+  }
+
+  if (blocks.length === 0) return '';
+  return `Recently finished background work (internal only — never mention tasks, sandboxes, or internal IDs; use these exact findings directly if the user asks a follow-up):\n${blocks.join('\n')}`;
 }
 
 export function formatTvDevicesContext(input: {
@@ -297,6 +341,19 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
       })()
     : Promise.resolve({ runningTasks: [] as ActiveTaskRow[], runtimeByTask: new Map() as TaskRuntimeStateMap });
 
+  const recentCompletedTasksPromise = includeTasks
+    ? (async () => {
+        const cutoff = Date.now() - RECENT_COMPLETED_TASK_WINDOW_MS;
+        return env.DB.prepare(
+          "select id, title, description, status, result, error, finished_at as finishedAt, updated_at as updatedAt from tasks where user_id = ? and status in ('completed', 'failed') and updated_at >= ? order by updated_at desc limit ?",
+        )
+          .bind(userId, cutoff, MAX_RECENT_COMPLETED_TASKS)
+          .all<RecentCompletedTaskRow>()
+          .then((r) => r.results ?? [])
+          .catch(() => [] as RecentCompletedTaskRow[]);
+      })()
+    : Promise.resolve([] as RecentCompletedTaskRow[]);
+
   const [
     mcpToolset,
     memorySeed,
@@ -304,6 +361,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     { location, weather },
     { desktopComputer, tvDevices },
     { runningTasks, runtimeByTask },
+    recentCompletedTasks,
     availableInputs,
     vaultItems,
   ] = await Promise.all([
@@ -333,6 +391,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
       tvDevices: [] as RegisteredTvSummary[],
     })),
     runningTasksWithRuntimePromise,
+    recentCompletedTasksPromise,
     includeAvailableInputs ? listAvailableInputNames(env, userId).catch(() => []) : Promise.resolve([]),
     includeVault ? listVault(env, userId).catch(() => []) : Promise.resolve([]),
   ]);
@@ -354,6 +413,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     desktopComputer,
     tvDevices,
     runningTasks,
+    recentCompletedTasks,
     runtimeByTask,
     availableInputs,
     vaultItems,

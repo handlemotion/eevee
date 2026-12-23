@@ -33,12 +33,14 @@ import {
   listTaskArtifacts,
   upsertTaskArtifacts,
 } from './tasks/artifacts.js';
+import { reportTaskCompletionToChat } from './tasks/completion-reply.js';
 import {
   broadcastInputRequestUpdated,
   broadcastTaskUpdated,
   postEeveeChatMessage,
 } from './tasks/notify.js';
 import { authenticateTaskRuntimeRequest } from './tasks/runtime-auth.js';
+import { searchUserTasks } from './tasks/search.js';
 import {
   appendTaskUpdate,
   getTaskRuntimeState,
@@ -636,6 +638,32 @@ app.get('/v1/tasks/:id', async (c) => {
   return c.json({
     task: serializeTaskRow(row, artifacts, runtimeMap.get(taskId) ?? null, { updates, inputs }),
   });
+});
+
+app.get('/v1/tasks/:id/vnc/ws', async (c) => {
+  const user = c.get('user');
+  const taskId = c.req.param('id');
+  const row = await c.env.DB.prepare(
+    'select id, target, status from tasks where id = ? and user_id = ?',
+  )
+    .bind(taskId, user.id)
+    .first<{ id: string; target: string; status: string }>();
+  if (!row) return c.json({ error: 'not_found' }, 404);
+  if (row.target !== 'cloud' && row.target !== 'boat') {
+    return c.json({ error: 'unsupported_target', message: 'Live preview is only available for cloud tasks.' }, 400);
+  }
+  const active =
+    row.status === 'queued' ||
+    row.status === 'provisioning' ||
+    row.status === 'running' ||
+    row.status === 'paused';
+  if (!active) {
+    return c.json({ error: 'task_not_active', message: 'Task is no longer running.' }, 409);
+  }
+  const doUrl = new URL('https://tasks.internal/vnc/viewer');
+  doUrl.searchParams.set('taskId', taskId);
+  doUrl.searchParams.set('userId', user.id);
+  return taskStub(c.env, user.id).fetch(new Request(doUrl.toString(), c.req.raw));
 });
 
 app.get('/v1/tasks/:id/updates', async (c) => {
@@ -1751,7 +1779,50 @@ app.post('/v1/computers/:id/tasks/:taskId/progress', async (c) => {
   if (result.notFound) {
     return c.json({ error: 'not_found', cancelled: true }, 404);
   }
-  return c.json({ ok: result.ok, cancelled: result.cancelled });
+  let vncViewerIds: string[] = [];
+  if (!result.cancelled) {
+    try {
+      const pendingRes = await taskStub(c.env, user.id).fetch(
+        `https://tasks.internal/vnc/pending?taskId=${encodeURIComponent(taskId)}`,
+      );
+      if (pendingRes.ok) {
+        const pendingData = (await pendingRes.json()) as { viewerIds?: string[] };
+        if (Array.isArray(pendingData.viewerIds)) vncViewerIds = pendingData.viewerIds;
+      }
+    } catch {}
+  }
+  return c.json({ ok: result.ok, cancelled: result.cancelled, vncViewerIds });
+});
+
+app.get('/v1/computers/:id/tasks/:taskId/vnc/pending', async (c) => {
+  const user = c.get('user');
+  const taskId = c.req.param('taskId');
+  const row = await c.env.DB.prepare('select id from tasks where id = ? and user_id = ?')
+    .bind(taskId, user.id)
+    .first<{ id: string }>();
+  if (!row) return c.json({ error: 'not_found' }, 404);
+  const pendingRes = await taskStub(c.env, user.id).fetch(
+    `https://tasks.internal/vnc/pending?taskId=${encodeURIComponent(taskId)}`,
+  );
+  if (!pendingRes.ok) return c.json({ viewerIds: [], activeViewerCount: 0 });
+  return c.json(await pendingRes.json());
+});
+
+app.get('/v1/computers/:id/tasks/:taskId/vnc/ws', async (c) => {
+  const user = c.get('user');
+  const computerId = c.req.param('id');
+  const taskId = c.req.param('taskId');
+  const viewerId = c.req.query('viewerId') ?? '';
+  if (!viewerId) return c.json({ error: 'missing_viewer_id' }, 400);
+  const row = await c.env.DB.prepare('select id from tasks where id = ? and user_id = ?')
+    .bind(taskId, user.id)
+    .first<{ id: string }>();
+  if (!row) return c.json({ error: 'not_found' }, 404);
+  const doUrl = new URL('https://tasks.internal/vnc/worker');
+  doUrl.searchParams.set('taskId', taskId);
+  doUrl.searchParams.set('viewerId', viewerId);
+  doUrl.searchParams.set('computerId', computerId);
+  return taskStub(c.env, user.id).fetch(new Request(doUrl.toString(), c.req.raw));
 });
 
 async function resolveDesktopComputerForTask(
@@ -1815,9 +1886,11 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   const parsed = parseTaskStream(stdout);
   const effectiveSessionId =
     (typeof body.sessionId === 'string' && body.sessionId.trim()) || parsed.sessionId || null;
-  const existing = await c.env.DB.prepare('select status, started_at as startedAt from tasks where id = ? and user_id = ?')
+  const existing = await c.env.DB.prepare(
+    'select status, started_at as startedAt, description from tasks where id = ? and user_id = ?',
+  )
     .bind(taskId, user.id)
-    .first<{ status: string; startedAt: number | null }>()
+    .first<{ status: string; startedAt: number | null; description: string }>()
     .catch(() => null);
   const currentRuntime = await getTaskRuntimeState(c.env, user.id, taskId).catch(() => null);
 
@@ -1976,6 +2049,29 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   }).catch(() => {});
   await deleteTaskInputValues(c.env, user.id, taskId).catch(() => {});
   await broadcastTaskUpdated(c.env, user.id, { taskId, status });
+
+  if (
+    (status === 'completed' || status === 'failed') &&
+    existing?.status !== 'completed' &&
+    existing?.status !== 'failed' &&
+    existing?.status !== 'cancelled'
+  ) {
+    scheduleWaitUntil(
+      c,
+      reportTaskCompletionToChat({
+        env: c.env,
+        userId: user.id,
+        taskId,
+        status,
+        previousStatus: existing?.status ?? null,
+        description: existing?.description ?? '',
+        result: parsed.result,
+        stdout,
+        stderr,
+        error: body.error ?? null,
+      }).catch(() => {}),
+    );
+  }
 
   if (status === 'completed') {
     const taskOutcomeText = (parsed.result || stdout).trim();
@@ -2310,6 +2406,22 @@ app.post('/v1/tools/call', async (c) => {
       ...(!output.ok
         ? { error: { code: 'send_chat_failed', message: output.error ?? 'Could not send chat message.' } }
         : {}),
+      output,
+      scheduling: 'WHEN_IDLE',
+    });
+  }
+
+  if (toolName === 'list_tasks') {
+    const output = await searchUserTasks(c.env, user.id, {
+      query: toolInput.query,
+      taskId: toolInput.taskId,
+      status: toolInput.status,
+      limit: toolInput.limit,
+    });
+    return c.json({
+      callId,
+      toolName,
+      status: 'ok',
       output,
       scheduling: 'WHEN_IDLE',
     });

@@ -78,6 +78,7 @@ import { executePlacesTool } from '../reflex/places.js';
 import { executeServerTimerTool } from '../reflex/timers.js';
 import { broadcastInputRequestUpdated, postMcpConnectCard } from '../tasks/notify.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
+import { searchUserTasks } from '../tasks/search.js';
 import {
   evaluateInlineDelegationRedirect,
   selectAdaptiveThinkingLevel,
@@ -88,6 +89,7 @@ import {
   buildEeveeTurnContext,
   captureObviousEntitiesFromTurn,
   formatActiveTasksContext,
+  formatRecentCompletedTasksContext,
   formatTvDevicesContext,
   formatVaultMetadataContext,
 } from './turn-context.js';
@@ -263,6 +265,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     desktopComputer,
     tvDevices,
     runningTasks,
+    recentCompletedTasks,
     runtimeByTask,
     availableInputs,
     vaultItems,
@@ -322,6 +325,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         ? `Recent message you just sent the user (they are replying directly to this):\n${leadingModelTurns.join('\n')}`
         : '',
       formatActiveTasksContext(runningTasks, runtimeByTask),
+      formatRecentCompletedTasksContext(recentCompletedTasks),
     ],
   });
 
@@ -460,11 +464,25 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     },
     {
       name: 'list_tasks',
-      description: 'Check the status of recent, paused, or currently running background agent work.',
+      description:
+        'Search, recall, or check the status and actual findings/results of past, paused, or currently running background work. Pass query to search historical work by keyword (title, description, or findings), taskId to fetch the full untruncated result and saved deliverables of a specific item, or omit both to list recent items with their results.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
-          limit: { type: 'integer', description: 'Max items to return (default 10).' },
+          query: {
+            type: 'string',
+            description: 'Optional keywords to search past work by title, description, or findings (e.g. "dune manacar", "contract", "flight").',
+          },
+          taskId: {
+            type: 'string',
+            description: 'Optional task ID to fetch the full untruncated result and saved artifacts for a single item.',
+          },
+          status: {
+            type: 'string',
+            enum: ['all', 'active', 'running', 'paused', 'completed', 'failed'],
+            description: 'Optional status filter (defaults to all).',
+          },
+          limit: { type: 'integer', description: 'Max items to return (default 10, max 20).' },
         },
       }),
     },
@@ -845,36 +863,12 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       }
 
       if (name === 'list_tasks') {
-        const limit = Math.min(Math.max(typeof args.limit === 'number' ? args.limit : 10, 1), 20);
-        const { results } = await env.DB.prepare(
-          'select id, description, status, target, urgency, created_at as createdAt, finished_at as finishedAt from tasks where user_id = ? order by created_at desc limit ?',
-        )
-          .bind(userId, limit)
-          .all<{
-            id: string;
-            description: string;
-            status: string;
-            target: string;
-            urgency: string;
-            createdAt: number;
-            finishedAt: number | null;
-          }>();
-        const rows = results ?? [];
-        const rtMap = await listTaskRuntimeStatesByTaskIds(
-          env,
-          userId,
-          rows.map((r) => r.id),
-        ).catch(() => new Map());
-        return {
-          items: rows.map((r) => {
-            const rt = rtMap.get(r.id);
-            return {
-              ...r,
-              status: resolveEffectiveTaskStatus(r.status, rt),
-              ...(rt?.pauseMessage ? { pauseMessage: rt.pauseMessage, pauseKind: rt.pauseKind } : {}),
-            };
-          }),
-        };
+        return searchUserTasks(env, userId, {
+          query: args.query,
+          taskId: args.taskId,
+          status: args.status,
+          limit: args.limit,
+        });
       }
 
       if (name === 'cancel_task') {
