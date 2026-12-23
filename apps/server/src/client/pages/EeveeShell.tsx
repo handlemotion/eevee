@@ -2119,6 +2119,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                   onResume={(t, msg) => void handleResumeTask(t as TaskChatEntry, msg)}
                   onInputResolved={handleInputResolved}
                   onCancel={() => void handleCancelTask(selectedTask)}
+                  onOpenPreview={(t) => setPreviewTaskId(t.id)}
                   onOpenExternal={(url) => {
                     if (bridge?.openExternal) void bridge.openExternal(url);
                     else window.open(url, '_blank', 'noopener,noreferrer');
@@ -2302,7 +2303,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                             <div
                               key={entry.id}
                               className={`chat-row ${shouldAnimate ? 'animate-rise-in ' : ''}flex items-end ${
-                                afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'
+                                afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
                               }`}
                             >
                               {entry.kind === 'input_request' ? (
@@ -2363,7 +2364,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                       })}
 
                       {chatPausedTasks.length > 0 ? (
-                        <div className="mt-1 flex flex-col gap-1">
+                        <div className="mt-2 flex flex-col gap-2">
                           {chatPausedTasks.map((task) => (
                             <div key={task.id} className="chat-row flex items-end">
                               <PausedTaskCard

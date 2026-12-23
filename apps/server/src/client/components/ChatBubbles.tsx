@@ -265,7 +265,7 @@ export const TaskBubble = memo(function TaskBubble({
   return (
     <div
       className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex items-start ${
-        afterCall ? 'mt-0' : isRun ? 'mt-1.5' : 'mt-5'
+        afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
       <button
@@ -273,13 +273,13 @@ export const TaskBubble = memo(function TaskBubble({
         onClick={() => onClick(entry)}
         title={formatTimestamp(entry.createdAt)}
         data-testid={`task-pill-${entry.taskId}`}
-        className={`eevee-task-pill group relative inline-flex max-w-[86%] cursor-pointer items-center gap-2 overflow-hidden rounded-full px-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[background-color,transform] duration-150 active:scale-[0.985] sm:max-w-[80%] ${
+        className={`eevee-task-pill group relative inline-flex max-w-[86%] cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pl-2.5 pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[background-color,transform] duration-150 active:scale-[0.985] sm:max-w-[80%] ${
           isRunning ? '' : 'border border-white/[0.08]'
         }`}
       >
         {isRunning ? <TaskPillShader /> : null}
         {isRunning ? (
-          <span className="relative z-10 inline-flex shrink-0">
+          <span className="relative z-10 inline-flex shrink-0 -translate-y-[1px]">
             <MiniOrb size="2xs" dark />
           </span>
         ) : (
@@ -367,11 +367,11 @@ export const UserBubble = memo(function UserBubble({
   return (
     <div
       className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex flex-col items-end ${
-        afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'
+        afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
       {entry.attachments && entry.attachments.length > 0 ? (
-        <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
+        <div className="mb-2 flex flex-wrap justify-end gap-2">
           {entry.attachments.map((att) => (
             <img
               key={att.id}
@@ -440,11 +440,11 @@ export const AssistantBubble = memo(function AssistantBubble({
   return (
     <div
       className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex flex-col items-start ${
-        afterCall ? 'mt-0' : isRun ? 'mt-1' : 'mt-5'
+        afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
       {images.length > 0 ? (
-        <div className={`${hasTextBubble ? 'mb-1.5 ' : ''}flex flex-wrap items-start gap-1.5`}>
+        <div className={`${hasTextBubble ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
           {images.map((img) => (
             <AssistantImageAttachment key={img.id} image={img} />
           ))}
