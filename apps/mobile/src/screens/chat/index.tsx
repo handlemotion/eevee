@@ -1,14 +1,17 @@
+import { messageCopyText, toReplyTo, type ReplyTo } from '@eevee/shared';
+import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
-import { useRef, useState, type ComponentRef, type Ref } from 'react';
-import { ActivityIndicator, FlatList, View, type ScrollView, type ScrollViewProps } from 'react-native';
+import { useCallback, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { ActivityIndicator, FlatList, View, type ScrollView, type ScrollViewProps, type TextInput } from 'react-native';
 import { KeyboardChatScrollView, KeyboardController, KeyboardStickyView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { TimelineRowView } from '@/components/bubbles';
+import { MessageBubble, TimelineRowView } from '@/components/bubbles';
 import { PausedTaskCard } from '@/components/cards/paused-task-card';
 import { HEADER, HEADER_BUTTON, HeaderButton } from '@/components/header';
 import { ArrowDownIcon, CallIcon } from '@/components/icons';
 import { Avatar, Notice, Txt } from '@/components/kit';
+import { HoldMessageContext, MessageMenu, type HeldMessage } from '@/components/message-menu';
 import { Orb } from '@/components/orb';
 import { PressableScale } from '@/components/pressable-scale';
 import { useVoiceCall } from '@/hooks/use-voice-call';
@@ -33,6 +36,10 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { overview } = useSettings();
   const list = useRef<FlatList<TimelineRow>>(null);
   const [footerHeight, setFooterHeight] = useState(70 + insets.bottom);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const [replyTo, setReplyTo] = useState<ReplyTo | null>(null);
+  const [held, setHeld] = useState<HeldMessage | null>(null);
+  const holdMessage = useCallback((message: HeldMessage) => setHeld(message), []);
   const [atEnd, setAtEnd] = useState(true);
   const [mountedAt] = useState(Date.now);
 
@@ -53,44 +60,51 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
     list.current?.scrollToOffset({ offset: -Math.max(0, keyboard), animated: true });
   };
 
+  const closeMenu = () => {
+    held?.onClosed();
+    setHeld(null);
+  };
+
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <FlatList
-        ref={list}
-        inverted
-        data={rows}
-        keyExtractor={(row) => row.item.id}
-        renderItem={({ item }) => <TimelineRowView row={item} freshAfter={mountedAt} />}
-        renderScrollComponent={(props) => (
-          <ChatScrollView {...props} offset={bottomInset - GAP} onEndVisible={setAtEnd} />
-        )}
-        ListHeaderComponent={
-          paused.length > 0 ? (
-            <View style={{ gap: 8, paddingTop: 8 }}>
-              {paused.map((task) => (
-                <PausedTaskCard
-                  key={task.id}
-                  task={task}
-                  onOpen={() => router.push({ pathname: '/settings/tasks/[id]', params: { id: task.id } })}
-                />
-              ))}
-            </View>
-          ) : undefined
-        }
-        // At the end, an inverted list shows new rows by itself; further up, hold the reader's place.
-        maintainVisibleContentPosition={atEnd ? undefined : { minIndexForVisible: 0 }}
-        onEndReached={chat.loadOlder}
-        onEndReachedThreshold={0.6}
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        automaticallyAdjustsScrollIndicatorInsets={false}
-        scrollIndicatorInsets={{ top: footerHeight, bottom: insets.top + HEADER }}
-        contentContainerStyle={{
-          paddingHorizontal: 14,
-          paddingTop: footerHeight + 12,
-          paddingBottom: insets.top + HEADER + 16,
-        }}
-      />
+      <HoldMessageContext value={holdMessage}>
+        <FlatList
+          ref={list}
+          inverted
+          data={rows}
+          keyExtractor={(row) => row.item.id}
+          renderItem={({ item }) => <TimelineRowView row={item} freshAfter={mountedAt} />}
+          renderScrollComponent={(props) => (
+            <ChatScrollView {...props} offset={bottomInset - GAP} onEndVisible={setAtEnd} />
+          )}
+          ListHeaderComponent={
+            paused.length > 0 ? (
+              <View style={{ gap: 8, paddingTop: 8 }}>
+                {paused.map((task) => (
+                  <PausedTaskCard
+                    key={task.id}
+                    task={task}
+                    onOpen={() => router.push({ pathname: '/settings/tasks/[id]', params: { id: task.id } })}
+                  />
+                ))}
+              </View>
+            ) : undefined
+          }
+          // At the end, an inverted list shows new rows by itself; further up, hold the reader's place.
+          maintainVisibleContentPosition={atEnd ? undefined : { minIndexForVisible: 0 }}
+          onEndReached={chat.loadOlder}
+          onEndReachedThreshold={0.6}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustsScrollIndicatorInsets={false}
+          scrollIndicatorInsets={{ top: footerHeight, bottom: insets.top + HEADER }}
+          contentContainerStyle={{
+            paddingHorizontal: 14,
+            paddingTop: footerHeight + 12,
+            paddingBottom: insets.top + HEADER + 16,
+          }}
+        />
+      </HoldMessageContext>
 
       {isEmpty || chat.load.status !== 'ready' ? (
         <View
@@ -210,14 +224,37 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
           ) : null}
           <Composer
             streaming={chat.streaming}
+            replyTo={replyTo}
+            onCancelReply={() => setReplyTo(null)}
+            inputRef={input}
             onSend={(text, attachments) => {
-              chat.send(text, attachments);
+              chat.send(text, attachments, replyTo ?? undefined);
+              setReplyTo(null);
               scrollToEnd();
             }}
             onStop={chat.stop}
           />
         </View>
       </KeyboardStickyView>
+
+      {held ? (
+        <MessageMenu
+          held={held}
+          onReply={() => {
+            const { id, kind, text } = held.entry;
+            setReplyTo(toReplyTo({ id, role: kind, text }));
+            closeMenu();
+            input.current?.focus();
+          }}
+          onCopy={() => {
+            void Clipboard.setStringAsync(messageCopyText(held.entry.kind, held.entry.text));
+            closeMenu();
+          }}
+          onClose={closeMenu}
+        >
+          <MessageBubble entry={held.entry} />
+        </MessageMenu>
+      ) : null}
     </View>
   );
 }

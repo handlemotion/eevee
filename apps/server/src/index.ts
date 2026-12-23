@@ -13,6 +13,7 @@ import {
   normalizeKnownSpeakers,
   normalizeMacAddress,
   parseStoredSteps,
+  parseReplyTo,
   parseStoredStringList,
   parseStoredUsage,
   parseTaskStream,
@@ -21,6 +22,7 @@ import {
   type ConfirmationDecision,
   type InputRequestView,
   type NewConfirmationRequest,
+  type ReplyTo,
   type SyncedTvConfig,
   type TaskArtifactSummary,
   type TaskUpdateItem,
@@ -3395,6 +3397,7 @@ app.post('/v1/chat/messages', async (c) => {
       text?: string;
       source?: string;
       error?: string | null;
+      meta?: { replyTo?: unknown };
       at?: number;
     }>;
   }>(c);
@@ -3411,6 +3414,7 @@ app.post('/v1/chat/messages', async (c) => {
     text: string;
     source: 'text' | 'voice' | 'proactive';
     error?: string;
+    meta?: { replyTo: ReplyTo };
     at: number;
   }> = [];
   const stmts = items
@@ -3422,22 +3426,26 @@ app.post('/v1/chat/messages', async (c) => {
       const error = typeof item.error === 'string' && item.error.trim() ? item.error.trim().slice(0, 2000) : null;
       const createdAt = typeof item.at === 'number' && Number.isFinite(item.at) ? Math.trunc(item.at) : now + idx;
       if (!text && !error) return null;
+      // Everything else in meta is written by the server itself.
+      const replyTo = role === 'user' ? parseReplyTo(item.meta?.replyTo) : undefined;
+      const meta = replyTo ? { replyTo } : undefined;
       savedMessages.push({
         id,
         role,
         text,
         source,
         ...(error ? { error } : {}),
+        ...(meta ? { meta } : {}),
         at: createdAt,
       });
       return c.env.DB.prepare(
-        `insert into chat_messages (id, user_id, role, text, source, error, created_at)
-         values (?, ?, ?, ?, ?, ?, ?)
+        `insert into chat_messages (id, user_id, role, text, source, error, meta_json, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?)
          on conflict(id) do update set
            text = excluded.text,
            error = excluded.error
          where chat_messages.user_id = excluded.user_id`,
-      ).bind(id, user.id, role, text, source, error, createdAt);
+      ).bind(id, user.id, role, text, source, error, meta ? JSON.stringify(meta) : null, createdAt);
     })
     .filter((s): s is NonNullable<typeof s> => s !== null);
 

@@ -1,4 +1,4 @@
-import { LEGACY_VOICE_CALL_GAP_MS, SESSION_GAP_MS, type InputRequestView, type McpConnectRequestView } from '@eevee/shared';
+import { LEGACY_VOICE_CALL_GAP_MS, SESSION_GAP_MS, type InputRequestView, type McpConnectRequestView, type ReplyTo } from '@eevee/shared';
 import type { ChatAttachment, ChatImageAttachment, CloudTask, SyncedChatMessage } from '@/api/types';
 import { isTaskActive } from './tasks';
 
@@ -9,6 +9,7 @@ export interface UserEntry {
   at: number;
   voice?: boolean;
   attachments?: ChatAttachment[];
+  replyTo?: ReplyTo;
 }
 
 export interface AssistantEntry {
@@ -76,7 +77,7 @@ export function toEntry(m: SyncedChatMessage): ChatEntry {
     };
   }
   const voice = m.source === 'voice';
-  if (m.role === 'user') return { id: m.id, kind: 'user', text: m.text, at: m.at, voice };
+  if (m.role === 'user') return { id: m.id, kind: 'user', text: m.text, at: m.at, voice, ...(m.meta?.replyTo ? { replyTo: m.meta.replyTo } : {}) };
   return {
     id: m.id,
     kind: 'assistant',

@@ -1,22 +1,33 @@
-import { MESSAGE_TEXT } from '@eevee/shared';
+import { MESSAGE_TEXT, type ReplyTo } from '@eevee/shared';
 import { Host } from '@expo/ui';
 import { Button as MenuButton, Image as SymbolImage, Menu } from '@expo/ui/swift-ui';
 import { accessibilityLabel, contentShape, frame, shapes } from '@expo/ui/swift-ui/modifiers';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
-import { useState } from 'react';
+import { useState, type ComponentRef, type Ref } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 import { errorMessage } from '@/api/client';
 import type { ChatAttachment } from '@/api/types';
 import { ArrowUpIcon, CrossIcon } from '@/components/icons';
 import { PressableScale } from '@/components/pressable-scale';
+import { ReplyQuote } from '@/components/reply-quote';
 import { useToast } from '@/providers/toast';
 import { fonts, useTheme } from '@/theme';
 import { pickChatImages } from '@/utils/pick-images';
 
 const MAX_ATTACHMENTS = 6;
 
-export function Composer({ streaming, onSend, onStop }: { streaming: boolean; onSend: (text: string, attachments: ChatAttachment[]) => void; onStop: () => void }) {
+interface Props {
+  streaming: boolean;
+  /** The message being answered, quoted above the text until it is sent or removed. */
+  replyTo: ReplyTo | null;
+  onCancelReply: () => void;
+  inputRef: Ref<ComponentRef<typeof TextInput>>;
+  onSend: (text: string, attachments: ChatAttachment[]) => void;
+  onStop: () => void;
+}
+
+export function Composer({ streaming, replyTo, onCancelReply, inputRef, onSend, onStop }: Props) {
   const { colors, scheme } = useTheme();
   const toast = useToast();
   const [text, setText] = useState('');
@@ -63,6 +74,20 @@ export function Composer({ streaming, onSend, onStop }: { streaming: boolean; on
         backgroundColor: colors.bg,
       }}
     >
+      {replyTo ? (
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', borderRadius: 18, borderCurve: 'continuous', backgroundColor: colors.inputBg }}>
+          <ReplyQuote replyTo={replyTo} color={colors.text} style={{ flex: 1, paddingLeft: 14, paddingVertical: 9 }} />
+          <Pressable
+            onPress={onCancelReply}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel reply"
+            hitSlop={4}
+            style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}
+          >
+            <CrossIcon size={18} color={colors.muted} />
+          </Pressable>
+        </View>
+      ) : null}
       {attachments.length > 0 ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, padding: 6, paddingBottom: 2 }}>
           {attachments.map((a) => (
@@ -116,6 +141,7 @@ export function Composer({ streaming, onSend, onStop }: { streaming: boolean; on
           </Menu>
         </Host>
         <TextInput
+          ref={inputRef}
           multiline
           value={text}
           onChangeText={setText}

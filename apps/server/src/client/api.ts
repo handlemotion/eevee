@@ -5,6 +5,7 @@ import {
   type DiscoveredTv,
   type InputRequestView,
   type McpConnectRequestView,
+  type ReplyTo,
   type TaskArtifact,
   type TaskArtifactSummary,
   type TaskPauseKind,
@@ -272,6 +273,7 @@ export interface SyncedChatMessage {
     dismissed?: boolean;
     mcpRequest?: McpConnectRequestView;
     images?: ChatImageAttachment[];
+    replyTo?: ReplyTo;
   };
   at: number;
 }

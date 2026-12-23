@@ -30,10 +30,10 @@ function Spans({ spans, link }: { spans: TextSpan[]; link: string }) {
   });
 }
 
-export function RichText({ blocks, style, linkColor, onPress, onLongPress }: { blocks: TextBlock[]; style: TextStyle; linkColor?: string; onPress?: () => void; onLongPress?: () => void }) {
+export function RichText({ blocks, style, linkColor, onLongPress }: { blocks: TextBlock[]; style: TextStyle; linkColor?: string; onLongPress?: () => void }) {
   const { colors } = useTheme();
   const link = linkColor ?? colors.link;
-  // Task results can be selected; chat bubbles use long press to copy instead.
+  // Task results can be selected; in chat bubbles a long press opens the message menu instead.
   const selectable = !onLongPress;
   return (
     <View style={{ gap: 10 }}>
@@ -42,7 +42,7 @@ export function RichText({ blocks, style, linkColor, onPress, onLongPress }: { b
           case 'paragraph':
           case 'heading':
             return (
-              <Text key={i} selectable={selectable} onPress={onPress} onLongPress={onLongPress} suppressHighlighting style={[style, block.kind === 'heading' ? { fontFamily: fonts.semibold } : null]}>
+              <Text key={i} selectable={selectable} onLongPress={onLongPress} suppressHighlighting style={[style, block.kind === 'heading' ? { fontFamily: fonts.semibold } : null]}>
                 <Spans spans={block.spans} link={link} />
               </Text>
             );
@@ -52,7 +52,7 @@ export function RichText({ blocks, style, linkColor, onPress, onLongPress }: { b
                 {block.items.map((item, n) => (
                   <View key={n} style={{ flexDirection: 'row', gap: 8 }}>
                     <Text style={style}>{block.ordered ? `${n + 1}.` : '•'}</Text>
-                    <Text selectable={selectable} onPress={onPress} onLongPress={onLongPress} suppressHighlighting style={[style, { flexShrink: 1 }]}>
+                    <Text selectable={selectable} onLongPress={onLongPress} suppressHighlighting style={[style, { flexShrink: 1 }]}>
                       <Spans spans={item} link={link} />
                     </Text>
                   </View>

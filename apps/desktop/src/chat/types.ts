@@ -1,3 +1,5 @@
+import type { ReplyTo } from '@eevee/shared';
+
 export type ChatMode = 'chat' | 'task';
 export type ChatThinkingMode = 'auto' | 'fast' | 'deep';
 
@@ -24,6 +26,7 @@ export interface UserChatEntry {
   source: 'text' | 'voice';
   mode: ChatMode;
   attachments?: ChatAttachment[];
+  replyTo?: ReplyTo;
 }
 
 export interface AssistantChatEntry {

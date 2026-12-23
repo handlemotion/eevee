@@ -1,6 +1,7 @@
 import type {
   InputRequestView,
   McpConnectRequestView,
+  ReplyTo,
   TaskArtifactSummary,
   TaskPauseKind,
   TaskStep,
@@ -40,7 +41,7 @@ export interface SyncedChatMessage {
   text: string;
   source?: 'text' | 'voice' | 'proactive';
   error?: string;
-  meta?: { mcpRequest?: McpConnectRequestView; images?: ChatImageAttachment[] };
+  meta?: { mcpRequest?: McpConnectRequestView; images?: ChatImageAttachment[]; replyTo?: ReplyTo };
   at: number;
 }
 

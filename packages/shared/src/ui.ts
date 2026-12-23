@@ -84,9 +84,6 @@ export const MESSAGE_TEXT = {
 
 export const MESSAGE_BUBBLE = { paddingX: 16, paddingY: 14, borderRadius: 24 } as const;
 
-/** Date and time beside a message. `bottom` puts it on the same baseline as the last line of text. */
-export const MESSAGE_TIME = { fontSize: 12, lineHeight: 16, bottom: { desktop: 15, phone: 16 } } as const;
-
 /** Space above a message: tight after one from the same sender, wider when the speaker changes. */
 export const MESSAGE_GAP = { sameSender: 8, newSender: 20 } as const;
 

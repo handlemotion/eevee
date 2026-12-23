@@ -7,6 +7,7 @@ import {
   parseDesktopClientActions,
   type DesktopClientAction,
   type DesktopContext,
+  parseReplyTo,
 } from '@eevee/shared';
 import type { BackendClient, CloudTaskRecord, SyncedChatMessage } from '../backend-client.js';
 import type { ComputerTaskRunner } from '../cua/task-runner.js';
@@ -210,6 +211,7 @@ function parseSyncedChatEntry(m: SyncedChatMessage): UserChatEntry | AssistantCh
       ...(m.error ? { error: m.error } : {}),
     };
   }
+  const replyTo = parseReplyTo(m.meta?.replyTo);
   return {
     id: m.id,
     kind: 'user',
@@ -217,6 +219,7 @@ function parseSyncedChatEntry(m: SyncedChatMessage): UserChatEntry | AssistantCh
     at: m.at,
     source: m.source === 'voice' ? 'voice' : 'text',
     mode: 'chat',
+    ...(replyTo ? { replyTo } : {}),
   };
 }
 
