@@ -21,33 +21,32 @@ Pull request titles targeting `main` are enforced by `.github/workflows/pr-title
 
 Recommended scopes: `desktop`, `shared`, `backend`, `edge`, `ci`, `release`.
 
-Do not hand-edit `apps/desktop/package.json` version numbers or `apps/desktop/CHANGELOG.md` — `release-please` owns both. To force a specific version (for example `1.0.0`), include `Release-As: 1.0.0` in the commit body on `main`.
+Do not hand-edit `apps/desktop/package.json`, `apps/mobile/package.json`, `apps/mobile/app.json` version numbers, or `CHANGELOG.md` — `release-please` owns them. To force a specific version (for example `1.0.0`), include `Release-As: 1.0.0` in the commit body on `main`.
 
 ## Shipping a Release
 
 1. Merge PRs into `main` with Conventional Commit titles (squash-merge so the PR title becomes the commit on `main`).
-2. `.github/workflows/release.yml` maintains a single open release PR (`chore(main): release main`) with the next version and generated changelog.
-3. Merge that release PR. Merging it:
-   - Tags `desktop-vX.Y.Z` and creates the GitHub Release.
-   - Triggers `.github/workflows/desktop-release.yml`, which builds in parallel:
+2. `.github/workflows/release.yml` maintains separate open release PRs per app (`chore(main): release desktop X.Y.Z` and `chore(main): release mobile X.Y.Z`) with the next version and generated changelog.
+3. Merge a release PR:
+   - **Desktop** tags `desktop-vX.Y.Z`, creates the GitHub Release, and triggers `.github/workflows/desktop-release.yml`, which builds in parallel:
      - **macOS (`macos-26`)**: `.dmg`, `.zip`, `.blockmap`, and `latest-mac.yml`.
      - **Windows (`windows-2025`)**: NSIS Setup `.exe`, `.blockmap`, and `latest.yml`.
-   - Uploads all artifacts to the GitHub Release.
-4. Running Granola apps check GitHub Releases automatically (on startup and every 4 hours, or manually via **Check for Updates…** in the menu bar / system tray) and either auto-download + offer one-click **Restart to Install**, or recommend downloading the new release directly from the menu bar.
+   - **Mobile** bumps `apps/mobile/package.json` and `apps/mobile/app.json`, tags `mobile-vX.Y.Z`, creates the GitHub Release, and triggers `.github/workflows/mobile-release.yml` to build the `.ipa` on `macos-26` and upload it to TestFlight.
+4. Running desktop apps check GitHub Releases automatically (on startup and every 4 hours, or manually via **Check for Updates…** in the menu bar / system tray) and either auto-download + offer one-click **Restart to Install**, or recommend downloading the new release directly from the menu bar.
 
-To rebuild or retry any existing tag, open **Actions → Desktop release → Run workflow** and enter the tag (e.g. `desktop-v0.2.0`).
+To rebuild or retry any existing tag, open **Actions → Desktop release → Run workflow** (e.g. `desktop-v0.2.0`) or **Actions → Mobile release → Run workflow** (e.g. `mobile-v1.0.0`).
 
 ## iPhone App
 
-`.github/workflows/mobile.yml` ships `apps/mobile` from GitHub's macOS runners on every push to `main` that touches it. Expo stores the build counter and over-the-air updates; it never runs a build.
+Over-the-air updates and TestFlight builds are split across two workflows on GitHub's macOS runners. Expo stores the build counter and over-the-air updates; it never runs a build.
 
 | Change | What happens |
 | --- | --- |
-| JavaScript, styles or images | Published as an over-the-air update. Phones download it on one launch and run it on the next. |
-| `version` raised in `apps/mobile/app.json` | Built, uploaded to TestFlight and tagged `mobile-vX.Y.Z`. |
-| Native code without a new `version` | The job fails and asks for a new version, because an update cannot carry native code. |
+| JavaScript, styles or images pushed to `main` | `.github/workflows/mobile.yml` publishes an over-the-air update (`eas update`). Phones download it on one launch and run it on the next. |
+| Mobile release PR merged | `.github/workflows/release.yml` calls `.github/workflows/mobile-release.yml`, which builds the `.ipa`, uploads to TestFlight, and records the native fingerprint on `mobile-native-vX.Y.Z`. |
+| Native code pushed to `main` before a new release | `.github/workflows/mobile.yml` fails and asks you to merge the mobile release PR, because an over-the-air update cannot carry native code. |
 
-To upload another build of the same version, open **Actions → Mobile → Run workflow**.
+To upload another build of an existing version, open **Actions → Mobile release → Run workflow** and enter its `mobile-vX.Y.Z` tag.
 
 Required repository secrets: `EXPO_TOKEN`, `ASC_API_KEY_P8` (the `.p8` text), `ASC_KEY_ID`, `ASC_ISSUER_ID`, `IOS_DISTRIBUTION_P12_BASE64`, `IOS_DISTRIBUTION_P12_PASSWORD` and `IOS_APP_STORE_PROFILE_BASE64`. The App Store Connect key must be a team key. The certificate is shared with Omni; it and the profile expire on 2027-11-18, and the profile must be regenerated whenever the app gains a new entitlement. Set them in Doppler (project `eevee`, config `ci`), which syncs them to GitHub; do not edit them in GitHub.
 

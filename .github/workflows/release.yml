@@ -1,20 +1,24 @@
 name: Release
 
-# release-please. Every push to main updates one open release pull request, "chore(main):
-# release main", that raises the version and writes the changelog of Granola Desktop from
+# release-please. Every push to main updates separate open release pull requests per app
+# ("chore(main): release desktop X.Y.Z" and "chore(main): release mobile X.Y.Z") from
 # Conventional Commit titles (pr-title.yml):
 #
 #   apps/desktop  @eevee/desktop: package.json (and root package.json)   tag desktop-vX.Y.Z
+#   apps/mobile   @eevee/mobile:  package.json and app.json              tag mobile-vX.Y.Z
 #
-# Nothing ships until someone merges that pull request. Merging it tags desktop-vX.Y.Z, creates
-# the GitHub release, and runs desktop-release.yml to build and attach macOS (.dmg, .zip,
-# latest-mac.yml) and Windows (.exe installer, latest.yml) binaries so the in-app auto-updater
-# immediately offers the new version in the menu bar.
+# Nothing ships until someone merges a release pull request:
+# - Merging the desktop PR tags desktop-vX.Y.Z, creates the GitHub release, and runs
+#   desktop-release.yml to build and attach macOS (.dmg, .zip, latest-mac.yml) and Windows
+#   (.exe installer, latest.yml) binaries for the in-app auto-updater.
+# - Merging the mobile PR tags mobile-vX.Y.Z, creates the GitHub release, and runs
+#   mobile-release.yml to build the iOS binary and upload it to TestFlight. (JS-only mobile
+#   updates ship over the air on every push to main via mobile.yml.)
 #
 # RELEASE_PLEASE_TOKEN (optional, fine-grained PAT with contents + pull-requests write):
 # pull requests created with the default GITHUB_TOKEN do not trigger PR checks automatically.
-# Without it, trigger CI manually on `release-please--branches--main` if branch protection
-# requires `Checks`.
+# Without it, trigger CI manually on `release-please--branches--main--components--<app>` if
+# branch protection requires `Checks`.
 on:
   push:
     branches: [main]
@@ -39,6 +43,8 @@ jobs:
     outputs:
       desktop: ${{ steps.release.outputs['apps/desktop--release_created'] }}
       desktop-tag: ${{ steps.release.outputs['apps/desktop--tag_name'] }}
+      mobile: ${{ steps.release.outputs['apps/mobile--release_created'] }}
+      mobile-tag: ${{ steps.release.outputs['apps/mobile--tag_name'] }}
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
@@ -56,4 +62,15 @@ jobs:
     uses: ./.github/workflows/desktop-release.yml
     with:
       tag: ${{ needs.release-please.outputs.desktop-tag }}
+    secrets: inherit
+
+  mobile:
+    name: Mobile
+    needs: release-please
+    if: needs.release-please.outputs.mobile == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/mobile-release.yml
+    with:
+      tag: ${{ needs.release-please.outputs.mobile-tag }}
     secrets: inherit

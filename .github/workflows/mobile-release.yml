@@ -1,0 +1,124 @@
+name: Mobile release
+
+# Builds, signs, and uploads the iPhone app to TestFlight from a `mobile-vX.Y.Z` tag on GitHub's
+# own macOS runners. Expo only stores the build counter and over-the-air updates; it never runs
+# a build.
+#
+# release.yml calls this automatically when a mobile release-please PR is merged. Run it manually
+# (Actions -> Mobile release -> Run workflow) to rebuild or upload another build of any
+# `mobile-vX.Y.Z` tag.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The mobile-vX.Y.Z tag to build and upload to TestFlight"
+        required: true
+
+concurrency:
+  group: mobile-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  EAS_CLI: eas-cli@28.5.0
+
+jobs:
+  ios:
+    name: Build and upload (iOS)
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: write # pushes the mobile-native-vX.Y.Z fingerprint tag
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - name: Validate tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^mobile-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo "::error::Not a mobile release tag: $TAG"
+            exit 1
+          }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @eevee/shared build
+
+      - run: pnpm typecheck && pnpm test
+
+      - name: Compute native fingerprint
+        id: fingerprint
+        run: |
+          version="$(node -p "require('./app.json').expo.version")"
+          native="$(npx expo-updates fingerprint:generate --platform ios | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).hash")"
+          { echo "tag=mobile-native-v$version"; echo "native=$native"; } >> "$GITHUB_OUTPUT"
+
+      - name: Write the App Store Connect key
+        env:
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          dir="$HOME/.appstoreconnect/private_keys"
+          mkdir -p "$dir"
+          (umask 077 && printf '%s\n' "$ASC_API_KEY_P8" > "$dir/AuthKey_$ASC_KEY_ID.p8")
+
+      # eas.json's `credentialsSource: local` makes the build read credentials.json.
+      - name: Write the signing files
+        env:
+          P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+        run: node scripts/write-signing-files.mjs "$RUNNER_TEMP/signing"
+
+      - name: Build
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          LANG: en_US.UTF-8
+        run: |
+          npx --yes "$EAS_CLI" build --local --platform ios --profile production --non-interactive \
+            --output "$RUNNER_TEMP/eevee.ipa"
+
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          xcrun altool --upload-app -t ios -f "$RUNNER_TEMP/eevee.ipa" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Remove the keys
+        if: always()
+        run: rm -rf "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/signing" credentials.json
+
+      # Record the native fingerprint for this version so mobile.yml knows whether later pushes can
+      # ship over the air without a new TestFlight build.
+      - name: Tag native fingerprint
+        env:
+          TAG: ${{ steps.fingerprint.outputs.tag }}
+          NATIVE: ${{ steps.fingerprint.outputs.native }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag --force --annotate "$TAG" --message "$NATIVE"
+          git push --force origin "refs/tags/$TAG"
