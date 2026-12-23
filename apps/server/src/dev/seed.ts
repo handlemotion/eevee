@@ -153,6 +153,14 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
   },
 ];
 
+type SeedArtifact = {
+  kind: 'doc' | 'table' | 'image' | 'file';
+  title: string;
+  summary: string;
+  mimeType?: string;
+  content: string;
+};
+
 type SeedTask = {
   title: string;
   description: string;
@@ -160,9 +168,55 @@ type SeedTask = {
   result?: string;
   error?: string;
   steps?: Array<{ content: string; status: 'pending' | 'in_progress' | 'completed' }>;
+  artifacts?: SeedArtifact[];
   ago: number;
   durationMs?: number;
 };
+
+const FLIGHT_SCREENSHOT_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
+    <rect width="640" height="400" fill="#f8fafc"/>
+    <rect x="0" y="0" width="640" height="48" fill="#ffffff"/>
+    <line x1="0" y1="48" x2="640" y2="48" stroke="#e2e8f0"/>
+    <circle cx="24" cy="24" r="6" fill="#3b82f6"/>
+    <text x="40" y="29" font-family="system-ui,sans-serif" font-size="14" font-weight="600" fill="#0f172a">Google Flights · SFO → MEX</text>
+    <rect x="28" y="72" width="584" height="68" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="48" y="102" font-family="system-ui,sans-serif" font-size="15" font-weight="600" fill="#0f172a">8:15 AM – 2:35 PM · Aeromexico</text>
+    <text x="48" y="124" font-family="system-ui,sans-serif" font-size="12" fill="#64748b">Nonstop · 4h 20m · Carry-on included</text>
+    <text x="540" y="112" font-family="system-ui,sans-serif" font-size="16" font-weight="700" fill="#16a34a">$348</text>
+    <rect x="28" y="156" width="584" height="68" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="48" y="186" font-family="system-ui,sans-serif" font-size="15" font-weight="600" fill="#0f172a">9:40 AM – 4:05 PM · United</text>
+    <text x="48" y="208" font-family="system-ui,sans-serif" font-size="12" fill="#64748b">Nonstop · 4h 25m · Basic economy</text>
+    <text x="540" y="196" font-family="system-ui,sans-serif" font-size="16" font-weight="700" fill="#0f172a">$389</text>
+    <rect x="28" y="240" width="584" height="68" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="48" y="270" font-family="system-ui,sans-serif" font-size="15" font-weight="600" fill="#0f172a">10:55 AM – 5:15 PM · Volaris</text>
+    <text x="48" y="292" font-family="system-ui,sans-serif" font-size="12" fill="#64748b">Nonstop · 4h 20m · Personal item only</text>
+    <text x="540" y="280" font-family="system-ui,sans-serif" font-size="16" font-weight="700" fill="#0f172a">$412</text>
+  </svg>`,
+)}`;
+
+const PAYOUT_CHART_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
+    <rect width="640" height="400" fill="#ffffff"/>
+    <text x="36" y="48" font-family="system-ui,sans-serif" font-size="16" font-weight="600" fill="#0f172a">November Stripe Payouts</text>
+    <text x="36" y="70" font-family="system-ui,sans-serif" font-size="12" fill="#64748b">41 payouts · $18,240 total</text>
+    <line x1="36" y1="330" x2="604" y2="330" stroke="#e2e8f0"/>
+    <rect x="64" y="210" width="44" height="120" rx="6" fill="#22c55e" fill-opacity="0.85"/>
+    <rect x="136" y="160" width="44" height="170" rx="6" fill="#22c55e" fill-opacity="0.85"/>
+    <rect x="208" y="250" width="44" height="80" rx="6" fill="#ef4444" fill-opacity="0.85"/>
+    <rect x="280" y="140" width="44" height="190" rx="6" fill="#22c55e" fill-opacity="0.85"/>
+    <rect x="352" y="185" width="44" height="145" rx="6" fill="#22c55e" fill-opacity="0.85"/>
+    <rect x="424" y="125" width="44" height="205" rx="6" fill="#22c55e" fill-opacity="0.85"/>
+    <rect x="496" y="220" width="44" height="110" rx="6" fill="#f59e0b" fill-opacity="0.85"/>
+    <text x="72" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#64748b">Nov 3</text>
+    <text x="142" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#64748b">Nov 8</text>
+    <text x="210" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#ef4444">Nov 14</text>
+    <text x="282" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#64748b">Nov 19</text>
+    <text x="354" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#64748b">Nov 23</text>
+    <text x="426" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#64748b">Nov 25</text>
+    <text x="496" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#d97706">Nov 27</text>
+  </svg>`,
+)}`;
 
 const TASKS: SeedTask[] = [
   {
@@ -173,6 +227,31 @@ const TASKS: SeedTask[] = [
       { content: 'Export November Stripe payouts', status: 'completed' },
       { content: 'Cross-check payouts against invoices', status: 'completed' },
       { content: 'Summarize discrepancies', status: 'completed' },
+    ],
+    artifacts: [
+      {
+        kind: 'doc',
+        title: 'Payout Summary.md',
+        summary: 'Key findings and refund follow-up',
+        mimeType: 'text/markdown',
+        content:
+          '# November Payout Audit\n\nReconciled 41 Stripe payouts totaling **$18,240** against Q4 invoices.\n\n## Flagged items\n- Nov 14: -$1,200 refund missing invoice memo\n- Nov 27: $640 payout settled 3 business days late\n\n## Recommended next step\n- Send short confirmation email to customer on Nov 14 refund',
+      },
+      {
+        kind: 'table',
+        title: 'discrepancies.csv',
+        summary: 'Flagged payouts table',
+        mimeType: 'text/csv',
+        content:
+          '| Date | Amount | Status | Note |\n| --- | --- | --- | --- |\n| Nov 14 | -$1,200 | Refund | No invoice note |\n| Nov 27 | $640 | Delayed | Settled 3d late |\n| Nov 29 | $1,480 | Matched | Invoice #1084 |',
+      },
+      {
+        kind: 'image',
+        title: 'payouts-chart.png',
+        summary: 'Weekly payout breakdown',
+        mimeType: 'image/svg+xml',
+        content: PAYOUT_CHART_SVG,
+      },
     ],
     result:
       '## November payouts\n\n41 payouts, **$18,240** total.\n\n| Date | Amount | Note |\n| --- | --- | --- |\n| Nov 14 | -$1,200 | Refund with no invoice note |\n| Nov 27 | $640 | Arrived 3 days late |\n\nEverything else matches invoices.',
@@ -187,6 +266,23 @@ const TASKS: SeedTask[] = [
       { content: 'Open Google Flights for SFO → MEX', status: 'completed' },
       { content: 'Filter nonstop morning departures under $500', status: 'in_progress' },
       { content: 'Compare carry-on fees and arrival times', status: 'pending' },
+    ],
+    artifacts: [
+      {
+        kind: 'image',
+        title: 'google-flights.png',
+        summary: 'Morning nonstop results',
+        mimeType: 'image/svg+xml',
+        content: FLIGHT_SCREENSHOT_SVG,
+      },
+      {
+        kind: 'table',
+        title: 'flight-options.csv',
+        summary: 'Top 3 nonstop fares',
+        mimeType: 'text/csv',
+        content:
+          '| Airline | Depart | Arrive | Price |\n| --- | --- | --- | --- |\n| Aeromexico | 8:15 AM | 2:35 PM | $348 |\n| United | 9:40 AM | 4:05 PM | $389 |\n| Volaris | 10:55 AM | 5:15 PM | $412 |',
+      },
     ],
     ago: 2 * MIN,
   },
@@ -301,16 +397,17 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
         now - 34 * MIN,
         now - 30 * MIN,
       ),
-    ...TASKS.map((t, i) => {
+    ...TASKS.flatMap((t, i) => {
       const createdAt = now - t.ago;
       const finishedAt = t.status === 'running' ? null : createdAt + (t.durationMs ?? 0);
-      return db
+      const taskId = `${userId.slice(0, 12)}-dev-task-${i}`;
+      const taskStmt = db
         .prepare(
           'insert or ignore into tasks (id, user_id, title, description, status, target, runner, result, error, steps_json, duration_ms, created_at, started_at, finished_at, updated_at) ' +
             "values (?, ?, ?, ?, ?, 'boat', 'claude', ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(
-          `${userId.slice(0, 12)}-dev-task-${i}`,
+          taskId,
           userId,
           t.title,
           t.description,
@@ -324,6 +421,26 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
           finishedAt,
           finishedAt ?? createdAt,
         );
+      const artifactStmts = (t.artifacts ?? []).map((art, j) =>
+        db
+          .prepare(
+            'insert or ignore into task_artifacts (id, task_id, user_id, call_key, kind, title, summary, mime_type, content, created_at) ' +
+              'values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+          .bind(
+            `${taskId}-art-${j}`,
+            taskId,
+            userId,
+            `seed-${j}`,
+            art.kind,
+            art.title,
+            art.summary,
+            art.mimeType ?? null,
+            art.content,
+            createdAt + (j + 1) * 1000,
+          ),
+      );
+      return [taskStmt, ...artifactStmts];
     }),
     ...COMPUTERS.map((c) => {
       const seenAt = now - c.ago;
