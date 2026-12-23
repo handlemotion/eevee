@@ -18,11 +18,13 @@ import {
   isPlacesReflexToolName,
   isTimerReflexToolName,
   normalizeMcpUrl,
+  parseReplyTo,
   PLACES_REFLEX_TOOLS,
   RECOMMENDED_MCPS,
   MAX_SET_CLIPBOARD_CHARS,
   SET_CLIPBOARD_TOOL,
   SET_CLIPBOARD_TOOL_NAME,
+  toReplyTo,
   TV_CONTROL_CHAT_TOOL,
   TV_CONTROL_TOOL_NAME,
   validateTvControlClientAction,
@@ -30,6 +32,7 @@ import {
   type DesktopContext,
   type McpAuthMode,
   type McpConnectRequestView,
+  type ReplyTo,
   secretRef,
   stripChatMarkdown,
   TIMER_REFLEX_TOOLS,
@@ -95,8 +98,10 @@ import {
 } from './turn-context.js';
 
 export interface UnifiedChatInputMessage {
+  id?: string;
   role: 'user' | 'model';
   text: string;
+  replyTo?: ReplyTo;
   attachments?: ConversationAttachment[];
 }
 
@@ -138,6 +143,8 @@ export interface UnifiedChatResult {
   startedTasks: StartedTaskNotice[];
   inputRequests: InputRequestView[];
   mcpRequests?: McpConnectRequestView[];
+  /** When Eevee explicitly replied to an earlier message via `reply_to_message`. */
+  replyTo?: ReplyTo;
   /** Local actions for the desktop to run (e.g. put text on the clipboard). */
   clientActions?: DesktopClientAction[];
   roundsUsed: number;
@@ -291,6 +298,19 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     }
   }
 
+  const recentMessageIdsHint = (() => {
+    const withIds = input.messages
+      .slice(-12)
+      .filter((m): m is UnifiedChatInputMessage & { id: string } => typeof m.id === 'string' && m.id.trim().length > 0 && Boolean(m.text.trim()));
+    if (withIds.length < 2) return '';
+    const lines = withIds.map((m) => {
+      const who = m.role === 'model' ? 'eevee' : 'user';
+      const snippet = m.text.replace(/\s+/g, ' ').trim().slice(0, 110);
+      return `- ${m.id} (${who}): "${snippet}"`;
+    });
+    return `Recent message IDs you can reference with reply_to_message (use ONLY when replying to an earlier topic or one specific message out of several — skip for normal back-to-back replies):\n${lines.join('\n')}`;
+  })();
+
   const systemInstruction = assemblePromptSections({
     staticSections: [
       resolveUnifiedChatSystemInstruction(input.systemInstruction),
@@ -324,6 +344,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       leadingModelTurns.length > 0
         ? `Recent message you just sent the user (they are replying directly to this):\n${leadingModelTurns.join('\n')}`
         : '',
+      recentMessageIdsHint,
       formatActiveTasksContext(runningTasks, runtimeByTask),
       formatRecentCompletedTasksContext(recentCompletedTasks),
     ],
@@ -509,6 +530,21 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         required: ['summary', 'idempotencyKey'],
       }),
     },
+    {
+      name: 'reply_to_message',
+      description:
+        'Attach your current response as an inline thread reply to a specific earlier message in the chat. Use this when answering an older question, circling back to an earlier topic, or responding to one specific message out of several — skip it for normal back-to-back replies.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          message_id: {
+            type: 'string',
+            description: 'The ID of the earlier message from the recent message list to reply to.',
+          },
+        },
+        required: ['message_id'],
+      }),
+    },
     ...TIMER_REFLEX_TOOLS.map((tool) => ({
       name: tool.name!,
       description: tool.description ?? tool.name!,
@@ -591,6 +627,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const startedTasks: StartedTaskNotice[] = [];
   const inputRequests: InputRequestView[] = [];
   const mcpRequests: McpConnectRequestView[] = [];
+  let selectedReplyTo: ReplyTo | undefined;
   const clientActions: DesktopClientAction[] = [];
   const sessionId = input.sessionId?.trim() || 'web-chat';
   const useChatGpt = Boolean(input.chatgptAccessToken);
@@ -744,6 +781,44 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           alreadyConfigured: Boolean(existing),
           note: 'An inline MCP connection card is now shown in chat. Briefly ask the user to click Connect/Sign in on the card, and let them know you can continue once connected.',
         };
+      }
+
+      if (name === 'reply_to_message') {
+        const messageId = typeof args.message_id === 'string' ? args.message_id.trim() : '';
+        if (!messageId) return { error: 'message_id is required' };
+        const fromHistory = input.messages.find((m) => m.id === messageId);
+        if (fromHistory && fromHistory.text.trim()) {
+          selectedReplyTo =
+            fromHistory.replyTo ??
+            toReplyTo({
+              id: messageId,
+              role: fromHistory.role === 'model' ? 'assistant' : 'user',
+              text: fromHistory.text,
+            });
+          return { ok: true, replyingTo: selectedReplyTo };
+        }
+        try {
+          const row = await env.DB.prepare(
+            'select id, role, text, meta_json as metaJson from chat_messages where id = ? and user_id = ? limit 1',
+          )
+            .bind(messageId, userId)
+            .first<{ id: string; role: string; text: string; metaJson: string | null }>();
+          if (row && (row.role === 'user' || row.role === 'assistant') && row.text.trim()) {
+            let existingReplyTo: ReplyTo | undefined;
+            if (row.metaJson) {
+              try {
+                existingReplyTo = parseReplyTo((JSON.parse(row.metaJson) as { replyTo?: unknown })?.replyTo);
+              } catch {
+                // Ignore malformed meta_json
+              }
+            }
+            selectedReplyTo = existingReplyTo ?? toReplyTo({ id: row.id, role: row.role, text: row.text });
+            return { ok: true, replyingTo: selectedReplyTo };
+          }
+        } catch {
+          // Non-fatal in minimal test envs
+        }
+        return { error: `Message "${messageId}" was not found.` };
       }
 
       if (name === 'delegate_task') {
@@ -1024,6 +1099,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         startedTasks,
         inputRequests,
         mcpRequests,
+        ...(selectedReplyTo ? { replyTo: selectedReplyTo } : {}),
         ...(clientActions.length > 0 ? { clientActions } : {}),
         roundsUsed: cgResult.roundsUsed,
         toolCallsUsed: cgResult.toolCallsUsed,
@@ -1074,6 +1150,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       startedTasks,
       inputRequests,
       mcpRequests,
+      ...(selectedReplyTo ? { replyTo: selectedReplyTo } : {}),
       ...(clientActions.length > 0 ? { clientActions } : {}),
       roundsUsed: result.roundsUsed,
       toolCallsUsed: result.toolCallsUsed,

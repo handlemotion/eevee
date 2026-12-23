@@ -1,9 +1,12 @@
+import type { ReplyTo } from '@eevee/shared';
 import { request } from './client';
 import { parseChatSse, type ChatStreamEvent } from '../utils/chat-sse';
 
 export interface ModelMessage {
+  id?: string;
   role: 'user' | 'model';
   text: string;
+  replyTo?: ReplyTo;
   attachments?: { mimeType: string; dataBase64: string }[];
 }
 

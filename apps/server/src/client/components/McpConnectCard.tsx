@@ -197,7 +197,7 @@ export function McpConnectCard({
 
           <div className="shrink-0">
             {isConnected ? (
-              <span className="inline-flex h-[28px] items-center rounded-full bg-[var(--btn-bg)] px-3 text-[13px] leading-none text-[var(--muted)] select-none">
+              <span className="inline-flex h-[30px] items-center rounded-full bg-[var(--btn-bg)] px-2.5 text-[13px] leading-none text-[var(--muted)] select-none">
                 Connected
               </span>
             ) : formMode === 'none' ? (

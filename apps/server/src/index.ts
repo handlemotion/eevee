@@ -3041,8 +3041,10 @@ app.post('/v1/chat/stream', async (c) => {
   const user = c.get('user');
   const body = await readBody<{
     messages: Array<{
+      id?: string;
       role: 'user' | 'model';
       text: string;
+      replyTo?: ReplyTo;
       attachments?: Array<{ mimeType: string; dataBase64: string }>;
     }>;
     mode?: 'auto' | 'fast' | 'deep';
@@ -3169,6 +3171,7 @@ app.post('/v1/chat/stream', async (c) => {
             startedTasks: result.startedTasks,
             ...(result.inputRequests.length > 0 ? { inputRequests: result.inputRequests } : {}),
             ...(result.mcpRequests && result.mcpRequests.length > 0 ? { mcpRequests: result.mcpRequests } : {}),
+            ...(result.replyTo ? { replyTo: result.replyTo } : {}),
             ...(result.clientActions && result.clientActions.length > 0 ? { clientActions: result.clientActions } : {}),
           },
         };
@@ -3428,7 +3431,7 @@ app.post('/v1/chat/messages', async (c) => {
       const createdAt = typeof item.at === 'number' && Number.isFinite(item.at) ? Math.trunc(item.at) : now + idx;
       if (!text && !error) return null;
       // Everything else in meta is written by the server itself.
-      const replyTo = role === 'user' ? parseReplyTo(item.meta?.replyTo) : undefined;
+      const replyTo = role === 'user' || role === 'assistant' ? parseReplyTo(item.meta?.replyTo) : undefined;
       const meta = replyTo ? { replyTo } : undefined;
       savedMessages.push({
         id,

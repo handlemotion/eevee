@@ -42,6 +42,59 @@ export function replyAuthor(replyTo: ReplyTo): string {
   return replyTo.role === 'user' ? 'You' : 'Eevee';
 }
 
+/** The root message id of a thread: the message it replies to, or itself when it starts one. */
+export function threadRootId(message: { id: string; replyTo?: ReplyTo }): string {
+  return message.replyTo?.id ?? message.id;
+}
+
+/** How a reply connects to what sits above it in the main chat stream. */
+export type ReplyConnectorMode = 'none' | 'adjacent' | 'quoted';
+
+export function replyConnectorMode(
+  prev: { id: string; replyTo?: ReplyTo } | undefined,
+  current: { id: string; replyTo?: ReplyTo },
+): ReplyConnectorMode {
+  if (!current.replyTo) return 'none';
+  if (prev && (prev.id === current.replyTo.id || prev.replyTo?.id === current.replyTo.id)) {
+    return 'adjacent';
+  }
+  return 'quoted';
+}
+
+/** Counts how many messages in the stream belong to each thread root. */
+export function replyCountByRoot(messages: readonly { id: string; replyTo?: ReplyTo }[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const m of messages) {
+    if (!m.replyTo) continue;
+    counts.set(m.replyTo.id, (counts.get(m.replyTo.id) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function replySummaryLabel(count: number): string {
+  return count === 1 ? '1 Reply' : `${count} Replies`;
+}
+
+/** Gathers a thread's root message (when loaded) and every reply to it in chronological order. */
+export function collectThread<
+  T extends { id: string; kind: 'user' | 'assistant'; text: string; at: number; replyTo?: ReplyTo },
+>(
+  messages: readonly T[],
+  rootId: string,
+): { root: T | undefined; rootQuote: ReplyTo | undefined; replies: T[] } {
+  let root: T | undefined;
+  const replies: T[] = [];
+  for (const m of messages) {
+    if (m.id === rootId) root = m;
+    else if (m.replyTo?.id === rootId) replies.push(m);
+  }
+  replies.sort((a, b) => a.at - b.at);
+  const rootQuote = root
+    ? toReplyTo({ id: root.id, role: root.kind, text: root.text })
+    : replies[0]?.replyTo;
+  return { root, rootQuote, replies };
+}
+
 /** The message as Eevee reads it: what it answers first, then what the person wrote. */
 export function withReplyContext(text: string, replyTo: ReplyTo | undefined): string {
   if (!replyTo) return text;

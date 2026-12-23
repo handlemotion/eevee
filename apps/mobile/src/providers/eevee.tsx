@@ -273,15 +273,32 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
         .slice(-CONTEXT_MESSAGES)
         .map((e) =>
           e.kind === 'user'
-            ? { role: 'user', text: withReplyContext(e.text, e.replyTo), ...forModel(e.attachments) }
-            : { role: 'model', text: e.kind === 'assistant' ? e.text : '' },
+            ? {
+                id: e.id,
+                role: 'user',
+                text: withReplyContext(e.text, e.replyTo),
+                ...(e.replyTo ? { replyTo: e.replyTo } : {}),
+                ...forModel(e.attachments),
+              }
+            : {
+                id: e.id,
+                role: 'model',
+                text: e.kind === 'assistant' ? e.text : '',
+                ...(e.kind === 'assistant' && e.replyTo ? { replyTo: e.replyTo } : {}),
+              },
         );
-      history.push({ role: 'user', text: withReplyContext(prompt, replyTo), ...forModel(attachments) });
+      history.push({
+        id: userId,
+        role: 'user',
+        text: withReplyContext(prompt, replyTo),
+        ...(replyTo ? { replyTo } : {}),
+        ...forModel(attachments),
+      });
 
       setEntries((prev) => [
         ...prev,
         { id: userId, kind: 'user', text: prompt, at: now, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}) },
-        { id: replyId, kind: 'assistant', text: '', at: now + 1, streaming: true },
+        { id: replyId, kind: 'assistant', text: '', at: now + 1, streaming: true, ...(replyTo ? { replyTo } : {}) },
       ]);
       setStreamingId(replyId);
 
@@ -296,12 +313,13 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
       // Saved right away so the other devices show it while Eevee is still answering.
       void saveMessages([userMessage]).catch(() => undefined);
 
-      const patchReply = (patch: { text?: string; at?: number; streaming?: boolean; error?: string }) =>
+      const patchReply = (patch: { text?: string; at?: number; streaming?: boolean; error?: string; replyTo?: ReplyTo }) =>
         setEntries((prev) => prev.map((e) => (e.id === replyId && e.kind === 'assistant' ? { ...e, ...patch } : e)));
 
       const run = async () => {
         let reply = '';
         let firstCardAt = Infinity;
+        let effectiveReplyTo = replyTo;
         try {
           await streamChat(
             history,
@@ -309,6 +327,10 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
               if (event.text) {
                 reply += event.text;
                 patchReply({ text: reply });
+              }
+              if (event.replyTo) {
+                effectiveReplyTo = event.replyTo;
+                patchReply({ replyTo: effectiveReplyTo });
               }
               for (const card of [...event.inputRequests, ...event.mcpRequests]) {
                 firstCardAt = Math.min(firstCardAt, card.createdAt);
@@ -334,12 +356,12 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
           );
           // The reply introduces the cards it created, so it has to sort above them.
           const at = Math.min(Date.now(), firstCardAt - 1);
-          patchReply({ at, streaming: false });
+          patchReply({ at, streaming: false, ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}) });
           setEntries((prev) => [...prev].sort((a, b) => a.at - b.at));
           void saveMessages([
             userMessage,
             ...(reply.trim()
-              ? [{ id: replyId, role: 'assistant' as const, text: reply, source: 'text' as const, at }]
+              ? [{ id: replyId, role: 'assistant' as const, text: reply, source: 'text' as const, at, ...(effectiveReplyTo ? { meta: { replyTo: effectiveReplyTo } } : {}) }]
               : []),
           ]).catch(() => undefined);
         } catch (err) {

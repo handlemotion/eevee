@@ -1,4 +1,14 @@
-import { LEGACY_VOICE_CALL_GAP_MS, SESSION_GAP_MS, type InputRequestView, type McpConnectRequestView, type ReplyTo } from '@eevee/shared';
+import {
+  LEGACY_VOICE_CALL_GAP_MS,
+  parseReplyTo,
+  replyConnectorMode,
+  replyCountByRoot,
+  SESSION_GAP_MS,
+  type InputRequestView,
+  type McpConnectRequestView,
+  type ReplyConnectorMode,
+  type ReplyTo,
+} from '@eevee/shared';
 import type { ChatAttachment, ChatImageAttachment, CloudTask, SyncedChatMessage } from '@/api/types';
 import { isTaskActive } from './tasks';
 
@@ -20,6 +30,7 @@ export interface AssistantEntry {
   voice?: boolean;
   mcpRequest?: McpConnectRequestView;
   images?: ChatImageAttachment[];
+  replyTo?: ReplyTo;
   streaming?: boolean;
   error?: string;
 }
@@ -54,6 +65,14 @@ export interface TimelineRow {
   /** Directly under a divider or a call row, which bring their own spacing. */
   flushTop: boolean;
   isFirst: boolean;
+  /** How this reply connects to what sits above it: curved line from adjacent, dimmed quote + line, or none. */
+  replyLink: ReplyConnectorMode;
+  /** Which side the reply connector starts from (the parent bubble's side). */
+  replyParentSide: 'left' | 'right' | null;
+  /** Root message id when this row belongs to a thread. */
+  threadRootId: string | null;
+  /** Shown on the last reply of a thread so "N Replies" appears once underneath it. */
+  threadCount: number;
 }
 
 export function toEntry(m: SyncedChatMessage): ChatEntry {
@@ -77,7 +96,8 @@ export function toEntry(m: SyncedChatMessage): ChatEntry {
     };
   }
   const voice = m.source === 'voice';
-  if (m.role === 'user') return { id: m.id, kind: 'user', text: m.text, at: m.at, voice, ...(m.meta?.replyTo ? { replyTo: m.meta.replyTo } : {}) };
+  const replyTo = parseReplyTo(m.meta?.replyTo);
+  if (m.role === 'user') return { id: m.id, kind: 'user', text: m.text, at: m.at, voice, ...(replyTo ? { replyTo } : {}) };
   return {
     id: m.id,
     kind: 'assistant',
@@ -86,6 +106,7 @@ export function toEntry(m: SyncedChatMessage): ChatEntry {
     voice,
     ...(m.meta?.mcpRequest ? { mcpRequest: m.meta.mcpRequest } : {}),
     ...(m.meta?.images?.length ? { images: m.meta.images } : {}),
+    ...(replyTo ? { replyTo } : {}),
     ...(m.error ? { error: m.error } : {}),
   };
 }
@@ -183,16 +204,47 @@ export function buildTimeline(
 
 export function toRows(items: TimelineItem[]): TimelineRow[] {
   const side = (item: TimelineItem) => (item.kind === 'call' ? 'call' : item.kind === 'user' ? 'me' : 'eevee');
+  const replyOf = (item: TimelineItem): ReplyTo | undefined =>
+    item.kind === 'user' || item.kind === 'assistant' ? item.replyTo : undefined;
+
+  const replyMessages = items.filter((i): i is UserEntry | AssistantEntry => i.kind === 'user' || i.kind === 'assistant');
+  const counts = replyCountByRoot(replyMessages);
+  const lastReplyIndex = new Map<string, number>();
+  items.forEach((item, idx) => {
+    const r = replyOf(item);
+    if (r) lastReplyIndex.set(r.id, idx);
+  });
+
   return items.map((item, index) => {
     const prev = items[index - 1];
     const prevEnd = prev?.kind === 'call' ? prev.endedAt : prev?.at;
     const newSession = prevEnd === undefined || item.at - prevEnd >= SESSION_GAP_MS;
+    const replyTo = replyOf(item);
+    const prevMsg = prev && (prev.kind === 'user' || prev.kind === 'assistant') ? prev : undefined;
+    const replyLink: ReplyConnectorMode = replyTo ? replyConnectorMode(prevMsg, { id: item.id, replyTo }) : 'none';
+    const replyParentSide: 'left' | 'right' | null =
+      replyLink === 'adjacent' && prevMsg
+        ? prevMsg.kind === 'user'
+          ? 'right'
+          : 'left'
+        : replyLink === 'quoted' && replyTo
+          ? replyTo.role === 'user'
+            ? 'right'
+            : 'left'
+          : null;
+    const rootId = replyTo?.id ?? (counts.has(item.id) ? item.id : null);
+    const threadCount = replyTo && lastReplyIndex.get(replyTo.id) === index ? (counts.get(replyTo.id) ?? 0) : 0;
+
     return {
       item,
       dividerAt: newSession ? item.at : null,
       isRun: !newSession && prev !== undefined && side(prev) === side(item),
       flushTop: newSession || prev?.kind === 'call',
       isFirst: index === 0,
+      replyLink,
+      replyParentSide,
+      threadRootId: rootId,
+      threadCount,
     };
   });
 }

@@ -20,14 +20,15 @@ const MAX_ATTACHMENTS = 6;
 interface Props {
   streaming: boolean;
   /** The message being answered, quoted above the text until it is sent or removed. */
-  replyTo: ReplyTo | null;
-  onCancelReply: () => void;
+  replyTo?: ReplyTo | null;
+  onCancelReply?: () => void;
+  placeholder?: string;
   inputRef: Ref<ComponentRef<typeof TextInput>>;
   onSend: (text: string, attachments: ChatAttachment[]) => void;
   onStop: () => void;
 }
 
-export function Composer({ streaming, replyTo, onCancelReply, inputRef, onSend, onStop }: Props) {
+export function Composer({ streaming, replyTo = null, onCancelReply, placeholder = 'Ask Eevee', inputRef, onSend, onStop }: Props) {
   const { colors, scheme } = useTheme();
   const toast = useToast();
   const [text, setText] = useState('');
@@ -145,8 +146,8 @@ export function Composer({ streaming, replyTo, onCancelReply, inputRef, onSend, 
           multiline
           value={text}
           onChangeText={setText}
-          placeholder="Ask Eevee"
-          accessibilityLabel="Ask Eevee"
+          placeholder={placeholder}
+          accessibilityLabel={placeholder}
           placeholderTextColor={colors.muted}
           selectionColor={colors.link}
           style={{

@@ -185,7 +185,7 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
           </div>
 
           {statusPill ? (
-            <span className="inline-flex h-[28px] shrink-0 items-center rounded-full bg-[var(--btn-bg)] px-3 text-[13px] leading-none text-[var(--muted)] select-none">
+            <span className="inline-flex h-[30px] shrink-0 items-center rounded-full bg-[var(--btn-bg)] px-2.5 text-[13px] leading-none text-[var(--muted)] select-none">
               {statusPill}
             </span>
           ) : isPending && request.link && linkHost ? (

@@ -1,10 +1,11 @@
-import type { InputRequestView, McpConnectRequestView } from '@eevee/shared';
+import { parseReplyTo, type InputRequestView, type McpConnectRequestView, type ReplyTo } from '@eevee/shared';
 
 export interface ChatStreamEvent {
   text: string;
   startedTask: boolean;
   inputRequests: InputRequestView[];
   mcpRequests: McpConnectRequestView[];
+  replyTo?: ReplyTo;
 }
 
 /** Reads the complete `data:` lines in `buffer`; the unfinished last line comes back as `remainder`. */
@@ -25,6 +26,7 @@ export function parseChatSse(buffer: string): { event: ChatStreamEvent | null; r
           startedTasks?: unknown[];
           inputRequests?: InputRequestView[];
           mcpRequests?: McpConnectRequestView[];
+          replyTo?: unknown;
         };
       };
       for (const part of parsed.candidates?.[0]?.content?.parts ?? []) {
@@ -40,12 +42,14 @@ export function parseChatSse(buffer: string): { event: ChatStreamEvent | null; r
           event.mcpRequests.push(r);
         }
       }
+      const replyTo = parseReplyTo(meta?.replyTo);
+      if (replyTo) event.replyTo = replyTo;
     } catch {
       // Skip a malformed chunk; the rest of the reply is still good.
     }
   }
 
   const empty =
-    !event.text && !event.startedTask && !event.inputRequests.length && !event.mcpRequests.length;
+    !event.text && !event.startedTask && !event.inputRequests.length && !event.mcpRequests.length && !event.replyTo;
   return { event: empty ? null : event, remainder };
 }

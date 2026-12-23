@@ -1,5 +1,6 @@
 import {
   parseDesktopClientActions,
+  parseReplyTo,
   type DesktopClientAction,
   type DesktopContext,
   type DiscoveredTv,
@@ -398,6 +399,7 @@ export function parseGeminiSseChunk(buffer: string): {
   startedTasks: StartedTaskMeta[];
   inputRequests: InputRequestView[];
   mcpRequests: McpConnectRequestView[];
+  replyTo?: ReplyTo;
   clientActions: DesktopClientAction[];
   remainder: string;
 } {
@@ -408,6 +410,7 @@ export function parseGeminiSseChunk(buffer: string): {
   const startedTasks: StartedTaskMeta[] = [];
   const inputRequests: InputRequestView[] = [];
   const mcpRequests: McpConnectRequestView[] = [];
+  let replyTo: ReplyTo | undefined;
   const clientActions: DesktopClientAction[] = [];
 
   for (const rawLine of lines) {
@@ -428,6 +431,7 @@ export function parseGeminiSseChunk(buffer: string): {
           }>;
           inputRequests?: InputRequestView[];
           mcpRequests?: McpConnectRequestView[];
+          replyTo?: unknown;
           clientActions?: unknown;
         };
       };
@@ -468,20 +472,24 @@ export function parseGeminiSseChunk(buffer: string): {
           }
         }
       }
+      const parsedReplyTo = parseReplyTo(parsed.eeveeMeta?.replyTo);
+      if (parsedReplyTo) replyTo = parsedReplyTo;
       clientActions.push(...parseDesktopClientActions(parsed.eeveeMeta?.clientActions));
     } catch {
       // Ignore malformed chunk
     }
   }
 
-  return { textDelta, startedTasks, inputRequests, mcpRequests, clientActions, remainder };
+  return { textDelta, startedTasks, inputRequests, mcpRequests, ...(replyTo ? { replyTo } : {}), clientActions, remainder };
 }
 
 export async function streamWebChat(
   input: {
     messages: Array<{
+      id?: string;
       role: 'user' | 'model';
       text: string;
+      replyTo?: ReplyTo;
       attachments?: Array<{ mimeType: string; dataBase64: string }>;
     }>;
     mode?: 'auto' | 'fast' | 'deep';
@@ -494,6 +502,7 @@ export async function streamWebChat(
       startedTasks: StartedTaskMeta[];
       inputRequests: InputRequestView[];
       mcpRequests: McpConnectRequestView[];
+      replyTo?: ReplyTo;
       clientActions: DesktopClientAction[];
     },
   ) => void,
@@ -539,6 +548,7 @@ export async function streamWebChat(
         parsed.startedTasks.length > 0 ||
         parsed.inputRequests.length > 0 ||
         parsed.mcpRequests.length > 0 ||
+        Boolean(parsed.replyTo) ||
         parsed.clientActions.length > 0;
       if (parsed.textDelta || hasMeta) {
         onDelta(
@@ -548,6 +558,7 @@ export async function streamWebChat(
                 startedTasks: parsed.startedTasks,
                 inputRequests: parsed.inputRequests,
                 mcpRequests: parsed.mcpRequests,
+                ...(parsed.replyTo ? { replyTo: parsed.replyTo } : {}),
                 clientActions: parsed.clientActions,
               }
             : undefined,
@@ -561,6 +572,7 @@ export async function streamWebChat(
         parsed.startedTasks.length > 0 ||
         parsed.inputRequests.length > 0 ||
         parsed.mcpRequests.length > 0 ||
+        Boolean(parsed.replyTo) ||
         parsed.clientActions.length > 0;
       if (parsed.textDelta || hasMeta) {
         onDelta(
@@ -570,6 +582,7 @@ export async function streamWebChat(
                 startedTasks: parsed.startedTasks,
                 inputRequests: parsed.inputRequests,
                 mcpRequests: parsed.mcpRequests,
+                ...(parsed.replyTo ? { replyTo: parsed.replyTo } : {}),
                 clientActions: parsed.clientActions,
               }
             : undefined,

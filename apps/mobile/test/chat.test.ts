@@ -109,4 +109,20 @@ test('a synced reply keeps the message it quotes', () => {
   const replyTo = { id: 'a', role: 'assistant' as const, text: 'Want me to book it?' };
   const entry = toEntry({ id: 'b', role: 'user', text: 'yes', at: 1, meta: { replyTo } });
   assert.deepEqual(entry.kind === 'user' && entry.replyTo, replyTo);
+  const assistantReply = toEntry({ id: 'c', role: 'assistant', text: 'Booked.', at: 2, meta: { replyTo } });
+  assert.deepEqual(assistantReply.kind === 'assistant' && assistantReply.replyTo, replyTo);
+});
+
+test('replies connect with adjacent lines or quoted previews and count once on the latest reply', () => {
+  const replyTo = { id: 'a', role: 'assistant' as const, text: 'Want me to book it?' };
+  const rows = toRows([
+    eevee('a', 1_000),
+    user('b', 2_000, { replyTo }),
+    eevee('c', 3_000, { replyTo }),
+    user('d', 4_000),
+    user('e', 5_000, { replyTo }),
+  ]);
+  assert.deepEqual(rows.map((r) => r.replyLink), ['none', 'adjacent', 'adjacent', 'none', 'quoted']);
+  assert.deepEqual(rows.map((r) => r.replyParentSide), [null, 'left', 'right', null, 'left']);
+  assert.deepEqual(rows.map((r) => r.threadCount), [0, 0, 0, 0, 3]);
 });

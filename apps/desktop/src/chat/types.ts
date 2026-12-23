@@ -38,6 +38,7 @@ export interface AssistantChatEntry {
   streaming?: boolean;
   error?: string;
   meta?: Record<string, unknown>;
+  replyTo?: ReplyTo;
   traces?: ChatTrace[];
 }
 

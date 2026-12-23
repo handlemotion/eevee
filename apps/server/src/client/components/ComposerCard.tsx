@@ -14,6 +14,7 @@ export interface ComposerCardProps {
   /** The message being answered, quoted above the text until it is sent or removed. */
   replyTo?: ReplyTo | null;
   onCancelReply?: () => void;
+  placeholder?: string;
   onSubmit: () => void;
   onStop?: () => void;
   onEscape?: () => void;
@@ -35,6 +36,7 @@ export function ComposerCard({
   onPasteImage,
   replyTo,
   onCancelReply,
+  placeholder = 'Ask Eevee',
   onSubmit,
   onStop,
   onEscape,
@@ -187,8 +189,8 @@ export function ComposerCard({
                   onEscape();
                 }
               }}
-              placeholder="Ask Eevee"
-              aria-label="Ask Eevee"
+              placeholder={placeholder}
+              aria-label={placeholder}
               className="min-h-[36px] max-h-[128px] flex-1 cursor-text resize-none overflow-y-auto border-0 bg-transparent px-1 py-[7px] text-[15px] leading-[22px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none sm:min-h-[32px] sm:py-[6px] sm:leading-[20px]"
             />
 

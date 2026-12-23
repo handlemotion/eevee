@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { messageCopyText, parseReplyTo, toReplyTo, withReplyContext } from '@eevee/shared';
+import {
+  collectThread,
+  messageCopyText,
+  parseReplyTo,
+  replyConnectorMode,
+  replyCountByRoot,
+  replySummaryLabel,
+  threadRootId,
+  toReplyTo,
+  withReplyContext,
+} from '@eevee/shared';
 
 test('a quote is one plain line and stays short', () => {
   const quote = toReplyTo({ id: '1', role: 'assistant', text: '## Done\n\n- **Nov 14**: see [the note](https://a.co/x_y)\n- run `pnpm dev`' });
@@ -27,4 +37,30 @@ test('Eevee reads what a reply answers', () => {
     withReplyContext('yes', { id: '1', role: 'assistant', text: 'Say "go"?' }),
     '[Replying to your message: "Say \\"go\\"?"]\n\nyes',
   );
+});
+
+test('thread helpers group replies under one root and pick adjacent vs quoted connectors', () => {
+  const root = { id: 'r1', kind: 'assistant' as const, text: 'Root message', at: 1 };
+  const quote = toReplyTo({ id: 'r1', role: 'assistant', text: 'Root message' });
+  const rUser = { id: 'm2', kind: 'user' as const, text: 'On it', at: 2, replyTo: quote };
+  const rAssistant = { id: 'm3', kind: 'assistant' as const, text: 'Nice', at: 3, replyTo: quote };
+  const unrelated = { id: 'm4', kind: 'user' as const, text: 'Something else', at: 4 };
+  const laterReply = { id: 'm5', kind: 'user' as const, text: 'One more thing', at: 5, replyTo: quote };
+
+  assert.equal(threadRootId(root), 'r1');
+  assert.equal(threadRootId(rUser), 'r1');
+  assert.equal(replyConnectorMode(root, rUser), 'adjacent');
+  assert.equal(replyConnectorMode(rUser, rAssistant), 'adjacent');
+  assert.equal(replyConnectorMode(unrelated, laterReply), 'quoted');
+  assert.equal(replyConnectorMode(rAssistant, unrelated), 'none');
+
+  const counts = replyCountByRoot([root, rUser, rAssistant, unrelated, laterReply]);
+  assert.equal(counts.get('r1'), 3);
+  assert.equal(replySummaryLabel(1), '1 Reply');
+  assert.equal(replySummaryLabel(3), '3 Replies');
+
+  const thread = collectThread([root, rUser, rAssistant, unrelated, laterReply], 'r1');
+  assert.equal(thread.root?.id, 'r1');
+  assert.deepEqual(thread.replies.map((m) => m.id), ['m2', 'm3', 'm5']);
+  assert.equal(thread.rootQuote?.id, 'r1');
 });

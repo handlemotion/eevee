@@ -28,10 +28,10 @@ export function Button({
 
   const sizeClass =
     size === 'lg'
-      ? 'relative h-11 w-full gap-2.5 px-11 text-[14px]'
+      ? 'relative h-11 w-full gap-2.5 px-8 text-[14px]'
       : size === 'sm'
-        ? 'h-8 gap-1.5 px-3.5 text-[13px]'
-        : 'h-[28px] gap-1.5 px-3 text-[13px]';
+        ? 'h-8 gap-1.5 px-3 text-[13px]'
+        : 'h-[30px] gap-1.5 px-2.5 text-[13px]';
 
   return (
     <button

@@ -200,6 +200,7 @@ function parseSyncedChatEntry(m: SyncedChatMessage): UserChatEntry | AssistantCh
       };
     }
   }
+  const replyTo = parseReplyTo(m.meta?.replyTo);
   if (m.role === 'assistant') {
     return {
       id: m.id,
@@ -208,10 +209,10 @@ function parseSyncedChatEntry(m: SyncedChatMessage): UserChatEntry | AssistantCh
       at: m.at,
       source: m.source === 'voice' ? 'voice' : 'text',
       ...(m.meta ? { meta: m.meta } : {}),
+      ...(replyTo ? { replyTo } : {}),
       ...(m.error ? { error: m.error } : {}),
     };
   }
-  const replyTo = parseReplyTo(m.meta?.replyTo);
   return {
     id: m.id,
     kind: 'user',
