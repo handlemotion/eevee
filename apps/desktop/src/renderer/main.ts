@@ -1,3 +1,4 @@
+import { detectReaddressEevee, type SpeakerConversationState } from '@eevee/shared';
 import {
   playCloseChime,
   playTickChime,
@@ -418,6 +419,40 @@ function createPreviewBridge(mode: string): GranolaBridge {
     resetWakeStream: () => undefined,
     setWakePaused: () => undefined,
     ensureWakeModel: async () => ({ status: 'ready', phrase: settings.wakePhrase }),
+    sendCallAudio: () => undefined,
+    setCallSessionActive: () => undefined,
+    setModelSpeaking: () => undefined,
+    reportUserTranscript: () => undefined,
+    reportSignOffState: () => undefined,
+    onSpeakerContextHint: () => () => undefined,
+    onSpeakerStateChanged: () => () => undefined,
+    onSpeakerEngineStatus: () => () => undefined,
+    getVoiceProfileStatus: async () => ({
+      engine: { status: 'ready' },
+      profile: {
+        enrolled: false,
+        label: '',
+        modelId: '3dspeaker-campplus-en-voxceleb-16k',
+        sampleCount: 0,
+        requireVoiceAuth: true,
+        knownSpeakers: [],
+        updatedAt: null,
+      },
+    }),
+    ensureSpeakerModels: async () => ({ status: 'ready' }),
+    extractSpeakerEmbedding: async () => ({ ok: false, voicedMs: 0, error: 'Preview mode' }),
+    saveVoiceProfile: async () => ({ ok: false, error: 'Preview mode' }),
+    setVoiceAuthRequired: async () => ({ ok: false }),
+    removeKnownSpeaker: async () => ({ ok: false }),
+    clearVoiceProfile: async () => ({ ok: true }),
+    testVoiceProfile: async () => ({
+      ok: false,
+      matched: false,
+      similarity: 0,
+      voicedMs: 0,
+      label: '',
+      error: 'Preview mode',
+    }),
     triggerTestWake: () => undefined,
     reportState: () => undefined,
     reportVoiceError: () => undefined,
@@ -524,6 +559,25 @@ async function boot(): Promise<void> {
   let watchdog: IdleWatchdog | undefined;
   let remoteAudioMonitor: RemoteAudioMonitor | undefined;
   let unsubscribeMicLevel: (() => void) | undefined;
+  let unsubscribeCallSpeakerPcm: (() => void) | undefined;
+  let latestSpeakerState: SpeakerConversationState | undefined;
+  let pendingSpeakerHint: string | undefined;
+  let modelAudioSpeaking = false;
+  let modelAudioQuietTimer: number | undefined;
+
+  bridge.onSpeakerContextHint(({ hint, state }) => {
+    latestSpeakerState = state;
+    if (session !== undefined && phase === 'live') {
+      pendingSpeakerHint = undefined;
+      void session.sendContext(hint);
+    } else if (session !== undefined || startingSession) {
+      // Queue pre-connect wake-word speaker hint so it flushes the instant WebRTC connects!
+      pendingSpeakerHint = hint;
+    }
+  });
+  bridge.onSpeakerStateChanged((state) => {
+    latestSpeakerState = state;
+  });
 
   dom.settingsVersion.textContent = `Granola v${initial.appVersion}`;
   dom.settingsShortcut.textContent = initial.shortcutLabel;
@@ -1415,6 +1469,22 @@ async function boot(): Promise<void> {
     // Pause wake-word spotting immediately so Granola's own voice never triggers it.
     wakeBridge?.pauseStreaming();
 
+    // Start parallel local speaker recognition off the 16 kHz PCM tap (0 ms WebRTC impact).
+    latestSpeakerState = undefined;
+    pendingSpeakerHint = undefined;
+    modelAudioSpeaking = false;
+    if (modelAudioQuietTimer !== undefined) {
+      window.clearTimeout(modelAudioQuietTimer);
+      modelAudioQuietTimer = undefined;
+    }
+    bridge.setCallSessionActive(true, { trigger });
+    unsubscribeCallSpeakerPcm?.();
+    unsubscribeCallSpeakerPcm = opened.onPcm16k((samples) => {
+      if (!muted && session !== undefined) {
+        bridge.sendCallAudio(samples);
+      }
+    });
+
     if (settings.soundEffects) playWakeChime();
 
     muted = false;
@@ -1466,6 +1536,15 @@ async function boot(): Promise<void> {
           arguments: call.arguments,
           sessionId: next.id ?? '',
         }),
+      shouldCancelAutoCloseOnSpeech: (transcriptText) => {
+        // In a multi-speaker room (or when a side conversation is underway),
+        // only cancel post-"thanks" hang-up if someone explicitly calls Eevee back.
+        if (latestSpeakerState?.multiSpeakerRoom || latestSpeakerState?.sideConversationLikely) {
+          return Boolean(transcriptText && detectReaddressEevee(transcriptText));
+        }
+        // Solo room: wait for transcript text if empty, or allow normal re-addressing / barge-in.
+        return transcriptText !== undefined && transcriptText.trim().length > 0;
+      },
       audioElement: dom.remoteAudio,
       callbacks: {
         onConnected: () => {
@@ -1478,11 +1557,34 @@ async function boot(): Promise<void> {
                 bridge.reportAudioLevel(aiLevel);
                 if (phase === 'live' && aiLevel > 0.045) {
                   watchdog?.noteActivity();
+                  if (!modelAudioSpeaking) {
+                    modelAudioSpeaking = true;
+                    bridge.setModelSpeaking(true);
+                  }
+                  if (modelAudioQuietTimer !== undefined) {
+                    window.clearTimeout(modelAudioQuietTimer);
+                    modelAudioQuietTimer = undefined;
+                  }
+                } else if (modelAudioSpeaking && modelAudioQuietTimer === undefined) {
+                  modelAudioQuietTimer = window.setTimeout(() => {
+                    modelAudioQuietTimer = undefined;
+                    modelAudioSpeaking = false;
+                    bridge.setModelSpeaking(false);
+                  }, 260);
                 }
               },
             });
           }
           remoteAudioMonitor.start();
+        },
+        onModelSpeakingChange: (speaking) => {
+          bridge.setModelSpeaking(speaking);
+        },
+        onSignOffScheduled: () => {
+          bridge.reportSignOffState(true);
+        },
+        onSignOffCleared: () => {
+          bridge.reportSignOffState(false);
         },
         onState: (state, detail) => {
           if (state === 'connecting') {
@@ -1491,6 +1593,11 @@ async function boot(): Promise<void> {
           } else if (state === 'live') {
             phase = 'live';
             liveStartedAt = Date.now();
+            if (pendingSpeakerHint !== undefined) {
+              const queued = pendingSpeakerHint;
+              pendingSpeakerHint = undefined;
+              void next.sendContext(queued);
+            }
             stopLiveTimer();
             liveTimer = window.setInterval(() => {
               if (phase === 'live') updateStageUi();
@@ -1514,6 +1621,16 @@ async function boot(): Promise<void> {
             watchdog?.stop();
             watchdog = undefined;
             remoteAudioMonitor?.stop();
+            unsubscribeCallSpeakerPcm?.();
+            unsubscribeCallSpeakerPcm = undefined;
+            if (modelAudioQuietTimer !== undefined) {
+              window.clearTimeout(modelAudioQuietTimer);
+              modelAudioQuietTimer = undefined;
+            }
+            modelAudioSpeaking = false;
+            pendingSpeakerHint = undefined;
+            bridge.setModelSpeaking(false);
+            bridge.setCallSessionActive(false);
             bridge.reportMicLevel(0);
             startupBuffer?.dispose();
             startupBuffer = undefined;
@@ -1556,6 +1673,9 @@ async function boot(): Promise<void> {
           }
           const trimmed = text.trim();
           if (trimmed !== '') {
+            if (source === 'user') {
+              bridge.reportUserTranscript(trimmed);
+            }
             sessionTurns.push({ source, text: trimmed, at: Date.now() });
             bridge?.appendVoiceTurn(source, trimmed);
           }

@@ -7,6 +7,7 @@
  */
 
 import type { ThinkingLevel } from './events.js';
+import { buildVoiceSpeakerPromptGuidance } from './speaker.js';
 
 export type LiveModelId =
   | 'gemini-live-duplex-1'
@@ -258,6 +259,12 @@ export interface BuildVoiceInstructionOptions {
   timeContext?: string;
   ambientContext?: string;
   memoryGuidance?: string;
+  speakerRecognition?: {
+    enabled: boolean;
+    ownerName?: string;
+    enrolled?: boolean;
+    protectSensitiveTools?: boolean;
+  };
 }
 
 /**
@@ -301,6 +308,15 @@ export function buildEffectiveVoiceSystemInstruction(
   const trimmedHint = opts.toolContextHint?.trim() ?? '';
   if (trimmedHint !== '') {
     parts.push(trimmedHint);
+  }
+  if (opts.speakerRecognition?.enabled && !trimmed.includes('Multi-speaker room & side-conversation awareness:')) {
+    parts.push(
+      buildVoiceSpeakerPromptGuidance({
+        ownerName: opts.speakerRecognition.ownerName,
+        enrolled: opts.speakerRecognition.enrolled,
+        protectSensitiveTools: opts.speakerRecognition.protectSensitiveTools,
+      }),
+    );
   }
   return parts.join(' ');
 }

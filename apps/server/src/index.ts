@@ -1,23 +1,29 @@
 import {
   LIVE_INTERACTIONS_API_BASE,
   SEND_CHAT_MESSAGE_TOOL_NAME,
+  SPEAKER_EMBEDDING_MODEL_ID,
+  classifyToolSensitivity,
   deriveTaskTitle,
   formatCurrentTimeContext,
   isPlacesReflexToolName,
   isPrivateLanIpv4,
   isTimerReflexToolName,
   normalizeDesktopContext,
+  normalizeKnownSpeakers,
   normalizeMacAddress,
   parseStoredSteps,
   parseStoredStringList,
   parseStoredUsage,
   parseTaskStream,
+  summarizeVoiceProfile,
+  validateVoiceEmbeddings,
   type ConfirmationDecision,
   type InputRequestView,
   type NewConfirmationRequest,
   type SyncedTvConfig,
   type TaskArtifactSummary,
   type TaskUpdateItem,
+  type VoiceProfile,
 } from '@eevee/shared';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
@@ -425,6 +431,8 @@ app.use('/v1/secrets/*', requireUser);
 app.use('/v1/secrets', requireUser);
 app.use('/v1/settings/*', requireUser);
 app.use('/v1/settings', requireUser);
+app.use('/v1/voice-profile/*', requireUser);
+app.use('/v1/voice-profile', requireUser);
 app.use('/v1/computers/*', requireUser);
 app.use('/v1/computers', requireUser);
 app.use('/v1/tvs/*', requireUser);
@@ -904,6 +912,199 @@ async function loadAccountSettings(env: Env, userId: string): Promise<AccountSet
   return normalizeAccountSettings(parseSettingsJson(row?.settingsJson));
 }
 
+let voiceProfilesTableEnsured = false;
+
+async function ensureVoiceProfilesTable(db: D1Database): Promise<void> {
+  if (voiceProfilesTableEnsured) return;
+  await db
+    .prepare(
+      'create table if not exists voice_profiles (' +
+        'user_id text primary key references "user" ("id") on delete cascade, ' +
+        'label text not null, ' +
+        'model_id text not null, ' +
+        'dim integer not null, ' +
+        'embeddings_json text not null, ' +
+        "known_speakers_json text not null default '[]', " +
+        'require_voice_auth integer not null default 1, ' +
+        'updated_at integer not null)',
+    )
+    .run();
+  voiceProfilesTableEnsured = true;
+}
+
+async function loadVoiceProfile(env: Env, userId: string): Promise<VoiceProfile | null> {
+  try {
+    const row = await env.DB.prepare(
+      'select label, model_id as modelId, dim, embeddings_json as embeddingsJson, known_speakers_json as knownSpeakersJson, require_voice_auth as requireVoiceAuth, updated_at as updatedAt ' +
+        'from voice_profiles where user_id = ?',
+    )
+      .bind(userId)
+      .first<{
+        label: string;
+        modelId: string;
+        dim: number;
+        embeddingsJson: string;
+        knownSpeakersJson?: string;
+        requireVoiceAuth: number;
+        updatedAt: number;
+      }>();
+    if (!row) return null;
+    const parsedEmbeddings = JSON.parse(row.embeddingsJson) as unknown;
+    const valid = validateVoiceEmbeddings(parsedEmbeddings, row.dim);
+    if (!valid.ok) return null;
+    let parsedKnown: unknown = [];
+    if (typeof row.knownSpeakersJson === 'string' && row.knownSpeakersJson.trim()) {
+      try {
+        parsedKnown = JSON.parse(row.knownSpeakersJson);
+      } catch {
+        parsedKnown = [];
+      }
+    }
+    return {
+      label: row.label?.trim() || 'Owner',
+      modelId: row.modelId?.trim() || SPEAKER_EMBEDDING_MODEL_ID,
+      dim: valid.dim,
+      embeddings: valid.embeddings,
+      knownSpeakers: normalizeKnownSpeakers(parsedKnown, valid.dim),
+      requireVoiceAuth: row.requireVoiceAuth !== 0,
+      updatedAt: Number.isFinite(row.updatedAt) ? row.updatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+app.get('/v1/voice-profile', async (c) => {
+  const user = c.get('user');
+  const profile = await loadVoiceProfile(c.env, user.id);
+  return c.json({
+    profile,
+    summary: summarizeVoiceProfile(profile),
+  });
+});
+
+app.put('/v1/voice-profile', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    label?: string;
+    modelId?: string;
+    dim?: number;
+    embeddings?: unknown;
+    knownSpeakers?: unknown;
+    requireVoiceAuth?: boolean;
+  }>(c);
+
+  const valid = validateVoiceEmbeddings(body.embeddings, typeof body.dim === 'number' ? body.dim : undefined);
+  if (!valid.ok) {
+    return c.json({ error: 'invalid_voice_profile', message: valid.error }, 400);
+  }
+
+  const existing = await loadVoiceProfile(c.env, user.id);
+  const label =
+    typeof body.label === 'string' && body.label.trim()
+      ? body.label.trim().slice(0, 64)
+      : user.name?.trim().split(/\s+/)[0] || 'Owner';
+  const modelId =
+    typeof body.modelId === 'string' && body.modelId.trim()
+      ? body.modelId.trim().slice(0, 120)
+      : SPEAKER_EMBEDDING_MODEL_ID;
+  const knownSpeakers =
+    body.knownSpeakers !== undefined
+      ? normalizeKnownSpeakers(body.knownSpeakers, valid.dim)
+      : existing?.knownSpeakers ?? [];
+  const requireVoiceAuth = body.requireVoiceAuth !== false;
+  const now = Date.now();
+
+  await ensureVoiceProfilesTable(c.env.DB);
+  await c.env.DB.prepare(
+    'insert into voice_profiles (user_id, label, model_id, dim, embeddings_json, known_speakers_json, require_voice_auth, updated_at) ' +
+      'values (?, ?, ?, ?, ?, ?, ?, ?) ' +
+      'on conflict (user_id) do update set label = excluded.label, model_id = excluded.model_id, ' +
+      'dim = excluded.dim, embeddings_json = excluded.embeddings_json, known_speakers_json = excluded.known_speakers_json, ' +
+      'require_voice_auth = excluded.require_voice_auth, updated_at = excluded.updated_at',
+  )
+    .bind(
+      user.id,
+      label,
+      modelId,
+      valid.dim,
+      JSON.stringify(valid.embeddings),
+      JSON.stringify(knownSpeakers),
+      requireVoiceAuth ? 1 : 0,
+      now,
+    )
+    .run();
+
+  const profile: VoiceProfile = {
+    label,
+    modelId,
+    dim: valid.dim,
+    embeddings: valid.embeddings,
+    knownSpeakers,
+    requireVoiceAuth,
+    updatedAt: now,
+  };
+
+  return c.json({
+    profile,
+    summary: summarizeVoiceProfile(profile),
+  });
+});
+
+app.patch('/v1/voice-profile/settings', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ requireVoiceAuth?: boolean }>(c);
+  if (typeof body.requireVoiceAuth !== 'boolean') {
+    return c.json({ error: 'invalid_request', message: 'requireVoiceAuth boolean is required.' }, 400);
+  }
+  const existing = await loadVoiceProfile(c.env, user.id);
+  if (!existing) {
+    return c.json({ error: 'not_found', message: 'No voice profile enrolled.' }, 404);
+  }
+  const now = Date.now();
+  await c.env.DB.prepare('update voice_profiles set require_voice_auth = ?, updated_at = ? where user_id = ?')
+    .bind(body.requireVoiceAuth ? 1 : 0, now, user.id)
+    .run();
+  const updated: VoiceProfile = {
+    ...existing,
+    requireVoiceAuth: body.requireVoiceAuth,
+    updatedAt: now,
+  };
+  return c.json({
+    profile: updated,
+    summary: summarizeVoiceProfile(updated),
+  });
+});
+
+app.delete('/v1/voice-profile/speakers/:speakerId', async (c) => {
+  const user = c.get('user');
+  const speakerId = c.req.param('speakerId').trim();
+  const existing = await loadVoiceProfile(c.env, user.id);
+  if (!existing) {
+    return c.json({ error: 'not_found', message: 'No voice profile enrolled.' }, 404);
+  }
+  const nextKnown = (existing.knownSpeakers ?? []).filter((s) => s.id !== speakerId);
+  const now = Date.now();
+  await c.env.DB.prepare('update voice_profiles set known_speakers_json = ?, updated_at = ? where user_id = ?')
+    .bind(JSON.stringify(nextKnown), now, user.id)
+    .run();
+  const updated: VoiceProfile = {
+    ...existing,
+    knownSpeakers: nextKnown,
+    updatedAt: now,
+  };
+  return c.json({
+    profile: updated,
+    summary: summarizeVoiceProfile(updated),
+  });
+});
+
+app.delete('/v1/voice-profile', async (c) => {
+  const user = c.get('user');
+  await c.env.DB.prepare('delete from voice_profiles where user_id = ?').bind(user.id).run();
+  return c.json({ ok: true });
+});
+
 app.get('/v1/settings', async (c) => {
   const user = c.get('user');
   return c.json({ settings: await loadAccountSettings(c.env, user.id) });
@@ -920,6 +1121,7 @@ app.get('/v1/settings/overview', async (c) => {
     onePassword,
     secretNames,
     devicesPayload,
+    voiceProfile,
   ] = await Promise.all([
     loadAccountSettings(c.env, user.id).catch(() => normalizeAccountSettings(undefined)),
     getAntigravityStatus(c.env, user.id).catch(() => ({ connected: false })),
@@ -933,6 +1135,7 @@ app.get('/v1/settings/overview', async (c) => {
     })),
     listSecretNames(c.env, user.id).catch(() => [] as Array<{ name: string; updatedAt: number }>),
     loadUserComputers(c.env, user.id).catch(() => ({ computers: [], autoWakeConfigured: false })),
+    loadVoiceProfile(c.env, user.id).catch(() => null),
   ]);
 
   return c.json({
@@ -945,6 +1148,7 @@ app.get('/v1/settings/overview', async (c) => {
     secrets: secretNames,
     computers: devicesPayload.computers,
     autoWakeConfigured: devicesPayload.autoWakeConfigured,
+    voiceProfile: summarizeVoiceProfile(voiceProfile),
   });
 });
 
@@ -2016,6 +2220,13 @@ app.post('/v1/tools/call', async (c) => {
     toolName?: string;
     input?: Record<string, unknown>;
     sessionId?: string;
+    voiceAuth?: {
+      verified?: boolean;
+      speakerRole?: string;
+      speakerLabel?: string;
+      confidence?: number;
+      voicedMs?: number;
+    };
   }>(c);
   const callId = typeof body.callId === 'string' ? body.callId : crypto.randomUUID();
   const toolName = typeof body.toolName === 'string' ? body.toolName.trim() : '';
@@ -2031,6 +2242,22 @@ app.post('/v1/tools/call', async (c) => {
       toolName: 'unknown',
       status: 'error',
       error: { code: 'invalid_request', message: 'toolName is required' },
+      scheduling: 'WHEN_IDLE',
+    });
+  }
+
+  // Server-side defense-in-depth: never execute a sensitive tool if the voice client
+  // reported that speaker verification failed.
+  if (body.voiceAuth?.verified === false && classifyToolSensitivity(toolName, toolInput).tier === 'sensitive') {
+    const ownerName = user.name?.trim().split(/\s+/)[0] || 'the account owner';
+    return c.json({
+      callId,
+      toolName,
+      status: 'error',
+      error: {
+        code: 'voice_not_verified',
+        message: `Blocked: only ${ownerName}'s verified voice can authorize this action.`,
+      },
       scheduling: 'WHEN_IDLE',
     });
   }
@@ -2479,9 +2706,20 @@ app.post('/v1/live/interactions', async (c) => {
   if (location) {
     scheduleWaitUntil(c, saveUserLocation(c.env.DB, user.id, location));
   }
+  let speakerRecognition = body.speakerRecognition;
+  if (!speakerRecognition) {
+    const voiceProfile = await loadVoiceProfile(c.env, user.id).catch(() => null);
+    speakerRecognition = {
+      enabled: true,
+      ownerName: voiceProfile?.label || user.name?.trim().split(/\s+/)[0] || 'the account owner',
+      enrolled: voiceProfile !== null,
+      protectSensitiveTools: voiceProfile ? voiceProfile.requireVoiceAuth : false,
+    };
+  }
   return c.json(
     await createCloudLiveInteraction(c.env, user.id, {
       ...body,
+      speakerRecognition,
       ...(location ? { location } : {}),
       waitUntil: (p) => scheduleWaitUntil(c, p),
     }),

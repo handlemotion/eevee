@@ -123,6 +123,13 @@ export interface CloudLiveInteractionInput {
   tools?: Array<Record<string, unknown>>;
   /** Optional lightweight metadata from the desktop app: frontmost app, window title, browser URL. Untrusted; normalized here. */
   desktopContext?: unknown;
+  /** Optional speaker recognition metadata (multi-speaker room awareness + owner-only sensitive tool policy). */
+  speakerRecognition?: {
+    enabled: boolean;
+    ownerName?: string;
+    enrolled?: boolean;
+    protectSensitiveTools?: boolean;
+  };
   tokenTtlSeconds?: number;
   /** Required for OpenAI GPT-Live models (`gpt-live-1.2`, `gpt-live-1`), which exchange WebRTC SDP via `POST /v1/live/sessions`. */
   sdpOffer?: string;
@@ -366,7 +373,9 @@ export async function createCloudLiveInteraction(
         }
       : undefined,
   );
-  const staticVoiceInstruction = buildEffectiveVoiceSystemInstruction(baseInstruction, mergedTools);
+  const staticVoiceInstruction = buildEffectiveVoiceSystemInstruction(baseInstruction, mergedTools, {
+    ...(input.speakerRecognition ? { speakerRecognition: input.speakerRecognition } : {}),
+  });
   const staticSections = [
     staticVoiceInstruction,
     SEND_CHAT_MESSAGE_GUIDANCE,

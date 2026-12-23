@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { isCloudWorkerDevice, sortDevicesCloudFirst } from '@eevee/shared';
+import { isCloudWorkerDevice, sortDevicesCloudFirst, type VoiceProfileSummary } from '@eevee/shared';
 import {
   api,
   openOAuthUrl,
@@ -31,6 +31,7 @@ import {
   type ThemeMode as AppThemeMode,
 } from '../theme.js';
 import { VaultSection } from '../components/VaultSection.js';
+import { VoiceRecognitionDialog } from '../components/VoiceRecognitionDialog.js';
 import { DormantOrb, EeveeOrb } from '../components/Orb.js';
 import { notify } from '../components/Toast.js';
 import {
@@ -73,6 +74,7 @@ import {
   TrashIcon,
   TvIcon,
   VaultIcon,
+  VoiceScanIcon,
   WindowsIcon,
 } from '../icons.js';
 
@@ -331,7 +333,9 @@ export function SettingsPage({
   // Engine configuration dialogs
   const [chatEngineDialogOpen, setChatEngineDialogOpen] = useState(false);
   const [voiceEngineDialogOpen, setVoiceEngineDialogOpen] = useState(false);
+  const [voiceRecognitionDialogOpen, setVoiceRecognitionDialogOpen] = useState(false);
   const [taskEngineDialogOpen, setTaskEngineDialogOpen] = useState(false);
+  const [voiceProfile, setVoiceProfile] = useState<VoiceProfileSummary | null>(null);
 
   // Connected engine provider statuses
   const [agy, setAgy] = useState<AntigravityStatus | null>(null);
@@ -529,6 +533,7 @@ export function SettingsPage({
       secrets: SecretItem[];
       computers: Computer[];
       autoWakeConfigured?: boolean;
+      voiceProfile?: VoiceProfileSummary | null;
     }>('/v1/settings/overview')
       .then((res) => {
         if (cancelled) return;
@@ -568,6 +573,9 @@ export function SettingsPage({
           setComputers(sortDevicesCloudFirst(res.computers));
           setAutoWakeConfigured(Boolean(res.autoWakeConfigured));
           setComputersError('');
+        }
+        if (res.voiceProfile !== undefined) {
+          setVoiceProfile(res.voiceProfile);
         }
       })
       .catch(() => {
@@ -1362,6 +1370,37 @@ export function SettingsPage({
               </div>
               <RowDivider />
 
+              {/* Voice recognition */}
+              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <IconBadge>
+                    <VoiceScanIcon />
+                  </IconBadge>
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-[7px] min-w-0">
+                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                        Voice recognition
+                      </span>
+                      <StatusDot
+                        tone={voiceProfile?.enrolled ? 'connected' : 'idle'}
+                        title={voiceProfile?.enrolled ? 'Voiceprint enrolled' : 'Not enrolled'}
+                      />
+                    </div>
+                    <span className="text-[12px] text-[var(--muted)] truncate">
+                      {voiceProfile?.enrolled
+                        ? `${voiceProfile.label || 'Enrolled'} · ${voiceProfile.sampleCount} sample${voiceProfile.sampleCount === 1 ? '' : 's'}${voiceProfile.requireVoiceAuth ? ' · Purchases protected' : ''}`
+                        : 'Recognize speakers & protect purchases'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button onClick={() => setVoiceRecognitionDialogOpen(true)}>
+                    {voiceProfile?.enrolled ? 'Manage' : 'Set up'}
+                  </Button>
+                </div>
+              </div>
+              <RowDivider />
+
               {/* Tasks */}
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -2085,6 +2124,14 @@ export function SettingsPage({
         hasOpenAiKey={hasOpenAiKey}
         hasGeminiKey={hasGeminiKey}
         onRefreshKeys={loadApiKeys}
+      />
+
+      <VoiceRecognitionDialog
+        open={voiceRecognitionDialogOpen}
+        onOpenChange={setVoiceRecognitionDialogOpen}
+        profile={voiceProfile}
+        userName={user.name || user.email}
+        onProfileChange={setVoiceProfile}
       />
 
       <TaskEngineDialog

@@ -11,8 +11,10 @@ import type {
   DesktopContext,
   DiscoveredTv,
   EphemeralTokenResponse,
+  SpeakerRole,
   SyncedTvConfig,
   ToolResult,
+  VoiceProfile,
 } from '@eevee/shared';
 import type { LiveInteractionGrant, LiveInteractionTool } from './live/interactions.js';
 import type { ChatStreamMessage, ChatThinkingMode } from './chat/types.js';
@@ -147,6 +149,12 @@ export class BackendClient {
     tools?: LiveInteractionTool[];
     sdpOffer?: string;
     desktopContext?: DesktopContext;
+    speakerRecognition?: {
+      enabled: boolean;
+      ownerName?: string;
+      enrolled?: boolean;
+      protectSensitiveTools?: boolean;
+    };
   }): Promise<LiveInteractionGrant> {
     return this.request('/v1/live/interactions', {
       method: 'POST',
@@ -288,6 +296,13 @@ export class BackendClient {
     toolInput: unknown;
     sessionId: string;
     confirmationId?: string;
+    voiceAuth?: {
+      verified: boolean;
+      speakerRole: SpeakerRole;
+      speakerLabel: string;
+      confidence: number;
+      voicedMs: number;
+    };
   }): Promise<ToolResult> {
     return this.request('/v1/tools/call', {
       method: 'POST',
@@ -297,7 +312,45 @@ export class BackendClient {
         input: input.toolInput,
         sessionId: input.sessionId,
         ...(input.confirmationId !== undefined ? { confirmationId: input.confirmationId } : {}),
+        ...(input.voiceAuth !== undefined ? { voiceAuth: input.voiceAuth } : {}),
       }),
+    });
+  }
+
+  getVoiceProfile(): Promise<{ profile: VoiceProfile | null }> {
+    return this.request('/v1/voice-profile');
+  }
+
+  saveVoiceProfile(profile: {
+    label: string;
+    modelId: string;
+    dim: number;
+    embeddings: number[][];
+    requireVoiceAuth?: boolean;
+    knownSpeakers?: VoiceProfile['knownSpeakers'];
+  }): Promise<{ profile: VoiceProfile }> {
+    return this.request('/v1/voice-profile', {
+      method: 'PUT',
+      body: JSON.stringify(profile),
+    });
+  }
+
+  updateVoiceProfileSettings(patch: { requireVoiceAuth: boolean }): Promise<{ profile: VoiceProfile | null }> {
+    return this.request('/v1/voice-profile/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  deleteKnownSpeaker(speakerId: string): Promise<{ profile: VoiceProfile | null }> {
+    return this.request(`/v1/voice-profile/speakers/${encodeURIComponent(speakerId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  deleteVoiceProfile(): Promise<{ ok: boolean }> {
+    return this.request('/v1/voice-profile', {
+      method: 'DELETE',
     });
   }
 

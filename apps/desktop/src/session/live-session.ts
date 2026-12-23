@@ -1,5 +1,6 @@
 import { GoogleGenAI, InteractionWebRTCTransport, type InteractionWebRTCConnection } from '@google/genai';
 import {
+  detectReaddressEevee,
   isOpenAiGptLiveModel,
   isOpenAiLiveModel,
   type DeferredToolResult,
@@ -42,6 +43,12 @@ export interface LiveSessionCallbacks {
   onCaptions?: (rows: CaptionRow[]) => void;
   onTranscript?: (source: 'user' | 'model', text: string) => void;
   onActivity?: () => void;
+  /** Fires when model speech output starts or stops (used to pause speaker-ID accumulation during echo). */
+  onModelSpeakingChange?: (speaking: boolean) => void;
+  /** Fires when a post-sign-off / hang-up auto-close timer starts. */
+  onSignOffScheduled?: (source: 'tool' | 'hang_up' | 'sign_off' | 'model_sign_off') => void;
+  /** Fires when a pending auto-close timer is cancelled. */
+  onSignOffCleared?: () => void;
   /** Fires when a non-end_call tool starts executing (keeps silence watchdog suspended). */
   onToolStart?: (call: { callId: string; name: string }) => void;
   /** Fires when a non-end_call tool finishes executing. */
@@ -69,6 +76,13 @@ export interface LiveSessionDeps {
   autoCloseGraceMs?: number;
   /** Max time (ms) to wait for a final reply before auto-closing. */
   autoCloseMaxWaitMs?: number;
+  /**
+   * Optional multi-speaker guard called when user speech arrives while a
+   * `sign_off` / `model_sign_off` auto-close is pending. Return `true` only if
+   * the speech is actually re-addressing Eevee (not two people resuming their
+   * own conversation after saying "thanks").
+   */
+  shouldCancelAutoCloseOnSpeech?: (transcriptText?: string) => boolean;
   /** Optional connection factory override for deterministic unit tests. */
   connectInteraction?: (
     grant: LiveInteractionGrant,
@@ -117,6 +131,7 @@ export function detectModelSignOff(text: string): boolean {
 }
 
 interface RawServerEvent extends TranscriptWireEvent {
+  delta?: string;
   status?: string;
   call_id?: string;
   name?: string;
@@ -149,6 +164,7 @@ export class LiveSession {
   private currentState: LiveSessionState = 'idle';
   private readonly captions = new RollingCaptions();
   private readonly openModelTranscriptIds = new Set<string>();
+  private readonly pendingUserTurnText = new Map<string, string>();
   private activeToolCalls = 0;
   private pendingAutoClose: PendingAutoClose | undefined;
 
@@ -188,6 +204,7 @@ export class LiveSession {
     }
     globalThis.clearTimeout(this.pendingAutoClose.maxTimer);
     this.pendingAutoClose = undefined;
+    this.deps.callbacks.onSignOffCleared?.();
   }
 
   private scheduleAutoClose(source: 'tool' | 'hang_up' | 'sign_off' | 'model_sign_off', detail?: string): void {
@@ -224,6 +241,7 @@ export class LiveSession {
       waitingForModelTurn,
       source,
     };
+    this.deps.callbacks.onSignOffScheduled?.(source);
   }
 
   async start(mediaStream: MediaStream): Promise<void> {
@@ -233,6 +251,8 @@ export class LiveSession {
     this.connectedNotified = false;
     this.activeToolCalls = 0;
     this.openModelTranscriptIds.clear();
+    this.pendingUserTurnText.clear();
+    this.deps.callbacks.onModelSpeakingChange?.(false);
     this.clearPendingAutoClose();
     this.captions.clear();
     this.deps.callbacks.onCaptions?.([]);
@@ -326,6 +346,22 @@ export class LiveSession {
     return this.muted;
   }
 
+  /**
+   * Injects a silent background context note into the active live session
+   * (`session.thinking.append` on GPT-Live 1.2; silent user context on Realtime)
+   * without triggering an extra spoken reply or adding latency to RTP audio.
+   */
+  async sendContext(text: string): Promise<void> {
+    const trimmed = text.trim();
+    if (!trimmed || this.closed || this.completing || this.connection === undefined) return;
+    await this.connection
+      .send({
+        text: trimmed,
+        input_mode: 'silent',
+      } as never)
+      .catch(() => undefined);
+  }
+
   private async runReceiveLoop(
     clientAi: GoogleGenAI | undefined,
     grant: LiveInteractionGrant,
@@ -359,15 +395,52 @@ export class LiveSession {
 
             if (etype === 'output.transcript.start') {
               if (event.source === 'user') {
-                if (this.pendingAutoClose !== undefined) {
-                  this.clearPendingAutoClose();
-                  this.deps.callbacks.onLog?.('Auto-close cancelled (user kept speaking).');
+                const tid = typeof event.transcript_id === 'string' && event.transcript_id !== '' ? event.transcript_id : 'user';
+                this.pendingUserTurnText.set(tid, '');
+                if (this.pendingAutoClose !== undefined && this.pendingAutoClose.source !== 'hang_up') {
+                  if (this.deps.shouldCancelAutoCloseOnSpeech === undefined) {
+                    this.clearPendingAutoClose();
+                    this.deps.callbacks.onLog?.('Auto-close cancelled (user kept speaking).');
+                  } else if (this.deps.shouldCancelAutoCloseOnSpeech()) {
+                    this.clearPendingAutoClose();
+                    this.deps.callbacks.onLog?.('Auto-close cancelled (user re-addressed Eevee).');
+                  }
                 }
               } else if (typeof event.transcript_id === 'string' && event.transcript_id !== '') {
+                const wasEmpty = this.openModelTranscriptIds.size === 0;
                 this.openModelTranscriptIds.add(event.transcript_id);
+                if (wasEmpty) {
+                  this.deps.callbacks.onModelSpeakingChange?.(true);
+                }
+              }
+            } else if (etype === 'output.transcript.delta' && event.source === 'user') {
+              const tid = typeof event.transcript_id === 'string' && event.transcript_id !== '' ? event.transcript_id : 'user';
+              const chunk =
+                typeof event.delta === 'string'
+                  ? event.delta
+                  : typeof event.text === 'string'
+                    ? event.text
+                    : '';
+              if (chunk !== '') {
+                const prev = this.pendingUserTurnText.get(tid) ?? '';
+                const combined = `${prev}${chunk}`;
+                this.pendingUserTurnText.set(tid, combined);
+                if (
+                  this.pendingAutoClose !== undefined &&
+                  this.pendingAutoClose.source !== 'hang_up' &&
+                  this.deps.shouldCancelAutoCloseOnSpeech !== undefined &&
+                  (this.deps.shouldCancelAutoCloseOnSpeech(combined) || detectReaddressEevee(combined))
+                ) {
+                  this.clearPendingAutoClose();
+                  this.deps.callbacks.onLog?.('Auto-close cancelled (user re-addressed Eevee).');
+                }
               }
             } else if (etype === 'output.transcript.stop' && typeof event.transcript_id === 'string') {
-              this.openModelTranscriptIds.delete(event.transcript_id);
+              this.pendingUserTurnText.delete(event.transcript_id);
+              const hadModel = this.openModelTranscriptIds.delete(event.transcript_id);
+              if (hadModel && this.openModelTranscriptIds.size === 0) {
+                this.deps.callbacks.onModelSpeakingChange?.(false);
+              }
             }
 
             const update = this.captions.handleEvent(event);
@@ -607,6 +680,8 @@ export class LiveSession {
     this.completing = false;
     this.activeToolCalls = 0;
     this.openModelTranscriptIds.clear();
+    this.pendingUserTurnText.clear();
+    this.deps.callbacks.onModelSpeakingChange?.(false);
     this.clearPendingAutoClose();
 
     const conn = this.connection;

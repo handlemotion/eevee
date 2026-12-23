@@ -1,4 +1,8 @@
-import type { ConfirmationRequest } from '@eevee/shared';
+import type {
+  ConfirmationRequest,
+  SpeakerConversationState,
+  VoiceProfileSummary,
+} from '@eevee/shared';
 import type {
   ChatAttachment,
   ChatMode,
@@ -26,6 +30,30 @@ export type WakeWordEngineState =
   | { status: 'ready'; phrase: string }
   | { status: 'paused'; phrase: string }
   | { status: 'unavailable'; detail: string };
+
+export type SpeakerEngineState =
+  | { status: 'loading'; detail?: string }
+  | { status: 'downloading'; percent: number | null; detail?: string }
+  | { status: 'ready' }
+  | { status: 'unavailable'; detail: string };
+
+export interface ExtractSpeakerEmbeddingResult {
+  ok: boolean;
+  embedding?: number[];
+  dim?: number;
+  voicedMs: number;
+  modelId?: string;
+  error?: string;
+}
+
+export interface TestVoiceProfileResult {
+  ok: boolean;
+  matched: boolean;
+  similarity: number;
+  voicedMs: number;
+  label: string;
+  error?: string;
+}
 
 export interface DesktopBootstrap {
   settings: UserSettings;
@@ -91,6 +119,29 @@ export interface GranolaBridge {
   resetWakeStream?(): void;
   setWakePaused(paused: boolean): void;
   ensureWakeModel(): Promise<WakeWordEngineState>;
+  sendCallAudio(samples: Float32Array): void;
+  setCallSessionActive(active: boolean, opts?: { trigger?: string }): void;
+  setModelSpeaking(speaking: boolean): void;
+  reportUserTranscript(text: string): void;
+  reportSignOffState(pending: boolean): void;
+  onSpeakerContextHint(handler: (payload: { hint: string; state: SpeakerConversationState }) => void): () => void;
+  onSpeakerStateChanged(handler: (state: SpeakerConversationState) => void): () => void;
+  onSpeakerEngineStatus(handler: (status: SpeakerEngineState) => void): () => void;
+  getVoiceProfileStatus(): Promise<{ engine: SpeakerEngineState; profile: VoiceProfileSummary }>;
+  ensureSpeakerModels(): Promise<SpeakerEngineState>;
+  extractSpeakerEmbedding(samples: Float32Array): Promise<ExtractSpeakerEmbeddingResult>;
+  saveVoiceProfile(input: {
+    label: string;
+    embeddings: number[][];
+    dim: number;
+    modelId?: string;
+    requireVoiceAuth?: boolean;
+    append?: boolean;
+  }): Promise<{ ok: boolean; profile?: VoiceProfileSummary; error?: string }>;
+  setVoiceAuthRequired(required: boolean): Promise<{ ok: boolean; profile?: VoiceProfileSummary }>;
+  removeKnownSpeaker(speakerId: string): Promise<{ ok: boolean; profile?: VoiceProfileSummary }>;
+  clearVoiceProfile(): Promise<{ ok: boolean }>;
+  testVoiceProfile(samples: Float32Array): Promise<TestVoiceProfileResult>;
   triggerTestWake(): void;
   reportState(state: RendererStateReport): void;
   reportVoiceError(message: string): void;

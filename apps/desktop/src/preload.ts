@@ -1,7 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ConfirmationRequest } from '@eevee/shared';
+import type { ConfirmationRequest, SpeakerConversationState } from '@eevee/shared';
 import type { ChatStateSnapshot, ComposerDraftTransfer } from './chat/types.js';
-import type { GranolaBridge, OrbUpdatePayload, SettingsTab, WakeWordEngineState } from './bridge.js';
+import type {
+  GranolaBridge,
+  OrbUpdatePayload,
+  SettingsTab,
+  SpeakerEngineState,
+  WakeWordEngineState,
+} from './bridge.js';
 import type { McpServerStatus } from './mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from './secrets.js';
 import type { UpdateStatus } from './updater.js';
@@ -35,6 +41,43 @@ const bridge: GranolaBridge = {
   resetWakeStream: () => ipcRenderer.send('granola:wake-reset'),
   setWakePaused: (paused) => ipcRenderer.send('granola:wake-paused', paused),
   ensureWakeModel: () => ipcRenderer.invoke('granola:ensure-wake-model'),
+  sendCallAudio: (samples) => {
+    const view = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    ipcRenderer.send('granola:call-audio', view);
+  },
+  setCallSessionActive: (active, opts) => ipcRenderer.send('granola:call-session-active', { active, ...(opts ?? {}) }),
+  setModelSpeaking: (speaking) => ipcRenderer.send('granola:call-model-speaking', speaking),
+  reportUserTranscript: (text) => ipcRenderer.send('granola:call-user-transcript', text),
+  reportSignOffState: (pending) => ipcRenderer.send('granola:call-signoff-state', pending),
+  onSpeakerContextHint: (handler) => {
+    const listener = (_event: unknown, payload: { hint: string; state: SpeakerConversationState }) => handler(payload);
+    ipcRenderer.on('granola:speaker-context-hint', listener);
+    return () => ipcRenderer.removeListener('granola:speaker-context-hint', listener);
+  },
+  onSpeakerStateChanged: (handler) => {
+    const listener = (_event: unknown, state: SpeakerConversationState) => handler(state);
+    ipcRenderer.on('granola:speaker-state-changed', listener);
+    return () => ipcRenderer.removeListener('granola:speaker-state-changed', listener);
+  },
+  onSpeakerEngineStatus: (handler) => {
+    const listener = (_event: unknown, status: SpeakerEngineState) => handler(status);
+    ipcRenderer.on('granola:speaker-engine-status', listener);
+    return () => ipcRenderer.removeListener('granola:speaker-engine-status', listener);
+  },
+  getVoiceProfileStatus: () => ipcRenderer.invoke('granola:voice-profile-status'),
+  ensureSpeakerModels: () => ipcRenderer.invoke('granola:ensure-speaker-models'),
+  extractSpeakerEmbedding: (samples) => {
+    const view = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    return ipcRenderer.invoke('granola:extract-speaker-embedding', view);
+  },
+  saveVoiceProfile: (input) => ipcRenderer.invoke('granola:save-voice-profile', input),
+  setVoiceAuthRequired: (required) => ipcRenderer.invoke('granola:set-voice-auth-required', required),
+  removeKnownSpeaker: (speakerId) => ipcRenderer.invoke('granola:remove-known-speaker', speakerId),
+  clearVoiceProfile: () => ipcRenderer.invoke('granola:clear-voice-profile'),
+  testVoiceProfile: (samples) => {
+    const view = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    return ipcRenderer.invoke('granola:test-voice-profile', view);
+  },
   triggerTestWake: () => ipcRenderer.send('granola:test-wake'),
   reportState: (state) => ipcRenderer.send('granola:state', state),
   reportVoiceError: (message) => ipcRenderer.send('granola:voice-error', message),

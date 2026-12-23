@@ -5,6 +5,7 @@ import { IconKey2 } from '@central-icons-react/round-filled-radius-2-stroke-2/Ic
 import { IconLock } from '@central-icons-react/round-filled-radius-2-stroke-2/IconLock';
 import { IconNoteText } from '@central-icons-react/round-filled-radius-2-stroke-2/IconNoteText';
 import { IconPlugin1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPlugin1';
+import { IconScanVoice } from '@central-icons-react/round-filled-radius-2-stroke-2/IconScanVoice';
 import { IconSettingsGear2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconSettingsGear2';
 import { IconTelevision } from '@central-icons-react/round-filled-radius-2-stroke-2/IconTelevision';
 import { IconArrowBoxRight } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowBoxRight';
@@ -174,6 +175,10 @@ export function NoteTextIcon({ className }: { className?: string }) {
 
 export function PlugIcon({ className }: { className?: string }) {
   return <IconPlugin1 size={14} aria-hidden="true" className={className} />;
+}
+
+export function VoiceScanIcon({ className }: { className?: string }) {
+  return <IconScanVoice size={16} aria-hidden="true" className={className} />;
 }
 
 export function MessageBubbleIcon({ className }: { className?: string }) {
