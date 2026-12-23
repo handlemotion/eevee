@@ -2338,7 +2338,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 <div
                   ref={threadContentRef}
                   style={{ paddingBottom: composerHeight + 16 }}
-                  className="mx-auto flex min-h-full w-full max-w-[600px] shrink-0 flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px]"
+                  className="mx-auto flex min-h-full w-full max-w-[600px] shrink-0 flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px] md:max-w-[776px] md:px-[112px]"
                 >
                   {conversation.length === 0 &&
                   pendingConfirmations.length === 0 &&

@@ -1,4 +1,4 @@
-import { formatFileSize, type ChatFileAttachment } from '@eevee/shared';
+import { formatFileSize, MESSAGE_BUBBLE, type ChatFileAttachment } from '@eevee/shared';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { useState } from 'react';
@@ -27,6 +27,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
   const [busy, setBusy] = useState(false);
 
   const isPdf = file.mimeType === 'application/pdf' || file.title.toLowerCase().endsWith('.pdf');
+  const displayTitle = isPdf ? file.title.replace(/\.pdf$/i, '') : file.title;
   const sizeLabel = formatFileSize(file.sizeBytes);
   const typeLabel = isPdf ? 'PDF' : file.mimeType.split('/')[1]?.toUpperCase().slice(0, 8) || 'FILE';
   const metaText = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
@@ -69,11 +70,12 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
       style={{
         width: '82%',
         maxWidth: 380,
-        borderRadius: 16,
+        borderRadius: MESSAGE_BUBBLE.borderRadius,
         borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: colors.cardBorder,
         backgroundColor: colors.bg,
+        overflow: 'hidden',
         flexDirection: 'row',
         alignItems: 'center',
         gap: 12,
@@ -81,29 +83,48 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
         paddingVertical: 11,
       }}
     >
-      <View
-        style={{
-          width: 36,
-          height: 36,
-          borderRadius: 10,
-          borderCurve: 'continuous',
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: isPdf ? 'rgba(255, 59, 48, 0.12)' : colors.btnBg,
-        }}
-      >
-        {isPdf ? (
-          <Txt size={11} weight="semibold" style={{ color: scheme === 'dark' ? '#ff6961' : '#d70015' }}>
-            PDF
-          </Txt>
-        ) : (
+      {isPdf ? (
+        <View
+          style={{
+            width: 42,
+            height: 54,
+            marginTop: 2,
+            marginBottom: -14,
+            borderTopLeftRadius: 8,
+            borderTopRightRadius: 8,
+            borderCurve: 'continuous',
+            borderWidth: 1,
+            borderBottomWidth: 0,
+            borderColor: colors.cardBorder,
+            backgroundColor: scheme === 'dark' ? '#2a2a2e' : '#fafafa',
+            paddingHorizontal: 7,
+            paddingTop: 9,
+            gap: 5,
+          }}
+        >
+          <View style={{ height: 2.5, width: '48%', borderRadius: 1.5, backgroundColor: scheme === 'dark' ? 'rgba(255,105,97,0.85)' : 'rgba(229,72,77,0.85)' }} />
+          <View style={{ height: 2, width: '100%', borderRadius: 1, backgroundColor: scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)' }} />
+          <View style={{ height: 2, width: '78%', borderRadius: 1, backgroundColor: scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)' }} />
+        </View>
+      ) : (
+        <View
+          style={{
+            width: 36,
+            height: 36,
+            borderRadius: 10,
+            borderCurve: 'continuous',
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: colors.btnBg,
+          }}
+        >
           <FileIcon size={18} color={colors.muted} />
-        )}
-      </View>
+        </View>
+      )}
 
       <View style={{ flex: 1, gap: 2 }}>
         <Txt size={14} weight="medium" color="ink" numberOfLines={1}>
-          {file.title}
+          {displayTitle}
         </Txt>
         <Txt size={12} color="muted" numberOfLines={1}>
           {metaText}

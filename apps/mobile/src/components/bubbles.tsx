@@ -31,6 +31,7 @@ import { McpConnectCard } from './cards/mcp-connect-card';
 import { ChatFile } from './chat-file';
 import { ChatImage } from './chat-image';
 import { CallIcon, ReplyIcon } from './icons';
+import { ImageViewer } from './image-viewer';
 import { Txt } from './kit';
 import { HoldMessageContext } from './message-menu';
 import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './reply-connector';
@@ -276,17 +277,35 @@ function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
 }
 
 function UserBubble({ entry }: { entry: UserEntry }) {
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   return (
     <View style={{ alignItems: 'flex-end', gap: 4 }}>
-      {entry.attachments?.map((a) => (
-        <Image
+      {entry.attachments?.map((a, idx) => (
+        <Pressable
           key={a.id}
-          source={`data:${a.mimeType};base64,${a.dataBase64}`}
-          accessibilityLabel={a.name}
-          contentFit="cover"
-          style={{ width: 240, height: 180, borderRadius: 16 }}
-        />
+          onPress={() => setViewerIndex(idx)}
+          accessibilityRole="imagebutton"
+          accessibilityLabel={`Open ${a.name}`}
+        >
+          <Image
+            source={`data:${a.mimeType};base64,${a.dataBase64}`}
+            accessibilityLabel={a.name}
+            contentFit="cover"
+            style={{ width: 240, height: 180, borderRadius: 16, borderCurve: 'continuous' }}
+          />
+        </Pressable>
       ))}
+      {viewerIndex !== null && entry.attachments?.length ? (
+        <ImageViewer
+          images={entry.attachments.map((a) => ({
+            source: { uri: `data:${a.mimeType};base64,${a.dataBase64}` },
+            alt: a.name || 'Image',
+          }))}
+          index={Math.min(viewerIndex, entry.attachments.length - 1)}
+          onShown={() => {}}
+          onClosed={() => setViewerIndex(null)}
+        />
+      ) : null}
       {entry.text ? <HoldableBubble entry={entry} /> : null}
     </View>
   );

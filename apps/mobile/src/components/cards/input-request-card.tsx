@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { View, type TextInputProps } from 'react-native';
-import { resolvePaymentStatus } from '@eevee/shared';
+import { MESSAGE_BUBBLE, resolvePaymentStatus } from '@eevee/shared';
 import { api, errorMessage } from '@/api/client';
 import type { InputRequestView } from '@/api/types';
 import { CardIcon, CheckIcon, ChevronRightIcon, ExternalLinkIcon, KeyIcon } from '@/components/icons';
@@ -322,8 +322,8 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
                 paddingLeft: 16,
                 paddingRight: 12,
                 paddingVertical: 12,
-                borderBottomLeftRadius: 15,
-                borderBottomRightRadius: 15,
+                borderBottomLeftRadius: MESSAGE_BUBBLE.borderRadius - 1,
+                borderBottomRightRadius: MESSAGE_BUBBLE.borderRadius - 1,
               }}
             >
               {isSavedCardPayment && activeCard ? (

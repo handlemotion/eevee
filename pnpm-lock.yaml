@@ -425,6 +425,9 @@ importers:
       '@novnc/novnc':
         specifier: ^1.7.0
         version: 1.7.0
+      '@ramka/react':
+        specifier: 0.0.2
+        version: 0.0.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       better-auth:
         specifier: ^1.7.30
         version: 1.7.30(drizzle-orm@0.45.4(@cloudflare/workers-types@4.20260702.1)(kysely@0.29.9))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -2239,6 +2242,12 @@ packages:
         optional: true
       react-dom:
         optional: true
+
+  '@ramka/react@0.0.2':
+    resolution: {integrity: sha512-73x8vVlRfAEo3elHXgZ8rqvILb+UIF8WNCfIFArOuHRKiPwiSsqZjihJi1KUPQRsHTrLE0TqLftE8j5SjNBqyw==}
+    peerDependencies:
+      react: '>=18'
+      react-dom: '>=18'
 
   '@react-native/asset-utils@0.88.2':
     resolution: {integrity: sha512-pgCxATgFs5rR7f61ZluwEIW4WDc3qH9HlFqY9NxBO02SgoO9pfhMG/RmDu3TlVLprsfXGLb5hStbd2VEnnARCg==}
@@ -7602,6 +7611,11 @@ snapshots:
       '@types/react-dom': 19.3.0(@types/react@19.3.4)
       react: 19.3.0
       react-dom: 19.3.1(react@19.3.0)
+
+  '@ramka/react@0.0.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
 
   '@react-native/asset-utils@0.88.2': {}
 

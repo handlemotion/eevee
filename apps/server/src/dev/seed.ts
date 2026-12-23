@@ -3,7 +3,6 @@ import type { InputField, McpConnectRequestView, PaymentApprovalMeta } from '@ee
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
 
 type SeedMessage = {
   id?: string;
@@ -25,31 +24,6 @@ const LINEAR_MCP_REQUEST: Omit<McpConnectRequestView, 'createdAt'> = {
   authMode: 'auto',
 };
 
-const SEED_TICKET_QR_SVG =
-  'data:image/svg+xml;utf8,' +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240">` +
-      `<rect width="240" height="240" rx="20" fill="#ffffff"/>` +
-      `<rect x="24" y="24" width="60" height="60" rx="6" fill="#111111"/>` +
-      `<rect x="34" y="34" width="40" height="40" rx="3" fill="#ffffff"/>` +
-      `<rect x="44" y="44" width="20" height="20" fill="#111111"/>` +
-      `<rect x="156" y="24" width="60" height="60" rx="6" fill="#111111"/>` +
-      `<rect x="166" y="34" width="40" height="40" rx="3" fill="#ffffff"/>` +
-      `<rect x="176" y="44" width="20" height="20" fill="#111111"/>` +
-      `<rect x="24" y="156" width="60" height="60" rx="6" fill="#111111"/>` +
-      `<rect x="34" y="166" width="40" height="40" rx="3" fill="#ffffff"/>` +
-      `<rect x="44" y="176" width="20" height="20" fill="#111111"/>` +
-      `<rect x="102" y="44" width="16" height="16" fill="#111111"/>` +
-      `<rect x="122" y="64" width="16" height="16" fill="#111111"/>` +
-      `<rect x="102" y="102" width="36" height="36" rx="4" fill="#111111"/>` +
-      `<rect x="156" y="102" width="20" height="20" fill="#111111"/>` +
-      `<rect x="184" y="130" width="28" height="28" fill="#111111"/>` +
-      `<rect x="108" y="160" width="24" height="24" fill="#111111"/>` +
-      `<rect x="148" y="172" width="40" height="20" fill="#111111"/>` +
-      `<text x="120" y="226" font-family="system-ui,sans-serif" font-size="11" font-weight="600" text-anchor="middle" fill="#666666">UNITED · SFO to EWR · UA-849201</text>` +
-      `</svg>`,
-  );
-
 // Minimal valid 1-page PDF for dev preview downloads.
 const SEED_TICKET_PDF_DATA_URL =
   'data:application/pdf;base64,' +
@@ -63,137 +37,67 @@ const SEED_TICKET_PDF_DATA_URL =
       'trailer<< /Size 6 /Root 1 0 R >>\nstartxref\n436\n%%EOF\n',
   );
 
-const CLOUDFLARE_MCP_REQUEST: Omit<McpConnectRequestView, 'createdAt'> = {
-  id: 'dev-mcp-req-cloudflare',
-  presetId: 'cloudflare',
-  name: 'Cloudflare',
-  url: 'https://mcp.cloudflare.com/mcp',
-  faviconUrl: 'https://cloudflare.com',
-  description: 'Workers, D1, KV, R2, and DNS',
-  authMode: 'auto',
-};
+const FLIGHT_SCREENSHOT_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+    <rect width="640" height="360" fill="#fafafa"/>
+    <rect x="0" y="0" width="640" height="46" fill="#ffffff"/>
+    <line x1="0" y1="46" x2="640" y2="46" stroke="#ececef"/>
+    <text x="24" y="28" font-family="system-ui,sans-serif" font-size="13" font-weight="600" fill="#141416">SFO → EWR · Thu Nov 12 · Nonstop</text>
+    <rect x="24" y="66" width="592" height="72" rx="12" fill="#ffffff" stroke="#e8e8ec"/>
+    <text x="44" y="96" font-family="system-ui,sans-serif" font-size="15" font-weight="600" fill="#141416">8:05 AM – 4:41 PM · United</text>
+    <text x="44" y="118" font-family="system-ui,sans-serif" font-size="12" fill="#71717a">Nonstop · 5h 36m · Carry-on included</text>
+    <text x="536" y="106" font-family="system-ui,sans-serif" font-size="16" font-weight="700" fill="#16a34a">$321</text>
+    <rect x="24" y="152" width="592" height="72" rx="12" fill="#ffffff" stroke="#e8e8ec"/>
+    <text x="44" y="182" font-family="system-ui,sans-serif" font-size="15" font-weight="600" fill="#141416">10:30 AM – 7:08 PM · Alaska</text>
+    <text x="44" y="204" font-family="system-ui,sans-serif" font-size="12" fill="#71717a">Nonstop · 5h 38m · Main cabin</text>
+    <text x="536" y="192" font-family="system-ui,sans-serif" font-size="16" font-weight="600" fill="#141416">$368</text>
+    <rect x="24" y="238" width="592" height="72" rx="12" fill="#ffffff" stroke="#e8e8ec"/>
+    <text x="44" y="268" font-family="system-ui,sans-serif" font-size="15" font-weight="600" fill="#141416">1:15 PM – 9:52 PM · United</text>
+    <text x="44" y="290" font-family="system-ui,sans-serif" font-size="12" fill="#71717a">Nonstop · 5h 37m · Carry-on included</text>
+    <text x="536" y="278" font-family="system-ui,sans-serif" font-size="16" font-weight="600" fill="#141416">$394</text>
+  </svg>`,
+)}`;
 
-/** A few days of believable history so the dev UI renders like a real account. */
+/** Natural, chronologically ordered conversation showcasing images, PDFs, tasks, MCP, and payments. */
 const MESSAGES: SeedMessage[] = [
-  { role: 'user', text: 'Can you find a time with Ana for the quarterly review? Anything Thursday afternoon works.', ago: 2 * DAY + 3 * HOUR },
   {
-    role: 'assistant',
-    text: "Thursday 3:00–3:45 PM is open for both of you. I sent Ana the invite and added the Q4 deck from Drive to the event.",
-    ago: 2 * DAY + 3 * HOUR - 2 * MIN,
+    role: 'user',
+    text: 'can you check nonstop flights sfo to ewr for thu nov 12',
+    ago: 2 * HOUR,
   },
-  { role: 'user', text: 'Perfect. Also remind me to renew the domain before Friday', ago: 2 * DAY + 2 * HOUR },
-  { role: 'assistant', text: "Done. I'll ping you Thursday morning about the eevee.work renewal.", ago: 2 * DAY + 2 * HOUR - MIN },
   {
+    id: 'flight-options',
     role: 'assistant',
-    source: 'proactive',
-    text: 'Heads up: your flight to Mexico City tomorrow moved from 8:10 to 9:25 AM. Check-in is open, and the gate is still B14.',
-    ago: DAY + 5 * HOUR,
-  },
-  { role: 'user', text: 'Ugh ok. Can you push my 11am with the design team to 2pm?', ago: DAY + 4 * HOUR },
-  {
-    role: 'assistant',
-    text: 'Moved "Design sync" to 2:00 PM and let the four attendees know. Nobody has a conflict.',
-    ago: DAY + 4 * HOUR - 2 * MIN,
+    text: 'best nonstop is united 8:05 am for $321, want me to grab it?',
+    meta: {
+      images: [
+        {
+          id: 'seed-flights-img',
+          title: 'SFO to EWR Nonstop Flights',
+          mimeType: 'image/svg+xml',
+          url: FLIGHT_SCREENSHOT_SVG,
+        },
+      ],
+    },
+    ago: 2 * HOUR - 3 * MIN,
   },
   {
     role: 'user',
-    text: "Look through last month's Stripe payouts and tell me if anything looks off",
-    ago: 6 * HOUR,
-  },
-  {
-    role: 'assistant',
-    text:
-      'I started a task for that. It will compare November payouts against invoices and flag anything unusual.',
-    ago: 6 * HOUR - MIN,
-  },
-  {
-    id: 'payout-review',
-    role: 'assistant',
-    text:
-      "Payout review is done. 41 payouts, $18,240 total. Two things stand out:\n\n- **Nov 14**: a $1,200 refund with no matching invoice note.\n- **Nov 27**: a payout landed 3 days later than usual.\n\nEverything else matches. Want me to draft a note to the customer behind the refund?",
-    ago: 5 * HOUR,
-  },
-  {
-    role: 'user',
-    text: "Yes draft it, but don't send",
+    text: 'yeah book the 8:05',
     meta: {
       replyTo: {
-        id: 'payout-review',
+        id: 'flight-options',
         role: 'assistant',
-        text: 'Payout review is done. 41 payouts, $18,240 total. Two things stand out: Nov 14: a $1,200 refund with no matching invoice note.',
+        text: 'best nonstop is united 8:05 am for $321, want me to grab it?',
       },
     },
-    ago: 4 * HOUR,
-  },
-  {
-    role: 'assistant',
-    text: 'Draft is saved in Gmail as "Refund on Nov 14". It\'s short and asks them to confirm the reason so we can close it out.',
-    meta: {
-      replyTo: {
-        id: 'payout-review',
-        role: 'assistant',
-        text: 'Payout review is done. 41 payouts, $18,240 total. Two things stand out: Nov 14: a $1,200 refund with no matching invoice note.',
-      },
-    },
-    ago: 4 * HOUR - MIN,
-  },
-  { role: 'user', text: 'Can you pull open blockers from Linear for this sprint?', ago: 35 * MIN },
-  {
-    role: 'assistant',
-    text: 'Connect Linear and I can pull your sprint issues directly:',
-    ago: 34 * MIN,
-  },
-  {
-    role: 'assistant',
-    text: '',
-    meta: { mcpRequest: LINEAR_MCP_REQUEST },
-    ago: 34 * MIN - 10_000,
-  },
-  {
-    role: 'assistant',
-    text: "Two blockers in the current cycle: **ENG-412** (OAuth token rotation) and **ENG-419** (desktop updater signing).",
-    ago: 32 * MIN,
-  },
-  { role: 'user', text: 'Nice. Also check if there are any old secrets on the eevee Cloudflare Worker and renew eevee.work', ago: 12 * MIN },
-  {
-    role: 'assistant',
-    text: 'To check your Workers and clean up old secrets, connect Cloudflare first:',
-    ago: 11 * MIN,
-  },
-  {
-    role: 'assistant',
-    text: '',
-    meta: { mcpRequest: CLOUDFLARE_MCP_REQUEST },
-    ago: 11 * MIN - 10_000,
-  },
-  {
-    role: 'assistant',
-    text: 'And for renewing eevee.work, drop your registrar login below so the background task can sign in without me ever seeing your password:',
-    ago: 10 * MIN,
-  },
-  {
-    role: 'user',
-    text: 'yes grab f5, f6, f7 for the 9:45 pm show at cinemex manacar',
-    ago: 4 * MIN,
-  },
-  {
-    role: 'assistant',
-    text: "ready to pay $363 MXN at Cinemex Manacar (3 adult tickets, 9:45 PM Sala 3, seats F5-F7). approve the card below and i'll finish checkout.",
-    ago: 3 * MIN,
+    ago: 2 * HOUR - 5 * MIN,
   },
   {
     id: 'booking-confirmation',
     role: 'assistant',
-    text: 'booked! confirmation #UA-849201 for SFO → EWR is all set. here are your boarding pass PDF and QR code:',
+    text: "booked, confirmation #UA-849201. here's your boarding pass:",
     meta: {
-      images: [
-        {
-          id: 'seed-qr-img',
-          title: 'Boarding Pass QR.svg',
-          mimeType: 'image/svg+xml',
-          url: SEED_TICKET_QR_SVG,
-        },
-      ],
       files: [
         {
           id: 'seed-ticket-pdf',
@@ -205,7 +109,33 @@ const MESSAGES: SeedMessage[] = [
         },
       ],
     },
-    ago: 4 * MIN + 30_000,
+    ago: 2 * HOUR - 8 * MIN,
+  },
+  {
+    role: 'user',
+    text: 'also pull my open blockers from linear',
+    ago: 20 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: '',
+    meta: { mcpRequest: LINEAR_MCP_REQUEST },
+    ago: 19 * MIN + 50_000,
+  },
+  {
+    role: 'assistant',
+    text: 'two blockers in the current cycle: ENG-412 (oauth token rotation) and ENG-419 (desktop updater signing).',
+    ago: 19 * MIN,
+  },
+  {
+    role: 'user',
+    text: 'grab f5, f6, f7 for the 9:45 pm dune show at cinemex manacar',
+    ago: 4 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: "ready to pay $363 MXN at Cinemex Manacar (3 adult tickets, 9:45 PM Sala 3, seats F5-F7). approve below and i'll finish checkout.",
+    ago: 3 * MIN,
   },
 ];
 
@@ -223,29 +153,6 @@ type SeedInputRequest = {
 };
 
 const INPUT_REQUESTS: SeedInputRequest[] = [
-  {
-    id: 'dev-input-stripe',
-    title: 'Stripe dashboard',
-    description: 'Read-only API key to reconcile November payouts.',
-    fields: [{ name: 'stripe_key', label: 'API key', kind: 'secret', description: 'rk_live_…' }],
-    link: { label: 'API keys', url: 'https://dashboard.stripe.com/apikeys' },
-    status: 'provided',
-    providedNames: ['stripe_key'],
-    savedVaultName: 'stripe_dashboard',
-    ago: 6 * HOUR - 30_000,
-  },
-  {
-    id: 'dev-input-registrar',
-    title: 'Domain registrar login',
-    description: 'Sign in to renew eevee.work for another year.',
-    fields: [
-      { name: 'registrar_email', label: 'Email', kind: 'email', description: 'you@example.com' },
-      { name: 'registrar_password', label: 'Password', kind: 'secret', description: 'Account password' },
-    ],
-    link: { label: 'Open dashboard', url: 'https://dash.cloudflare.com' },
-    status: 'pending',
-    ago: 10 * MIN - 10_000,
-  },
   {
     id: 'dev-payment-united-paid',
     title: 'United Airlines',
@@ -268,7 +175,7 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
     },
     status: 'provided',
     providedNames: ['amex_gold_number', 'payment_card_number'],
-    ago: 5 * MIN,
+    ago: 2 * HOUR - 6 * MIN,
   },
   {
     id: 'dev-payment-cinemex',
@@ -297,7 +204,7 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
       ],
     },
     status: 'pending',
-    ago: 3 * MIN - 10_000,
+    ago: 2 * MIN + 50_000,
   },
 ];
 
@@ -321,105 +228,21 @@ type SeedTask = {
   durationMs?: number;
 };
 
-const FLIGHT_SCREENSHOT_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
-    <rect width="640" height="400" fill="#f8fafc"/>
-    <rect x="0" y="0" width="640" height="48" fill="#ffffff"/>
-    <line x1="0" y1="48" x2="640" y2="48" stroke="#e2e8f0"/>
-    <circle cx="24" cy="24" r="6" fill="#3b82f6"/>
-    <text x="40" y="29" font-family="system-ui,sans-serif" font-size="14" font-weight="600" fill="#0f172a">Google Flights · SFO → MEX</text>
-    <rect x="28" y="72" width="584" height="68" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
-    <text x="48" y="102" font-family="system-ui,sans-serif" font-size="15" font-weight="600" fill="#0f172a">8:15 AM – 2:35 PM · Aeromexico</text>
-    <text x="48" y="124" font-family="system-ui,sans-serif" font-size="12" fill="#64748b">Nonstop · 4h 20m · Carry-on included</text>
-    <text x="540" y="112" font-family="system-ui,sans-serif" font-size="16" font-weight="700" fill="#16a34a">$348</text>
-    <rect x="28" y="156" width="584" height="68" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
-    <text x="48" y="186" font-family="system-ui,sans-serif" font-size="15" font-weight="600" fill="#0f172a">9:40 AM – 4:05 PM · United</text>
-    <text x="48" y="208" font-family="system-ui,sans-serif" font-size="12" fill="#64748b">Nonstop · 4h 25m · Basic economy</text>
-    <text x="540" y="196" font-family="system-ui,sans-serif" font-size="16" font-weight="700" fill="#0f172a">$389</text>
-    <rect x="28" y="240" width="584" height="68" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
-    <text x="48" y="270" font-family="system-ui,sans-serif" font-size="15" font-weight="600" fill="#0f172a">10:55 AM – 5:15 PM · Volaris</text>
-    <text x="48" y="292" font-family="system-ui,sans-serif" font-size="12" fill="#64748b">Nonstop · 4h 20m · Personal item only</text>
-    <text x="540" y="280" font-family="system-ui,sans-serif" font-size="16" font-weight="700" fill="#0f172a">$412</text>
-  </svg>`,
-)}`;
-
-const PAYOUT_CHART_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
-    <rect width="640" height="400" fill="#ffffff"/>
-    <text x="36" y="48" font-family="system-ui,sans-serif" font-size="16" font-weight="600" fill="#0f172a">November Stripe Payouts</text>
-    <text x="36" y="70" font-family="system-ui,sans-serif" font-size="12" fill="#64748b">41 payouts · $18,240 total</text>
-    <line x1="36" y1="330" x2="604" y2="330" stroke="#e2e8f0"/>
-    <rect x="64" y="210" width="44" height="120" rx="6" fill="#22c55e" fill-opacity="0.85"/>
-    <rect x="136" y="160" width="44" height="170" rx="6" fill="#22c55e" fill-opacity="0.85"/>
-    <rect x="208" y="250" width="44" height="80" rx="6" fill="#ef4444" fill-opacity="0.85"/>
-    <rect x="280" y="140" width="44" height="190" rx="6" fill="#22c55e" fill-opacity="0.85"/>
-    <rect x="352" y="185" width="44" height="145" rx="6" fill="#22c55e" fill-opacity="0.85"/>
-    <rect x="424" y="125" width="44" height="205" rx="6" fill="#22c55e" fill-opacity="0.85"/>
-    <rect x="496" y="220" width="44" height="110" rx="6" fill="#f59e0b" fill-opacity="0.85"/>
-    <text x="72" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#64748b">Nov 3</text>
-    <text x="142" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#64748b">Nov 8</text>
-    <text x="210" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#ef4444">Nov 14</text>
-    <text x="282" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#64748b">Nov 19</text>
-    <text x="354" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#64748b">Nov 23</text>
-    <text x="426" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#64748b">Nov 25</text>
-    <text x="496" y="352" font-family="system-ui,sans-serif" font-size="11" fill="#d97706">Nov 27</text>
-  </svg>`,
-)}`;
-
 const TASKS: SeedTask[] = [
   {
-    title: 'Review November Stripe payouts',
-    description: "Look through last month's Stripe payouts and flag anything that looks off.",
+    title: 'Comparing SFO → EWR flights',
+    description: 'Find nonstop flights SFO → EWR for Thu Nov 12 and book the 8:05 AM United flight.',
     status: 'completed',
     steps: [
-      { content: 'Export November Stripe payouts', status: 'completed' },
-      { content: 'Cross-check payouts against invoices', status: 'completed' },
-      { content: 'Summarize discrepancies', status: 'completed' },
-    ],
-    artifacts: [
-      {
-        kind: 'doc',
-        title: 'Payout Summary.md',
-        summary: 'Key findings and refund follow-up',
-        mimeType: 'text/markdown',
-        content:
-          '# November Payout Audit\n\nReconciled 41 Stripe payouts totaling **$18,240** against Q4 invoices.\n\n## Flagged items\n- Nov 14: -$1,200 refund missing invoice memo\n- Nov 27: $640 payout settled 3 business days late\n\n## Recommended next step\n- Send short confirmation email to customer on Nov 14 refund',
-      },
-      {
-        kind: 'table',
-        title: 'discrepancies.csv',
-        summary: 'Flagged payouts table',
-        mimeType: 'text/csv',
-        content:
-          '| Date | Amount | Status | Note |\n| --- | --- | --- | --- |\n| Nov 14 | -$1,200 | Refund | No invoice note |\n| Nov 27 | $640 | Delayed | Settled 3d late |\n| Nov 29 | $1,480 | Matched | Invoice #1084 |',
-      },
-      {
-        kind: 'image',
-        title: 'payouts-chart.png',
-        summary: 'Weekly payout breakdown',
-        mimeType: 'image/svg+xml',
-        content: PAYOUT_CHART_SVG,
-      },
-    ],
-    result:
-      '## November payouts\n\n41 payouts, **$18,240** total.\n\n| Date | Amount | Note |\n| --- | --- | --- |\n| Nov 14 | -$1,200 | Refund with no invoice note |\n| Nov 27 | $640 | Arrived 3 days late |\n\nEverything else matches invoices.',
-    ago: 6 * HOUR - 30_000,
-    durationMs: 4 * MIN + 12_000,
-  },
-  {
-    title: 'Comparing flights to Mexico City',
-    description: 'Find nonstop flights SFO → MEX next Thursday, morning departure, under $500.',
-    status: 'running',
-    steps: [
-      { content: 'Open Google Flights for SFO → MEX', status: 'completed' },
-      { content: 'Filter nonstop morning departures under $500', status: 'in_progress' },
-      { content: 'Compare carry-on fees and arrival times', status: 'pending' },
+      { content: 'Compare nonstop SFO → EWR fares on Thu Nov 12', status: 'completed' },
+      { content: 'Book United 8:05 AM nonstop ($321.00)', status: 'completed' },
+      { content: 'Download boarding pass PDF', status: 'completed' },
     ],
     artifacts: [
       {
         kind: 'image',
-        title: 'google-flights.png',
-        summary: 'Morning nonstop results',
+        title: 'sfo-ewr-flights.png',
+        summary: 'Nonstop fares for Thu Nov 12',
         mimeType: 'image/svg+xml',
         content: FLIGHT_SCREENSHOT_SVG,
       },
@@ -429,18 +252,23 @@ const TASKS: SeedTask[] = [
         summary: 'Top 3 nonstop fares',
         mimeType: 'text/csv',
         content:
-          '| Airline | Depart | Arrive | Price |\n| --- | --- | --- | --- |\n| Aeromexico | 8:15 AM | 2:35 PM | $348 |\n| United | 9:40 AM | 4:05 PM | $389 |\n| Volaris | 10:55 AM | 5:15 PM | $412 |',
+          '| Airline | Depart | Arrive | Price |\n| --- | --- | --- | --- |\n| United | 8:05 AM | 4:41 PM | $321 |\n| Alaska | 10:30 AM | 7:08 PM | $368 |\n| United | 1:15 PM | 9:52 PM | $394 |',
       },
     ],
-    ago: 2 * MIN,
+    result: 'Booked United 8:05 AM nonstop SFO → EWR for $321.00. Confirmation #UA-849201.',
+    ago: 2 * HOUR - 50_000,
+    durationMs: 2 * MIN + 10_000,
   },
   {
-    title: 'Renew eevee.work domain',
-    description: 'Renew the eevee.work domain for one year.',
-    status: 'failed',
-    error: 'The registrar asked for a 2FA code. Waiting for you to approve it.',
-    ago: DAY + 2 * HOUR,
-    durationMs: 52_000,
+    title: 'Booking Cinemex Manacar tickets',
+    description: 'Grab seats F5, F6, F7 for the 9:45 PM Dune: Part Two show at Cinemex Manacar.',
+    status: 'running',
+    steps: [
+      { content: 'Select 9:45 PM Sala 3 showtime at Cinemex Manacar', status: 'completed' },
+      { content: 'Hold seats F5, F6, F7 and verify $363 MXN total', status: 'completed' },
+      { content: 'Waiting for payment approval to finish checkout', status: 'in_progress' },
+    ],
+    ago: 3 * MIN + 50_000,
   },
 ];
 
@@ -571,9 +399,9 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
           { name: 'create_issue', description: 'Create a Linear issue' },
           { name: 'list_cycles', description: 'List active cycles' },
         ]),
-        now - 30 * MIN,
-        now - 34 * MIN,
-        now - 30 * MIN,
+        now - 19 * MIN,
+        now - 20 * MIN,
+        now - 19 * MIN,
       ),
     ...TASKS.flatMap((t, i) => {
       const createdAt = now - t.ago;
@@ -636,7 +464,7 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
         'application/pdf',
         248_320,
         SEED_TICKET_PDF_DATA_URL,
-        now - 4 * MIN - 30_000,
+        now - (2 * HOUR - 8 * MIN),
       ),
     ...COMPUTERS.map((c) => {
       const seenAt = now - c.ago;

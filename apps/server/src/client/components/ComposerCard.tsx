@@ -1,7 +1,8 @@
 import { IconCrossSmall } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCrossSmall';
 import type { ReplyTo } from '@eevee/shared';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatAttachment } from '../api.js';
+import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
 import { ReplyQuote } from './ReplyQuote.js';
 
 export interface ComposerCardProps {
@@ -50,6 +51,15 @@ export function ComposerCard({
   const [focused, setFocused] = useState(false);
 
   const hasPayload = value.trim().length > 0 || attachments.length > 0;
+  const lightboxImages = useMemo<LightboxImage[]>(
+    () =>
+      attachments.map((att) => ({
+        id: att.id,
+        src: `data:${att.mimeType};base64,${att.dataBase64}`,
+        alt: att.name || 'Attached image',
+      })),
+    [attachments],
+  );
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -120,29 +130,37 @@ export function ComposerCard({
           </div>
         ) : null}
         {attachments.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5 px-1.5 pt-1">
-            {attachments.map((att) => (
-              <div
-                key={att.id}
-                className="relative inline-flex h-10 max-w-[160px] items-center gap-1.5 rounded-[10px] border border-[var(--card-border)] bg-[var(--row-hover)] py-0.5 pr-2 pl-0.5 text-[11.5px] text-[var(--text)]"
-              >
-                <img
-                  src={`data:${att.mimeType};base64,${att.dataBase64}`}
-                  alt={att.name}
-                  className="h-8 w-8 shrink-0 rounded-[7px] object-cover"
-                />
-                <span className="truncate">{att.name}</span>
-                <button
-                  type="button"
-                  onClick={() => onRemoveAttachment(att.id)}
-                  aria-label={`Remove ${att.name}`}
-                  className="absolute -top-1.5 -right-1.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-[var(--card-border)] bg-[var(--surface-elevated)] p-0 text-[11px] leading-none text-[var(--muted)] hover:text-[var(--text)]"
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
+          <ImageLightbox images={lightboxImages} label="Attached images">
+            <div className="flex flex-wrap gap-2 px-1.5 pt-1.5 pb-0.5" data-testid="composer-attachments">
+              {attachments.map((att, index) => (
+                <div key={att.id} className="group/att relative size-16 shrink-0">
+                  <ImageTrigger
+                    index={index}
+                    aria-label={`Open ${att.name}`}
+                    className="block size-full cursor-zoom-in overflow-hidden rounded-[14px] border-0 bg-[var(--row-hover)] p-0 outline outline-1 -outline-offset-1 outline-black/10 transition-opacity hover:opacity-95 dark:outline-white/10"
+                  >
+                    {({ imageRef }) => (
+                      <img
+                        ref={imageRef}
+                        src={`data:${att.mimeType};base64,${att.dataBase64}`}
+                        alt={att.name}
+                        draggable={false}
+                        className="block size-full object-cover"
+                      />
+                    )}
+                  </ImageTrigger>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveAttachment(att.id)}
+                    aria-label={`Remove ${att.name}`}
+                    className="absolute -top-1.5 -right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full border border-[var(--card-border)] bg-[var(--surface-elevated)] p-0 text-[var(--muted)] opacity-90 shadow-xs transition-[opacity,color,transform] hover:scale-105 hover:text-[var(--ink)] sm:opacity-0 sm:group-hover/att:opacity-100 focus-visible:opacity-100"
+                  >
+                    <IconCrossSmall size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </ImageLightbox>
         ) : null}
 
         <div className="flex items-end gap-1">

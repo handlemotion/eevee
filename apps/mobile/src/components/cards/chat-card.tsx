@@ -1,3 +1,4 @@
+import { MESSAGE_BUBBLE } from '@eevee/shared';
 import type { ReactNode } from 'react';
 import { View } from 'react-native';
 import { CheckIcon } from '@/components/icons';
@@ -28,7 +29,7 @@ export function ChatCard({
       style={{
         width: '82%',
         maxWidth: 380,
-        borderRadius: 16,
+        borderRadius: MESSAGE_BUBBLE.borderRadius,
         borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: colors.cardBorder,

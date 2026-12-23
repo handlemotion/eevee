@@ -9,6 +9,7 @@ import { Pressable, TextInput, View } from 'react-native';
 import { errorMessage } from '@/api/client';
 import type { ChatAttachment } from '@/api/types';
 import { ArrowUpIcon, CrossIcon } from '@/components/icons';
+import { ImageViewer } from '@/components/image-viewer';
 import { PressableScale } from '@/components/pressable-scale';
 import { ReplyQuote } from '@/components/reply-quote';
 import { useToast } from '@/providers/toast';
@@ -33,6 +34,7 @@ export function Composer({ streaming, replyTo = null, onCancelReply, placeholder
   const toast = useToast();
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const hasPayload = text.trim() !== '' || attachments.length > 0;
   const stops = streaming && !hasPayload;
   const active = hasPayload || streaming;
@@ -90,15 +92,21 @@ export function Composer({ streaming, replyTo = null, onCancelReply, placeholder
         </View>
       ) : null}
       {attachments.length > 0 ? (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, padding: 6, paddingBottom: 2 }}>
-          {attachments.map((a) => (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 6, paddingTop: 6, paddingBottom: 2 }}>
+          {attachments.map((a, idx) => (
             <View key={a.id}>
-              <Image
-                source={`data:${a.mimeType};base64,${a.dataBase64}`}
-                accessibilityLabel={a.name}
-                contentFit="cover"
-                style={{ width: 56, height: 56, borderRadius: 12 }}
-              />
+              <Pressable
+                onPress={() => setViewerIndex(idx)}
+                accessibilityRole="imagebutton"
+                accessibilityLabel={`Open ${a.name}`}
+              >
+                <Image
+                  source={`data:${a.mimeType};base64,${a.dataBase64}`}
+                  accessibilityLabel={a.name}
+                  contentFit="cover"
+                  style={{ width: 64, height: 64, borderRadius: 14, borderCurve: 'continuous' }}
+                />
+              </Pressable>
               <Pressable
                 onPress={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
                 accessibilityRole="button"
@@ -106,8 +114,8 @@ export function Composer({ streaming, replyTo = null, onCancelReply, placeholder
                 hitSlop={11}
                 style={{
                   position: 'absolute',
-                  top: -7,
-                  right: -7,
+                  top: -6,
+                  right: -6,
                   width: 22,
                   height: 22,
                   alignItems: 'center',
@@ -123,6 +131,17 @@ export function Composer({ streaming, replyTo = null, onCancelReply, placeholder
             </View>
           ))}
         </View>
+      ) : null}
+      {viewerIndex !== null && attachments.length > 0 ? (
+        <ImageViewer
+          images={attachments.map((a) => ({
+            source: { uri: `data:${a.mimeType};base64,${a.dataBase64}` },
+            alt: a.name || 'Attached image',
+          }))}
+          index={Math.min(viewerIndex, attachments.length - 1)}
+          onShown={() => {}}
+          onClosed={() => setViewerIndex(null)}
+        />
       ) : null}
       <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
         <Host matchContents colorScheme={scheme}>

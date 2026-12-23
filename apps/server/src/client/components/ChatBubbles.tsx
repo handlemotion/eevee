@@ -21,6 +21,7 @@ import {
 import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
 import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
+import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
 import { useHold } from './MessageMenu.js';
 import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
@@ -46,7 +47,6 @@ function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
       : null;
   const [src, setSrc] = useState<string | null>(initialSrc);
   const [failed, setFailed] = useState(false);
-  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     if (src || failed || !cacheKey || !image.taskId || !image.artifactId) return;
@@ -72,14 +72,10 @@ function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
     };
   }, [src, failed, cacheKey, image.taskId, image.artifactId]);
 
-  useEffect(() => {
-    if (!expanded) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setExpanded(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [expanded]);
+  const lightboxImages = useMemo<LightboxImage[]>(
+    () => (src ? [{ id: image.id, src, alt: image.title || 'Attachment' }] : []),
+    [image.id, image.title, src],
+  );
 
   if (failed) return null;
 
@@ -93,41 +89,44 @@ function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
   }
 
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setExpanded(true)}
+    <ImageLightbox images={lightboxImages} label={image.title || 'Image'}>
+      <ImageTrigger
+        index={0}
+        aria-label={`Open ${image.title || 'image'}`}
         className="block cursor-zoom-in overflow-hidden rounded-[16px] border border-[var(--card-border)] bg-[var(--dork-bubble)] p-0 text-left transition-opacity hover:opacity-95"
       >
-        <img
-          src={src}
-          alt={image.title || 'Attachment'}
-          loading="lazy"
-          decoding="async"
-          className="block max-h-[260px] max-w-[300px] object-contain sm:max-w-[360px]"
-        />
-      </button>
-      {expanded ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={image.title || 'Image preview'}
-          onClick={() => setExpanded(false)}
-          className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-        >
+        {({ imageRef }) => (
           <img
+            ref={imageRef}
             src={src}
             alt={image.title || 'Attachment'}
-            className="max-h-[90vh] max-w-[92vw] rounded-[14px] object-contain shadow-2xl"
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            className="block max-h-[260px] max-w-[300px] object-contain sm:max-w-[360px]"
           />
-        </div>
-      ) : null}
-    </>
+        )}
+      </ImageTrigger>
+    </ImageLightbox>
+  );
+}
+
+function PdfPagePeek() {
+  return (
+    <span
+      aria-hidden="true"
+      className="relative -mb-3.5 mt-0.5 flex h-[54px] w-[42px] shrink-0 flex-col gap-[5px] overflow-hidden rounded-t-[8px] border border-b-0 border-[var(--card-border)] bg-[#fafafa] px-[7px] pt-[9px] transition-transform duration-200 ease-out group-hover/file:-translate-y-0.5 dark:bg-[#2a2a2e]"
+    >
+      <span className="h-[2.5px] w-[48%] rounded-full bg-[#e5484d]/85 dark:bg-[#ff6961]/85" />
+      <span className="h-[2px] w-full rounded-full bg-[var(--muted)]/25" />
+      <span className="h-[2px] w-[78%] rounded-full bg-[var(--muted)]/25" />
+    </span>
   );
 }
 
 function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
   const isPdf = file.mimeType === 'application/pdf' || file.title.toLowerCase().endsWith('.pdf');
+  const displayTitle = isPdf ? file.title.replace(/\.pdf$/i, '') : file.title;
   const rawUrl =
     file.url && /^https?:\/\//i.test(file.url)
       ? file.url
@@ -140,34 +139,32 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
   return (
     <div
       data-testid="chat-file-attachment"
-      className={`${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-3 px-3.5 py-2.5`}
+      className={`group/file ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-3 overflow-hidden px-3.5 ${
+        isPdf ? 'pt-2.5 pb-2.5' : 'py-2.5'
+      }`}
     >
       <a
         href={rawUrl}
         target="_blank"
         rel="noopener noreferrer"
-        className="flex min-w-0 flex-1 items-center gap-3 text-inherit no-underline transition-opacity hover:opacity-85"
+        className="flex min-w-0 flex-1 items-center gap-3 text-inherit no-underline transition-opacity hover:opacity-90"
       >
-        <span
-          aria-hidden="true"
-          className={`inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] text-[11px] font-semibold tracking-tight ${
-            isPdf
-              ? 'bg-[#ff3b30]/12 text-[#d70015] dark:text-[#ff6961]'
-              : 'bg-[var(--btn-bg)] text-[var(--muted)]'
-          }`}
-        >
-          {isPdf ? (
-            'PDF'
-          ) : (
+        {isPdf ? (
+          <PdfPagePeek />
+        ) : (
+          <span
+            aria-hidden="true"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
+          >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
               <polyline points="14 2 14 8 20 8" />
             </svg>
-          )}
-        </span>
+          </span>
+        )}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]">
-            {file.title}
+            {displayTitle}
           </span>
           <span className="truncate text-[12px] leading-[1.3] text-[var(--muted)] tabular-nums">
             {metaText}
@@ -800,8 +797,8 @@ function MessageWithTime({
       {children}
       <div
         // 15px up puts it on the same baseline as the last line of text.
-        className={`absolute bottom-[15px] hidden items-center gap-2 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 md:flex ${
-          side === 'left' ? 'right-full mr-5 flex-row-reverse text-right' : 'left-full ml-5 flex-row text-left'
+        className={`absolute bottom-[15px] hidden items-center gap-1.5 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 md:flex ${
+          side === 'left' ? 'right-full mr-3 flex-row-reverse text-right' : 'left-full ml-3 flex-row text-left'
         }`}
       >
         {onReply ? (
@@ -810,9 +807,9 @@ function MessageWithTime({
             onClick={onReply}
             title="Reply"
             aria-label="Reply"
-            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors duration-100 hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
+            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors duration-100 hover:bg-[var(--row-hover)] hover:text-[var(--text)]"
           >
-            <IconArrowCornerUpLeft size={15} aria-hidden="true" />
+            <IconArrowCornerUpLeft size={14} aria-hidden="true" />
           </button>
         ) : null}
         <div className="pointer-events-none">
@@ -888,6 +885,15 @@ export const UserBubble = memo(function UserBubble({
 }) {
   const hold = useHold(onHold && ((bubble) => onHold(entry, bubble)));
   const { handlers, iconRef } = useSwipeReply(onReply, hold);
+  const userLightboxImages = useMemo<LightboxImage[]>(
+    () =>
+      (entry.attachments ?? []).map((att) => ({
+        id: att.id,
+        src: `data:${att.mimeType};base64,${att.dataBase64}`,
+        alt: att.name || 'Attachment',
+      })),
+    [entry.attachments],
+  );
   const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
   return (
     <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-end ${topClass}`}>
@@ -908,18 +914,30 @@ export const UserBubble = memo(function UserBubble({
         </div>
         <MessageWithTime side="right" at={entry.at} onReply={onReply}>
           {entry.attachments && entry.attachments.length > 0 ? (
-            <div className={`${entry.text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
-              {entry.attachments.map((att) => (
-                <img
-                  key={att.id}
-                  src={`data:${att.mimeType};base64,${att.dataBase64}`}
-                  alt={att.name}
-                  loading="lazy"
-                  decoding="async"
-                  className="max-h-[180px] max-w-[260px] rounded-[16px] object-cover"
-                />
-              ))}
-            </div>
+            <ImageLightbox images={userLightboxImages} label="Sent images">
+              <div className={`${entry.text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
+                {entry.attachments.map((att, index) => (
+                  <ImageTrigger
+                    key={att.id}
+                    index={index}
+                    aria-label={`Open ${att.name}`}
+                    className="block cursor-zoom-in overflow-hidden rounded-[16px] border-0 bg-transparent p-0 transition-opacity hover:opacity-95"
+                  >
+                    {({ imageRef }) => (
+                      <img
+                        ref={imageRef}
+                        src={`data:${att.mimeType};base64,${att.dataBase64}`}
+                        alt={att.name}
+                        loading="lazy"
+                        decoding="async"
+                        draggable={false}
+                        className="block max-h-[180px] max-w-[260px] rounded-[16px] object-cover"
+                      />
+                    )}
+                  </ImageTrigger>
+                ))}
+              </div>
+            </ImageLightbox>
           ) : null}
 
           {entry.text ? (

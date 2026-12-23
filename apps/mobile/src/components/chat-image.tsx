@@ -1,75 +1,80 @@
 import { Image } from 'expo-image';
-import { useState } from 'react';
-import { Modal, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRef, useState, type ComponentRef } from 'react';
+import { Pressable, View } from 'react-native';
 import type { ChatImageAttachment } from '@/api/types';
 import { useArtifactImage } from '@/hooks/use-artifact-image';
 import { useTheme } from '@/theme';
-import { HeaderButton } from './header';
-import { CrossIcon } from './icons';
+import { ImageViewer, type Rect } from './image-viewer';
 
 const MAX_WIDTH = 300;
 const MAX_HEIGHT = 260;
 
-/** A picture Eevee sent, e.g. a screenshot from a task. Opens full screen, where it can be zoomed. */
+/** A picture Eevee sent, e.g. a screenshot from a task. Morphs open into Dorks's full-screen ImageViewer. */
 export function ChatImage({ image }: { image: ChatImageAttachment }) {
   const { colors } = useTheme();
   const url = image.url && /^(https:|data:image\/)/i.test(image.url) ? image.url : null;
   const artifact = useArtifactImage(url ? undefined : image.taskId, image.artifactId);
-  const [ratio, setRatio] = useState(16 / 10);
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [open, setOpen] = useState(false);
+  const [origin, setOrigin] = useState<Rect | undefined>(undefined);
+  const [hidden, setHidden] = useState(false);
+  const thumbRef = useRef<ComponentRef<typeof View>>(null);
   const src = url ?? artifact.src;
 
   if (!src && artifact.failed) return null;
+  const ratio = size ? size.width / size.height : 16 / 10;
   const width = Math.min(MAX_WIDTH, MAX_HEIGHT * ratio);
+
+  const openViewer = () => {
+    if (!src) return;
+    thumbRef.current?.measureInWindow((x, y, w, h) => {
+      setOrigin(w > 0 && h > 0 ? { x, y, width: w, height: h } : undefined);
+      setOpen(true);
+    });
+  };
+
   return (
     <>
-      <Pressable
-        disabled={!src}
-        onPress={() => setOpen(true)}
-        accessibilityRole="imagebutton"
-        accessibilityLabel={image.title || 'Image'}
-        style={{
-          width,
-          height: width / ratio,
-          overflow: 'hidden',
-          borderRadius: 16,
-          borderCurve: 'continuous',
-          borderWidth: 1,
-          borderColor: colors.cardBorder,
-          backgroundColor: colors.eeveeBubble,
-        }}
-      >
-        {src ? (
-          <Image source={src} contentFit="cover" style={{ flex: 1 }} onLoad={(e) => setRatio(e.source.width / e.source.height)} />
-        ) : null}
-      </Pressable>
-      {src ? <Viewer src={src} title={image.title} visible={open} onClose={() => setOpen(false)} /> : null}
-    </>
-  );
-}
-
-function Viewer({ src, title, visible, onClose }: { src: string; title: string; visible: boolean; onClose: () => void }) {
-  const { width, height } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
-  return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: '#000' }}>
-        <ScrollView
-          maximumZoomScale={4}
-          centerContent
-          contentInsetAdjustmentBehavior="never"
-          showsHorizontalScrollIndicator={false}
-          showsVerticalScrollIndicator={false}
+      <View ref={thumbRef} collapsable={false} style={{ opacity: hidden ? 0 : 1 }}>
+        <Pressable
+          disabled={!src}
+          onPress={openViewer}
+          accessibilityRole="imagebutton"
+          accessibilityLabel={image.title || 'Image'}
+          style={{
+            width,
+            height: width / ratio,
+            overflow: 'hidden',
+            borderRadius: 16,
+            borderCurve: 'continuous',
+            borderWidth: 1,
+            borderColor: colors.cardBorder,
+            backgroundColor: colors.eeveeBubble,
+          }}
         >
-          <Image source={src} accessibilityLabel={title || 'Image'} contentFit="contain" style={{ width, height }} />
-        </ScrollView>
-        <View style={{ position: 'absolute', top: insets.top + 8, left: 14 }}>
-          <HeaderButton label="Close" background="#424245" onPress={onClose}>
-            <CrossIcon size={26} color="#fff" />
-          </HeaderButton>
-        </View>
+          {src ? (
+            <Image
+              source={src}
+              contentFit="cover"
+              style={{ flex: 1 }}
+              onLoad={(e) => setSize({ width: e.source.width, height: e.source.height })}
+            />
+          ) : null}
+        </Pressable>
       </View>
-    </Modal>
+      {src && open ? (
+        <ImageViewer
+          images={[{ source: { uri: src }, alt: image.title || 'Image', ...(size ? size : {}) }]}
+          index={0}
+          origin={origin}
+          preview={{ uri: src }}
+          onShown={() => setHidden(true)}
+          onClosed={() => {
+            setHidden(false);
+            setOpen(false);
+          }}
+        />
+      ) : null}
+    </>
   );
 }

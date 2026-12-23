@@ -3,9 +3,9 @@ import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 /** Canonical width shared by all inline chat cards (narrower than full-width message bubbles). */
 export const CHAT_CARD_WIDTH_CLASS = 'w-full max-w-[380px]';
 
-/** Canonical surface shared by all inline chat cards (matches the canvas fill, no extra shade). */
+/** Canonical surface shared by all inline chat cards (matches the canvas fill and bubble radius). */
 export const CHAT_CARD_SURFACE_CLASS =
-  'rounded-[16px] border border-[var(--card-border)] bg-[var(--canvas-bg)]';
+  'rounded-[24px] border border-[var(--card-border)] bg-[var(--canvas-bg)]';
 
 export interface SpringConfig {
   /** Spring stiffness (higher = snappier). Default 220 for a silky, unhurried glide. */
