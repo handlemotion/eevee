@@ -1015,3 +1015,115 @@ test('live voice sessions register natural follow-through watch tools and hidden
   assert.equal(toolNames.includes('list_check_ins'), true);
   assert.equal(toolNames.includes('cancel_check_in'), true);
 });
+
+test('plain reminders wake Eevee to write a natural message while timers stay zero-LLM', async () => {
+  const now = Date.UTC(2026, 11, 23, 16, 45);
+  const storage = makeInMemoryStorage();
+  storage.upsertWatch({
+    id: 'rem-meeting',
+    kind: 'reminder',
+    title: 'Crossway clients meeting',
+    details: 'Reminder: meeting with Crossway clients starts at 11:00 am (in 15 minutes).',
+    dueAt: now - 1_000,
+    sourceRef: null,
+    state: 'active',
+    createdAt: now - 60 * 60_000,
+    updatedAt: now - 60 * 60_000,
+  });
+  storage.upsertWatch({
+    id: 'tmr-pasta',
+    kind: 'timer',
+    title: 'pasta',
+    details: 'pasta timer is done.',
+    dueAt: now - 1_000,
+    sourceRef: null,
+    state: 'active',
+    createdAt: now - 10 * 60_000,
+    updatedAt: now - 10 * 60_000,
+  });
+
+  const modelCalls: Array<{ effort: string; prompt: string }> = [];
+  const adapter: ProactiveModelAdapter = {
+    id: 'test:model',
+    async generateJson() {
+      return null;
+    },
+    async runWithTools(input) {
+      modelCalls.push({ effort: input.effort, prompt: input.prompt });
+      return {
+        ok: true,
+        text: 'heads up, your Crossway clients meeting starts in 15 min',
+        suppressed: false,
+        toolCallsUsed: 0,
+      };
+    },
+  };
+
+  const delivered: string[] = [];
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources: [],
+    callMcpTool: async () => null,
+    memoryContext: '',
+    timeContext: 'Current local time: Wednesday, Dec 23, 10:45 AM.',
+    recentChatMessages: [],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now,
+  });
+
+  assert.equal(summary.sent, 2);
+  assert.equal(modelCalls.length, 1);
+  assert.equal(modelCalls[0]!.effort, 'low');
+  assert.match(modelCalls[0]!.prompt, /Crossway clients meeting/);
+  assert.deepEqual(delivered, [
+    'heads up, your Crossway clients meeting starts in 15 min',
+    "time's up: pasta",
+  ]);
+  assert.equal(storage.listActiveWatches(now).length, 0);
+});
+
+test('plain reminder falls back cleanly without double-prefixing if model call fails', async () => {
+  const now = Date.UTC(2026, 11, 23, 16, 45);
+  const storage = makeInMemoryStorage();
+  storage.upsertWatch({
+    id: 'rem-fallback',
+    kind: 'reminder',
+    title: 'Crossway clients meeting',
+    details: 'Reminder: meeting with Crossway clients starts at 11:00 am (in 15 minutes).',
+    dueAt: now - 1_000,
+    sourceRef: null,
+    state: 'active',
+    createdAt: now - 60 * 60_000,
+    updatedAt: now - 60 * 60_000,
+  });
+
+  const adapter: ProactiveModelAdapter = {
+    id: 'test:failing',
+    async generateJson() {
+      return null;
+    },
+    async runWithTools() {
+      return { ok: false, text: '', suppressed: false, toolCallsUsed: 0, error: 'timeout' };
+    },
+  };
+
+  const delivered: string[] = [];
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources: [],
+    callMcpTool: async () => null,
+    memoryContext: '',
+    timeContext: 'Current local time: Wednesday, Dec 23, 10:45 AM.',
+    recentChatMessages: [],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now,
+  });
+
+  assert.equal(summary.sent, 1);
+  assert.deepEqual(delivered, ['meeting with Crossway clients starts at 11:00 am (in 15 minutes).']);
+  assert.equal(storage.listActiveWatches(now).length, 0);
+});

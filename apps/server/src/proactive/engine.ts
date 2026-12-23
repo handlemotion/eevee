@@ -488,9 +488,18 @@ export function isZeroLlmReminder(watch: ProactiveWatchRecord): boolean {
   return isDirectReminderKind(watch.kind) && !watch.condition?.trim();
 }
 
+function formatFallbackReminderText(title: string, detail: string): string {
+  const cleanTitle = title.replace(/^reminder\s*:\s*/i, '').trim();
+  const cleanDetail = detail.replace(/^reminder\s*:\s*/i, '').trim();
+  if (cleanDetail && cleanDetail.toLowerCase() !== cleanTitle.toLowerCase()) {
+    return cleanDetail;
+  }
+  return cleanTitle ? `heads up: ${cleanTitle}` : 'heads up: reminder';
+}
+
 /**
- * Delivers one due timer or plain reminder ("time's up: pasta") with zero LLM
- * latency, then retires it or schedules its next repeat.
+ * Delivers one due timer ("time's up: pasta") or fallback reminder with zero
+ * LLM latency, then retires it or schedules its next repeat.
  */
 export async function deliverDirectReminder(
   watch: ProactiveWatchRecord,
@@ -511,9 +520,7 @@ export async function deliverDirectReminder(
     watch.kind === 'timer'
       ? // Timer details only restate the label and duration; the title says it all.
         `time's up: ${title}`
-      : detail && detail.toLowerCase() !== title.toLowerCase()
-        ? `reminder: ${title} - ${detail}`
-        : `reminder: ${title}`;
+      : formatFallbackReminderText(title, detail);
 
   const alert: ProactiveAlertRecord = {
     id: `checkin-${crypto.randomUUID()}`,
@@ -721,8 +728,9 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     const repeatMs = getWatchRepeatMs(watch);
     const isExpiryCheck = typeof watch.expiresAt === 'number' && watch.expiresAt <= now;
 
-    // Fast-path unconditional timers & direct reminders with zero LLM latency.
-    if (isDirectReminderKind(watch.kind) && !watch.condition?.trim()) {
+    // Fast-path unconditional countdown timers with zero LLM latency.
+    // Reminders wake Eevee up so they are written naturally in Eevee's voice.
+    if (watch.kind === 'timer' && !watch.condition?.trim()) {
       const alert = await deliverDirectReminder(watch, { storage: input.storage, now, onDeliver: input.onDeliver });
       recentAlerts = [alert, ...recentAlerts];
       summary.sent += 1;
@@ -730,28 +738,41 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
       continue;
     }
 
+    const isPlainReminder = watch.kind === 'reminder' && !watch.condition?.trim();
     let explicitlyResolved = false;
     let updatedObservation: string | null = watch.lastObservation ?? null;
 
     const verifyRes = await input.adapter.runWithTools({
-      effort: 'medium',
-      maxRounds: 4,
-      timeoutMs: 30_000,
+      effort: isPlainReminder ? 'low' : 'medium',
+      maxRounds: isPlainReminder ? 3 : 4,
+      timeoutMs: isPlainReminder ? 20_000 : 30_000,
       tools: watchToolDecls,
-      systemInstruction: [
-        'You are Eevee, quietly following up on something the user asked you to keep an eye on.',
-        EEVEE_CORE_STYLE_RULES,
-        'Rules (strict):',
-        '- Use web_search, ambient weather context, and any connected read-only MCP tools to verify the current status.',
-        '- Check the recent conversation first: if the user already handled, replied to, or cancelled this in chat, call resolve_watch and reply with exactly [NO_REPLY].',
-        '- If there is a trigger condition and it is NOT met right now (and this is not a final expiry check), save a brief factual baseline via update_watch_note if helpful and reply with exactly [NO_REPLY].',
-        '- If this is a recurring check and nothing meaningful changed since the previous check observation, reply with exactly [NO_REPLY].',
-        '- If the condition is permanently finished, irrelevant, or already past, call resolve_watch.',
-        '- When you DO message the user, write like a sharp friend texting: 1 to 3 crisp plain-text lines with exact facts (names, times, prices, status) and clickable [label](https://...) links ONLY for real URLs returned by tools.',
-        '- Plain text only: NO **bold**, *italics*, # headings, `inline code`, or em-dashes.',
-        '- NEVER mention "watch", "check-in", "scheduled", "proactive", "alert", "polling", or internal tool names.',
-        '- If there is an obvious next step you can handle, end with a brief natural offer (e.g. "want me to reply?" or "want me to pull it up?").',
-      ].join('\n'),
+      systemInstruction: isPlainReminder
+        ? [
+            'You are Eevee, sending a reminder the user asked you to deliver right now.',
+            EEVEE_CORE_STYLE_RULES,
+            'Rules (strict):',
+            '- Check the recent conversation first: if the user already handled, cancelled, or just resolved this in chat, call resolve_watch and reply with exactly [NO_REPLY].',
+            '- Otherwise write a natural, concise 1 to 2 line plain-text message in your own voice, like a sharp friend texting (e.g. "heads up, your Crossway clients meeting starts in 15 min").',
+            '- Do NOT start with "reminder:" or stitch the title and details together mechanically.',
+            '- Only call read-only tools if you genuinely need a live detail (like a meeting link or updated status); otherwise reply directly.',
+            '- Plain text only: NO **bold**, *italics*, # headings, `inline code`, or em-dashes.',
+            '- NEVER mention "watch", "check-in", "scheduled", "proactive", "alert", or internal tool names.',
+          ].join('\n')
+        : [
+            'You are Eevee, quietly following up on something the user asked you to keep an eye on.',
+            EEVEE_CORE_STYLE_RULES,
+            'Rules (strict):',
+            '- Use web_search, ambient weather context, and any connected read-only MCP tools to verify the current status.',
+            '- Check the recent conversation first: if the user already handled, replied to, or cancelled this in chat, call resolve_watch and reply with exactly [NO_REPLY].',
+            '- If there is a trigger condition and it is NOT met right now (and this is not a final expiry check), save a brief factual baseline via update_watch_note if helpful and reply with exactly [NO_REPLY].',
+            '- If this is a recurring check and nothing meaningful changed since the previous check observation, reply with exactly [NO_REPLY].',
+            '- If the condition is permanently finished, irrelevant, or already past, call resolve_watch.',
+            '- When you DO message the user, write like a sharp friend texting: 1 to 3 crisp plain-text lines with exact facts (names, times, prices, status) and clickable [label](https://...) links ONLY for real URLs returned by tools.',
+            '- Plain text only: NO **bold**, *italics*, # headings, `inline code`, or em-dashes.',
+            '- NEVER mention "watch", "check-in", "scheduled", "proactive", "alert", "polling", or internal tool names.',
+            '- If there is an obvious next step you can handle, end with a brief natural offer (e.g. "want me to reply?" or "want me to pull it up?").',
+          ].join('\n'),
       prompt: [
         input.timeContext,
         input.ambientContext?.trim() ? input.ambientContext.trim() : '',
@@ -786,6 +807,14 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
 
     if (!verifyRes.ok) {
       summary.errors.push(`Check-in failed for ${watch.title}: ${verifyRes.error ?? 'unknown'}`);
+      if (isPlainReminder) {
+        // Don't delay a time-sensitive reminder by 30 minutes if the model call fails.
+        const alert = await deliverDirectReminder(watch, { storage: input.storage, now, onDeliver: input.onDeliver });
+        recentAlerts = [alert, ...recentAlerts];
+        summary.sent += 1;
+        summary.alerts.push(alert);
+        continue;
+      }
       // Keep active and retry gently unless already expired so a transient error doesn't drop a user's watch.
       const retryDueAt = now + FAILED_WATCH_RETRY_MS;
       if (!isExpiryCheck && (!watch.expiresAt || retryDueAt <= watch.expiresAt)) {
