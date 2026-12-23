@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.2](https://github.com/handlemotion/eevee/compare/desktop-v0.16.1...desktop-v0.16.2) (2026-12-23)
+
+
+### Fixes
+
+* **desktop:** open desktop window on Windows launch and use native titleBarOverlay with left-aligned controls ([236c600](https://github.com/handlemotion/eevee/commit/236c60083560417d5d55be053a9f8417a2462f6b))
+
 ## [0.16.1](https://github.com/handlemotion/eevee/compare/desktop-v0.16.0...desktop-v0.16.1) (2026-12-22)
 
 
