@@ -15,7 +15,6 @@ import { EeveeOrb } from './Orb.js';
 import { StatusDot } from './Primitives.js';
 import { CHAT_CARD_WIDTH_CLASS, SmoothResize } from './SmoothResize.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
-import { TaskPillShader } from './TaskPillShader.js';
 
 const artifactImageCache = new Map<string, string>();
 
@@ -451,16 +450,15 @@ export const TaskBubble = memo(function TaskBubble({
 
   const pillContent = (
     <>
-      {isRunning ? <TaskPillShader /> : null}
       {isRunning ? (
-        <span className="relative z-10 inline-flex shrink-0">
+        <span className="inline-flex shrink-0">
           <MiniOrb size="2xs" dark />
         </span>
       ) : (
         <TaskStatusIcon status={entry.status} size={15} />
       )}
       <span
-        className={`relative z-10 min-w-0 truncate ${
+        className={`min-w-0 truncate ${
           isRunning
             ? 'eevee-task-shimmer'
             : entry.status === 'cancelled'
@@ -508,7 +506,7 @@ export const TaskBubble = memo(function TaskBubble({
               </div>
             ) : null}
 
-            {/* Single persistent task pill (never unmounts/remounts across grow, shrink, or settle — zero orb/shader flicker) */}
+            {/* Single persistent task pill (never unmounts/remounts across grow, shrink, or settle — zero orb flicker) */}
             <div
               className={`pointer-events-none absolute inset-x-0 z-10 flex items-center justify-center transition-[bottom,gap,padding] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
                 inlineExpanded ? 'bottom-2.5 gap-2 px-3' : 'bottom-0 gap-0 px-0'
@@ -523,8 +521,8 @@ export const TaskBubble = memo(function TaskBubble({
                   else handleExpandInline();
                 }}
                 data-testid={`task-pill-${entry.taskId}`}
-                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pr-4 text-left text-[15px] leading-[20px] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
-                  isRunning ? 'py-3 pl-[13px]' : 'border border-white/[0.08] py-[11px] pl-3.5'
+                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full border border-white/[0.08] py-[11px] pr-4 text-left text-[15px] leading-[20px] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
+                  isRunning ? 'pl-3' : 'pl-3.5'
                 } ${inlineExpanded ? 'max-w-[calc(100%-52px)]' : 'max-w-full'}`}
               >
                 {pillContent}
@@ -558,7 +556,7 @@ export const TaskBubble = memo(function TaskBubble({
           </>
         }
       >
-        {/* Lightweight sizer determines target dimensions for SmoothResize without duplicating orb/shader */}
+        {/* Lightweight sizer determines target dimensions for SmoothResize without duplicating the orb */}
         {inlineExpanded ? (
           <div
             aria-hidden="true"
@@ -568,8 +566,8 @@ export const TaskBubble = memo(function TaskBubble({
         ) : (
           <div
             aria-hidden="true"
-            className={`pointer-events-none invisible inline-flex max-w-full items-center gap-2.5 pr-4 text-[15px] leading-[20px] font-medium ${
-              isRunning ? 'py-3 pl-[13px]' : 'border border-transparent py-[11px] pl-3.5'
+            className={`pointer-events-none invisible inline-flex max-w-full items-center gap-2.5 border border-transparent py-[11px] pr-4 text-[15px] leading-[20px] font-medium ${
+              isRunning ? 'pl-3' : 'pl-3.5'
             }`}
           >
             <span className={`inline-block shrink-0 ${isRunning ? 'size-[18px]' : 'size-[15px]'}`} />

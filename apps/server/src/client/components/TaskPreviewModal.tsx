@@ -10,7 +10,6 @@ import { api } from '../api.js';
 import { renderChatMarkdown } from '../lib/chat-markdown.js';
 import { TaskStatusIcon, type TaskBubbleEntry } from './ChatBubbles.js';
 import { EeveeOrb } from './Orb.js';
-import { TaskPillShader } from './TaskPillShader.js';
 
 type VncConnectionState = 'connecting' | 'connected' | 'disconnected';
 
@@ -469,21 +468,8 @@ export function TaskPreviewModal({
               height: expanded ? expandedHeight : 34,
               borderRadius: expanded ? 16 : 17,
             }}
-            className={`eevee-task-pill absolute bottom-0 left-1/2 z-20 flex -translate-x-1/2 cursor-pointer flex-col justify-end overflow-hidden text-left text-[12.5px] font-medium text-white backdrop-blur-xl transition-[width,height,border-radius,background-color,border-color] duration-250 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none ${
-              active && !expanded ? '' : 'border border-white/[0.1]'
-            }`}
+            className="eevee-task-pill absolute bottom-0 left-1/2 z-20 flex -translate-x-1/2 cursor-pointer flex-col justify-end overflow-hidden text-left text-[12.5px] font-medium text-white backdrop-blur-xl transition-[width,height,border-radius,background-color,border-color] duration-250 ease-[cubic-bezier(0.23,1,0.32,1)] border border-white/[0.1] motion-reduce:transition-none"
           >
-            {active ? (
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none absolute inset-0 transition-opacity duration-200 motion-reduce:transition-none ${
-                  expanded ? 'opacity-0' : 'opacity-100'
-                }`}
-              >
-                <TaskPillShader />
-              </span>
-            ) : null}
-
             {/* Expanded checklist view (balanced padding & gaps, single counter) */}
             {canExpand ? (
               <div

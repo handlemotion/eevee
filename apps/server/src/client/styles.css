@@ -941,28 +941,67 @@
     0 1px 4px rgba(0, 0, 0, 0.16);
 }
 
-@keyframes eevee-task-shimmer {
-  0% {
-    background-position: 120% 0;
+/* Running task label: Eevee's amber and cyan drift slowly through the letters while a
+   pearl highlight sweeps across. Registered properties let each layer keep its own pace. */
+@property --shimmer-sweep {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 110%;
+}
+@property --shimmer-warm {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+@property --shimmer-cool {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 100%;
+}
+@keyframes eevee-shimmer-sweep {
+  to {
+    --shimmer-sweep: -10%;
   }
-  100% {
-    background-position: -120% 0;
+}
+@keyframes eevee-shimmer-warm {
+  to {
+    --shimmer-warm: 100%;
+  }
+}
+@keyframes eevee-shimmer-cool {
+  to {
+    --shimmer-cool: 0%;
   }
 }
 .eevee-task-shimmer {
-  background: linear-gradient(
-    100deg,
-    rgba(255, 255, 255, 0.56) 0%,
-    rgba(255, 255, 255, 0.56) 38%,
-    rgba(255, 255, 255, 0.98) 50%,
-    rgba(255, 255, 255, 0.56) 62%,
-    rgba(255, 255, 255, 0.56) 100%
-  );
-  background-size: 240% 100%;
+  background-color: rgba(255, 255, 255, 0.66);
+  background-image:
+    linear-gradient(
+      100deg,
+      transparent 37%,
+      #ff8a3d 44%,
+      #fff5eb 50%,
+      #7fe0ff 56%,
+      transparent 63%
+    ),
+    radial-gradient(closest-side, rgba(255, 128, 40, 0.95), transparent),
+    radial-gradient(closest-side, rgba(102, 219, 255, 0.95), transparent);
+  background-size:
+    240% 100%,
+    70% 400%,
+    70% 400%;
+  background-position:
+    var(--shimmer-sweep) 0,
+    var(--shimmer-warm) 50%,
+    var(--shimmer-cool) 50%;
+  background-repeat: no-repeat;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: eevee-task-shimmer 2.2s linear infinite;
+  animation:
+    eevee-shimmer-sweep 2.8s linear infinite,
+    eevee-shimmer-warm 5.3s ease-in-out infinite alternate,
+    eevee-shimmer-cool 6.7s ease-in-out infinite alternate;
 }
 
 @keyframes eevee-preview-backdrop-in {
