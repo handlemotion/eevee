@@ -124,6 +124,8 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           LANG: en_US.UTF-8
           EAS_LOCAL_BUILD_WORKINGDIR: ${{ runner.temp }}/eas-build-local
+          EXPO_NO_DOCTOR: "1"
+          EAS_SKIP_AUTO_FINGERPRINT: "1"
         run: |
           # Ensure @eevee/shared is built inside EAS's isolated build directory, including when
           # rebuilding older tags that predate eas-build-post-install in apps/mobile/package.json.
@@ -135,9 +137,16 @@ jobs:
               fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
             }
           "
-          # Enable Xcode's LLVM CAS compilation cache without modifying the Podfile config plugin
-          # (which would invalidate the native fingerprint for over-the-air updates).
-          printf 'COMPILATION_CACHE_ENABLE_CACHING = YES\n' > "$RUNNER_TEMP/ci.xcconfig"
+          # Enable Xcode's LLVM CAS compilation cache with path prefix mapping and a 4 GB cap,
+          # without modifying the Podfile config plugin (keeping OTA native fingerprints intact).
+          cat <<'EOF' > "$RUNNER_TEMP/ci.xcconfig"
+          COMPILATION_CACHE_ENABLE_CACHING = YES
+          SWIFT_ENABLE_PREFIX_MAPPING = YES
+          SWIFT_ENABLE_PROJECT_PREFIX_MAPPING = YES
+          CLANG_ENABLE_PREFIX_MAPPING = YES
+          CLANG_ENABLE_PROJECT_PREFIX_MAPPING = YES
+          COMPILATION_CACHE_LIMIT_SIZE = 4G
+          EOF
           export XCODE_XCCONFIG_FILE="$RUNNER_TEMP/ci.xcconfig"
           npx --yes "$EAS_CLI" build --local --platform ios --profile production --non-interactive \
             --output "$RUNNER_TEMP/eevee.ipa"
