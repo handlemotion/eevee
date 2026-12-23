@@ -1,13 +1,12 @@
 import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
 import { IconSquareBehindSquare2 } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconSquareBehindSquare2';
-import { formatSessionDivider, MESSAGE_MENU } from '@eevee/shared';
-import { useEffect, useLayoutEffect, useRef, type HTMLAttributes, type ReactNode, type TouchEvent } from 'react';
+import { formatSessionDivider, MESSAGE_MENU, menuPosition } from '@eevee/shared';
+import { useCallback, useEffect, useLayoutEffect, useRef, type HTMLAttributes, type ReactNode, type TouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 
 const HOLD_MS = 420;
 /** A finger that moves this far is scrolling, not holding. */
 const MOVE_TOLERANCE = 10;
-const GAP = 8;
 const EDGE = 12;
 const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
 
@@ -73,6 +72,39 @@ export function MessageMenu({
   const layer = useRef<HTMLDivElement | null>(null);
   const lifted = useRef<HTMLDivElement | null>(null);
   const menu = useRef<HTMLDivElement | null>(null);
+  const layout = useRef({ deltaY: 0, scale: 1 });
+  const closing = useRef(false);
+
+  const dismiss = useCallback(
+    (after?: () => void) => {
+      if (closing.current) return;
+      closing.current = true;
+      const finish = () => {
+        if (after) after();
+        else onClose();
+      };
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || !lifted.current || !menu.current || !layer.current) {
+        finish();
+        return;
+      }
+      const timing = { duration: 180, easing: EASE_OUT, fill: 'forwards' as const };
+      const { deltaY, scale } = layout.current;
+      const anim = lifted.current.animate(
+        [{ transform: `scale(${scale})` }, { transform: `translateY(${deltaY}px) scale(1)` }],
+        timing,
+      );
+      menu.current.animate(
+        [
+          { opacity: 1, transform: 'none' },
+          { opacity: 0, transform: 'translateY(-6px) scale(0.9)' },
+        ],
+        timing,
+      );
+      layer.current.animate([{}, { backgroundColor: 'rgba(0,0,0,0)', backdropFilter: 'blur(0px)' }], timing);
+      anim.onfinish = finish;
+    },
+    [onClose],
+  );
 
   useLayoutEffect(() => {
     const slot = lifted.current;
@@ -82,21 +114,40 @@ export function MessageMenu({
     const view = window.visualViewport;
     const top = (view?.offsetTop ?? 0) + EDGE;
     const bottom = (view?.offsetTop ?? 0) + (view?.height ?? window.innerHeight) - EDGE;
-    // A message too long to fit is cut at the bottom, so the menu always shows.
-    const height = Math.min(rect.height, bottom - top - GAP - MESSAGE_MENU.height);
-    const y = Math.max(top, Math.min(rect.top, bottom - MESSAGE_MENU.height - GAP - height));
+    const { y, height, scale } = menuPosition({
+      y: rect.top,
+      height: rect.height,
+      menuHeight: MESSAGE_MENU.height,
+      top,
+      bottom,
+    });
+    const deltaY = rect.top - y;
+    layout.current = { deltaY, scale };
 
     slot.replaceChildren(bubble.cloneNode(true));
-    Object.assign(slot.style, { top: `${y}px`, left: `${rect.left}px`, width: `${rect.width}px`, height: `${height}px` });
+    Object.assign(slot.style, {
+      top: `${y}px`,
+      left: `${rect.left}px`,
+      width: `${rect.width}px`,
+      height: `${height}px`,
+      transformOrigin: side === 'left' ? 'center left' : 'center right',
+      transform: `scale(${scale})`,
+    });
     const x = side === 'left' ? rect.left : rect.right - MESSAGE_MENU.width;
-    menu.current.style.top = `${y + height + GAP}px`;
+    menu.current.style.top = `${y + height + MESSAGE_MENU.menuGap}px`;
     menu.current.style.left = `${Math.max(EDGE, Math.min(x, window.innerWidth - MESSAGE_MENU.width - EDGE))}px`;
 
     bubble.style.visibility = 'hidden';
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const timing = { duration: 220, easing: EASE_OUT };
-      slot.animate([{ transform: `translateY(${rect.top - y}px)` }, { transform: 'none' }], timing);
-      menu.current.animate([{ opacity: 0, transform: 'scale(0.9)' }, { opacity: 1, transform: 'none' }], timing);
+      slot.animate([{ transform: `translateY(${deltaY}px) scale(1)` }, { transform: `scale(${scale})` }], timing);
+      menu.current.animate(
+        [
+          { opacity: 0, transform: 'translateY(-6px) scale(0.9)' },
+          { opacity: 1, transform: 'none' },
+        ],
+        timing,
+      );
     }
     layer.current.animate([{ backgroundColor: 'rgba(0,0,0,0)', backdropFilter: 'blur(0px)' }, {}], { duration: 200, easing: 'ease-out' });
     return () => {
@@ -106,7 +157,7 @@ export function MessageMenu({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') dismiss();
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onClose);
@@ -114,15 +165,16 @@ export function MessageMenu({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onClose);
     };
-  }, [onClose]);
+  }, [dismiss, onClose]);
 
   return createPortal(
-    <div ref={layer} onClick={onClose} className="fixed inset-0 z-50 touch-none bg-[var(--backdrop-bg)] backdrop-blur-md select-none">
+    <div ref={layer} onClick={() => dismiss()} className="fixed inset-0 z-50 touch-none bg-[var(--backdrop-bg)] backdrop-blur-md select-none">
       <div ref={lifted} aria-hidden="true" className="pointer-events-none absolute overflow-hidden rounded-[24px]" />
       <div
         ref={menu}
         role="menu"
         aria-label="Message"
+        onClick={(e) => e.stopPropagation()}
         style={{
           width: MESSAGE_MENU.width,
           height: MESSAGE_MENU.height,
@@ -134,7 +186,11 @@ export function MessageMenu({
         className="absolute flex flex-col bg-[var(--surface-elevated)] text-[var(--text)] [box-shadow:var(--popup-shadow)]"
       >
         <MenuItem label="Reply" icon={<IconArrowCornerUpLeft size={MESSAGE_MENU.row.icon} aria-hidden="true" />} onClick={onReply} />
-        <MenuItem label="Copy" icon={<IconSquareBehindSquare2 size={MESSAGE_MENU.row.icon} aria-hidden="true" />} onClick={onCopy} />
+        <MenuItem
+          label="Copy"
+          icon={<IconSquareBehindSquare2 size={MESSAGE_MENU.row.icon} aria-hidden="true" />}
+          onClick={() => dismiss(onCopy)}
+        />
         <div
           style={{ height: MESSAGE_MENU.time.height, paddingInline: MESSAGE_MENU.row.paddingX, fontSize: MESSAGE_MENU.time.fontSize }}
           className="flex items-center whitespace-nowrap text-[var(--muted)] tabular-nums"
