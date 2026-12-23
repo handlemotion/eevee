@@ -4,6 +4,7 @@ import { Pressable, useWindowDimensions, View } from 'react-native';
 import { KeyboardController } from 'react-native-keyboard-controller';
 import Animated, {
   Easing,
+  Extrapolation,
   interpolate,
   ReduceMotion,
   useAnimatedStyle,
@@ -100,7 +101,7 @@ export function MessageMenu({
   };
 
   const backdropStyle = useAnimatedStyle(() => ({
-    opacity: progress.get(),
+    opacity: interpolate(progress.get(), [0, 1], [0, 1], Extrapolation.CLAMP),
   }));
 
   const bubbleStyle = useAnimatedStyle(() => {
@@ -116,7 +117,7 @@ export function MessageMenu({
   const menuStyle = useAnimatedStyle(() => {
     const p = progress.get();
     return {
-      opacity: interpolate(p, [0, 0.35, 1], [0, 0.65, 1]),
+      opacity: interpolate(p, [0, 0.35, 1], [0, 0.65, 1], Extrapolation.CLAMP),
       transform: [
         { translateY: interpolate(p, [0, 1], [-6, 0]) },
         { scale: interpolate(p, [0, 1], [0.9, 1]) },
@@ -150,7 +151,8 @@ export function MessageMenu({
             maxWidth: frame.width + 1,
             overflow: 'hidden',
             borderRadius: 24,
-            transformOrigin: mine ? 'center right' : 'center left',
+            // React Native's processTransformOrigin requires horizontal keyword before vertical.
+            transformOrigin: mine ? 'right center' : 'left center',
           },
           bubbleStyle,
         ]}
