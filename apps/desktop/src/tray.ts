@@ -16,6 +16,7 @@ export interface TrayHandlers {
   onSignIn: () => void;
   onSignOut: () => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
+  onCopyDebugInfo: () => void;
   onCheckForUpdates: () => void;
   onInstallOrOpenUpdate: () => void;
   onQuit: () => void;
@@ -49,6 +50,7 @@ export class TrayController {
   private detail = '';
   private signedIn = false;
   private accountEmail = '';
+  private debugShortcut: string | undefined;
   private settings: UserSettings | undefined;
   private mcpSummary: TrayMcpSummary = { serverCount: 0, connectedCount: 0, enabledToolCount: 0 };
   private pending: ConfirmationRequest[] = [];
@@ -152,6 +154,11 @@ export class TrayController {
 
   setCuaStatus(status: CuaDriverStatus): void {
     this.cuaStatus = status;
+    this.renderMenu();
+  }
+
+  setDebugShortcut(accelerator: string): void {
+    this.debugShortcut = accelerator;
     this.renderMenu();
   }
 
@@ -459,6 +466,12 @@ export class TrayController {
       label: 'Settings…',
       accelerator: 'CommandOrControl+,',
       click: () => this.handlers.onOpenSettings(),
+    });
+
+    items.push({
+      label: 'Copy Debug Info',
+      ...(this.debugShortcut ? { accelerator: this.debugShortcut } : {}),
+      click: () => this.handlers.onCopyDebugInfo(),
     });
 
     if (this.signedIn) {

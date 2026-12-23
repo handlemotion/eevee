@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { hostname, userInfo } from 'node:os';
+import { hostname, release, totalmem, userInfo, version as osVersion } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -72,6 +72,7 @@ import {
   type CuaDriverStatus,
 } from './cua/driver.js';
 import { ComputerTaskRunner } from './cua/task-runner.js';
+import { DebugLog, formatDebugInfo } from './diagnostics.js';
 import {
   DESKTOP_TV_CONTROL_TOOL,
   DESKTOP_TV_CONTROL_TOOL_NAME,
@@ -122,6 +123,8 @@ import { downloadKwsModel, findExistingKwsModel } from './wakeword/model-manager
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
+const debugLog = new DebugLog();
+debugLog.captureConsole();
 const desktopConfig = loadDesktopConfig();
 
 const SETTINGS_WIDTH = 448;
@@ -141,6 +144,8 @@ const SHORTCUT_LABEL =
       ? '⌘⇧G'
       : 'Ctrl+Shift+G'
     : GLOBAL_SHORTCUT;
+
+const DEBUG_INFO_SHORTCUT = 'CommandOrControl+Alt+Shift+D';
 
 const CLOUD_SYNC_INTERVAL_MS = 30_000;
 const TV_DISCOVERY_INITIAL_DELAY_MS = 5_000;
@@ -468,6 +473,86 @@ async function checkBackendHealthStatus(urlOverride?: string): Promise<BackendHe
       url: targetUrl,
       error: error instanceof Error ? error.message : String(error),
     };
+  }
+}
+
+function microphoneAccess(): string {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return 'unknown';
+  return systemPreferences.getMediaAccessStatus('microphone');
+}
+
+/** Copies redacted device details, app state and recent logs, ready to paste to whoever is helping. */
+async function copyDebugInfo(): Promise<void> {
+  try {
+    const settings = store.getSettings();
+    const health = await Promise.race([
+      checkBackendHealthStatus(),
+      new Promise<undefined>((resolve) => setTimeout(resolve, 3_000)),
+    ]);
+    const chat = chatService.getSnapshot();
+    const servers = mcpManager.listStatuses();
+    const mcp = mcpManager.getSummaryCounts();
+    const update = updater?.getStatus();
+    const text = formatDebugInfo(
+      [
+        [
+          'Device',
+          {
+            App: `${app.getVersion()}${app.isPackaged ? '' : ' (dev)'}`,
+            OS: `${osVersion()} ${release()} ${process.arch}`,
+            Memory: `${Math.round(totalmem() / 1024 ** 3)} GB`,
+            Electron: `${process.versions.electron} (Chrome ${process.versions.chrome})`,
+            Locale: app.getLocale(),
+            'Time zone': Intl.DateTimeFormat().resolvedOptions().timeZone,
+            Displays: screen
+              .getAllDisplays()
+              .map((d) => `${d.size.width}x${d.size.height}@${d.scaleFactor}`)
+              .join(', '),
+            Uptime: `${Math.round(process.uptime() / 60)} min`,
+          },
+        ],
+        [
+          'App',
+          {
+            'Signed in': store.getCloudSession() !== undefined ? 'yes' : 'no',
+            Server: settings.backendUrl,
+            'Server reachable': health === undefined ? 'timed out' : health.reachable ? 'yes' : `no: ${health.error}`,
+            Update: update?.phase,
+            'MCP servers': `${mcp.connectedCount}/${mcp.serverCount} connected, ${mcp.enabledToolCount} tools`,
+            'MCP errors': servers
+              .filter((s) => s.error)
+              .map((s) => `${s.config.name}: ${s.error}`)
+              .join('; '),
+            'Computer use': cuaStatus.installed ? `${cuaStatus.version ?? 'installed'}, ${cuaStatus.permissions}` : 'not installed',
+          },
+        ],
+        [
+          'Voice',
+          {
+            Model: settings.model,
+            Voice: settings.voice,
+            Microphone: microphoneAccess(),
+            Output: settings.audioOutputLabel ?? 'system default',
+            'Wake word': settings.wakeWordEnabled
+              ? `${wakeStatus.status}${'detail' in wakeStatus && wakeStatus.detail ? `: ${wakeStatus.detail}` : ''}`
+              : 'off',
+            Call: chat.voicePhase,
+            'Last error': chat.voiceError
+              ? `${new Date(chat.voiceError.at).toISOString()} ${chat.voiceError.message}`
+              : undefined,
+          },
+        ],
+      ],
+      debugLog.list(),
+    );
+    await clipboard.writeText(text);
+    new Notification({ title: 'Debug info copied', body: 'Paste it to whoever is helping you.' }).show();
+  } catch (error) {
+    console.error('[eevee] could not copy debug info:', error);
+    new Notification({
+      title: 'Could not copy debug info',
+      body: error instanceof Error ? error.message : String(error),
+    }).show();
   }
 }
 
@@ -1657,6 +1742,10 @@ function registerIpcHandlers(): void {
     chatService?.setVoiceError(message.slice(0, 500));
   });
 
+  ipcMain.on('granola:log', (_event, message: unknown) => {
+    if (typeof message === 'string') debugLog.record('info', 'app', message);
+  });
+
   ipcMain.on('granola:audio-level', (_event, level: number) => {
     if (!orbVisible) return;
     if (typeof level !== 'number' || !Number.isFinite(level)) return;
@@ -1981,6 +2070,20 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  // Records crashes without changing how they are handled.
+  process.on('uncaughtExceptionMonitor', (error) => debugLog.record('error', 'main', error));
+  app.on('web-contents-created', (_created, contents) => {
+    contents.on('console-message', ({ level, message }) => {
+      if (level === 'error') debugLog.record('error', 'window', message);
+    });
+    contents.on('render-process-gone', (_gone, details) => {
+      debugLog.record('error', 'window', `process gone: ${details.reason} (${details.exitCode})`);
+    });
+    contents.on('did-fail-load', (_failed, code, description, url) => {
+      debugLog.record('error', 'window', `failed to load ${url}: ${description} (${code})`);
+    });
+  });
+
   app.on('second-instance', () => {
     if (chatWindow !== undefined && !chatWindow.isDestroyed()) {
       showChatWindow();
@@ -2138,6 +2241,9 @@ if (!gotSingleInstanceLock) {
       },
       onUpdateSettings: (patch) => {
         applySettingsPatch(patch);
+      },
+      onCopyDebugInfo: () => {
+        void copyDebugInfo();
       },
       onCheckForUpdates: () => {
         void updater?.checkForUpdates(true);
@@ -2338,6 +2444,12 @@ if (!gotSingleInstanceLock) {
       console.log(`[eevee] call mode shortcut registered: ${GLOBAL_SHORTCUT}`);
     } else {
       console.warn(`[eevee] failed to register call mode shortcut: ${GLOBAL_SHORTCUT}`);
+    }
+
+    if (globalShortcut.register(DEBUG_INFO_SHORTCUT, () => void copyDebugInfo())) {
+      tray.setDebugShortcut(DEBUG_INFO_SHORTCUT);
+    } else {
+      console.warn(`[eevee] failed to register debug info shortcut: ${DEBUG_INFO_SHORTCUT}`);
     }
 
     // Boot offline wake-word engine in the background (downloads once if missing).
