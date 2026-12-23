@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.18.0](https://github.com/handlemotion/eevee/compare/desktop-v0.17.0...desktop-v0.18.0) (2026-12-23)
+
+
+### Features
+
+* **chat:** hold a message on phones to reply, copy or see its time ([#68](https://github.com/handlemotion/eevee/issues/68)) ([e1b96d7](https://github.com/handlemotion/eevee/commit/e1b96d7a3c1fd960acfd3dbafdfa1ef7ab1e576b))
+* **chat:** share the chat's look across web, desktop and iPhone ([#67](https://github.com/handlemotion/eevee/issues/67)) ([930ba54](https://github.com/handlemotion/eevee/commit/930ba547a30ac3e2a64bc76868ad03652824c572))
+* inline MCP connect cards, unified secure input cards, pill buttons, and dorks auth page ([0e2f08f](https://github.com/handlemotion/eevee/commit/0e2f08f6ab3e016cb1476997f35de7d09040a051))
+* **mobile:** add the Eevee iPhone app ([#65](https://github.com/handlemotion/eevee/issues/65)) ([22b6f62](https://github.com/handlemotion/eevee/commit/22b6f62398f81b3c291e5f442bd74db27cdc3c00))
+* **tv:** sync LG TV pairing across devices and wire web/chat/voice control ([b9b5405](https://github.com/handlemotion/eevee/commit/b9b54052e61cc9481b150f079fd975ac7fc4cea8))
+* **voice:** add speaker recognition, side-conversation hangup, and voice authorization ([10f56ed](https://github.com/handlemotion/eevee/commit/10f56edbc5905533687aad6674e1a040ba2464ca))
+
+
+### Fixes
+
+* **desktop:** remove unintended WIP speaker hunks from main.ts ([3ffeb11](https://github.com/handlemotion/eevee/commit/3ffeb11ec0baec5248dc970e712670ebb73c056c))
+* **tasks:** default tasks to cloud, fix legacy target constraint, sync across devices, and stream live task detail ([f08562c](https://github.com/handlemotion/eevee/commit/f08562c6f1240c2e4d4cd3052f695c06d57f4ce2))
+* **voice:** cut GPT-Live 1.2 spend with mini delegation, standby, and idle auto-close ([043f7b6](https://github.com/handlemotion/eevee/commit/043f7b61cb5ebcd4280efec4f3a5a3dece06041e))
+
 ## [0.17.0](https://github.com/handlemotion/eevee/compare/desktop-v0.16.2...desktop-v0.17.0) (2026-12-23)
 
 
