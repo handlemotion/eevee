@@ -168,7 +168,7 @@ export function ComposerCard({
               }}
               placeholder="Ask Eevee"
               aria-label="Ask Eevee"
-              className="min-h-[32px] max-h-[112px] flex-1 cursor-text resize-none overflow-y-auto border-0 bg-transparent px-1 py-[5px] text-[14px] leading-[22px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none sm:min-h-[28px] sm:py-[4px] sm:leading-[20px]"
+              className="min-h-[32px] max-h-[112px] flex-1 cursor-text resize-none overflow-y-auto border-0 bg-transparent px-1 py-[5px] text-[15px] leading-[22px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none sm:min-h-[28px] sm:py-[4px] sm:leading-[20px]"
             />
 
             <button
