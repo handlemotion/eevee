@@ -51,7 +51,11 @@ function EeveeToast({
             {title}
           </div>
           {description ? (
-            <div className="text-[12.5px] font-normal leading-[1.35] text-[var(--muted)] line-clamp-2">
+            <div
+              className={`text-[12.5px] font-normal leading-[1.35] text-[var(--muted)] break-words ${
+                isError ? 'line-clamp-6' : 'line-clamp-2'
+              }`}
+            >
               {description}
             </div>
           ) : null}
