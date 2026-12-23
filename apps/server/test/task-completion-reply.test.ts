@@ -9,6 +9,7 @@ import {
   formatRecentCompletedTasksContext,
 } from '../src/chat/turn-context.js';
 import type { Env } from '../src/env.js';
+import { upsertTaskArtifacts } from '../src/tasks/artifacts.js';
 import {
   formatTaskCompletionFallback,
   reportTaskCompletionToChat,
@@ -435,6 +436,62 @@ test('reportTaskCompletionToChat attaches saved image artifacts to chat_messages
     meta?: { images?: Array<{ id: string }> };
   }>;
   assert.equal(msgs[0]?.meta?.images?.[0]?.id, 'art-seatmap-1');
+});
+
+test('reportTaskCompletionToChat is atomically idempotent via deterministic message ID even under concurrent retries', async () => {
+  const { sqlite, env, broadcasted } = createTestEnv();
+
+  const first = await reportTaskCompletionToChat({
+    env,
+    userId: 'user-1',
+    taskId: 'task-race-1',
+    status: 'completed',
+    previousStatus: 'running',
+    description: 'Check Dune seats',
+    result: 'Sala 13 is wide open.',
+  });
+  const second = await reportTaskCompletionToChat({
+    env,
+    userId: 'user-1',
+    taskId: 'task-race-1',
+    status: 'completed',
+    previousStatus: 'running',
+    description: 'Check Dune seats',
+    result: 'Sala 13 is wide open.',
+  });
+
+  assert.equal(first.posted, true);
+  assert.equal(first.messageId, 'task-complete:task-race-1');
+  assert.equal(second.posted, false);
+
+  const rows = sqlite.prepare("select id from chat_messages where user_id = 'user-1'").all();
+  assert.equal(rows.length, 1);
+  assert.equal(broadcasted.length, 1);
+});
+
+test('upsertTaskArtifacts never corrupts oversized image artifacts by slicing base64', async () => {
+  const { sqlite, env } = createTestEnv();
+  const now = Date.now();
+  sqlite
+    .prepare(
+      `insert into tasks (id, user_id, session_id, target, description, status, created_at, updated_at)
+       values ('task-img-cap', 'user-1', 'web:main', 'boat', 'Screenshot test', 'completed', ?, ?)`,
+    )
+    .run(now, now);
+
+  const hugeBase64 = `data:image/png;base64,${'A'.repeat(950_000)}`;
+  const okBase64 = `data:image/png;base64,${'B'.repeat(200_000)}`;
+  await upsertTaskArtifacts(env, 'user-1', 'task-img-cap', [
+    { callKey: 'k-huge', kind: 'image', title: 'Oversized', summary: '', content: hugeBase64, mimeType: 'image/png' },
+    { callKey: 'k-ok', kind: 'image', title: 'Crisp crop', summary: '', content: okBase64, mimeType: 'image/png' },
+  ]);
+
+  const rows = sqlite
+    .prepare("select title, length(content) as len from task_artifacts where task_id = 'task-img-cap'")
+    .all() as Array<{ title: string; len: number }>;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.title, 'Crisp crop');
+  assert.equal(rows[0]!.len, okBase64.length);
 });
 
 test('server index and TaskCoordinator wire reportTaskCompletionToChat on task completion and watchdog timeout', () => {

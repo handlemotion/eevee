@@ -5,6 +5,8 @@ import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMess
 import { renderChatText } from '../lib/chat-markdown.js';
 import { MorphBubble } from './MorphBubble.js';
 import { StatusDot } from './Primitives.js';
+import { TaskOrbShader } from './TaskOrbShader.js';
+import { TaskPillShader } from './TaskPillShader.js';
 
 const artifactImageCache = new Map<string, string>();
 
@@ -20,25 +22,32 @@ function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
       ? (artifactImageCache.get(cacheKey) ?? null)
       : null;
   const [src, setSrc] = useState<string | null>(initialSrc);
+  const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
-    if (src || !cacheKey || !image.taskId || !image.artifactId) return;
+    if (src || failed || !cacheKey || !image.taskId || !image.artifactId) return;
     let cancelled = false;
     api<{ artifact?: { content?: string } }>(
       `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`,
     )
       .then((res) => {
         const content = res.artifact?.content;
-        if (cancelled || !isSafeImageSrc(content)) return;
+        if (cancelled) return;
+        if (!isSafeImageSrc(content)) {
+          setFailed(true);
+          return;
+        }
         artifactImageCache.set(cacheKey, content);
         setSrc(content);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
     return () => {
       cancelled = true;
     };
-  }, [src, cacheKey, image.taskId, image.artifactId]);
+  }, [src, failed, cacheKey, image.taskId, image.artifactId]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -48,6 +57,8 @@ function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [expanded]);
+
+  if (failed) return null;
 
   if (!src) {
     return (
@@ -91,7 +102,6 @@ function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
     </>
   );
 }
-import { TaskOrbShader } from './TaskOrbShader.js';
 
 export interface UserBubbleEntry {
   id: string;
@@ -262,11 +272,14 @@ export const TaskBubble = memo(function TaskBubble({
         onClick={() => onClick(entry)}
         title={formatTimestamp(entry.createdAt)}
         data-testid={`task-pill-${entry.taskId}`}
-        className={`eevee-task-pill ${isRunning ? 'eevee-task-pill-active ' : ''}group inline-flex max-w-[86%] cursor-pointer items-center gap-2 rounded-full border border-white/[0.08] px-3.5 py-[8px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[background-color,transform] duration-150 active:scale-[0.985] sm:max-w-[80%]`}
+        className={`eevee-task-pill group relative inline-flex max-w-[86%] cursor-pointer items-center gap-2 overflow-hidden rounded-full px-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[background-color,transform] duration-150 active:scale-[0.985] sm:max-w-[80%] ${
+          isRunning ? '' : 'border border-white/[0.08]'
+        }`}
       >
-        <TaskStatusIcon status={entry.status} size={18} />
+        {isRunning ? <TaskPillShader /> : null}
+        {!isRunning ? <TaskStatusIcon status={entry.status} size={15} /> : null}
         <span
-          className={`min-w-0 truncate ${
+          className={`relative z-10 min-w-0 truncate ${
             isRunning
               ? 'eevee-task-shimmer'
               : entry.status === 'cancelled'

@@ -2050,44 +2050,45 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   await deleteTaskInputValues(c.env, user.id, taskId).catch(() => {});
   await broadcastTaskUpdated(c.env, user.id, { taskId, status });
 
+  let completionNotified = false;
   if (
     (status === 'completed' || status === 'failed') &&
     existing?.status !== 'completed' &&
     existing?.status !== 'failed' &&
     existing?.status !== 'cancelled'
   ) {
-    scheduleWaitUntil(
-      c,
-      (async () => {
-        const savedArtifacts =
-          status === 'completed'
-            ? await listTaskArtifacts(c.env, user.id, taskId).catch(() => [])
-            : [];
-        const images = savedArtifacts
-          .filter((a) => a.kind === 'image')
-          .slice(0, 4)
-          .map((a) => ({
-            id: a.id,
-            title: a.title,
-            ...(a.mimeType ? { mimeType: a.mimeType } : {}),
-            taskId,
-            artifactId: a.id,
-          }));
-        await reportTaskCompletionToChat({
-          env: c.env,
-          userId: user.id,
+    try {
+      const savedArtifacts =
+        status === 'completed'
+          ? await listTaskArtifacts(c.env, user.id, taskId).catch(() => [])
+          : [];
+      const images = savedArtifacts
+        .filter((a) => a.kind === 'image')
+        .slice(0, 4)
+        .map((a) => ({
+          id: a.id,
+          title: a.title,
+          ...(a.mimeType ? { mimeType: a.mimeType } : {}),
           taskId,
-          status,
-          previousStatus: existing?.status ?? null,
-          description: existing?.description ?? '',
-          result: parsed.result,
-          stdout,
-          stderr,
-          error: body.error ?? null,
-          ...(images.length > 0 ? { images } : {}),
-        });
-      })().catch(() => {}),
-    );
+          artifactId: a.id,
+        }));
+      const notifyRes = await reportTaskCompletionToChat({
+        env: c.env,
+        userId: user.id,
+        taskId,
+        status,
+        previousStatus: existing?.status ?? null,
+        description: existing?.description ?? '',
+        result: parsed.result,
+        stdout,
+        stderr,
+        error: body.error ?? null,
+        ...(images.length > 0 ? { images } : {}),
+      });
+      completionNotified = notifyRes.posted;
+    } catch {
+      // Non-fatal: task status is already persisted in D1.
+    }
   }
 
   if (status === 'completed') {
@@ -2130,7 +2131,7 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
     }
   }
 
-  return c.json({ ok: true, taskId, status });
+  return c.json({ ok: true, taskId, status, notified: completionNotified });
 });
 
 // --- Antigravity CLI (agy) Google AI Subscription Auth ---

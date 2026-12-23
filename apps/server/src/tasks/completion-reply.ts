@@ -17,7 +17,7 @@ import { DEFAULT_CHATGPT_MODEL, runChatGptTextCompletion } from '../openai/respo
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { postEeveeChatMessage, type ChatImageAttachment } from './notify.js';
 
-const SYNTHESIS_TIMEOUT_MS = 12_000;
+const SYNTHESIS_TIMEOUT_MS = 8_000;
 const RECENT_CHAT_HISTORY_LIMIT = 8;
 const MAX_FALLBACK_CHARS = 2_400;
 const MAX_RAW_RESULT_CHARS = 6_000;
@@ -351,12 +351,10 @@ export async function reportTaskCompletionToChat(
     return { posted: false, skippedReason: 'empty' };
   }
 
-  const posted = await postMessage(
-    input.env,
-    input.userId,
-    reply,
-    input.images && input.images.length > 0 ? { images: input.images } : undefined,
-  );
+  const posted = await postMessage(input.env, input.userId, reply, {
+    id: `task-complete:${input.taskId}`,
+    ...(input.images && input.images.length > 0 ? { images: input.images } : {}),
+  });
   return {
     posted: Boolean(posted),
     mode,

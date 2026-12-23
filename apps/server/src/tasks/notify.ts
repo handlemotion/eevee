@@ -72,34 +72,40 @@ export async function postEeveeChatMessage(
   env: Env,
   userId: string,
   text: string,
-  opts?: { images?: ChatImageAttachment[] },
+  opts?: { id?: string; images?: ChatImageAttachment[] },
 ): Promise<{ id: string; at: number } | null> {
   const cleaned = text.trim();
   const images = (opts?.images ?? []).filter(
     (img) => Boolean(img?.id) && Boolean(img.url || (img.taskId && img.artifactId)),
   );
   if (!cleaned && images.length === 0) return null;
-  const id = crypto.randomUUID();
+  const deterministicId = typeof opts?.id === 'string' && opts.id.trim() ? opts.id.trim() : null;
+  const id = deterministicId ?? crypto.randomUUID();
   const at = Date.now();
   const meta = images.length > 0 ? { images } : undefined;
+  let inserted = true;
   try {
     await ensureChatMessagesTable(env.DB);
-    if (meta) {
-      await env.DB.prepare(
-        'insert into chat_messages (id, user_id, role, text, source, error, meta_json, created_at) values (?, ?, ?, ?, ?, null, ?, ?)',
-      )
-        .bind(id, userId, 'assistant', cleaned.slice(0, 16_000), 'text', JSON.stringify(meta), at)
-        .run();
-    } else {
-      await env.DB.prepare(
-        'insert into chat_messages (id, user_id, role, text, source, error, created_at) values (?, ?, ?, ?, ?, null, ?)',
-      )
-        .bind(id, userId, 'assistant', cleaned.slice(0, 16_000), 'text', at)
-        .run();
+    const verb = deterministicId ? 'insert or ignore' : 'insert';
+    const res = meta
+      ? await env.DB.prepare(
+          `${verb} into chat_messages (id, user_id, role, text, source, error, meta_json, created_at) values (?, ?, ?, ?, ?, null, ?, ?)`,
+        )
+          .bind(id, userId, 'assistant', cleaned.slice(0, 16_000), 'text', JSON.stringify(meta), at)
+          .run()
+      : await env.DB.prepare(
+          `${verb} into chat_messages (id, user_id, role, text, source, error, created_at) values (?, ?, ?, ?, ?, null, ?)`,
+        )
+          .bind(id, userId, 'assistant', cleaned.slice(0, 16_000), 'text', at)
+          .run();
+    if (deterministicId && typeof res.meta?.changes === 'number' && res.meta.changes === 0) {
+      inserted = false;
     }
   } catch {
     // Non-fatal in minimal test envs without chat_messages table.
   }
+
+  if (!inserted) return null;
 
   await broadcastUserChatEvent(env, userId, {
     type: 'chat.upsert',
