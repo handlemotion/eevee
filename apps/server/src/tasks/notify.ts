@@ -8,6 +8,7 @@
 
 import type { InputRequestView, McpConnectRequestView } from '@eevee/shared';
 import type { Env } from '../env.js';
+import { sendPush } from '../push/apns.js';
 
 const ensuredChatDbs = new WeakSet<D1Database>();
 
@@ -83,6 +84,7 @@ export async function postEeveeChatMessage(
     type: 'chat.upsert',
     messages: [{ id, role: 'assistant', text: cleaned, source: 'text', at }],
   });
+  await sendPush(env, userId, { text: cleaned, urgency: 'timely' });
   return { id, at };
 }
 

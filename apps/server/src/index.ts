@@ -109,6 +109,7 @@ import {
   parseStoredLocation,
   saveUserLocation,
 } from './context/ambient.js';
+import { registerPushDevice, removePushDevice } from './push/apns.js';
 import { executePlacesTool } from './reflex/places.js';
 import { executeServerTimerTool } from './reflex/timers.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
@@ -367,7 +368,11 @@ app.get('/v1/auth/desktop/start', async (c) => {
   const session = await checkSession(c.req.raw, c.env);
   if (!session.ok) {
     const url = new URL(c.req.url);
-    return c.redirect(`/login?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`);
+    const login = new URLSearchParams({ next: `${url.pathname}${url.search}` });
+    // The phone app already asked which provider to use, so the login page goes straight to it.
+    const provider = c.req.query('provider');
+    if (provider) login.set('provider', provider);
+    return c.redirect(`/login?${login}`);
   }
   const redirectUri = c.req.query('redirect_uri') ?? '';
   const state = c.req.query('state') ?? '';
@@ -454,6 +459,7 @@ app.use('/v1/proactive/*', requireUser);
 app.use('/v1/proactive', requireUser);
 app.use('/v1/mcp/connections/*', requireUser);
 app.use('/v1/mcp/connections', requireUser);
+app.use('/v1/push/*', requireUser);
 app.use('/v1/tools/*', requireUser);
 app.use('/v1/agent/*', requireUser);
 
@@ -2240,6 +2246,26 @@ app.get('/v1/mcp/oauth/callback', async (c) => {
     return c.redirect(`/?mcp_error=${encodeURIComponent(msg)}`);
   }
 });
+
+// --- iPhone notifications ---
+
+app.post('/v1/push/devices', async (c) => {
+  const body = await readBody<{ token?: unknown; environment?: unknown }>(c);
+  const { token, environment } = body;
+  if (typeof token !== 'string' || !/^[0-9a-f]{64,200}$/i.test(token) || (environment !== 'sandbox' && environment !== 'production')) {
+    return c.json({ error: 'invalid_push_device' }, 400);
+  }
+  await registerPushDevice(c.env.DB, c.get('user').id, token, environment);
+  return c.json({ ok: true });
+});
+
+app.delete('/v1/push/devices/:token', async (c) => {
+  await removePushDevice(c.env.DB, c.get('user').id, c.req.param('token'));
+  return c.json({ ok: true });
+});
+
+// The phone app passes this as `returnTo` so its sign-in sheet closes itself when a connection is done.
+app.get('/v1/mobile/return', (c) => c.redirect('eevee://connected'));
 
 // --- Live Tool Execution (Eevee voice -> Cloud MCP tools & delegate_task) ---
 

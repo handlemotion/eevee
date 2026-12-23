@@ -12,6 +12,29 @@ allowBuilds:
   protobufjs: false
   "@central-icons-react/round-outlined-radius-2-stroke-2": false
   "@central-icons-react/round-filled-radius-2-stroke-2": false
+  "@central-icons-react-native/round-outlined-radius-2-stroke-2": false
+  "@central-icons-react-native/round-filled-radius-2-stroke-2": false
 
 minimumReleaseAgeExclude:
   - "@google/genai@3.12.0"
+  - "@expo/cli@58.1.27"
+  - "@expo/config-plugins@58.0.15"
+  - "@expo/config@58.0.14"
+  - "@expo/inline-modules@0.2.12"
+  - "@expo/local-build-cache-provider@58.0.14"
+  - "@expo/metro-config@58.0.29"
+  - "@expo/plist@0.10.3"
+  - "@expo/prebuild-config@58.0.22"
+  - "@expo/ui@58.2.1"
+  - babel-preset-expo@58.0.32
+  - expo-linking@58.0.18
+  - expo-modules-autolinking@58.1.1
+  - expo-modules-core@58.2.4
+  - expo-router@58.1.2
+  - expo-splash-screen@58.0.16
+  - expo@58.1.5
+  - expo-updates@58.0.25
+
+overrides:
+  # One copy only: iOS builds cannot link two versions of a native module.
+  react-native-svg: 15.16.0

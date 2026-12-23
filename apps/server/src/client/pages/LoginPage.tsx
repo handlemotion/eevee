@@ -131,6 +131,7 @@ export function LoginPage({
   return (
     <Choose
       providerError={params.get('error')}
+      autoProvider={params.get('provider')}
       onEmail={() => setStep({ kind: 'email' })}
     />
   );
@@ -138,9 +139,12 @@ export function LoginPage({
 
 function Choose({
   providerError,
+  autoProvider,
   onEmail,
 }: {
   providerError: string | null;
+  /** Picked in the phone app before it opened this page. */
+  autoProvider: string | null;
   onEmail: () => void;
 }) {
   const [methods, setMethods] = useState<SignInMethods>();
@@ -160,11 +164,19 @@ function Choose({
     setError('');
     const back = new URL(window.location.href);
     back.searchParams.delete('error');
+    back.searchParams.delete('provider');
     signInSocial(provider, back.href).catch((e: Error) => {
       setPending(null);
       setError(e.message);
     });
   };
+
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (autoStarted.current || providerError || !autoProvider || !Object.hasOwn(PROVIDER_NAMES, autoProvider)) return;
+    autoStarted.current = true;
+    social(autoProvider as SocialProvider);
+  });
 
   return (
     <Layout

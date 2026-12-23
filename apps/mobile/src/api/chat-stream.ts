@@ -1,0 +1,37 @@
+import { request } from './client';
+import { parseChatSse, type ChatStreamEvent } from '../utils/chat-sse';
+
+export interface ModelMessage {
+  role: 'user' | 'model';
+  text: string;
+  attachments?: { mimeType: string; dataBase64: string }[];
+}
+
+export async function streamChat(
+  messages: ModelMessage[],
+  onEvent: (event: ChatStreamEvent) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const res = await request('/v1/chat/stream', {
+    method: 'POST',
+    body: { messages, mode: 'auto', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+    signal,
+  });
+  if (!res.body) throw new Error('Eevee did not reply. Try again.');
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += done ? `${decoder.decode()}\n` : decoder.decode(value, { stream: true });
+      const parsed = parseChatSse(buffer);
+      buffer = parsed.remainder;
+      if (parsed.event) onEvent(parsed.event);
+      if (done) break;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

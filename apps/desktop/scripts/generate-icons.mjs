@@ -162,9 +162,10 @@ function renderTrayBallIcon(size, color, options = {}) {
  *
  * When `fullBleed` is true (used inside macOS Asset Catalog AppIcon.appiconset,
  * where macOS applies its own squircle mask), fills the entire canvas with the
- * pitch-black or pitch-white surface.
+ * pitch-black or pitch-white surface. `transparent` skips the surface so only the
+ * ball is drawn (the mobile splash screen).
  */
-function renderEeveeAppIcon(size, theme = 'dark', { fullBleed = false } = {}) {
+export function renderEeveeAppIcon(size, theme = 'dark', { fullBleed = false, transparent = false } = {}) {
   const rgba = Buffer.alloc(size * size * 4);
   const aa = 1.4 / size;
   const isLight = theme === 'light';
@@ -187,10 +188,9 @@ function renderEeveeAppIcon(size, theme = 'dark', { fullBleed = false } = {}) {
       }
       if (bgA <= 0) continue;
 
-      if (isLight) {
-        blendPixel(rgba, idx, 255, 255, 255, bgA);
-      } else {
-        blendPixel(rgba, idx, 0, 0, 0, bgA);
+      if (!transparent) {
+        const surface = isLight ? 255 : 0;
+        blendPixel(rgba, idx, surface, surface, surface, bgA);
       }
 
       // Subtle hairline border on the squircle edge (non-fullBleed only)
@@ -438,47 +438,52 @@ function buildMacOsAssetCatalog() {
   }
 }
 
-mkdirSync(trayDir, { recursive: true });
+function generateDesktopIcons() {
+  mkdirSync(trayDir, { recursive: true });
 
-// Standard macOS 18pt template ball icons (black + alpha; macOS auto-inverts for light/dark menu bar)
-writeFileSync(join(trayDir, 'trayTemplate.png'), renderTrayBallIcon(18, [0, 0, 0]));
-writeFileSync(join(trayDir, 'trayTemplate@2x.png'), renderTrayBallIcon(36, [0, 0, 0]));
+  // Standard macOS 18pt template ball icons (black + alpha; macOS auto-inverts for light/dark menu bar)
+  writeFileSync(join(trayDir, 'trayTemplate.png'), renderTrayBallIcon(18, [0, 0, 0]));
+  writeFileSync(join(trayDir, 'trayTemplate@2x.png'), renderTrayBallIcon(36, [0, 0, 0]));
 
-// High-contrast light ball icons for Windows dark taskbar
-writeFileSync(join(trayDir, 'trayLight.png'), renderTrayBallIcon(18, [248, 246, 241]));
-writeFileSync(join(trayDir, 'trayLight@2x.png'), renderTrayBallIcon(36, [248, 246, 241]));
+  // High-contrast light ball icons for Windows dark taskbar
+  writeFileSync(join(trayDir, 'trayLight.png'), renderTrayBallIcon(18, [248, 246, 241]));
+  writeFileSync(join(trayDir, 'trayLight@2x.png'), renderTrayBallIcon(36, [248, 246, 241]));
 
-// Animated listening pulse frames (18pt / 36px @2x)
-LIVE_BALL_FRAMES.forEach((frame, index) => {
-  const n = index + 1;
-  writeFileSync(join(trayDir, `trayWave${n}Template.png`), renderTrayBallIcon(18, [0, 0, 0], frame));
-  writeFileSync(join(trayDir, `trayWave${n}Template@2x.png`), renderTrayBallIcon(36, [0, 0, 0], frame));
-  writeFileSync(join(trayDir, `trayWave${n}Light.png`), renderTrayBallIcon(18, [248, 246, 241], frame));
-  writeFileSync(join(trayDir, `trayWave${n}Light@2x.png`), renderTrayBallIcon(36, [248, 246, 241], frame));
-});
+  // Animated listening pulse frames (18pt / 36px @2x)
+  LIVE_BALL_FRAMES.forEach((frame, index) => {
+    const n = index + 1;
+    writeFileSync(join(trayDir, `trayWave${n}Template.png`), renderTrayBallIcon(18, [0, 0, 0], frame));
+    writeFileSync(join(trayDir, `trayWave${n}Template@2x.png`), renderTrayBallIcon(36, [0, 0, 0], frame));
+    writeFileSync(join(trayDir, `trayWave${n}Light.png`), renderTrayBallIcon(18, [248, 246, 241], frame));
+    writeFileSync(join(trayDir, `trayWave${n}Light@2x.png`), renderTrayBallIcon(36, [248, 246, 241], frame));
+  });
 
-// Live conversation fallback icon
-writeFileSync(join(trayDir, 'trayLive.png'), renderTrayBallIcon(18, [22, 163, 74], LIVE_BALL_FRAMES[1]));
-writeFileSync(join(trayDir, 'trayLive@2x.png'), renderTrayBallIcon(36, [22, 163, 74], LIVE_BALL_FRAMES[1]));
+  // Live conversation fallback icon
+  writeFileSync(join(trayDir, 'trayLive.png'), renderTrayBallIcon(18, [22, 163, 74], LIVE_BALL_FRAMES[1]));
+  writeFileSync(join(trayDir, 'trayLive@2x.png'), renderTrayBallIcon(36, [22, 163, 74], LIVE_BALL_FRAMES[1]));
 
-// Muted / paused ball icon with diagonal slash
-writeFileSync(join(trayDir, 'trayMutedTemplate.png'), renderTrayBallIcon(18, [0, 0, 0], { slash: true }));
-writeFileSync(join(trayDir, 'trayMutedTemplate@2x.png'), renderTrayBallIcon(36, [0, 0, 0], { slash: true }));
-writeFileSync(join(trayDir, 'trayMutedLight.png'), renderTrayBallIcon(18, [248, 246, 241], { slash: true }));
-writeFileSync(join(trayDir, 'trayMutedLight@2x.png'), renderTrayBallIcon(36, [248, 246, 241], { slash: true }));
+  // Muted / paused ball icon with diagonal slash
+  writeFileSync(join(trayDir, 'trayMutedTemplate.png'), renderTrayBallIcon(18, [0, 0, 0], { slash: true }));
+  writeFileSync(join(trayDir, 'trayMutedTemplate@2x.png'), renderTrayBallIcon(36, [0, 0, 0], { slash: true }));
+  writeFileSync(join(trayDir, 'trayMutedLight.png'), renderTrayBallIcon(18, [248, 246, 241], { slash: true }));
+  writeFileSync(join(trayDir, 'trayMutedLight@2x.png'), renderTrayBallIcon(36, [248, 246, 241], { slash: true }));
 
-// High-res app icons (dark pitch-black default + light pitch-white variant)
-writeFileSync(join(assetsDir, 'icon.png'), renderEeveeAppIcon(1024, 'dark'));
-writeFileSync(join(assetsDir, 'icon-light.png'), renderEeveeAppIcon(1024, 'light'));
+  // High-res app icons (dark pitch-black default + light pitch-white variant)
+  writeFileSync(join(assetsDir, 'icon.png'), renderEeveeAppIcon(1024, 'dark'));
+  writeFileSync(join(assetsDir, 'icon-light.png'), renderEeveeAppIcon(1024, 'light'));
 
-// Multi-resolution Windows .ico for NSIS installer, taskbar, and window icon
-const icoSizes = [16, 24, 32, 48, 64, 128, 256];
-writeFileSync(
-  join(assetsDir, 'icon.ico'),
-  encodeIco(icoSizes.map((size) => ({ size, png: renderEeveeAppIcon(size, 'dark') }))),
-);
+  // Multi-resolution Windows .ico for NSIS installer, taskbar, and window icon
+  const icoSizes = [16, 24, 32, 48, 64, 128, 256];
+  writeFileSync(
+    join(assetsDir, 'icon.ico'),
+    encodeIco(icoSizes.map((size) => ({ size, png: renderEeveeAppIcon(size, 'dark') }))),
+  );
 
-const compiledCar = buildMacOsAssetCatalog();
-console.log(
-  `[generate-icons] Wrote Eevee ball tray icons, icon.png (dark), icon-light.png (light), icon.ico${compiledCar ? ', and macOS Assets.car (Light + Dark AppIcon)' : ''} to ${assetsDir}`,
-);
+  const compiledCar = buildMacOsAssetCatalog();
+  console.log(
+    `[generate-icons] Wrote Eevee ball tray icons, icon.png (dark), icon-light.png (light), icon.ico${compiledCar ? ', and macOS Assets.car (Light + Dark AppIcon)' : ''} to ${assetsDir}`,
+  );
+}
+
+// Also imported by apps/mobile/scripts/generate-icons.mjs, which only needs the renderer.
+if (process.argv[1] === fileURLToPath(import.meta.url)) generateDesktopIcons();
