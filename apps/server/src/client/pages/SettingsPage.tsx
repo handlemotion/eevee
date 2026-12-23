@@ -69,8 +69,10 @@ import {
   MacbookIcon,
   OnePasswordIcon,
   PencilIcon,
+  PhoneIcon,
   PlugIcon,
   SlidersIcon,
+  TabletIcon,
   TrashIcon,
   TvIcon,
   VaultIcon,
@@ -155,6 +157,15 @@ function deviceProvider(platform?: string) {
   const p = String(platform || '').toLowerCase();
   if (p.includes('webos') || p === 'tv' || p.startsWith('tv:')) {
     return { icon: <TvIcon />, label: 'LG webOS TV' };
+  }
+  if (p === 'ios' || p.startsWith('ios-') || p.startsWith('ios:') || p === 'iphone') {
+    return { icon: <PhoneIcon />, label: 'iOS' };
+  }
+  if (p === 'ipados' || p.startsWith('ipados-') || p === 'ipad') {
+    return { icon: <TabletIcon />, label: 'iPadOS' };
+  }
+  if (p === 'android' || p.startsWith('android-') || p.startsWith('android:')) {
+    return { icon: <PhoneIcon />, label: 'Android' };
   }
   if (p.includes('darwin') || p.includes('mac')) {
     const arch = p.includes('arm64') ? 'Apple Silicon' : p.includes('x64') ? 'Intel' : '';
@@ -647,31 +658,34 @@ export function SettingsPage({
     setDeviceError('');
     try {
       const isTv = editingDevice.kind === 'tv';
+      const isMobile = editingDevice.kind === 'mobile';
       const selectedOutput = editingDevice.settings?.availableOutputs?.find(
         (o) => o.id === editAudioOutputId,
       );
-      const settingsPatch: Partial<DeviceSettings> = isTv
+      const settingsPatch: Partial<DeviceSettings> | undefined = isTv
         ? {
             tvIp: editTvIp.trim(),
             tvMac: editTvMac.trim(),
           }
-        : {
-            wakeWordEnabled: editWakeWord,
-            wakeSensitivity: Number(editSensitivity),
-            soundEffects: editSoundEffects,
-            audioOutputId: editAudioOutputId,
-            audioOutputLabel: editAudioOutputId
-              ? selectedOutput?.label ?? editingDevice.settings?.audioOutputLabel ?? ''
-              : '',
-            audioAlias: editAudioAlias.trim(),
-          };
+        : isMobile
+          ? undefined
+          : {
+              wakeWordEnabled: editWakeWord,
+              wakeSensitivity: Number(editSensitivity),
+              soundEffects: editSoundEffects,
+              audioOutputId: editAudioOutputId,
+              audioOutputLabel: editAudioOutputId
+                ? selectedOutput?.label ?? editingDevice.settings?.audioOutputLabel ?? ''
+                : '',
+              audioAlias: editAudioAlias.trim(),
+            };
       const { computer } = await api<{ computer: Computer }>(
         `/v1/computers/${encodeURIComponent(editingDevice.id)}`,
         {
           method: 'PATCH',
           body: JSON.stringify({
             name: trimmedName,
-            settings: settingsPatch,
+            ...(settingsPatch ? { settings: settingsPatch } : {}),
           }),
         },
       );
@@ -1522,10 +1536,12 @@ export function SettingsPage({
             ) : (
               computers.map((c, idx) => {
                 const isTv = c.kind === 'tv';
+                const isMobile = c.kind === 'mobile';
                 const isCloudWorker = isCloudWorkerDevice(c);
                 const hasOnlineDesktop = computers.some(
                   (d) =>
                     d.kind !== 'tv' &&
+                    d.kind !== 'mobile' &&
                     !isCloudWorkerDevice(d) &&
                     Date.now() - d.lastSeenAt < 60_000,
                 );
@@ -1561,7 +1577,7 @@ export function SettingsPage({
                     ? 'Online'
                     : 'Offline';
                 const provider = deviceProvider(c.platform);
-                const outputLabel = !isTv && !isCloudWorker
+                const outputLabel = !isTv && !isMobile && !isCloudWorker
                   ? c.settings?.audioAlias || c.settings?.audioOutputLabel
                   : undefined;
                 const sub = isTv
@@ -1977,7 +1993,7 @@ export function SettingsPage({
                 </div>
               ) : null}
             </div>
-          ) : (
+          ) : editingDevice?.kind === 'mobile' ? null : (
             <>
               <SettingsCard>
                 <div className="flex items-center justify-between gap-3 h-[48px] px-3">

@@ -6,9 +6,11 @@ import { IconEyeSlash } from '@central-icons-react/round-filled-radius-2-stroke-
 import { IconKey2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconKey2';
 import { IconLock } from '@central-icons-react/round-filled-radius-2-stroke-2/IconLock';
 import { IconNoteText } from '@central-icons-react/round-filled-radius-2-stroke-2/IconNoteText';
+import { IconPhoneDynamicIsland } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPhoneDynamicIsland';
 import { IconPlugin1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPlugin1';
 import { IconScanVoice } from '@central-icons-react/round-filled-radius-2-stroke-2/IconScanVoice';
 import { IconSettingsGear2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconSettingsGear2';
+import { IconTablet } from '@central-icons-react/round-filled-radius-2-stroke-2/IconTablet';
 import { IconTelevision } from '@central-icons-react/round-filled-radius-2-stroke-2/IconTelevision';
 import { IconArrowBoxRight } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowBoxRight';
 import { IconArrowRotateClockwise } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowRotateClockwise';
@@ -101,6 +103,14 @@ export function MacbookIcon() {
 
 export function TvIcon({ className }: { className?: string }) {
   return <IconTelevision size={16} aria-hidden="true" className={className} />;
+}
+
+export function PhoneIcon({ className }: { className?: string }) {
+  return <IconPhoneDynamicIsland size={16} aria-hidden="true" className={className} />;
+}
+
+export function TabletIcon({ className }: { className?: string }) {
+  return <IconTablet size={16} aria-hidden="true" className={className} />;
 }
 
 export function MoonIcon() {

@@ -156,7 +156,7 @@ export interface Computer {
   platform?: string;
   capabilities?: string[];
   lastSeenAt: number;
-  kind?: 'computer' | 'tv';
+  kind?: 'computer' | 'tv' | 'mobile';
   settings?: DeviceSettings;
 }
 

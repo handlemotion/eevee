@@ -55,8 +55,17 @@ interface DesktopSpeakerBridge {
   }>;
 }
 
+interface DesktopUpdateBridge {
+  checkForUpdates?: () => Promise<{ phase?: string; message?: string } | void>;
+  installOrOpenUpdate?: () => Promise<unknown>;
+}
+
+function getDesktopWindowBridge(): (DesktopSpeakerBridge & DesktopUpdateBridge) | undefined {
+  return (window as unknown as { granola?: DesktopSpeakerBridge & DesktopUpdateBridge }).granola;
+}
+
 function getSpeakerBridge(): DesktopSpeakerBridge | undefined {
-  const g = (window as unknown as { granola?: DesktopSpeakerBridge }).granola;
+  const g = getDesktopWindowBridge();
   return g && typeof g.extractSpeakerEmbedding === 'function' ? g : undefined;
 }
 
@@ -196,8 +205,11 @@ export function VoiceRecognitionDialog({
   userName: string;
   onProfileChange: (next: VoiceProfileSummary) => void;
 }) {
+  const desktopBridge = getDesktopWindowBridge();
+  const isDesktopApp = Boolean(desktopBridge);
   const speakerBridge = getSpeakerBridge();
   const canEnrollLocally = Boolean(speakerBridge);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const [mode, setMode] = useState<DialogMode>('manage');
   const [engineState, setEngineState] = useState<SpeakerEngineState>({ status: 'loading' });
@@ -570,6 +582,38 @@ export function VoiceRecognitionDialog({
                 )}
               </div>
             </div>
+          ) : isDesktopApp ? (
+            <div className="flex flex-col gap-3">
+              <div className="rounded-[10px] bg-[var(--input-bg)] px-3.5 py-3 text-[12.5px] leading-relaxed text-[var(--muted)]">
+                Update <span className="text-[var(--text)] font-medium">Eevee Desktop</span> to enroll your voiceprint offline. This installed desktop build does not include the local speaker recognition engine yet.
+              </div>
+              {desktopBridge?.checkForUpdates ? (
+                <div className="flex items-center justify-end">
+                  <Button
+                    variant="primary"
+                    disabled={checkingUpdate}
+                    onClick={async () => {
+                      setCheckingUpdate(true);
+                      setErrorText('');
+                      try {
+                        const res = await desktopBridge.checkForUpdates?.();
+                        if (res && typeof res === 'object' && res.phase === 'up-to-date') {
+                          notify.info('No newer desktop release published yet');
+                        } else {
+                          notify.info('Checking for Eevee Desktop updates…');
+                        }
+                      } catch (err) {
+                        setErrorText(err instanceof Error ? err.message : 'Could not check for updates.');
+                      } finally {
+                        setCheckingUpdate(false);
+                      }
+                    }}
+                  >
+                    {checkingUpdate ? 'Checking…' : 'Check for updates'}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           ) : (
             <div className="rounded-[10px] bg-[var(--input-bg)] px-3.5 py-3 text-[12.5px] leading-relaxed text-[var(--muted)]">
               Open <span className="text-[var(--text)] font-medium">Eevee Desktop</span> to enroll your voiceprint offline. Once enrolled, your voiceprint syncs automatically across devices.
@@ -705,7 +749,9 @@ export function VoiceRecognitionDialog({
                   </Button>
                 </div>
               ) : (
-                <span className="text-[11.5px] text-[var(--muted)]">Enroll or update in Eevee Desktop</span>
+                <span className="text-[11.5px] text-[var(--muted)]">
+                  {isDesktopApp ? 'Update Eevee Desktop to re-enroll' : 'Enroll or update in Eevee Desktop'}
+                </span>
               )}
 
               <Button

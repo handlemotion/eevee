@@ -6,6 +6,7 @@ import {
   deriveTaskTitle,
   formatCurrentTimeContext,
   isPlacesReflexToolName,
+  inferDeviceKind,
   isPrivateLanIpv4,
   isTimerReflexToolName,
   normalizeArtifactKind,
@@ -1319,12 +1320,6 @@ app.patch('/v1/settings', async (c) => {
   return c.json({ settings: next });
 });
 
-function inferDeviceKind(platform: string | null | undefined): 'computer' | 'tv' {
-  const p = String(platform || '').toLowerCase();
-  if (p.includes('webos') || p === 'tv' || p.startsWith('tv:')) return 'tv';
-  return 'computer';
-}
-
 async function loadLgTvKeys(env: Env, userId: string): Promise<Record<string, string>> {
   try {
     const raw = await getSecret(env, userId, 'LGTV_CLIENT_KEYS');
@@ -1530,7 +1525,12 @@ app.post('/v1/computers/register', async (c) => {
   const name = body.name?.trim() || 'My Computer';
   const platform = body.platform?.trim() || 'darwin';
   const kind = inferDeviceKind(platform);
-  const defaultCaps = kind === 'tv' ? ['tv', 'apps', 'wol', 'media'] : ['voice'];
+  const defaultCaps =
+    kind === 'tv'
+      ? ['tv', 'apps', 'wol', 'media']
+      : kind === 'mobile'
+        ? ['voice', 'mobile']
+        : ['voice'];
   const capabilities = JSON.stringify(Array.isArray(body.capabilities) ? body.capabilities : defaultCaps);
   const now = Date.now();
   const tvClientKey = kind === 'tv' && typeof body.tvClientKey === 'string' ? body.tvClientKey.trim() : '';
@@ -1875,12 +1875,13 @@ async function resolveDesktopComputerForTask(
 ): Promise<{ id: string; name: string; capabilities: string[]; lastSeenAt: number } | null> {
   const { results } = await db
     .prepare(
-      "select id, name, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' order by last_seen_at desc limit 5",
+      "select id, name, platform, capabilities, last_seen_at as lastSeenAt from computers where user_id = ? and platform not like 'webos%' order by last_seen_at desc limit 10",
     )
     .bind(userId)
-    .all<{ id: string; name: string; capabilities: string; lastSeenAt: number }>();
+    .all<{ id: string; name: string; platform: string | null; capabilities: string; lastSeenAt: number }>();
 
   const rows = (results ?? [])
+    .filter((r) => inferDeviceKind(r.platform) === 'computer')
     .map((r) => ({
       id: r.id,
       name: r.name,

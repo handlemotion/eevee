@@ -5,7 +5,7 @@
  * Kept strictly free of `cloudflare:workers` imports so Node unit tests can import it directly.
  */
 
-import { parseTaskStream, type AmbientWeather, type UserLocation } from '@eevee/shared';
+import { inferDeviceKind, parseTaskStream, type AmbientWeather, type UserLocation } from '@eevee/shared';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
 import { listAvailableInputNames } from '../inputs/store.js';
@@ -206,10 +206,6 @@ export function formatTvDevicesContext(input: {
   return `The user has a paired LG webOS TV (${names}) in Settings, but this session isn't connected to a local Eevee Desktop on the same Wi-Fi (required for direct LAN TV control). If they ask to control the TV, tell them to open Eevee Desktop on a computer on the same Wi-Fi to control it directly.`;
 }
 
-function isTvPlatform(platform: string | null | undefined): boolean {
-  const p = String(platform || '').toLowerCase();
-  return p.includes('webos') || p === 'tv' || p.startsWith('tv:');
-}
 
 async function resolveDesktopAndTvDevices(
   db: D1Database,
@@ -235,7 +231,8 @@ async function resolveDesktopAndTvDevices(
   const tvDevices: RegisteredTvSummary[] = [];
 
   for (const r of results ?? []) {
-    if (isTvPlatform(r.platform)) {
+    const kind = inferDeviceKind(r.platform);
+    if (kind === 'tv') {
       let parsedSettings: Record<string, unknown> = {};
       try {
         const raw = r.settingsJson ? (JSON.parse(r.settingsJson) as unknown) : null;
@@ -258,6 +255,7 @@ async function resolveDesktopAndTvDevices(
       }
       continue;
     }
+    if (kind === 'mobile') continue;
 
     let capabilities: string[] = [];
     try {

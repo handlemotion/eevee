@@ -29,6 +29,31 @@ export const EEVEE_LOCAL_BRIDGE_PORTS = [47821, 47822, 47823] as const;
 export const EEVEE_LOCAL_BRIDGE_DEFAULT_PORT = 47821;
 export const CLOUD_WORKER_CAPABILITY = 'cloud-worker';
 
+export type DeviceKind = 'computer' | 'tv' | 'mobile';
+
+/** Infers whether a registered device row is a desktop/cloud computer, a TV, or a mobile device. */
+export function inferDeviceKind(platform: string | null | undefined): DeviceKind {
+  const p = String(platform || '').toLowerCase();
+  if (p.includes('webos') || p === 'tv' || p.startsWith('tv:')) return 'tv';
+  if (
+    p === 'ios' ||
+    p.startsWith('ios-') ||
+    p.startsWith('ios:') ||
+    p === 'ipados' ||
+    p.startsWith('ipados-') ||
+    p === 'iphone' ||
+    p === 'ipad' ||
+    p === 'android' ||
+    p.startsWith('android-') ||
+    p.startsWith('android:') ||
+    p === 'mobile' ||
+    p.startsWith('mobile:')
+  ) {
+    return 'mobile';
+  }
+  return 'computer';
+}
+
 /** Returns true if a registered device represents Eevee's cloud machine. */
 export function isCloudWorkerDevice(device: {
   capabilities?: readonly string[] | null;

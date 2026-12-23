@@ -314,6 +314,13 @@ const COMPUTERS: SeedComputer[] = [
     ago: 15_000,
   },
   {
+    id: 'dev-computer-iphone',
+    name: 'iPhone',
+    platform: 'ios-pwa',
+    capabilities: ['voice', 'mobile'],
+    ago: 4 * MIN,
+  },
+  {
     id: 'dev-computer-cloud',
     name: "Eevee's Machine",
     platform: 'linux-vps',

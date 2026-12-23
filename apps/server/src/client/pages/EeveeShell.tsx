@@ -43,6 +43,7 @@ import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from '..
 import { notify } from '../components/Toast.js';
 import { controlLocalTv, getLocalBridgeStatus, type LocalBridgeStatus } from '../local-tv.js';
 import { startWebVoiceCall, type WebVoiceCallHandle } from '../lib/web-voice-call.js';
+import { startMobileDeviceHeartbeat } from '../lib/mobile-device.js';
 import { voiceErrorReason } from '../lib/voice-error.js';
 import { AppNav, SectionTabs, type AppNavSection } from '../components/AppNav.js';
 import type { SettingsTab } from './SettingsPage.js';
@@ -606,6 +607,11 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     mq.addEventListener('change', update);
     return () => mq.removeEventListener('change', update);
   }, [isDesktop]);
+
+  useEffect(() => {
+    if (isDesktop || !activeUser?.id) return;
+    return startMobileDeviceHeartbeat();
+  }, [isDesktop, activeUser?.id]);
 
   const [chatState, setChatState] = useState<DesktopChatSnapshot>({
     entries: [],
