@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/handlemotion/eevee/compare/desktop-v0.16.2...desktop-v0.17.0) (2026-12-23)
+
+
+### Features
+
+* **desktop:** copy debug info with a shortcut on macOS and Windows ([#61](https://github.com/handlemotion/eevee/issues/61)) ([b4f0d6e](https://github.com/handlemotion/eevee/commit/b4f0d6e9c8613eca31eea46f303fa1a6f8b323de))
+
 ## [0.16.2](https://github.com/handlemotion/eevee/compare/desktop-v0.16.1...desktop-v0.16.2) (2026-12-23)
 
 
