@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.2.0](https://github.com/handlemotion/eevee/compare/mobile-v1.1.0...mobile-v1.2.0) (2026-12-23)
+
+
+### Features
+
+* **payments,tasks,chat:** harden payment grants, 3DS durability, and PDF/file attachments ([80922df](https://github.com/handlemotion/eevee/commit/80922df8b858ad6808802cd3fca8ee4a9c21cd56))
+* **payments,tasks:** blind Vault payment approval card and task re-wake ([1a1cbb5](https://github.com/handlemotion/eevee/commit/1a1cbb571c928c927b4866f7368280f0f9bb8560))
+* **ui:** center-pull, subtle upscale, and smooth enter/exit for hold-to-focus message menu ([#82](https://github.com/handlemotion/eevee/issues/82)) ([d15bd32](https://github.com/handlemotion/eevee/commit/d15bd328d2e1508c8d85f4363c483928351ac684))
+* **ui:** Dorks image lightbox, peeking PDF preview, square composer thumbs, 24px card radius, and natural dev seed ([2d53524](https://github.com/handlemotion/eevee/commit/2d53524883529e43044173ba57047b2834a219cf))
+
+
+### Fixes
+
+* **mobile:** build @eevee/shared in eas-build-post-install for EAS builds ([#77](https://github.com/handlemotion/eevee/issues/77)) ([d7a4816](https://github.com/handlemotion/eevee/commit/d7a48164d4edfae8de653c248a7ff1f1b8c5a2a6))
+* **mobile:** fix swipe-to-reply activeOffsetX hijacking vertical and diagonal chat scroll ([#81](https://github.com/handlemotion/eevee/issues/81)) ([d0ef4fc](https://github.com/handlemotion/eevee/commit/d0ef4fc66de301329a9ace1733c9a574fa4e1267))
+
 ## [1.1.0](https://github.com/handlemotion/eevee/compare/mobile-v1.0.0...mobile-v1.1.0) (2026-12-23)
 
 
