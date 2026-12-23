@@ -818,7 +818,7 @@
 }
 .eevee-md code {
   font-family: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: 13px;
   padding: 1px 5px;
   border-radius: 5px;
   background: var(--btn-bg);

@@ -2235,7 +2235,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 <div
                   ref={threadContentRef}
                   style={{ paddingBottom: composerHeight + 16 }}
-                  className="mx-auto flex min-h-full w-full max-w-[680px] shrink-0 flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px]"
+                  className="mx-auto flex min-h-full w-full max-w-[600px] shrink-0 flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px]"
                 >
                   {conversation.length === 0 &&
                   pendingConfirmations.length === 0 &&
@@ -2511,7 +2511,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                     </div>
                   </div>
                 </div>
-                <div className="pointer-events-auto relative mx-auto w-full max-w-[680px] px-3 sm:px-6">
+                <div className="pointer-events-auto relative mx-auto w-full max-w-[600px] px-3 sm:px-6">
                   <ComposerCard
                     inputRef={inputRef}
                     value={draft}

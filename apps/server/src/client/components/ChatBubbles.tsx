@@ -6,7 +6,7 @@ import {
   type TaskStep,
   type TaskUpdateItem,
 } from '@eevee/shared';
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { MorphBubble } from './MorphBubble.js';
@@ -479,8 +479,8 @@ export const TaskBubble = memo(function TaskBubble({
         afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
-      {/* Never transition border-radius from 9999px (rounded-full) to 16px: 18px is already a
-          perfect pill at 36px height and interpolates 18px <-> 16px with zero corner cropping. */}
+      {/* Never transition border-radius from 9999px (rounded-full) to 16px: 23px is already a
+          perfect pill at 46px height and interpolates 23px <-> 16px with zero corner cropping. */}
       <SmoothResize
         animateWidth
         onSettled={() => {
@@ -491,9 +491,9 @@ export const TaskBubble = memo(function TaskBubble({
             ? `${CHAT_CARD_WIDTH_CLASS} border transition-[border-color,border-radius,background-color] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
                 inlineExpanded
                   ? 'rounded-[16px] border-[var(--card-border)] bg-[var(--canvas-bg)]'
-                  : 'rounded-[18px] border-transparent bg-[var(--canvas-bg)]'
+                  : 'rounded-[23px] border-transparent bg-[var(--canvas-bg)]'
               }`
-            : 'max-w-[86%] rounded-[18px] border border-transparent bg-transparent sm:max-w-[80%]'
+            : 'max-w-[86%] rounded-[23px] border border-transparent bg-transparent sm:max-w-[80%]'
         }
         overlay={
           <>
@@ -523,9 +523,9 @@ export const TaskBubble = memo(function TaskBubble({
                   else handleExpandInline();
                 }}
                 data-testid={`task-pill-${entry.taskId}`}
-                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pr-4 py-[9px] text-left text-[13.5px] leading-[1.3] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
+                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-full pr-4 py-3 text-left text-[15px] leading-[20px] font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${
                   isRunning ? 'pl-2.5' : 'pl-3.5 border border-white/[0.08]'
-                } ${inlineExpanded ? 'max-w-[calc(100%-42px)]' : 'max-w-full'}`}
+                } ${inlineExpanded ? 'max-w-[calc(100%-54px)]' : 'max-w-full'}`}
               >
                 {pillContent}
               </button>
@@ -537,9 +537,9 @@ export const TaskBubble = memo(function TaskBubble({
                   title="Minimize"
                   data-testid={`task-minimize-${entry.taskId}`}
                   onClick={handleMinimizeInline}
-                  className={`pointer-events-auto inline-flex h-[34px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-[#161618]/95 text-white/85 backdrop-blur-md transition-[width,opacity,transform,background-color,color] duration-200 hover:bg-[#222226] hover:text-white active:scale-[0.94] ${
+                  className={`pointer-events-auto inline-flex h-[46px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-[#161618]/95 text-white/85 backdrop-blur-md transition-[width,opacity,transform,background-color,color] duration-200 hover:bg-[#222226] hover:text-white active:scale-[0.94] ${
                     inlineExpanded
-                      ? 'w-[34px] scale-100 border border-white/[0.1] opacity-100'
+                      ? 'w-[46px] scale-100 border border-white/[0.1] opacity-100'
                       : 'pointer-events-none w-0 scale-75 border-0 opacity-0'
                   }`}
                 >
@@ -568,7 +568,7 @@ export const TaskBubble = memo(function TaskBubble({
         ) : (
           <div
             aria-hidden="true"
-            className={`pointer-events-none invisible inline-flex max-w-full items-center gap-2.5 pr-4 py-[9px] text-[13.5px] leading-[1.3] font-medium ${
+            className={`pointer-events-none invisible inline-flex max-w-full items-center gap-2.5 pr-4 py-3 text-[15px] leading-[20px] font-medium ${
               isRunning ? 'pl-2.5' : 'pl-3.5 border border-transparent'
             }`}
           >
@@ -583,6 +583,48 @@ export const TaskBubble = memo(function TaskBubble({
 
 function formatTimestamp(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+/** Message rows clip their paint (content-visibility), so they widen into the side gutters to fit the hover time. */
+const MESSAGE_ROW_CLASS = 'chat-row -mx-3.5 px-3.5 md:-mx-20 md:px-20';
+
+const MESSAGE_BUBBLE_CLASS = 'max-w-full break-words rounded-[24px] p-4 text-[15px] leading-[20px]';
+
+/**
+ * A message plus its date and time, revealed on hover: outside the column on the sender's side,
+ * or in the free space across from the bubble when the window has no gutters.
+ */
+function MessageWithTime({
+  side,
+  at,
+  children,
+}: {
+  side: 'left' | 'right';
+  at: number;
+  children: ReactNode;
+}) {
+  const date = new Date(at);
+  return (
+    <div
+      className={`group/message relative flex max-w-[86%] flex-col sm:max-w-[80%] ${
+        side === 'left' ? 'items-start' : 'items-end'
+      }`}
+    >
+      {children}
+      <div
+        className={`pointer-events-none absolute top-1/2 -translate-y-1/2 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 ${
+          side === 'left'
+            ? 'left-full ml-3 text-left md:right-full md:left-auto md:mr-4 md:ml-0 md:text-right'
+            : 'right-full mr-3 text-right md:right-auto md:left-full md:mr-0 md:ml-4 md:text-left'
+        }`}
+      >
+        <span className="block opacity-70">
+          {date.toLocaleDateString([], { month: 'short', day: 'numeric' })}
+        </span>
+        <span className="block">{formatTimestamp(at)}</span>
+      </div>
+    </div>
+  );
 }
 
 function formatDurationMs(durationMs: number): string {
@@ -646,34 +688,35 @@ export const UserBubble = memo(function UserBubble({
 }) {
   return (
     <div
-      className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex flex-col items-end ${
+      className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}flex flex-col items-end ${
         afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
-      {entry.attachments && entry.attachments.length > 0 ? (
-        <div className="mb-2 flex flex-wrap justify-end gap-2">
-          {entry.attachments.map((att) => (
-            <img
-              key={att.id}
-              src={`data:${att.mimeType};base64,${att.dataBase64}`}
-              alt={att.name}
-              loading="lazy"
-              decoding="async"
-              className="max-h-[180px] max-w-[260px] rounded-[16px] object-cover"
-            />
-          ))}
-        </div>
-      ) : null}
+      <MessageWithTime side="right" at={entry.at}>
+        {entry.attachments && entry.attachments.length > 0 ? (
+          <div className={`${entry.text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
+            {entry.attachments.map((att) => (
+              <img
+                key={att.id}
+                src={`data:${att.mimeType};base64,${att.dataBase64}`}
+                alt={att.name}
+                loading="lazy"
+                decoding="async"
+                className="max-h-[180px] max-w-[260px] rounded-[16px] object-cover"
+              />
+            ))}
+          </div>
+        ) : null}
 
-      {entry.text ? (
-        <div
-          data-selectable
-          title={formatTimestamp(entry.at)}
-          className="max-w-[86%] whitespace-pre-wrap break-words rounded-[20px] bg-[var(--user-bubble)] px-4 py-2 text-[14px] leading-[1.4286] text-[var(--user-bubble-fg)] sm:max-w-[80%]"
-        >
-          {entry.text}
-        </div>
-      ) : null}
+        {entry.text ? (
+          <div
+            data-selectable
+            className={`${MESSAGE_BUBBLE_CLASS} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
+          >
+            {entry.text}
+          </div>
+        ) : null}
+      </MessageWithTime>
     </div>
   );
 });
@@ -692,7 +735,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   onBubbleClick: (event: MouseEvent<HTMLDivElement>) => void;
 }) {
   const html = useMemo(() => (entry.text ? renderChatText(entry.text) : ''), [entry.text]);
-  const bubbleClass = `max-w-[86%] break-words rounded-[20px] px-4 py-2 text-[14px] leading-[1.4286] sm:max-w-[80%] ${
+  const bubbleClass = `${MESSAGE_BUBBLE_CLASS} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
       : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
@@ -719,34 +762,35 @@ export const AssistantBubble = memo(function AssistantBubble({
 
   return (
     <div
-      className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex flex-col items-start ${
+      className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}flex flex-col items-start ${
         afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
-      {images.length > 0 ? (
-        <div className={`${hasTextBubble ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
-          {images.map((img) => (
-            <AssistantImageAttachment key={img.id} image={img} />
-          ))}
-        </div>
-      ) : null}
-
-      {hasTextBubble ? (
-        entry.streaming ? (
-          <MorphBubble
-            morphKey={entry.error ? 'error' : !entry.text ? 'typing' : 'text'}
-            data-selectable
-            title={formatTimestamp(entry.at)}
-            className={bubbleClass}
-          >
-            {body}
-          </MorphBubble>
-        ) : (
-          <div data-selectable title={formatTimestamp(entry.at)} className={bubbleClass}>
-            {body}
+      <MessageWithTime side="left" at={entry.at}>
+        {images.length > 0 ? (
+          <div className={`${hasTextBubble ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
+            {images.map((img) => (
+              <AssistantImageAttachment key={img.id} image={img} />
+            ))}
           </div>
-        )
-      ) : null}
+        ) : null}
+
+        {hasTextBubble ? (
+          entry.streaming ? (
+            <MorphBubble
+              morphKey={entry.error ? 'error' : !entry.text ? 'typing' : 'text'}
+              data-selectable
+              className={bubbleClass}
+            >
+              {body}
+            </MorphBubble>
+          ) : (
+            <div data-selectable className={bubbleClass}>
+              {body}
+            </div>
+          )
+        ) : null}
+      </MessageWithTime>
     </div>
   );
 });
