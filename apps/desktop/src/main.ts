@@ -236,6 +236,7 @@ let tvDiscoveryInitialTimer: NodeJS.Timeout | undefined;
 let cachedDiscoveredTvs: DiscoveredTv[] = [];
 let lastSyncedTvsKey = '';
 let signInInFlight: Promise<{ ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }> | undefined;
+let cancelSignInInFlight: (() => void) | undefined;
 let isQuitting = false;
 let pendingCache: Awaited<ReturnType<BackendClient['pendingConfirmations']>>['confirmations'] = [];
 
@@ -837,8 +838,12 @@ function handleCloudSignOut(): void {
   sendToRenderer('granola:api-key-changed', status);
 }
 
-function startCloudSignIn(): Promise<{ ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }> {
-  if (signInInFlight !== undefined) return signInInFlight;
+function startCloudSignIn(
+  provider?: 'apple' | 'google' | 'github',
+): Promise<{ ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }> {
+  if (cancelSignInInFlight !== undefined) {
+    cancelSignInInFlight();
+  }
 
   const verifier = randomBytes(32).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -846,6 +851,19 @@ function startCloudSignIn(): Promise<{ ok: boolean; status: ReturnType<DesktopSt
   const baseUrl = store.getSettings().backendUrl.replace(/\/+$/, '');
 
   const promise = new Promise<{ ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }>((resolve) => {
+    let settled = false;
+    const finish = (result: { ok: boolean; status: ReturnType<DesktopStore['getApiKeyStatus']>; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      try {
+        server.close();
+      } catch {
+        // Ignore close errors
+      }
+      resolve(result);
+    };
+
     const server = createServer(async (req, res) => {
       try {
         const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -857,10 +875,9 @@ function startCloudSignIn(): Promise<{ ok: boolean; status: ReturnType<DesktopSt
         const code = url.searchParams.get('code') ?? '';
         const gotState = url.searchParams.get('state') ?? '';
         if (!code || gotState !== state) {
-          res.writeHead(400, { 'content-type': 'text/html' });
+          res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' });
           res.end('<h3>Sign-in failed</h3><p>Invalid state or missing code.</p>');
-          server.close();
-          resolve({ ok: false, status: store.getApiKeyStatus(), error: 'Invalid sign-in callback.' });
+          finish({ ok: false, status: store.getApiKeyStatus(), error: 'Invalid sign-in callback.' });
           return;
         }
         const exchanged = await backend.exchangeDesktopCode(code, verifier);
@@ -875,21 +892,39 @@ function startCloudSignIn(): Promise<{ ok: boolean; status: ReturnType<DesktopSt
         computerTaskRunner?.start();
         chatService?.startCloudSync();
         void registerAndSyncCloudConfig();
-        res.writeHead(200, { 'content-type': 'text/html' });
-        res.end('<h3>Signed in to Eevee</h3><p>You can close this tab and return to the app.</p>');
-        server.close();
-        resolve({ ok: true, status });
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(
+          '<!doctype html><meta charset="utf-8"><title>Signed in to Eevee</title>' +
+            '<body style="font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;color:#111;background:#fafafa">' +
+            '<div style="text-align:center"><h3 style="margin:0 0 6px;font-weight:500">Signed in to Eevee</h3>' +
+            '<p style="margin:0;color:#666;font-size:14px">You can close this tab and return to the app.</p></div></body>',
+        );
+        if (process.platform === 'darwin') {
+          app.focus({ steal: true });
+        }
+        if (chatWindow && !chatWindow.isDestroyed() && chatWindow.isVisible()) {
+          chatWindow.focus();
+        }
+        finish({ ok: true, status });
       } catch (error) {
-        res.writeHead(500, { 'content-type': 'text/html' });
+        res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' });
         res.end('<h3>Sign-in error</h3>');
-        server.close();
-        resolve({
+        finish({
           ok: false,
           status: store.getApiKeyStatus(),
           error: error instanceof Error ? error.message : String(error),
         });
       }
     });
+
+    const timeout = setTimeout(() => {
+      finish({ ok: false, status: store.getApiKeyStatus(), error: 'Cloud sign-in timed out.' });
+    }, 5 * 60_000);
+    timeout.unref();
+
+    cancelSignInInFlight = () => {
+      finish({ ok: false, status: store.getApiKeyStatus(), error: 'Sign-in restarted.' });
+    };
 
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
@@ -899,18 +934,19 @@ function startCloudSignIn(): Promise<{ ok: boolean; status: ReturnType<DesktopSt
       startUrl.searchParams.set('redirect_uri', redirectUri);
       startUrl.searchParams.set('state', state);
       startUrl.searchParams.set('code_challenge', challenge);
+      if (provider === 'apple' || provider === 'google' || provider === 'github') {
+        startUrl.searchParams.set('provider', provider);
+      }
       void shell.openExternal(startUrl.toString());
     });
-
-    setTimeout(() => {
-      server.close();
-      resolve({ ok: false, status: store.getApiKeyStatus(), error: 'Cloud sign-in timed out.' });
-    }, 5 * 60_000).unref();
   });
 
   signInInFlight = promise;
   void promise.finally(() => {
-    signInInFlight = undefined;
+    if (signInInFlight === promise) {
+      signInInFlight = undefined;
+      cancelSignInInFlight = undefined;
+    }
   });
   return promise;
 }
@@ -1722,7 +1758,9 @@ function registerIpcHandlers(): void {
     return { ok: true, status };
   });
 
-  ipcMain.handle('granola:sign-in-cloud', () => startCloudSignIn());
+  ipcMain.handle('granola:sign-in-cloud', (_e, provider?: 'apple' | 'google' | 'github') =>
+    startCloudSignIn(provider),
+  );
 
   ipcMain.handle('granola:sign-out-cloud', () => {
     handleCloudSignOut();

@@ -178,7 +178,7 @@ const bridge: GranolaBridge = {
   toggleMute: () => ipcRenderer.send('granola:toggle-mute-req'),
   openSettings: (tab) => ipcRenderer.send('granola:open-settings-req', tab),
   apiFetch: (path, init) => ipcRenderer.invoke('granola:api-fetch', { path, init }),
-  signInCloud: () => ipcRenderer.invoke('granola:sign-in-cloud'),
+  signInCloud: (provider) => ipcRenderer.invoke('granola:sign-in-cloud', provider),
   signOutCloud: () => ipcRenderer.invoke('granola:sign-out-cloud'),
   onChatUpdated: (handler) => {
     const listener = (_event: unknown, state: ChatStateSnapshot) => handler(state);

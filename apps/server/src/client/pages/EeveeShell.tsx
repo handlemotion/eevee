@@ -200,7 +200,7 @@ interface DesktopBridge {
   toggleMute(): void;
   decide(confirmationId: string, decision: 'approved' | 'denied'): Promise<{ executed: boolean }>;
   installOrOpenUpdate?(): Promise<void>;
-  signInCloud?(): Promise<{ ok: boolean; error?: string }>;
+  signInCloud?(provider?: 'apple' | 'google' | 'github'): Promise<{ ok: boolean; error?: string }>;
   signOutCloud?(): Promise<void>;
   onChatUpdated(handler: (state: DesktopChatSnapshot) => void): () => void;
   onComposerFocus(handler: (opts?: { expandHistory?: boolean }) => void): () => void;
@@ -2245,16 +2245,51 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                   Sign in to manage Connections, Vault, and synced devices.
                 </div>
                 {bridge?.signInCloud ? (
-                  <Button
-                    variant="primary"
-                    disabled={signingInCloud}
-                    onClick={() => {
-                      setSigningInCloud(true);
-                      void bridge.signInCloud?.().finally(() => setSigningInCloud(false));
-                    }}
-                  >
-                    {signingInCloud ? 'Signing in…' : 'Sign in'}
-                  </Button>
+                  <div className="mt-1 flex w-full max-w-[260px] flex-col gap-2">
+                    {(
+                      [
+                        { id: 'apple', label: 'Continue with Apple' },
+                        { id: 'google', label: 'Continue with Google' },
+                        { id: 'github', label: 'Continue with GitHub' },
+                      ] as const
+                    ).map((provider) => (
+                      <Button
+                        key={provider.id}
+                        variant="outline"
+                        disabled={signingInCloud}
+                        onClick={() => {
+                          setSigningInCloud(true);
+                          void bridge
+                            .signInCloud?.(provider.id)
+                            .then((res) => {
+                              if (res && !res.ok && res.error && res.error !== 'Sign-in restarted.') {
+                                notify.error('Sign-in failed', { description: res.error });
+                              }
+                            })
+                            .finally(() => setSigningInCloud(false));
+                        }}
+                      >
+                        {provider.label}
+                      </Button>
+                    ))}
+                    <Button
+                      variant="outline"
+                      disabled={signingInCloud}
+                      onClick={() => {
+                        setSigningInCloud(true);
+                        void bridge
+                          .signInCloud?.()
+                          .then((res) => {
+                            if (res && !res.ok && res.error && res.error !== 'Sign-in restarted.') {
+                              notify.error('Sign-in failed', { description: res.error });
+                            }
+                          })
+                          .finally(() => setSigningInCloud(false));
+                      }}
+                    >
+                      {signingInCloud ? 'Waiting for browser…' : 'Continue with email'}
+                    </Button>
+                  </div>
                 ) : null}
               </div>
             ) : null}

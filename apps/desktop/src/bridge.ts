@@ -198,7 +198,7 @@ export interface GranolaBridge {
     path: string,
     init?: { method?: string; body?: string; headers?: Record<string, string> },
   ): Promise<{ ok: boolean; status: number; bodyText: string }>;
-  signInCloud(): Promise<{ ok: boolean; error?: string }>;
+  signInCloud(provider?: 'apple' | 'google' | 'github'): Promise<{ ok: boolean; error?: string }>;
   signOutCloud(): Promise<void>;
   onChatUpdated(handler: (state: ChatStateSnapshot) => void): () => void;
   onComposerFocus(handler: (opts?: { expandHistory?: boolean }) => void): () => void;
