@@ -27,7 +27,7 @@
   --user-avatar-bg: rgba(255, 255, 255, 0.11);
 
   /* Flat basic message fills (no drop shadows, no borders) */
-  --user-bubble: #1881e4;
+  --user-bubble: #0a84ff;
   --user-bubble-fg: #ffffff;
   --dork-bubble: #2d2d32;
   --dork-bubble-fg: rgba(255, 255, 255, 0.92);
@@ -65,7 +65,7 @@
     --composer-border: rgba(0, 0, 0, 0.09);
     --composer-border-focus: rgba(0, 0, 0, 0.18);
     --user-avatar-bg: #e3e3e3;
-    --user-bubble: #1881e4;
+    --user-bubble: #0a84ff;
     --user-bubble-fg: #ffffff;
     --dork-bubble: #f2f2f4;
     --dork-bubble-fg: #141416;
@@ -101,7 +101,7 @@
   --composer-border: rgba(0, 0, 0, 0.09);
   --composer-border-focus: rgba(0, 0, 0, 0.18);
   --user-avatar-bg: #e3e3e3;
-  --user-bubble: #1881e4;
+  --user-bubble: #0a84ff;
   --user-bubble-fg: #ffffff;
   --dork-bubble: #f2f2f4;
   --dork-bubble-fg: #141416;

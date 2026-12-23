@@ -99,6 +99,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
           onEndReachedThreshold={0.6}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
           automaticallyAdjustsScrollIndicatorInsets={false}
           scrollIndicatorInsets={{ top: footerHeight, bottom: insets.top + HEADER }}
           contentContainerStyle={{
@@ -213,10 +214,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
                   alignItems: 'center',
                   justifyContent: 'center',
                   borderRadius: 17,
-                  borderWidth: 1,
-                  borderColor: colors.composerBorder,
-                  backgroundColor: colors.surfaceElevated,
-                  boxShadow: colors.shadow,
+                  backgroundColor: colors.sendDisabledBg,
                 }}
               >
                 <ArrowDownIcon size={17} color={colors.text} />
@@ -242,10 +240,10 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         <MessageMenu
           held={held}
           onReply={() => {
-            const { entry } = held;
+            const { entry, frame } = held;
             const root = entry.replyTo ?? toReplyTo({ id: entry.id, role: entry.kind, text: entry.text });
             closeMenu();
-            setActiveThread({ root, autoFocus: true });
+            setActiveThread({ root, autoFocus: true, originY: frame.y });
           }}
           onCopy={() => {
             void Clipboard.setStringAsync(messageCopyText(held.entry.kind, held.entry.text));

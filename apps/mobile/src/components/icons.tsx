@@ -1,4 +1,5 @@
 /** The Central Icons the app uses: filled for settings rows and actions, outlined for small utilities. */
+export { IconArrowCornerUpLeft as ReplyFilledIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconArrowCornerUpLeft';
 export { IconBrain1 as BrainIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconBrain1';
 export { IconBubble2 as ChatIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconBubble2';
 export { IconCall as CallIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconCall';
