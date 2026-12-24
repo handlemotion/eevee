@@ -3,6 +3,7 @@
  * Mirrors handlemotion/dorks's `brain_artifacts` pattern and supports binary/PDF delivery into chat.
  */
 
+import { ensureD1Columns } from '../db-schema.js';
 import {
   deriveTaskTitle,
   FINAL_SCREEN_KEY,
@@ -49,8 +50,10 @@ const ensuredArtifactDbs = new WeakSet<D1Database>();
 
 async function ensureArtifactColumns(db: D1Database): Promise<void> {
   if (ensuredArtifactDbs.has(db)) return;
-  await db.prepare('alter table task_artifacts add column size_bytes integer').run().catch(() => {});
-  await db.prepare('alter table task_artifacts add column r2_key text').run().catch(() => {});
+  await ensureD1Columns(db, 'task_artifacts', [
+    ['size_bytes', 'integer'],
+    ['r2_key', 'text'],
+  ]);
   ensuredArtifactDbs.add(db);
 }
 

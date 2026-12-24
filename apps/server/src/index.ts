@@ -1,3 +1,4 @@
+import { ensureD1Columns } from './db-schema.js';
 import {
   LIVE_INTERACTIONS_API_BASE,
   SEND_CHAT_MESSAGE_TOOL_NAME,
@@ -3659,10 +3660,7 @@ async function ensureChatMessagesTable(db: D1Database): Promise<void> {
       )`,
     )
     .run();
-  await db
-    .prepare('alter table chat_messages add column meta_json text')
-    .run()
-    .catch(() => {});
+  await ensureD1Columns(db, 'chat_messages', [['meta_json', 'text']]);
   await db
     .prepare(
       `create index if not exists idx_chat_messages_user_created

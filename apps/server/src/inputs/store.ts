@@ -6,6 +6,7 @@
 // chat history, or model context. They are only decrypted server-side for the user's
 // own isolated task sandboxes (or for redaction in TaskCoordinator).
 
+import { ensureD1Columns } from '../db-schema.js';
 import {
   buildAllowedPaymentHosts,
   INPUT_NAME,
@@ -110,10 +111,7 @@ export async function ensureInputTables(db: D1Database): Promise<void> {
       )`,
     )
     .run();
-  await db
-    .prepare('alter table input_requests add column payment_json text')
-    .run()
-    .catch(() => {});
+  await ensureD1Columns(db, 'input_requests', [['payment_json', 'text']]);
   await db
     .prepare(
       `create table if not exists input_values (
