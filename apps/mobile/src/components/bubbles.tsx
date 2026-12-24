@@ -344,7 +344,7 @@ function AssistantBubble({ entry }: { entry: AssistantEntry }) {
         <ChatFile key={file.id} file={file} />
       ))}
       {links.map((link) => (
-        <ChatLink key={link.id} link={link} featured={links.length === 1} />
+        <ChatLink key={link.id} link={link} />
       ))}
       {entry.error ? (
         <View style={[bubble, { maxWidth: '86%', backgroundColor: colors.errorBubble }]}>

@@ -80,14 +80,14 @@ export const UI_COLORS = { dark, light } as const;
 
 /** Message text is a step larger on the phone, which is read at arm's length and has no zoom. */
 export const MESSAGE_TEXT = {
-  desktop: { fontSize: 15, lineHeight: 22 },
-  phone: { fontSize: 16, lineHeight: 23 },
+  desktop: { fontSize: 15, lineHeight: 21 },
+  phone: { fontSize: 16, lineHeight: 22 },
 } as const;
 
-/** Vertical rhythm inside a message bubble so multi-line replies and bullet lists scan cleanly. */
+/** Vertical rhythm inside a message bubble: tight like a text, with subtle separation for lists. */
 export const MESSAGE_TYPOGRAPHY = {
-  desktop: { paragraphGap: 10, introToListGap: 6, listItemGap: 6 },
-  phone: { paragraphGap: 12, introToListGap: 6, listItemGap: 8 },
+  desktop: { paragraphGap: 8, introToListGap: 4, listItemGap: 4 },
+  phone: { paragraphGap: 9, introToListGap: 4, listItemGap: 5 },
 } as const;
 
 export const MESSAGE_BUBBLE = { paddingX: 16, paddingY: 14, borderRadius: 24 } as const;

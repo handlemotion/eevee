@@ -20,7 +20,6 @@ export { IconArrowCornerUpLeft as ReplyIcon } from '@central-icons-react-native/
 export { IconArrowDown as ArrowDownIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowDown';
 export { IconArrowRight as ArrowRightIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowRight';
 export { IconArrowUp as ArrowUpIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowUp';
-export { IconArrowUpRight as ArrowUpRightIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowUpRight';
 export { IconCheckmark2Small as CheckIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconCheckmark2Small';
 export { IconChevronRightSmall as ChevronRightIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconChevronRightSmall';
 export { IconCrossSmall as CrossIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconCrossSmall';

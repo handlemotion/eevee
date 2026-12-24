@@ -805,10 +805,10 @@
 .eevee-md p,
 .eevee-md ul,
 .eevee-md ol {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
 }
 .eevee-md .eevee-list-intro {
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 .eevee-md ul,
 .eevee-md ol {
@@ -824,7 +824,7 @@
   margin: 0;
 }
 .eevee-md li + li {
-  margin-top: 6px;
+  margin-top: 4px;
 }
 .eevee-md li::marker {
   color: var(--muted);

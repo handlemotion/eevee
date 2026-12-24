@@ -111,15 +111,6 @@ const RESPEAKER_OG_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
   </svg>`,
 )}`;
 
-const ESP32_OG_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" font-family="system-ui,sans-serif">
-    <rect width="240" height="240" fill="#18181b"/>
-    <rect x="44" y="56" width="152" height="128" rx="16" fill="#27272a" stroke="#52525b" stroke-width="2"/>
-    <rect x="74" y="84" width="92" height="72" rx="8" fill="#09090b" stroke="#71717a"/>
-    <text x="120" y="126" text-anchor="middle" font-size="16" font-weight="700" fill="#f4f4f5">ESP32-S3</text>
-  </svg>`,
-)}`;
-
 /** Natural, chronologically ordered conversation showcasing images, PDFs, links, tasks, MCP, and payments. */
 const MESSAGES: SeedMessage[] = [
   {
@@ -200,9 +191,8 @@ const MESSAGES: SeedMessage[] = [
           id: 'seed-link-esp32',
           url: 'https://www.amazon.com.mx/s?k=ESP32-S3-N16R8',
           title: 'ESP32-S3-N16R8 Dev Board + INMP441 I2S Mic + MAX98357A Amp',
-          description: 'Compact budget voice kit parts (~$22 USD total)',
+          description: 'Compact budget voice kit parts (~$22 USD total) ready for a custom enclosure.',
           siteName: 'Amazon Mexico',
-          imageUrl: ESP32_OG_SVG,
         },
       ],
     },

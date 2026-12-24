@@ -1,6 +1,5 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
 import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
-import { IconArrowUpRight } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowUpRight';
 import { IconGlobe } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconGlobe';
 import {
   deriveTaskTitle,
@@ -205,24 +204,31 @@ function isSafeLinkImage(src: string | undefined): src is string {
   return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
 }
 
-export function AssistantLinkAttachment({
-  link,
-  featured = false,
-}: {
-  link: ChatLinkAttachment;
-  featured?: boolean;
-}) {
+/**
+ * Open Graph link preview attachment card adapted to Eevee's 24px card surface and Geist typography.
+ * - With an OG image: slightly inset 1.91:1 image with concentric 18px corners on a white backdrop
+ *   (keeping transparent light-mode OG art legible in dark mode), followed by title and domain.
+ * - Without an OG image (or if the image fails to load): clean single-row card with a circular
+ *   favicon/globe badge, truncated title, and site · domain subtitle.
+ */
+export function AssistantLinkAttachment({ link }: { link: ChatLinkAttachment }) {
   const [imageFailed, setImageFailed] = useState(false);
+  const [faviconFailed, setFaviconFailed] = useState(false);
+
   useEffect(() => {
     setImageFailed(false);
   }, [link.imageUrl]);
 
-  const host = linkHostOf(link.url);
-  const siteLabel = link.siteName?.trim() || host;
-  const hasImage = !imageFailed && isSafeLinkImage(link.imageUrl);
-  const showHero = featured && hasImage;
-  const faviconTarget = link.faviconUrl || link.url;
-  const cardWidthClass = `${CHAT_CARD_WIDTH_CLASS} sm:w-[380px]`;
+  useEffect(() => {
+    setFaviconFailed(false);
+  }, [link.faviconUrl, link.url]);
+
+  const domain = linkHostOf(link.url);
+  const rawSite = link.siteName?.trim();
+  const site = rawSite && rawSite.toLowerCase() !== domain.toLowerCase() ? rawSite : undefined;
+  const subtitle = site ? `${site} · ${domain}` : domain;
+  const picture = !imageFailed && isSafeLinkImage(link.imageUrl) ? link.imageUrl : undefined;
+  const explicitFavicon = !faviconFailed && isSafeLinkImage(link.faviconUrl) ? link.faviconUrl : undefined;
 
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     if (isDesktopApp()) {
@@ -231,7 +237,7 @@ export function AssistantLinkAttachment({
     }
   };
 
-  if (showHero) {
+  if (!picture) {
     return (
       <a
         href={link.url}
@@ -239,48 +245,41 @@ export function AssistantLinkAttachment({
         rel="noopener noreferrer"
         onClick={handleClick}
         data-testid="chat-link-attachment"
-        data-link-layout="hero"
-        className={`group/link ${cardWidthClass} ${CHAT_CARD_SURFACE_CLASS} block overflow-hidden text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
+        data-link-layout="row"
+        className={`group/link ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex min-w-0 items-center gap-3 overflow-hidden px-3.5 py-3 text-left text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
       >
-        <div className="relative aspect-[1.91/1] max-h-[180px] w-full overflow-hidden border-b border-[var(--row-divider)] bg-[var(--dork-bubble)]">
-          <img
-            src={link.imageUrl}
-            alt={link.title}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            draggable={false}
-            onError={() => setImageFailed(true)}
-            className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover/link:scale-[1.015]"
-          />
-        </div>
-        <div className="flex items-start gap-3 px-4 py-3">
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[1.3] text-[var(--muted)]">
-              <ServiceFavicon
-                url={faviconTarget}
-                size={14}
-                className="rounded-[3px]"
-                fallback={<IconGlobe size={13} aria-hidden="true" className="shrink-0 opacity-75" />}
-              />
-              <span className="truncate">{siteLabel}</span>
-            </span>
-            <span className="line-clamp-2 text-[14px] font-medium leading-[1.35] text-[var(--ink)]">
-              {link.title}
-            </span>
-            {link.description ? (
-              <span className="line-clamp-2 text-[12.5px] leading-[1.4] text-[var(--muted)]">
-                {link.description}
-              </span>
-            ) : null}
-          </div>
-          <span
-            aria-hidden="true"
-            className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--muted)] transition-colors group-hover/link:bg-[var(--row-hover)] group-hover/link:text-[var(--ink)]"
-          >
-            <IconArrowUpRight size={15} />
+        <span
+          aria-hidden="true"
+          className="inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--btn-bg)] text-[var(--muted)]"
+        >
+          {explicitFavicon ? (
+            <img
+              src={explicitFavicon}
+              width={20}
+              height={20}
+              alt=""
+              draggable={false}
+              referrerPolicy="no-referrer"
+              onError={() => setFaviconFailed(true)}
+              className="block size-5 rounded-[4px] object-contain"
+            />
+          ) : (
+            <ServiceFavicon
+              url={link.url}
+              size={20}
+              className="rounded-[4px]"
+              fallback={<IconGlobe size={17} aria-hidden="true" />}
+            />
+          )}
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-[14px] font-medium leading-[1.35] text-[var(--ink)]">
+            {link.title}
           </span>
-        </div>
+          <span className="truncate text-[12.5px] leading-[1.35] text-[var(--muted)]">
+            {subtitle}
+          </span>
+        </span>
       </a>
     );
   }
@@ -292,68 +291,35 @@ export function AssistantLinkAttachment({
       rel="noopener noreferrer"
       onClick={handleClick}
       data-testid="chat-link-attachment"
-      data-link-layout="compact"
-      className={`group/link ${cardWidthClass} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-3 overflow-hidden px-3.5 py-2.5 text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
+      data-link-layout="image"
+      className={`group/link ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex min-w-0 flex-col overflow-hidden text-left text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
     >
-      {hasImage ? (
-        <span className="relative size-[48px] shrink-0 overflow-hidden rounded-[12px] border border-[var(--card-border)] bg-[var(--dork-bubble)]">
+      <span className="block px-1.5 pt-1.5">
+        <span className="relative block aspect-[1.91/1] w-full overflow-hidden rounded-[18px]">
           <img
-            src={link.imageUrl}
+            src={picture}
             alt=""
-            aria-hidden="true"
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
             draggable={false}
             onError={() => setImageFailed(true)}
-            className="h-full w-full object-cover"
+            className="block h-full w-full bg-white object-cover"
           />
-        </span>
-      ) : (
-        <span
-          aria-hidden="true"
-          className="inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
-        >
-          <ServiceFavicon
-            url={faviconTarget}
-            size={20}
-            className="rounded-[5px]"
-            fallback={<IconGlobe size={17} aria-hidden="true" />}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-[18px] border border-[var(--card-border)]"
           />
-        </span>
-      )}
-
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span
-          className={`${
-            link.description ? 'truncate' : 'line-clamp-2'
-          } text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]`}
-        >
-          {link.title}
-        </span>
-        {link.description ? (
-          <span className="truncate text-[12px] leading-[1.35] text-[var(--muted)]">
-            {link.description}
-          </span>
-        ) : null}
-        <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[1.3] text-[var(--muted)]">
-          {hasImage ? (
-            <ServiceFavicon
-              url={faviconTarget}
-              size={12}
-              className="rounded-[3px]"
-              fallback={<IconGlobe size={11} aria-hidden="true" className="shrink-0 opacity-75" />}
-            />
-          ) : null}
-          <span className="truncate">{siteLabel}</span>
         </span>
       </span>
-
-      <span
-        aria-hidden="true"
-        className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--muted)] transition-colors group-hover/link:bg-[var(--row-hover)] group-hover/link:text-[var(--ink)]"
-      >
-        <IconArrowUpRight size={15} />
+      <span className="flex min-w-0 flex-col gap-1 px-4 pt-2.5 pb-3.5">
+        <span className="line-clamp-2 text-[14px] font-medium leading-[1.35] text-[var(--ink)] [overflow-wrap:anywhere]">
+          {link.title}
+        </span>
+        <span className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[1.35] text-[var(--muted)]">
+          <IconGlobe size={13} aria-hidden="true" className="shrink-0 opacity-80" />
+          <span className="truncate">{subtitle}</span>
+        </span>
       </span>
     </a>
   );
@@ -1164,7 +1130,7 @@ export const AssistantBubble = memo(function AssistantBubble({
       {links.length > 0 ? (
         <div className={`${hasTextBubble || images.length > 0 || files.length > 0 ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
           {links.map((link) => (
-            <AssistantLinkAttachment key={link.id} link={link} featured={links.length === 1} />
+            <AssistantLinkAttachment key={link.id} link={link} />
           ))}
         </div>
       ) : null}

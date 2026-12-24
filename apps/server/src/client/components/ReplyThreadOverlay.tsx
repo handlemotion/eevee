@@ -305,11 +305,7 @@ export function ReplyThreadOverlay({
                   {entry.kind === 'assistant' && entry.meta?.links && entry.meta.links.length > 0 ? (
                     <div className={`${entry.text ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
                       {entry.meta.links.map((link) => (
-                        <AssistantLinkAttachment
-                          key={link.id}
-                          link={link}
-                          featured={entry.meta!.links!.length === 1}
-                        />
+                        <AssistantLinkAttachment key={link.id} link={link} />
                       ))}
                     </div>
                   ) : null}

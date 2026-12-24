@@ -3,35 +3,52 @@ import { Image } from 'expo-image';
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useTheme } from '@/theme';
-import { ArrowUpRightIcon, GlobeIcon } from './icons';
-import { Favicon, Txt } from './kit';
+import { GlobeIcon } from './icons';
+import { Txt } from './kit';
 import { PressableScale } from './pressable-scale';
 import { openLink } from './rich-text';
+
+const OG_IMAGE_INSET = 6;
+const OG_IMAGE_RADIUS = MESSAGE_BUBBLE.borderRadius - OG_IMAGE_INSET;
 
 function isSafeLinkImage(src: string | undefined): src is string {
   return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
 }
 
 /**
- * An Open Graph link preview attachment card sent by Eevee.
- * Matches ChatFile's 24px continuous card surface: full-bleed OG banner when featured
- * (single link with an image), or a compact horizontal OG thumbnail row for multi-link sets.
+ * Open Graph link preview attachment card adapted to Eevee's 24px continuous card surface.
+ * - With an OG image: slightly inset 1.91:1 image with concentric 18px corners on a white
+ *   backdrop (keeping transparent light-page artwork legible in dark mode), followed by title and domain.
+ * - Without an OG image (or if the image fails to load): clean single-row card with a circular
+ *   favicon/globe badge, truncated title, and site · domain subtitle.
  */
-export function ChatLink({ link, featured = false }: { link: ChatLinkAttachment; featured?: boolean }) {
+export function ChatLink({ link }: { link: ChatLinkAttachment }) {
   const { colors } = useTheme();
   const [imageFailed, setImageFailed] = useState(false);
+  const [faviconStep, setFaviconStep] = useState(0);
 
   useEffect(() => {
     setImageFailed(false);
   }, [link.imageUrl]);
 
-  const host = linkHostOf(link.url);
-  const siteLabel = link.siteName?.trim() || host;
-  const hasImage = !imageFailed && isSafeLinkImage(link.imageUrl);
-  const showHero = featured && hasImage;
-  const faviconTarget = link.faviconUrl || link.url;
+  useEffect(() => {
+    setFaviconStep(0);
+  }, [link.faviconUrl, link.url]);
 
-  if (showHero) {
+  const domain = linkHostOf(link.url);
+  const rawSite = link.siteName?.trim();
+  const site = rawSite && rawSite.toLowerCase() !== domain.toLowerCase() ? rawSite : undefined;
+  const subtitle = site ? `${site} · ${domain}` : domain;
+  const picture = !imageFailed && isSafeLinkImage(link.imageUrl) ? link.imageUrl : undefined;
+
+  const faviconCandidates: string[] = [];
+  if (isSafeLinkImage(link.faviconUrl)) faviconCandidates.push(link.faviconUrl);
+  if (domain) {
+    faviconCandidates.push(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`);
+  }
+  const faviconSrc = faviconCandidates[faviconStep];
+
+  if (!picture) {
     return (
       <PressableScale
         onPress={() => openLink(link.url)}
@@ -46,56 +63,43 @@ export function ChatLink({ link, featured = false }: { link: ChatLinkAttachment;
           borderColor: colors.cardBorder,
           backgroundColor: colors.bg,
           overflow: 'hidden',
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 12,
+          paddingHorizontal: 14,
+          paddingVertical: 12,
         }}
       >
         <View
           style={{
-            width: '100%',
-            aspectRatio: 1.91,
-            maxHeight: 184,
-            backgroundColor: colors.eeveeBubble,
-            borderBottomWidth: 1,
-            borderBottomColor: colors.rowDivider,
+            width: 36,
+            height: 36,
+            borderRadius: 18,
+            backgroundColor: colors.btnBg,
+            alignItems: 'center',
+            justifyContent: 'center',
+            overflow: 'hidden',
           }}
         >
-          <Image
-            source={link.imageUrl}
-            contentFit="cover"
-            style={{ width: '100%', height: '100%' }}
-            onError={() => setImageFailed(true)}
-            accessible={false}
-          />
+          {faviconSrc ? (
+            <Image
+              source={faviconSrc}
+              contentFit="contain"
+              style={{ width: 20, height: 20, borderRadius: 4 }}
+              onError={() => setFaviconStep((step) => step + 1)}
+              accessible={false}
+            />
+          ) : (
+            <GlobeIcon size={17} color={colors.muted} />
+          )}
         </View>
-        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, paddingHorizontal: 16, paddingVertical: 12 }}>
-          <View style={{ flex: 1, gap: 4 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Favicon url={faviconTarget} name={siteLabel} size={14} />
-              <Txt size={12} color="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
-                {siteLabel}
-              </Txt>
-            </View>
-            <Txt size={14.5} weight="medium" color="ink" numberOfLines={2} style={{ lineHeight: 20 }}>
-              {link.title}
-            </Txt>
-            {link.description ? (
-              <Txt size={12.5} color="muted" numberOfLines={2} style={{ lineHeight: 17.5 }}>
-                {link.description}
-              </Txt>
-            ) : null}
-          </View>
-          <View
-            style={{
-              marginTop: 2,
-              width: 30,
-              height: 30,
-              borderRadius: 15,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: colors.btnBg,
-            }}
-          >
-            <ArrowUpRightIcon size={15} color={colors.muted} />
-          </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Txt size={14.5} weight="medium" color="ink" numberOfLines={1} style={{ lineHeight: 20 }}>
+            {link.title}
+          </Txt>
+          <Txt size={12.5} color="muted" numberOfLines={1} style={{ lineHeight: 17.5 }}>
+            {subtitle}
+          </Txt>
         </View>
       </PressableScale>
     );
@@ -115,82 +119,53 @@ export function ChatLink({ link, featured = false }: { link: ChatLinkAttachment;
         borderColor: colors.cardBorder,
         backgroundColor: colors.bg,
         overflow: 'hidden',
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 12,
-        paddingHorizontal: 14,
-        paddingVertical: 11,
       }}
     >
-      {hasImage ? (
+      <View style={{ paddingTop: OG_IMAGE_INSET, paddingHorizontal: OG_IMAGE_INSET }}>
         <View
           style={{
-            width: 48,
-            height: 48,
-            borderRadius: 12,
+            position: 'relative',
+            width: '100%',
+            aspectRatio: 1.91,
+            borderRadius: OG_IMAGE_RADIUS,
             borderCurve: 'continuous',
-            borderWidth: 1,
-            borderColor: colors.cardBorder,
-            backgroundColor: colors.eeveeBubble,
             overflow: 'hidden',
           }}
         >
           <Image
-            source={link.imageUrl}
+            source={picture}
             contentFit="cover"
-            style={{ width: '100%', height: '100%' }}
+            style={{ width: '100%', height: '100%', backgroundColor: '#ffffff' }}
             onError={() => setImageFailed(true)}
             accessible={false}
           />
-        </View>
-      ) : (
-        <View
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: 10,
-            borderCurve: 'continuous',
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: colors.btnBg,
-          }}
-        >
-          {faviconTarget ? (
-            <Favicon url={faviconTarget} name={siteLabel} size={20} />
-          ) : (
-            <GlobeIcon size={17} color={colors.muted} />
-          )}
-        </View>
-      )}
-
-      <View style={{ flex: 1, gap: 2 }}>
-        <Txt size={14} weight="medium" color="ink" numberOfLines={link.description ? 1 : 2}>
-          {link.title}
-        </Txt>
-        {link.description ? (
-          <Txt size={12.5} color="muted" numberOfLines={1}>
-            {link.description}
-          </Txt>
-        ) : null}
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-          {hasImage ? <Favicon url={faviconTarget} name={siteLabel} size={12} /> : null}
-          <Txt size={12} color="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
-            {siteLabel}
-          </Txt>
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              borderRadius: OG_IMAGE_RADIUS,
+              borderCurve: 'continuous',
+              borderWidth: 1,
+              borderColor: colors.cardBorder,
+            }}
+          />
         </View>
       </View>
 
-      <View
-        style={{
-          width: 30,
-          height: 30,
-          borderRadius: 15,
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: colors.btnBg,
-        }}
-      >
-        <ArrowUpRightIcon size={15} color={colors.muted} />
+      <View style={{ gap: 4, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 14 }}>
+        <Txt size={14.5} weight="medium" color="ink" numberOfLines={2} style={{ lineHeight: 20 }}>
+          {link.title}
+        </Txt>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <GlobeIcon size={13} color={colors.muted} />
+          <Txt size={12.5} color="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {subtitle}
+          </Txt>
+        </View>
       </View>
     </PressableScale>
   );

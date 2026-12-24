@@ -203,7 +203,7 @@ export function ReplyThreadOverlay({
                     {entry.kind === 'assistant' && entry.links && entry.links.length > 0 ? (
                       <View style={{ width: '100%', gap: 6, marginTop: entry.text ? 6 : 0 }}>
                         {entry.links.map((link) => (
-                          <ChatLink key={link.id} link={link} featured={entry.links!.length === 1} />
+                          <ChatLink key={link.id} link={link} />
                         ))}
                       </View>
                     ) : null}
