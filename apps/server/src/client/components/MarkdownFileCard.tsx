@@ -9,13 +9,11 @@ const contentCache = new Map<string, string>();
 /** A markdown file Eevee sent: its title over the first lines, which fade out. `fallback` shows when it cannot be read. */
 export function MarkdownFileCard({
   file,
-  href,
-  download,
+  downloadUrl,
   fallback,
 }: {
   file: ChatFileAttachment;
-  href: string;
-  download: ReactNode;
+  downloadUrl: string;
   fallback: ReactNode;
 }) {
   const path = `/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}`;
@@ -54,46 +52,41 @@ export function MarkdownFileCard({
   const fade = `linear-gradient(to bottom, #000 calc(100% - ${MARKDOWN_CARD.fadeHeight}px), transparent calc(100% - 6px))`;
 
   return (
-    <div
+    <a
       data-testid="chat-markdown-attachment"
-      className={`relative ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} overflow-hidden`}
+      href={downloadUrl}
+      download={file.title}
+      aria-label={`Download ${file.title}`}
+      title={title}
+      className={`block ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} overflow-hidden text-inherit no-underline transition-colors hover:bg-[var(--card-footer-bg)]`}
+      style={{ padding: MARKDOWN_CARD.inset }}
     >
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label={`Open ${title}`}
-        className="block text-inherit no-underline transition-opacity hover:opacity-90"
-        style={{ padding: MARKDOWN_CARD.inset }}
-      >
-        <span className="flex min-h-9 items-center pr-11 pl-2 text-[16px] font-medium leading-[1.3] text-[var(--ink)]">
-          <span className="line-clamp-2 min-w-0 break-words">{title}</span>
-        </span>
-        {content === null || html ? (
+      <span className="flex min-h-9 items-center px-2 text-[16px] font-medium leading-[1.3] text-[var(--ink)]">
+        <span className="truncate">{title}</span>
+      </span>
+      {content === null || html ? (
+        <div
+          className="mt-2 bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]"
+          style={{ borderRadius: MARKDOWN_CARD.previewRadius }}
+        >
           <div
-            className="mt-2 bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]"
-            style={{ borderRadius: MARKDOWN_CARD.previewRadius }}
+            ref={previewRef}
+            inert
+            className="overflow-hidden"
+            style={{
+              maxHeight: MARKDOWN_CARD.previewMaxHeight,
+              ...(content === null ? { height: MARKDOWN_CARD.previewMaxHeight } : {}),
+              ...(clipped ? { maskImage: fade, WebkitMaskImage: fade } : {}),
+            }}
           >
             <div
-              ref={previewRef}
-              inert
-              className="overflow-hidden"
-              style={{
-                maxHeight: MARKDOWN_CARD.previewMaxHeight,
-                ...(content === null ? { height: MARKDOWN_CARD.previewMaxHeight } : {}),
-                ...(clipped ? { maskImage: fade, WebkitMaskImage: fade } : {}),
-              }}
-            >
-              <div
-                className="eevee-md break-words text-[14px] leading-[20px] [&_.md-heading]:font-semibold [&_strong]:font-semibold"
-                style={{ padding: `${MARKDOWN_CARD.previewPaddingY}px ${MARKDOWN_CARD.previewPaddingX}px` }}
-                dangerouslySetInnerHTML={{ __html: html }}
-              />
-            </div>
+              className="eevee-md break-words text-[14px] leading-[20px] [&_.md-heading]:font-semibold [&_strong]:font-semibold"
+              style={{ padding: `${MARKDOWN_CARD.previewPaddingY}px ${MARKDOWN_CARD.previewPaddingX}px` }}
+              dangerouslySetInnerHTML={{ __html: html }}
+            />
           </div>
-        ) : null}
-      </a>
-      <div className="absolute top-2.5 right-2.5">{download}</div>
-    </div>
+        </div>
+      ) : null}
+    </a>
   );
 }

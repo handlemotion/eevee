@@ -5,6 +5,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { Menu } from '@base-ui/react/menu';
 import { Select } from '@base-ui/react/select';
 import { useEffect, useState, type ReactNode } from 'react';
+import { faviconPath } from '@eevee/shared';
 import {
   CheckIcon,
   ChevronGrabberVerticalIcon,
@@ -26,19 +27,6 @@ export {
   type ButtonVariant,
 } from './Primitives.js';
 
-function faviconUrlFor(rawUrl: string): string | null {
-  try {
-    const normalized = rawUrl.includes('://') ? rawUrl : `https://${rawUrl}`;
-    const { hostname } = new URL(normalized);
-    if (!hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') {
-      return null;
-    }
-    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=64`;
-  } catch {
-    return null;
-  }
-}
-
 export function ServiceFavicon({
   url,
   size = 18,
@@ -51,7 +39,7 @@ export function ServiceFavicon({
   fallback?: ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
-  const src = faviconUrlFor(url);
+  const src = faviconPath(url);
 
   useEffect(() => {
     setFailed(false);

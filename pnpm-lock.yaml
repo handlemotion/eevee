@@ -410,6 +410,9 @@ importers:
       '@central-icons-react/round-outlined-radius-2-stroke-2':
         specifier: ^1.2.119
         version: 1.2.119(react@19.3.1)
+      '@chenglou/pretext':
+        specifier: ^1.0.0
+        version: 1.0.0
       '@eevee/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -1078,6 +1081,9 @@ packages:
     resolution: {integrity: sha512-t6t98QjPTL7maFBTVOLd3tsEarC474/fucAGUtPDwgX6SsZC8WzSTDRsDepixn6uqcst0ni78AzM/ln69A5Ylw==}
     peerDependencies:
       react: '>=16.6.0 <20'
+
+  '@chenglou/pretext@1.0.0':
+    resolution: {integrity: sha512-BxKiDMxWJhyzL8asvcgg3T9YnUU7OUFsKO8oRaR2SYAPX4Sh2wM9gqTBjrBaZ4fnl84cEQ8czC0Q1M83z3chsA==}
 
   '@cloudflare/build-output-utils@1.0.4':
     resolution: {integrity: sha512-WLiVa+qeZtK2Qe4M91qdE/DFv6TPZlNJfV6/EE4+swZUgmZ8/u0mufWzIj2GTnaR3oDP/m3s5JzSrlWwOXT7JA==}
@@ -6471,6 +6477,8 @@ snapshots:
   '@central-icons-react/round-outlined-radius-2-stroke-2@1.2.119(react@19.3.1)':
     dependencies:
       react: 19.3.1
+
+  '@chenglou/pretext@1.0.0': {}
 
   '@cloudflare/build-output-utils@1.0.4':
     dependencies:

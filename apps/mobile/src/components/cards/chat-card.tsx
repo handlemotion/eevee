@@ -6,6 +6,9 @@ import { Txt } from '@/components/kit';
 import { SmoothHeight } from '@/components/smooth-height';
 import { useTheme } from '@/theme';
 
+/** Space around a card's content. A footer that reaches the edges undoes it with negative margins. */
+export const CHAT_CARD_PADDING = 16;
+
 /**
  * The card Eevee uses in the chat when it needs something: a header row, then an optional body.
  * Resizes smoothly as the body comes and goes.
@@ -14,12 +17,15 @@ export function ChatCard({
   badge,
   title,
   subtitle,
+  wrapSubtitle = false,
   trailing,
   children,
 }: {
   badge?: ReactNode;
   title: string;
   subtitle?: string;
+  /** Only for instructions the user must read in full. Card text otherwise stays on one line. */
+  wrapSubtitle?: boolean;
   trailing?: ReactNode;
   children?: ReactNode;
 }) {
@@ -36,15 +42,15 @@ export function ChatCard({
         backgroundColor: colors.bg,
       }}
     >
-      <View style={{ gap: 14, paddingHorizontal: 16, paddingVertical: 14 }}>
+      <View style={{ gap: 16, padding: CHAT_CARD_PADDING }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           {badge}
-          <View style={{ flex: 1, gap: 2 }}>
-            <Txt size={15} weight="medium" color="ink" numberOfLines={2}>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Txt size={15} weight="medium" color="ink" numberOfLines={1}>
               {title}
             </Txt>
             {subtitle ? (
-              <Txt size={13} color="muted">
+              <Txt size={13} color="muted" numberOfLines={wrapSubtitle ? undefined : 1}>
                 {subtitle}
               </Txt>
             ) : null}
@@ -87,14 +93,15 @@ export function StatusPill({
   return (
     <View
       style={{
-        height: 28,
+        height: 30,
+        flexShrink: 0,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
         gap: 4,
         paddingLeft: isOk ? 10 : 12,
         paddingRight: 12,
-        borderRadius: 14,
+        borderRadius: 15,
         backgroundColor: bg,
       }}
     >

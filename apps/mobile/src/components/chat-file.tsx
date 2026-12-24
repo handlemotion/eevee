@@ -1,12 +1,13 @@
 import {
   artifactText,
   CHAT_CARD_PHONE_MAX_WIDTH,
-  formatFileSize,
+  describeChatFile,
   isMarkdownFile,
   MARKDOWN_CARD,
   markdownPreview,
   MESSAGE_BUBBLE,
   type ChatFileAttachment,
+  type FilePageTone,
   type TaskArtifact,
 } from '@eevee/shared';
 import { File, Paths } from 'expo-file-system';
@@ -17,7 +18,7 @@ import { api, API_URL, authHeaders, errorMessage } from '@/api/client';
 import { useToast } from '@/providers/toast';
 import { fonts, useTheme } from '@/theme';
 import { parseMarkdown } from '@/utils/chat-text';
-import { ArrowDownIcon, FileIcon } from './icons';
+import { FileIcon } from './icons';
 import { Txt } from './kit';
 import { PressableScale } from './pressable-scale';
 import { RichText } from './rich-text';
@@ -102,18 +103,24 @@ function safeCacheFilename(file: ChatFileAttachment): string {
   return `${file.id.slice(0, 8)}-${base}${suffix}`;
 }
 
+const PAGE_TONES: Record<FilePageTone, { light: string; dark: string }> = {
+  red: { light: 'rgba(229,72,77,0.85)', dark: 'rgba(255,105,97,0.85)' },
+  blue: { light: 'rgba(59,130,246,0.85)', dark: 'rgba(110,168,255,0.85)' },
+  green: { light: 'rgba(47,158,91,0.85)', dark: 'rgba(95,208,138,0.85)' },
+  orange: { light: 'rgba(232,119,46,0.85)', dark: 'rgba(255,159,90,0.85)' },
+  neutral: { light: 'rgba(0,0,0,0.32)', dark: 'rgba(255,255,255,0.4)' },
+};
+
 /** A file Eevee sent: a markdown file shows its first lines, any other file is a compact row. Downloads with auth headers and opens QuickLook / Share sheet. */
 export function ChatFile({ file }: { file: ChatFileAttachment }) {
   const { colors, scheme } = useTheme();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [pressed, setPressed] = useState(false);
   const markdown = useMarkdownText(file);
 
-  const isPdf = file.mimeType === 'application/pdf' || file.title.toLowerCase().endsWith('.pdf');
-  const displayTitle = isPdf ? file.title.replace(/\.pdf$/i, '') : file.title;
-  const sizeLabel = formatFileSize(file.sizeBytes);
-  const typeLabel = isPdf ? 'PDF' : file.mimeType.split('/')[1]?.toUpperCase().slice(0, 8) || 'FILE';
-  const metaText = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
+  const { title: displayTitle, meta: metaText, page } = describeChatFile(file);
+  const line = scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)';
 
   const openFile = async () => {
     if (busy) return;
@@ -144,32 +151,15 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
     }
   };
 
-  const download = (
-    <View
-      style={{
-        width: 30,
-        height: 30,
-        borderRadius: 15,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: colors.btnBg,
-      }}
-    >
-      {busy ? (
-        <ActivityIndicator size="small" color={colors.muted} />
-      ) : (
-        <ArrowDownIcon size={15} color={colors.muted} />
-      )}
-    </View>
-  );
+  // The touch area must take the chat's width, or long text stretches the card off screen.
+  const touchArea = { width: '100%', maxWidth: CHAT_CARD_PHONE_MAX_WIDTH } as const;
   const surface = {
-    width: '100%',
-    maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
     borderRadius: MESSAGE_BUBBLE.borderRadius,
     borderCurve: 'continuous',
     borderWidth: 1,
     borderColor: colors.cardBorder,
-    backgroundColor: colors.bg,
+    // The iPhone's stand-in for the web's hover fill. The page stays white on top of it.
+    backgroundColor: pressed ? (scheme === 'dark' ? 'rgba(255,255,255,0.025)' : '#fafafa') : colors.bg,
     overflow: 'hidden',
   } as const;
 
@@ -179,15 +169,18 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
       <PressableScale
         disabled={busy}
         onPress={() => void openFile()}
+        onPressIn={() => setPressed(true)}
+        onPressOut={() => setPressed(false)}
         accessibilityRole="button"
-        accessibilityLabel={`Open ${title}`}
+        accessibilityLabel={`Download ${file.title}`}
+        containerStyle={touchArea}
         style={{ ...surface, padding: MARKDOWN_CARD.inset, gap: 8 }}
       >
-        <View style={{ minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 8, paddingRight: 3 }}>
-          <Txt size={17} weight="medium" color="ink" numberOfLines={2} style={{ flex: 1 }}>
+        <View style={{ minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 8 }}>
+          <Txt size={17} weight="medium" color="ink" numberOfLines={1} style={{ flex: 1 }}>
             {title}
           </Txt>
-          {download}
+          {busy ? <ActivityIndicator size="small" color={colors.muted} /> : null}
         </View>
         {markdown.text === null || body ? <MarkdownPreview body={body} loading={markdown.text === null} /> : null}
       </PressableScale>
@@ -198,21 +191,25 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
     <PressableScale
       disabled={busy}
       onPress={() => void openFile()}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
       accessibilityRole="button"
-      accessibilityLabel={`Open ${file.title}`}
+      accessibilityLabel={`Download ${file.title}`}
+      containerStyle={touchArea}
       style={{
         ...surface,
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 12,
-        paddingHorizontal: 14,
+        gap: 16,
+        paddingLeft: 14,
+        paddingRight: 20,
         paddingVertical: 11,
       }}
     >
-      {isPdf ? (
+      {page ? (
         <View
           style={{
-            width: 42,
+            width: 48,
             height: 54,
             marginTop: 2,
             marginBottom: -14,
@@ -222,15 +219,15 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
             borderWidth: 1,
             borderBottomWidth: 0,
             borderColor: colors.cardBorder,
-            backgroundColor: scheme === 'dark' ? '#2a2a2e' : '#fafafa',
+            backgroundColor: scheme === 'dark' ? '#2a2a2e' : '#ffffff',
             paddingHorizontal: 7,
             paddingTop: 9,
             gap: 5,
           }}
         >
-          <View style={{ height: 2.5, width: '48%', borderRadius: 1.5, backgroundColor: scheme === 'dark' ? 'rgba(255,105,97,0.85)' : 'rgba(229,72,77,0.85)' }} />
-          <View style={{ height: 2, width: '100%', borderRadius: 1, backgroundColor: scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)' }} />
-          <View style={{ height: 2, width: '78%', borderRadius: 1, backgroundColor: scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)' }} />
+          <View style={{ height: 2.5, width: '48%', borderRadius: 1.5, backgroundColor: PAGE_TONES[page][scheme] }} />
+          <View style={{ height: 2, width: '100%', borderRadius: 1, backgroundColor: line }} />
+          <View style={{ height: 2, width: '78%', borderRadius: 1, backgroundColor: line }} />
         </View>
       ) : (
         <View
@@ -248,8 +245,8 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
         </View>
       )}
 
-      <View style={{ flex: 1, gap: 2 }}>
-        <Txt size={14} weight="medium" color="ink" numberOfLines={1}>
+      <View style={{ flex: 1, minWidth: 0, gap: 2, transform: [{ translateY: 1 }] }}>
+        <Txt size={14} weight="medium" color="ink" numberOfLines={1} ellipsizeMode="middle">
           {displayTitle}
         </Txt>
         <Txt size={12} color="muted" numberOfLines={1}>
@@ -257,7 +254,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
         </Txt>
       </View>
 
-      {download}
+      {busy ? <ActivityIndicator size="small" color={colors.muted} /> : null}
     </PressableScale>
   );
 }

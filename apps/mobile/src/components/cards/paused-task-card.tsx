@@ -23,6 +23,7 @@ export function PausedTaskCard({ task }: { task: CloudTask }) {
     <ChatCard
       badge={<StatusDot tone="warn" />}
       title={deriveTaskTitle(task.description, task.title)}
+      wrapSubtitle
       subtitle={
         task.pauseMessage?.trim() ||
         (task.pauseKind === 'user'

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { canSaveInputToVault, isPaymentUnconfirmed } from '@eevee/shared';
+import { canSaveInputToVault, describePaymentCard, isPaymentUnconfirmed } from '@eevee/shared';
 import type { Env } from '../src/env.js';
 import {
   answerInputRequest,
@@ -166,6 +166,27 @@ test('a finished task settles its payment card from the outcome, and never guess
     const { text } = raw.prepare("select text from chat_messages where role = 'assistant'").get() as { text: string };
     assert.equal(text, 'that is the news.');
   }
+});
+
+test('an approved payment card keeps its invoice and says what happened to the charge', () => {
+  const payment = {
+    merchant: 'Cinemex',
+    amount: '$363 MXN',
+    description: 'Sala 3',
+    items: [{ label: 'Seats', value: 'F5, F6' }],
+    approvedCardTitle: 'Amex Gold',
+    approvedCardLast4: '4242',
+  };
+  const paid = describePaymentCard('provided', { ...payment, paymentStatus: 'paid' });
+  assert.equal(paid.showInvoice, true);
+  assert.deepEqual(paid.rows, describePaymentCard('pending', payment).rows);
+  assert.deepEqual(paid.status, { label: 'Paid $363 MXN', tone: 'ok' });
+  assert.equal(paid.chargedCard, 'Amex Gold 4242');
+
+  const unknown = describePaymentCard('provided', { ...payment, items: [], paymentStatus: 'approved', unconfirmed: true });
+  assert.equal(unknown.status?.label, 'Unconfirmed');
+  assert.deepEqual(unknown.rows, [{ label: 'Total', value: '$363 MXN' }]);
+  assert.equal(describePaymentCard('dismissed', payment).showInvoice, false);
 });
 
 test('parsePaymentOutcome only accepts a clear answer', () => {

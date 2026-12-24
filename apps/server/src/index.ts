@@ -143,6 +143,7 @@ import { executeServerTimerTool } from './reflex/timers.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
 import { deleteChatImages, getChatImage, saveChatImages, withStoredChatImages, type StoredChatImage } from './chat/attachments.js';
 import { type Env } from './env.js';
+import { faviconResponse } from './favicon.js';
 import {
   createCloudLiveInteraction,
   getCloudVoiceStatus,
@@ -291,6 +292,9 @@ app.get('/signin', (c) => c.redirect(`/login${c.req.query('next') ? `?next=${enc
 if (IS_LOCAL_DEV) app.route('/api/dev', devRoutes);
 
 app.all('/api/auth/*', (c) => getAuth(c.env).handler(c.req.raw));
+
+// Public: it only repeats public site logos, and image tags on the iPhone carry no session.
+app.get('/v1/favicon/:host', (c) => faviconResponse(c.req.param('host')));
 
 app.get('/v1/sign-in-methods', (c) => c.json(signInMethods(c.env)));
 

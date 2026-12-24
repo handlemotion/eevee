@@ -5,7 +5,7 @@ import {
   deriveTaskTitle,
   formatClock,
   formatDuration,
-  formatFileSize,
+  describeChatFile,
   formatMonthDay,
   isMarkdownFile,
   MESSAGE_BUBBLE,
@@ -16,6 +16,7 @@ import {
   taskHasScreen,
   taskStatusLine,
   type ChatFileAttachment,
+  type FilePageTone,
   type ReplyConnectorMode,
   type ReplyTo,
   type TaskArtifactSummary,
@@ -28,6 +29,7 @@ import { renderChatText } from '../lib/chat-markdown.js';
 import { hasLastFrame } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
 import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
+import { MiddleTruncate } from './MiddleTruncate.js';
 import { MarkdownFileCard } from './MarkdownFileCard.js';
 import { useHold } from './MessageMenu.js';
 import { MorphBubble } from './MorphBubble.js';
@@ -134,13 +136,21 @@ function SyncedImage({ image }: { image: ChatImageAttachment }) {
   );
 }
 
-function PdfPagePeek() {
+const PAGE_TONE_CLASS: Record<FilePageTone, string> = {
+  red: 'bg-[#e5484d]/85 dark:bg-[#ff6961]/85',
+  blue: 'bg-[#3b82f6]/85 dark:bg-[#6ea8ff]/85',
+  green: 'bg-[#2f9e5b]/85 dark:bg-[#5fd08a]/85',
+  orange: 'bg-[#e8772e]/85 dark:bg-[#ff9f5a]/85',
+  neutral: 'bg-[var(--muted)]/60',
+};
+
+function DocumentPagePeek({ tone }: { tone: FilePageTone }) {
   return (
     <span
       aria-hidden="true"
-      className="relative -mb-3.5 mt-0.5 flex h-[54px] w-[42px] shrink-0 flex-col gap-[5px] overflow-hidden rounded-t-[8px] border border-b-0 border-[var(--card-border)] bg-[#fafafa] px-[7px] pt-[9px] transition-transform duration-200 ease-out group-hover/file:-translate-y-0.5 dark:bg-[#2a2a2e]"
+      className="relative -mb-3.5 mt-0.5 flex h-[54px] w-[48px] shrink-0 flex-col gap-[5px] overflow-hidden rounded-t-[8px] border border-b-0 border-[var(--card-border)] bg-white px-[7px] pt-[9px] transition-transform duration-200 ease-out group-hover/file:-translate-y-0.5 dark:bg-[#2a2a2e]"
     >
-      <span className="h-[2.5px] w-[48%] rounded-full bg-[#e5484d]/85 dark:bg-[#ff6961]/85" />
+      <span className={`h-[2.5px] w-[48%] rounded-full ${PAGE_TONE_CLASS[tone]}`} />
       <span className="h-[2px] w-full rounded-full bg-[var(--muted)]/25" />
       <span className="h-[2px] w-[78%] rounded-full bg-[var(--muted)]/25" />
     </span>
@@ -148,73 +158,43 @@ function PdfPagePeek() {
 }
 
 function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
-  const isPdf = file.mimeType === 'application/pdf' || file.title.toLowerCase().endsWith('.pdf');
-  const displayTitle = isPdf ? file.title.replace(/\.pdf$/i, '') : file.title;
+  const { title: displayTitle, meta: metaText, page } = describeChatFile(file);
   const rawUrl =
     file.url && /^https?:\/\//i.test(file.url)
       ? file.url
       : `/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}/raw`;
   const downloadUrl = rawUrl.includes('?') ? `${rawUrl}&download=1` : `${rawUrl}?download=1`;
-  const sizeLabel = formatFileSize(file.sizeBytes);
-  const typeLabel = isPdf ? 'PDF' : file.mimeType.split('/')[1]?.toUpperCase().slice(0, 8) || 'FILE';
-  const metaText = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
 
-  const download = (
+  const card = (
     <a
+      data-testid="chat-file-attachment"
       href={downloadUrl}
       download={file.title}
       aria-label={`Download ${file.title}`}
-      title={`Download ${file.title}`}
-      className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
+      title={file.title}
+      className={`group/file ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-4 overflow-hidden py-2.5 pl-3.5 pr-5 text-inherit no-underline transition-colors hover:bg-[var(--card-footer-bg)]`}
     >
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M12 3v12" />
-        <path d="m7 10 5 5 5-5" />
-        <path d="M5 20h14" />
-      </svg>
+      {page ? (
+        <DocumentPagePeek tone={page} />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+          </svg>
+        </span>
+      )}
+      <span className="flex min-w-0 flex-1 translate-y-px flex-col gap-0.5">
+        <MiddleTruncate text={displayTitle} className="text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]" />
+        <span className="truncate text-[12px] leading-[1.3] text-[var(--muted)] tabular-nums">{metaText}</span>
+      </span>
     </a>
   );
 
-  const card = (
-    <div
-      data-testid="chat-file-attachment"
-      className={`group/file ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-3 overflow-hidden px-3.5 ${
-        isPdf ? 'pt-2.5 pb-2.5' : 'py-2.5'
-      }`}
-    >
-      <a
-        href={rawUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="flex min-w-0 flex-1 items-center gap-3 text-inherit no-underline transition-opacity hover:opacity-90"
-      >
-        {isPdf ? (
-          <PdfPagePeek />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-            </svg>
-          </span>
-        )}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]">
-            {displayTitle}
-          </span>
-          <span className="truncate text-[12px] leading-[1.3] text-[var(--muted)] tabular-nums">
-            {metaText}
-          </span>
-        </span>
-      </a>
-      {download}
-    </div>
-  );
-
-  return isMarkdownFile(file) ? <MarkdownFileCard file={file} href={rawUrl} download={download} fallback={card} /> : card;
+  return isMarkdownFile(file) ? <MarkdownFileCard file={file} downloadUrl={downloadUrl} fallback={card} /> : card;
 }
 
 export interface UserBubbleEntry {

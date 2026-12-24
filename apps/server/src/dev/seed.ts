@@ -182,6 +182,32 @@ const MESSAGES: SeedMessage[] = [
     ago: 19 * MIN,
   },
   {
+    // A document whose name is far wider than a phone.
+    role: 'assistant',
+    text: '',
+    meta: {
+      files: [
+        {
+          id: 'seed-long-name',
+          title: 'Water payment receipt details: 5/2026, $134.00 MXN, SEGIAGUA CDMX paid through the BBVA portal.txt',
+          mimeType: 'text/plain',
+          sizeBytes: 1_240,
+          taskId: '__SEED_TASK_0__',
+          artifactId: '__SEED_TASK_0__-art-pdf',
+        },
+        {
+          id: 'seed-docx',
+          title: 'Water service contract.docx',
+          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          sizeBytes: 38_400,
+          taskId: '__SEED_TASK_0__',
+          artifactId: '__SEED_TASK_0__-art-pdf',
+        },
+      ],
+    },
+    ago: 5 * MIN - 5_000,
+  },
+  {
     // A photo sent from the iPhone with no text.
     role: 'user',
     text: '[attachment]',
@@ -231,6 +257,11 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
       description: 'SFO 8:05 AM → 4:41 PM EWR',
       metaLabel: 'Thu Nov 12',
       metaSublabel: 'Nonstop',
+      items: [
+        { label: 'Passenger', value: 'Rodrigo' },
+        { label: '1 × Economy', value: '$289.00' },
+        { label: 'Taxes and fees', value: '$32.00' },
+      ],
       ctaVerb: 'Book',
       cardName: 'amex_gold',
       approvedCardName: 'amex_gold',
@@ -242,6 +273,27 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
     status: 'provided',
     providedNames: ['amex_gold_number', 'payment_card_number'],
     ago: 2 * HOUR - 6 * MIN,
+  },
+  {
+    // No line items and no confirmation. The icon service has this logo only without the "www.".
+    id: 'dev-payment-water',
+    title: 'SEGIAGUA CDMX (BBVA portal)',
+    description: 'Water bill 5/2026',
+    fields: [],
+    payment: {
+      merchant: 'SEGIAGUA CDMX (BBVA portal)',
+      merchantUrl: 'https://www.segiagua.cdmx.gob.mx',
+      amount: '$134.00 MXN',
+      description: 'Water bill 5/2026',
+      approvedCardName: 'nu_visa',
+      approvedCardTitle: 'Nu Visa',
+      approvedCardLast4: '8819',
+      paymentStatus: 'approved',
+      unconfirmed: true,
+    },
+    status: 'provided',
+    providedNames: ['nu_visa_number'],
+    ago: 5 * MIN,
   },
   {
     id: 'dev-payment-cinemex',
