@@ -100,8 +100,6 @@ export interface AudioOutputOption {
 }
 
 export interface DeviceSettings {
-  wakeWordEnabled: boolean;
-  wakeSensitivity: number;
   soundEffects: boolean;
   audioOutputId?: string;
   audioOutputLabel?: string;

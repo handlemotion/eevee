@@ -335,7 +335,7 @@ export class ChatService {
     const current = this.deps.chatStore.getById(id);
     if (!current || current.kind !== 'call') return;
 
-    // Drop empty calls (e.g. accidental wake-word trigger with no speech).
+    // Drop empty calls with no speech.
     if (current.turns.length === 0) {
       this.deps.chatStore.remove(id);
       return;
@@ -768,7 +768,6 @@ export class ChatService {
       let changed = false;
       if (delta.length > 0) {
         accumulatedText += delta;
-        changed = true;
       }
       if (Array.isArray(links) && links.length > 0) {
         const seenUrls = new Set(attachedLinks.map((l) => l.url.toLowerCase()));
@@ -817,16 +816,16 @@ export class ChatService {
         }
       }
       if (!changed) return;
-      this.deps.chatStore.update(assistantId, (entry) =>
-        entry.kind === 'assistant'
-          ? {
-              ...entry,
-              text: accumulatedText,
-              ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
-              ...(traces.length > 0 ? { traces: [...traces] } : {}),
-            }
-          : entry,
-      );
+      if (traces.length > 0) {
+        this.deps.chatStore.update(assistantId, (entry) =>
+          entry.kind === 'assistant'
+            ? {
+                ...entry,
+                traces: [...traces],
+              }
+            : entry,
+        );
+      }
       this.emit();
     };
 

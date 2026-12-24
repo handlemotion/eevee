@@ -1832,58 +1832,57 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               if (req.createdAt < earliestCardAt) earliestCardAt = req.createdAt;
             }
           }
-          setChatState((prev) => {
-            let entries = prev.entries.map((entry) =>
-              entry.id === assistantId && entry.kind === 'assistant'
-                ? {
-                    ...entry,
-                    text: accumulated,
-                    ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
-                    ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
+          if (meta?.replyTo || meta?.mcpRequests?.length || meta?.startedTasks?.length) {
+            setChatState((prev) => {
+              let entries = meta?.replyTo
+                ? prev.entries.map((entry) =>
+                    entry.id === assistantId && entry.kind === 'assistant'
+                      ? { ...entry, replyTo: effectiveReplyTo }
+                      : entry,
+                  )
+                : prev.entries;
+              if (meta?.mcpRequests?.length) {
+                for (const req of meta.mcpRequests) {
+                  if (!entries.some((e) => e.id === req.id)) {
+                    animatedEntryIdsRef.current.add(req.id);
+                    entries = [
+                      ...entries,
+                      {
+                        id: req.id,
+                        kind: 'assistant' as const,
+                        text: '',
+                        at: req.createdAt,
+                        source: 'text' as const,
+                        meta: { mcpRequest: req },
+                      },
+                    ];
                   }
-                : entry,
-            );
-            if (meta?.mcpRequests?.length) {
-              for (const req of meta.mcpRequests) {
-                if (!entries.some((e) => e.id === req.id)) {
-                  animatedEntryIdsRef.current.add(req.id);
-                  entries = [
-                    ...entries,
-                    {
-                      id: req.id,
-                      kind: 'assistant' as const,
-                      text: '',
-                      at: req.createdAt,
-                      source: 'text' as const,
-                      meta: { mcpRequest: req },
-                    },
-                  ];
                 }
               }
-            }
-            if (meta?.startedTasks?.length) {
-              const nowTs = Date.now();
-              for (const t of meta.startedTasks) {
-                if (!entries.some((e) => e.kind === 'task' && e.taskId === t.taskId)) {
-                  entries = [
-                    ...entries,
-                    {
-                      id: `task-${t.taskId}`,
-                      kind: 'task',
-                      taskId: t.taskId,
-                      ...(t.title ? { title: t.title } : {}),
-                      description: t.description,
-                      target: t.target,
-                      status: mapTaskStatus(t.status),
-                      createdAt: nowTs,
-                      updatedAt: nowTs,
-                    },
-                  ];
+              if (meta?.startedTasks?.length) {
+                const nowTs = Date.now();
+                for (const t of meta.startedTasks) {
+                  if (!entries.some((e) => e.kind === 'task' && e.taskId === t.taskId)) {
+                    entries = [
+                      ...entries,
+                      {
+                        id: `task-${t.taskId}`,
+                        kind: 'task',
+                        taskId: t.taskId,
+                        ...(t.title ? { title: t.title } : {}),
+                        description: t.description,
+                        target: t.target,
+                        status: mapTaskStatus(t.status),
+                        createdAt: nowTs,
+                        updatedAt: nowTs,
+                      },
+                    ];
+                  }
                 }
               }
-            }
-            return { ...prev, entries };
-          });
+              return { ...prev, entries };
+            });
+          }
         },
         controller.signal,
       );
@@ -1909,6 +1908,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 text: accumulated,
                 at: replyAt,
                 streaming: false,
+                ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
                 ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
               }
             : entry,

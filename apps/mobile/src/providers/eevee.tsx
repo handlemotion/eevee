@@ -335,7 +335,6 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
             (event) => {
               if (event.text) {
                 reply += event.text;
-                patchReply({ text: reply });
               }
               if (event.replyTo) {
                 effectiveReplyTo = event.replyTo;
@@ -350,7 +349,6 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
                     attachedLinks = [...attachedLinks, link];
                   }
                 }
-                patchReply({ links: attachedLinks });
               }
               for (const card of [...event.inputRequests, ...event.mcpRequests]) {
                 firstCardAt = Math.min(firstCardAt, card.createdAt);
@@ -384,6 +382,7 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
                 }
               : undefined;
           patchReply({
+            text: reply,
             at,
             streaming: false,
             ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),

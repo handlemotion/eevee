@@ -243,6 +243,47 @@ test('reportTaskCompletionToChat falls back cleanly without API keys and flatten
   assert.equal(broadcasted.length, 1);
 });
 
+test('completion reply prompt guides multi-link lists into the report attachment card', async () => {
+  const { env } = createTestEnv({ geminiApiKey: 'test-gemini-key' });
+  let seenSystem = '';
+  const out = await reportTaskCompletionToChat({
+    env,
+    userId: 'user-1',
+    taskId: 'task-amazon-links',
+    status: 'completed',
+    previousStatus: 'running',
+    description: 'Find direct Amazon MX product links for ESP32 parts',
+    result: '- ESP32-S3: https://www.amazon.com.mx/dp/B0EXAMPLE1\n- INMP441: https://www.amazon.com.mx/dp/B0EXAMPLE2',
+    saveReport: async () => ({
+      id: 'art-links',
+      artifactId: 'art-links',
+      taskId: 'task-amazon-links',
+      title: 'Amazon MX links.md',
+      mimeType: 'text/markdown',
+      url: '/api/tasks/task-amazon-links/artifacts/art-links/raw',
+    }),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        systemInstruction?: { parts?: Array<{ text?: string }> };
+      };
+      seenSystem = body.systemInstruction?.parts?.[0]?.text ?? '';
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: 'SEND: report\ngrabbed the cheapest direct links on amazon mx for all 5 parts.' }],
+            },
+          },
+        ],
+      });
+    },
+  });
+
+  assert.equal(out.posted, true);
+  assert.match(seenSystem, /list of multiple links or shopping picks/i);
+  assert.match(seenSystem, /report attachment card/i);
+});
+
 test('reportTaskCompletionToChat skips duplicate reporting when previousStatus is already terminal', async () => {
   const { sqlite, env, broadcasted } = createTestEnv();
 

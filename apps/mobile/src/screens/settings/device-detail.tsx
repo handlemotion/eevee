@@ -2,18 +2,12 @@ import { isCloudWorkerDevice } from '@eevee/shared';
 import { Stack, useRouter } from 'expo-router';
 import { api, errorMessage } from '@/api/client';
 import type { Computer, DeviceSettings, SettingsOverview } from '@/api/types';
-import { Card, Notice, Row, Section, SelectRow, Toggle } from '@/components/kit';
+import { Card, Notice, Row, Section, Toggle } from '@/components/kit';
 import { useSettings } from '@/providers/settings';
 import { useToast } from '@/providers/toast';
 import { describeDevice } from '@/utils/devices';
 import { confirmDestructive, promptForValue } from '@/utils/prompt';
 import { SettingsGate } from './settings-gate';
-
-const SENSITIVITY = [
-  { value: 0.35, label: 'Low' },
-  { value: 0.55, label: 'Medium' },
-  { value: 0.75, label: 'High' },
-];
 
 export function DeviceDetail({ id }: { id: string }) {
   return <SettingsGate>{(overview) => <Content id={id} overview={overview} />}</SettingsGate>;
@@ -54,11 +48,7 @@ function Content({ id, overview }: { id: string; overview: SettingsOverview }) {
     }
   };
 
-  const listens = settings && device.kind !== 'tv' && !isCloudWorkerDevice(device);
-  // Older devices can hold a value between the choices.
-  const sensitivity = SENSITIVITY.reduce((best, o) =>
-    Math.abs(o.value - (settings?.wakeSensitivity ?? 0.55)) < Math.abs(best.value - (settings?.wakeSensitivity ?? 0.55)) ? o : best,
-  ).value;
+  const hasChimes = settings && device.kind !== 'tv' && !isCloudWorkerDevice(device);
 
   return (
     <>
@@ -70,22 +60,11 @@ function Content({ id, overview }: { id: string; overview: SettingsOverview }) {
           onPress={() => promptForValue({ title: 'Device name', initial: device.name, onSubmit: (name) => save({ name }) })}
         />
       </Section>
-      {listens ? (
-        <Section title="Listening">
+      {hasChimes ? (
+        <Section title="Calls">
           <Row
-            title="“Hey Eevee” wake word"
-            trailing={<Toggle label="Hey Eevee wake word" value={settings.wakeWordEnabled} onChange={(wakeWordEnabled) => change({ wakeWordEnabled })} />}
-          />
-          <SelectRow
-            title="Sensitivity"
-            value={sensitivity}
-            options={SENSITIVITY}
-            disabled={!settings.wakeWordEnabled}
-            onChange={(wakeSensitivity) => change({ wakeSensitivity })}
-          />
-          <Row
-            title="Listening & hangup chimes"
-            trailing={<Toggle label="Listening and hangup chimes" value={settings.soundEffects} onChange={(soundEffects) => change({ soundEffects })} />}
+            title="Call & hangup chimes"
+            trailing={<Toggle label="Call and hangup chimes" value={settings.soundEffects} onChange={(soundEffects) => change({ soundEffects })} />}
           />
         </Section>
       ) : null}

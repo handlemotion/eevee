@@ -13,10 +13,11 @@ import {
   type TextStyle,
 } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { faviconPath } from '@eevee/shared';
+import { API_URL } from '@/api/client';
 import type { SessionUser } from '@/api/types';
 import { fonts, useTheme, type Colors } from '@/theme';
 import type { Tone } from '@/utils/tasks';
-import { hostOf } from '@/utils/format';
 import { ChevronRightIcon, EyeIcon, EyeOffIcon } from './icons';
 import { PressableScale } from './pressable-scale';
 
@@ -368,9 +369,22 @@ export function SelectRow<T extends string | number>({
   );
 }
 
-export function Favicon({ url, name, size = 20 }: { url: string; name: string; size?: number }) {
+export function Favicon({
+  url,
+  name,
+  size = 20,
+  fallback,
+}: {
+  url: string;
+  name: string;
+  size?: number;
+  /** Stands in when the site has no logo. Defaults to the first letter of its name. */
+  fallback?: ReactNode;
+}) {
   const [failed, setFailed] = useState(false);
-  if (failed) {
+  const path = faviconPath(url);
+  if (failed || !path) {
+    if (fallback) return fallback;
     return (
       <Txt size={13} weight="semibold" color="muted">
         {name.slice(0, 1).toUpperCase()}
@@ -379,7 +393,7 @@ export function Favicon({ url, name, size = 20 }: { url: string; name: string; s
   }
   return (
     <Image
-      source={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostOf(url))}&sz=64`}
+      source={`${API_URL}${path}`}
       style={{ width: size, height: size, borderRadius: size >= 30 ? 8 : 4 }}
       onError={() => setFailed(true)}
       accessible={false}

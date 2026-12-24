@@ -1,12 +1,16 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
 import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
+import { IconArrowInbox } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowInbox';
 import { IconGlobe } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconGlobe';
 import {
+  ARCHIVE_ART,
+  CHAT_IMAGE_MAX_HEIGHT,
   deriveTaskTitle,
+  describeChatFile,
   formatClock,
   formatDuration,
-  formatFileSize,
   formatMonthDay,
+  isMarkdownFile,
   linkHostOf,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
@@ -17,18 +21,21 @@ import {
   taskStatusLine,
   type ChatFileAttachment,
   type ChatLinkAttachment,
+  type FilePageTone,
   type ReplyConnectorMode,
   type ReplyTo,
   type TaskArtifactSummary,
   type TaskStep,
   type TaskUpdateItem,
 } from '@eevee/shared';
-import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
 import { api, isDesktopApp, openExternalUrl, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { hasLastFrame } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
 import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
+import { MiddleTruncate } from './MiddleTruncate.js';
+import { MarkdownFileCard } from './MarkdownFileCard.js';
 import { useHold } from './MessageMenu.js';
 import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
@@ -46,6 +53,17 @@ const artifactImageCache = new Map<string, string>();
 
 function isSafeImageSrc(src: string | undefined): src is string {
   return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
+}
+
+/** An image fills its frame, which is as wide as a chat card, and shows its top when it is too tall. */
+const CHAT_IMAGE_FRAME_CLASS =
+  'block w-full cursor-zoom-in overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--dork-bubble)] p-0 text-left transition-opacity hover:opacity-95';
+const CHAT_IMAGE_CLASS = 'block w-full object-cover object-top';
+const CHAT_IMAGE_STYLE = { maxHeight: CHAT_IMAGE_MAX_HEIGHT };
+
+/** Images a person sent: one is card-wide, several share that width in two columns. */
+function sentImagesClass(count: number, hasText: boolean): string {
+  return `${CHAT_CARD_WIDTH_CLASS} grid items-start gap-2 ${count > 1 ? 'grid-cols-2' : ''} ${hasText ? 'mb-2' : ''}`;
 }
 
 function SyncedImage({ image }: { image: ChatImageAttachment }) {
@@ -95,7 +113,7 @@ function SyncedImage({ image }: { image: ChatImageAttachment }) {
     return (
       <div
         aria-label={image.title || 'Loading image'}
-        className="h-[140px] w-[220px] animate-pulse rounded-[16px] bg-[var(--dork-bubble)]"
+        className="aspect-[16/10] w-full animate-pulse rounded-[24px] bg-[var(--dork-bubble)]"
       />
     );
   }
@@ -105,7 +123,7 @@ function SyncedImage({ image }: { image: ChatImageAttachment }) {
       <ImageTrigger
         index={0}
         aria-label={`Open ${image.title || 'image'}`}
-        className="block cursor-zoom-in overflow-hidden rounded-[16px] border border-[var(--card-border)] bg-[var(--dork-bubble)] p-0 text-left transition-opacity hover:opacity-95"
+        className={CHAT_IMAGE_FRAME_CLASS}
       >
         {({ imageRef }) => (
           <img
@@ -115,7 +133,8 @@ function SyncedImage({ image }: { image: ChatImageAttachment }) {
             loading="lazy"
             decoding="async"
             draggable={false}
-            className="block max-h-[260px] max-w-[300px] object-contain sm:max-w-[360px]"
+            className={CHAT_IMAGE_CLASS}
+            style={CHAT_IMAGE_STYLE}
           />
         )}
       </ImageTrigger>
@@ -123,81 +142,103 @@ function SyncedImage({ image }: { image: ChatImageAttachment }) {
   );
 }
 
-function PdfPagePeek() {
+const PAGE_TONE_CLASS: Record<FilePageTone, string> = {
+  red: 'bg-[#e5484d]/85 dark:bg-[#ff6961]/85',
+  blue: 'bg-[#3b82f6]/85 dark:bg-[#6ea8ff]/85',
+  green: 'bg-[#2f9e5b]/85 dark:bg-[#5fd08a]/85',
+  orange: 'bg-[#e8772e]/85 dark:bg-[#ff9f5a]/85',
+  neutral: 'bg-[var(--muted)]/60',
+};
+
+function DocumentPagePeek({ tone }: { tone: FilePageTone }) {
   return (
     <span
       aria-hidden="true"
-      className="relative -mb-3.5 mt-0.5 flex h-[54px] w-[42px] shrink-0 flex-col gap-[5px] overflow-hidden rounded-t-[8px] border border-b-0 border-[var(--card-border)] bg-[#fafafa] px-[7px] pt-[9px] transition-transform duration-200 ease-out group-hover/file:-translate-y-0.5 dark:bg-[#2a2a2e]"
+      className="relative -mb-3.5 mt-0.5 flex h-[54px] w-[48px] shrink-0 flex-col gap-[5px] overflow-hidden rounded-t-[8px] border border-b-0 border-[var(--card-border)] bg-white px-[7px] pt-[9px] transition-transform duration-200 ease-out group-hover/file:-translate-y-0.5 dark:bg-[#2a2a2e]"
     >
-      <span className="h-[2.5px] w-[48%] rounded-full bg-[#e5484d]/85 dark:bg-[#ff6961]/85" />
+      <span className={`h-[2.5px] w-[48%] rounded-full ${PAGE_TONE_CLASS[tone]}`} />
       <span className="h-[2px] w-full rounded-full bg-[var(--muted)]/25" />
       <span className="h-[2px] w-[78%] rounded-full bg-[var(--muted)]/25" />
     </span>
   );
 }
 
+function ArchiveFolder() {
+  const id = useId();
+  return (
+    <span className="flex shrink-0 items-center justify-center" style={ARCHIVE_ART.slot}>
+      <svg
+        aria-hidden="true"
+        width={ARCHIVE_ART.width}
+        height={ARCHIVE_ART.height}
+        viewBox={ARCHIVE_ART.viewBox}
+        className="shrink-0"
+      >
+        <defs>
+          {Object.entries(ARCHIVE_ART.gradients).map(([name, { from, to }]) => (
+            <linearGradient key={name} id={`${id}-${name}`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stopColor={from} />
+              <stop offset="1" stopColor={to} />
+            </linearGradient>
+          ))}
+        </defs>
+        {ARCHIVE_ART.shapes.map(({ d, fill }) => (
+          <path key={d} d={d} fill={fill in ARCHIVE_ART.gradients ? `url(#${id}-${fill})` : fill} />
+        ))}
+      </svg>
+    </span>
+  );
+}
+
 function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
-  const isPdf = file.mimeType === 'application/pdf' || file.title.toLowerCase().endsWith('.pdf');
-  const displayTitle = isPdf ? file.title.replace(/\.pdf$/i, '') : file.title;
+  const { title: displayTitle, meta: metaText, page, archive } = describeChatFile(file);
   const rawUrl =
     file.url && /^https?:\/\//i.test(file.url)
       ? file.url
       : `/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}/raw`;
   const downloadUrl = rawUrl.includes('?') ? `${rawUrl}&download=1` : `${rawUrl}?download=1`;
-  const sizeLabel = formatFileSize(file.sizeBytes);
-  const typeLabel = isPdf ? 'PDF' : file.mimeType.split('/')[1]?.toUpperCase().slice(0, 8) || 'FILE';
-  const metaText = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
 
-  return (
-    <div
+  const card = (
+    <a
       data-testid="chat-file-attachment"
-      className={`group/file ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-3 overflow-hidden px-3.5 ${
-        isPdf ? 'pt-2.5 pb-2.5' : 'py-2.5'
-      }`}
+      href={downloadUrl}
+      download={file.title}
+      aria-label={`Download ${file.title}`}
+      title={file.title}
+      className={`group/file ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-4 overflow-hidden py-2.5 pl-3.5 pr-5 text-inherit no-underline transition-colors hover:bg-[var(--card-footer-bg)]`}
     >
-      <a
-        href={rawUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="flex min-w-0 flex-1 items-center gap-3 text-inherit no-underline transition-opacity hover:opacity-90"
-      >
-        {isPdf ? (
-          <PdfPagePeek />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-            </svg>
-          </span>
-        )}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]">
-            {displayTitle}
-          </span>
-          <span className="truncate text-[12px] leading-[1.3] text-[var(--muted)] tabular-nums">
-            {metaText}
-          </span>
+      {page ? (
+        <DocumentPagePeek tone={page} />
+      ) : archive ? (
+        <ArchiveFolder />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="mx-1.5 my-[3px] inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+          </svg>
         </span>
-      </a>
-      <a
-        href={downloadUrl}
-        download={file.title}
-        aria-label={`Download ${file.title}`}
-        title={`Download ${file.title}`}
-        className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
-      >
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M12 3v12" />
-          <path d="m7 10 5 5 5-5" />
-          <path d="M5 20h14" />
-        </svg>
-      </a>
-    </div>
+      )}
+      <span className="flex min-w-0 flex-1 translate-y-px flex-col gap-0.5">
+        <MiddleTruncate text={displayTitle} className="text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]" />
+        <span className="truncate text-[12px] leading-[1.3] text-[var(--muted)] tabular-nums">{metaText}</span>
+      </span>
+      {archive ? (
+        // Looks like a ghost button; the click is the row's own download link.
+        <span
+          aria-hidden="true"
+          className="-mr-2 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--btn-bg)] hover:text-[var(--ink)]"
+        >
+          <IconArrowInbox size={18} />
+        </span>
+      ) : null}
+    </a>
   );
+
+  return isMarkdownFile(file) ? <MarkdownFileCard file={file} downloadUrl={downloadUrl} fallback={card} /> : card;
 }
 
 function isSafeLinkImage(src: string | undefined): src is string {
@@ -716,7 +757,10 @@ export const TaskBubble = memo(function TaskBubble({
 /** Message rows clip their paint (content-visibility), so they widen into the side gutters to fit the hover time. */
 const MESSAGE_ROW_CLASS = 'chat-row md:-mx-24 md:px-24';
 
-const MESSAGE_BUBBLE_CLASS = 'max-w-full break-words';
+/** Text bubbles stop short of the far side. Attachments do not: like every card, they get the chat's full width. */
+const MESSAGE_MAX_WIDTH_CLASS = 'max-w-[86%] sm:max-w-[80%]';
+const messageBubbleClass = (withAttachments: boolean) =>
+  `${withAttachments ? MESSAGE_MAX_WIDTH_CLASS : 'max-w-full'} break-words`;
 const MESSAGE_BUBBLE_STYLE = {
   padding: `${MESSAGE_BUBBLE.paddingY}px ${MESSAGE_BUBBLE.paddingX}px`,
   borderRadius: MESSAGE_BUBBLE.borderRadius,
@@ -819,16 +863,18 @@ function MessageWithTime({
   side,
   at,
   onReply,
+  withAttachments,
   children,
 }: {
   side: 'left' | 'right';
   at: number;
+  withAttachments: boolean;
   onReply?: () => void;
   children: ReactNode;
 }) {
   return (
     <div
-      className={`group/message relative flex max-w-[86%] flex-col sm:max-w-[80%] ${
+      className={`group/message relative flex flex-col ${withAttachments ? 'w-full' : MESSAGE_MAX_WIDTH_CLASS} ${
         side === 'left' ? 'items-start' : 'items-end'
       }`}
     >
@@ -934,7 +980,8 @@ export const UserBubble = memo(function UserBubble({
     [entry.attachments],
   );
   const syncedImages = entry.attachments?.length ? [] : (entry.images ?? []);
-  const text = sentMessageText(entry.text, syncedImages.length > 0 || Boolean(entry.attachments?.length));
+  const withAttachments = syncedImages.length > 0 || Boolean(entry.attachments?.length);
+  const text = sentMessageText(entry.text, withAttachments);
   const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
   return (
     <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-end ${topClass}`}>
@@ -953,16 +1000,16 @@ export const UserBubble = memo(function UserBubble({
         >
           <IconArrowCornerUpLeft size={15} />
         </div>
-        <MessageWithTime side="right" at={entry.at} onReply={onReply}>
+        <MessageWithTime side="right" at={entry.at} onReply={onReply} withAttachments={withAttachments}>
           {entry.attachments && entry.attachments.length > 0 ? (
             <ImageLightbox images={userLightboxImages} label="Sent images">
-              <div className={`${text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
+              <div className={sentImagesClass(entry.attachments.length, Boolean(text))}>
                 {entry.attachments.map((att, index) => (
                   <ImageTrigger
                     key={att.id}
                     index={index}
                     aria-label={`Open ${att.name}`}
-                    className="block cursor-zoom-in overflow-hidden rounded-[16px] border-0 bg-transparent p-0 transition-opacity hover:opacity-95"
+                    className={CHAT_IMAGE_FRAME_CLASS}
                   >
                     {({ imageRef }) => (
                       <img
@@ -972,7 +1019,8 @@ export const UserBubble = memo(function UserBubble({
                         loading="lazy"
                         decoding="async"
                         draggable={false}
-                        className="block max-h-[180px] max-w-[260px] rounded-[16px] object-cover"
+                        className={CHAT_IMAGE_CLASS}
+                        style={CHAT_IMAGE_STYLE}
                       />
                     )}
                   </ImageTrigger>
@@ -982,7 +1030,7 @@ export const UserBubble = memo(function UserBubble({
           ) : null}
 
           {syncedImages.length > 0 ? (
-            <div className={`${text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
+            <div className={sentImagesClass(syncedImages.length, Boolean(text))}>
               {syncedImages.map((img) => (
                 <SyncedImage key={img.id} image={img} />
               ))}
@@ -995,7 +1043,7 @@ export const UserBubble = memo(function UserBubble({
               data-msg-id={entry.id}
               {...handlers}
               style={MESSAGE_BUBBLE_STYLE}
-              className={`${MESSAGE_BUBBLE_CLASS} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
+              className={`${messageBubbleClass(withAttachments)} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
             >
               {text}
             </div>
@@ -1040,7 +1088,11 @@ export const AssistantBubble = memo(function AssistantBubble({
   const hold = useHold(canHold ? (bubble) => onHold?.(entry, bubble) : undefined);
   const { handlers, iconRef } = useSwipeReply(canInteract ? onReply : undefined, hold);
   const html = useMemo(() => (entry.text ? renderChatText(entry.text) : ''), [entry.text]);
-  const bubbleClass = `${MESSAGE_BUBBLE_CLASS} ${
+  const images = entry.meta?.images ?? [];
+  const files = entry.meta?.files ?? [];
+  const links = entry.meta?.links ?? [];
+  const withAttachments = images.length > 0 || files.length > 0 || links.length > 0;
+  const bubbleClass = `${messageBubbleClass(withAttachments)} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
       : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
@@ -1062,9 +1114,6 @@ export const AssistantBubble = memo(function AssistantBubble({
     />
   );
 
-  const images = entry.meta?.images ?? [];
-  const files = entry.meta?.files ?? [];
-  const links = entry.meta?.links ?? [];
   const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
   const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
 
@@ -1085,9 +1134,9 @@ export const AssistantBubble = memo(function AssistantBubble({
         >
           <IconArrowCornerUpLeft size={15} />
         </div>
-        <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined}>
+        <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined} withAttachments={withAttachments}>
           {images.length > 0 ? (
-            <div className={`${hasTextBubble || files.length > 0 || links.length > 0 ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
+            <div className={`${hasTextBubble || files.length > 0 || links.length > 0 ? 'mb-2 ' : ''}${CHAT_CARD_WIDTH_CLASS} flex flex-col gap-2`}>
               {images.map((img) => (
                 <SyncedImage key={img.id} image={img} />
               ))}

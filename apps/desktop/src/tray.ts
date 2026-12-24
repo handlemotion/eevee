@@ -30,7 +30,7 @@ export interface TrayMcpSummary {
   enabledToolCount: number;
 }
 
-export type TrayStatus = 'setup' | 'idle' | 'listening' | 'connecting' | 'live' | 'error';
+export type TrayStatus = 'setup' | 'idle' | 'connecting' | 'live' | 'error';
 
 /**
  * Cross-platform native menu-bar / system-tray controller (macOS & Windows).
@@ -274,7 +274,6 @@ export class TrayController {
     const baseTooltip = {
       setup: 'Eevee — Sign in to start',
       idle: 'Eevee — Ready',
-      listening: `Eevee — Listening for "${this.settings?.wakePhrase ?? 'Hey Eevee'}"`,
       connecting: 'Eevee — Connecting…',
       live: this.muted ? 'Eevee — Live (Muted)' : 'Eevee — Listening',
       error: `Eevee — ${this.detail || 'Error'}`,
@@ -342,13 +341,10 @@ export class TrayController {
   }
 
   private buildMenu(): Menu {
-    const wakePhrase = this.settings?.wakePhrase ?? 'Hey Eevee';
-    const wakeEnabled = this.settings?.wakeWordEnabled ?? true;
     const versionSuffix = this.updateStatus.currentVersion ? ` v${this.updateStatus.currentVersion}` : '';
     const statusLabel = {
       setup: 'Setup required',
       idle: 'Ready',
-      listening: `Listening for "${wakePhrase}"`,
       connecting: 'Connecting…',
       live: this.muted ? 'Muted' : 'Listening',
       error: this.detail ? `Error: ${this.detail}` : 'Error',
@@ -404,11 +400,6 @@ export class TrayController {
         items.push({
           label: this.muted ? 'Unmute Microphone' : 'Mute Microphone',
           click: () => this.handlers.onToggleMute(),
-        });
-      } else if (this.settings !== undefined) {
-        items.push({
-          label: wakeEnabled ? 'Pause Wake Word' : 'Resume Wake Word',
-          click: () => this.handlers.onUpdateSettings({ wakeWordEnabled: !wakeEnabled }),
         });
       }
     }

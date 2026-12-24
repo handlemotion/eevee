@@ -41,13 +41,6 @@ extraResources:
     to: icon.png
   - from: assets/icon.ico
     to: icon.ico
-  - from: assets/models/kws
-    to: models/kws
-    filter:
-      - "*.onnx"
-      - "tokens.txt"
-      - "bpe.model"
-      - "granola_keywords.txt"
 
 mac:
   category: public.app-category.productivity
@@ -64,7 +57,7 @@ mac:
       to: Assets.car
   extendInfo:
     CFBundleIconName: AppIcon
-    NSMicrophoneUsageDescription: "Eevee listens locally for 'Hey Eevee' and streams your voice to Gemini Live Duplex when active."
+    NSMicrophoneUsageDescription: "Eevee uses your microphone for voice calls and dictation when active."
     NSAppleEventsUsageDescription: "Eevee reads the title and address of the window you have open so she knows what you mean by \"this\"."
 
 win:

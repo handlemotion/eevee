@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useTheme } from '@/theme';
 import { GlobeIcon } from './icons';
-import { Txt } from './kit';
+import { Favicon, Txt } from './kit';
 import { PressableScale } from './pressable-scale';
 import { openLink } from './rich-text';
 
@@ -25,14 +25,14 @@ function isSafeLinkImage(src: string | undefined): src is string {
 export function ChatLink({ link }: { link: ChatLinkAttachment }) {
   const { colors } = useTheme();
   const [imageFailed, setImageFailed] = useState(false);
-  const [faviconStep, setFaviconStep] = useState(0);
+  const [faviconFailed, setFaviconFailed] = useState(false);
 
   useEffect(() => {
     setImageFailed(false);
   }, [link.imageUrl]);
 
   useEffect(() => {
-    setFaviconStep(0);
+    setFaviconFailed(false);
   }, [link.faviconUrl, link.url]);
 
   const domain = linkHostOf(link.url);
@@ -40,13 +40,7 @@ export function ChatLink({ link }: { link: ChatLinkAttachment }) {
   const site = rawSite && rawSite.toLowerCase() !== domain.toLowerCase() ? rawSite : undefined;
   const subtitle = site ? `${site} · ${domain}` : domain;
   const picture = !imageFailed && isSafeLinkImage(link.imageUrl) ? link.imageUrl : undefined;
-
-  const faviconCandidates: string[] = [];
-  if (isSafeLinkImage(link.faviconUrl)) faviconCandidates.push(link.faviconUrl);
-  if (domain) {
-    faviconCandidates.push(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`);
-  }
-  const faviconSrc = faviconCandidates[faviconStep];
+  const explicitFavicon = !faviconFailed && isSafeLinkImage(link.faviconUrl) ? link.faviconUrl : undefined;
 
   if (!picture) {
     return (
@@ -81,16 +75,21 @@ export function ChatLink({ link }: { link: ChatLinkAttachment }) {
             overflow: 'hidden',
           }}
         >
-          {faviconSrc ? (
+          {explicitFavicon ? (
             <Image
-              source={faviconSrc}
+              source={explicitFavicon}
               contentFit="contain"
               style={{ width: 20, height: 20, borderRadius: 4 }}
-              onError={() => setFaviconStep((step) => step + 1)}
+              onError={() => setFaviconFailed(true)}
               accessible={false}
             />
           ) : (
-            <GlobeIcon size={17} color={colors.muted} />
+            <Favicon
+              url={link.url}
+              name={link.title}
+              size={20}
+              fallback={<GlobeIcon size={17} color={colors.muted} />}
+            />
           )}
         </View>
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>

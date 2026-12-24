@@ -51,6 +51,77 @@ export interface ChatFileAttachment {
   url?: string;
 }
 
+/** Ink on the small page drawn in a document's row. */
+export type FilePageTone = 'red' | 'blue' | 'green' | 'orange' | 'neutral';
+
+const DOCUMENT_TYPES: Record<string, { mimes: string[]; tone: FilePageTone }> = {
+  pdf: { mimes: ['application/pdf'], tone: 'red' },
+  docx: { mimes: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'], tone: 'blue' },
+  doc: { mimes: ['application/msword'], tone: 'blue' },
+  odt: { mimes: ['application/vnd.oasis.opendocument.text'], tone: 'blue' },
+  rtf: { mimes: ['application/rtf', 'text/rtf'], tone: 'blue' },
+  xlsx: { mimes: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'], tone: 'green' },
+  xls: { mimes: ['application/vnd.ms-excel'], tone: 'green' },
+  csv: { mimes: ['text/csv'], tone: 'green' },
+  pptx: { mimes: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'], tone: 'orange' },
+  ppt: { mimes: ['application/vnd.ms-powerpoint'], tone: 'orange' },
+  md: { mimes: ['text/markdown', 'text/x-markdown'], tone: 'neutral' },
+  txt: { mimes: ['text/plain'], tone: 'neutral' },
+  html: { mimes: ['text/html'], tone: 'neutral' },
+  json: { mimes: ['application/json'], tone: 'neutral' },
+};
+
+const ARCHIVE_EXTENSIONS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'tgz']);
+const ARCHIVE_MIME = /^application\/(x-)?(zip|zip-compressed|rar-compressed|vnd\.rar|7z-compressed|tar|gzip|gtar)$/;
+
+/**
+ * The zipped folder drawn in an archive's row, back to front. `fill` names one of `gradients` or is a color.
+ * Web and iPhone render these same shapes.
+ */
+export const ARCHIVE_ART = {
+  viewBox: '0 0 42 38',
+  width: 36,
+  height: 33,
+  /** The space a document's page takes, so names line up across rows. */
+  slot: { width: 48, height: 42 },
+  gradients: {
+    back: { from: '#fbbd23', to: '#eea20c' },
+    front: { from: '#ffe596', to: '#ffc833' },
+  },
+  shapes: [
+    { d: 'M1 6a4 4 0 0 1 4-4h10.6c1.3 0 2.5.6 3.3 1.6L21.6 7H37a4 4 0 0 1 4 4v21a4 4 0 0 1-4 4H5a4 4 0 0 1-4-4z', fill: 'back' },
+    { d: 'M3 10.5A2.5 2.5 0 0 1 5.5 8H25v7H3z', fill: '#ffffff' },
+    { d: 'M1 15.2a3.2 3.2 0 0 1 3.2-3.2h13c1.2 0 2.3-.4 3.2-1.2l1.4-1.3a4.6 4.6 0 0 1 3.1-1.2H37a4 4 0 0 1 4 4V32a4 4 0 0 1-4 4H5a4 4 0 0 1-4-4z', fill: 'front' },
+    { d: 'M28 9.6h3v1.5h-3zM30 11.8h3v1.5h-3zM28 14h3v1.5h-3zM30 16.2h3v1.5h-3zM28 18.4h3v1.5h-3z', fill: '#c07f0a' },
+    { d: 'M29.6 20.8h1.8a1.6 1.6 0 0 1 1.6 1.6v5a2.5 2.5 0 0 1-5 0v-5a1.6 1.6 0 0 1 1.6-1.6z', fill: '#ffffff' },
+    { d: 'M30.5 25.6a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z', fill: '#c07f0a' },
+  ],
+} as const;
+
+/** How a file's row in the chat names it. `page` is null for files that are not documents (archives, audio). */
+export function describeChatFile(file: Pick<ChatFileAttachment, 'title' | 'mimeType' | 'sizeBytes'>): {
+  title: string;
+  meta: string;
+  page: FilePageTone | null;
+  archive: boolean;
+} {
+  const mime = file.mimeType.split(';')[0]!.trim().toLowerCase();
+  const found = /\.([a-z0-9]{1,8})$/i.exec(file.title)?.[1]?.toLowerCase();
+  const extension = found === 'markdown' ? 'md' : found === 'htm' ? 'html' : found;
+  const type =
+    extension && Object.hasOwn(DOCUMENT_TYPES, extension)
+      ? extension
+      : Object.keys(DOCUMENT_TYPES).find((key) => DOCUMENT_TYPES[key]!.mimes.includes(mime));
+  const archive = !type && (extension ? ARCHIVE_EXTENSIONS.has(extension) : ARCHIVE_MIME.test(mime));
+  const label = type ?? extension ?? mime.split('/')[1]?.slice(0, 8) ?? 'file';
+  return {
+    title: found && (archive || type === extension) ? file.title.slice(0, -(found.length + 1)) || file.title : file.title,
+    meta: [label.toUpperCase(), formatFileSize(file.sizeBytes)].filter(Boolean).join(' · '),
+    page: type ? DOCUMENT_TYPES[type]!.tone : null,
+    archive,
+  };
+}
+
 export function formatFileSize(bytes: number | null | undefined): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes < 1024) return `${Math.round(bytes)} B`;

@@ -24,13 +24,6 @@ export interface BackendHealthStatus {
   error?: string;
 }
 
-export type WakeWordEngineState =
-  | { status: 'loading'; detail?: string }
-  | { status: 'downloading'; percent: number | null; detail?: string }
-  | { status: 'ready'; phrase: string }
-  | { status: 'paused'; phrase: string }
-  | { status: 'unavailable'; detail: string };
-
 export type SpeakerEngineState =
   | { status: 'loading'; detail?: string }
   | { status: 'downloading'; percent: number | null; detail?: string }
@@ -60,7 +53,6 @@ export interface DesktopBootstrap {
   apiKey: ApiKeyStatus;
   user?: { name: string; email: string } | null;
   deviceId?: string;
-  wakeWord: WakeWordEngineState;
   mcpServers: McpServerStatus[];
   platform: string;
   shortcutLabel: string;
@@ -75,7 +67,7 @@ export interface SaveApiKeyResult {
 }
 
 export interface RendererStateReport {
-  phase: 'setup' | 'idle' | 'listening' | 'connecting' | 'live' | 'error';
+  phase: 'setup' | 'idle' | 'connecting' | 'live' | 'error';
   muted?: boolean;
   detail?: string;
 }
@@ -115,12 +107,8 @@ export interface GranolaBridge {
   signOutMcpOAuth(id: string): Promise<McpServerStatus[]>;
   toggleMcpTool(serverId: string, toolName: string, enabled: boolean): Promise<McpServerStatus[]>;
   checkBackendHealth(url?: string): Promise<BackendHealthStatus>;
-  sendWakeAudio(samples: Float32Array): void;
-  resetWakeStream?(): void;
-  setWakePaused(paused: boolean): void;
-  ensureWakeModel(): Promise<WakeWordEngineState>;
   sendCallAudio(samples: Float32Array): void;
-  setCallSessionActive(active: boolean, opts?: { trigger?: string }): void;
+  setCallSessionActive(active: boolean): void;
   setModelSpeaking(speaking: boolean): void;
   reportUserTranscript(text: string): void;
   reportSignOffState(pending: boolean): void;
@@ -142,7 +130,6 @@ export interface GranolaBridge {
   removeKnownSpeaker(speakerId: string): Promise<{ ok: boolean; profile?: VoiceProfileSummary }>;
   clearVoiceProfile(): Promise<{ ok: boolean }>;
   testVoiceProfile(samples: Float32Array): Promise<TestVoiceProfileResult>;
-  triggerTestWake(): void;
   reportState(state: RendererStateReport): void;
   reportVoiceError(message: string): void;
   /** Adds a line to the copyable debug log. Never pass transcripts or other user content. */
@@ -153,8 +140,6 @@ export interface GranolaBridge {
   readClipboardText(): Promise<string>;
   hideWindow(): void;
   quit(): void;
-  onWakeDetected(handler: (keyword: string) => void): () => void;
-  onWakeStatus(handler: (status: WakeWordEngineState) => void): () => void;
   onToggleTalk(handler: () => void): () => void;
   onEndCall(handler: () => void): () => void;
   onToggleMute(handler: () => void): () => void;

@@ -7,10 +7,12 @@ const EASE_OUT = cubicBezier(0.23, 1, 0.32, 1);
 interface Props extends Omit<PressableProps, 'style' | 'children'> {
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
+  /** Sizes the touch area in its parent (`flex`, `alignSelf`, `maxWidth`). `style` only reaches the visual inside it. */
+  containerStyle?: StyleProp<ViewStyle>;
 }
 
 /** A button that dips on touch-down. Small visuals pass `hitSlop` to reach a 44pt target. */
-export function PressableScale({ children, style, disabled, ...props }: Props) {
+export function PressableScale({ children, style, containerStyle, disabled, ...props }: Props) {
   const [pressed, setPressed] = useState(false);
   return (
     <Pressable
@@ -18,6 +20,7 @@ export function PressableScale({ children, style, disabled, ...props }: Props) {
       pressRetentionOffset={16}
       {...props}
       disabled={disabled}
+      style={containerStyle}
       onPressIn={(e) => {
         setPressed(true);
         props.onPressIn?.(e);

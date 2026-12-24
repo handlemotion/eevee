@@ -182,6 +182,67 @@ export function isPaymentUnconfirmed(payment: PaymentApprovalMeta | null | undef
   );
 }
 
+export interface PaymentCardView {
+  subtitle: string;
+  /** What happened to the charge. Null while it still waits for the user. */
+  status: { label: string; tone: 'neutral' | 'ok' | 'warn' | 'err' } | null;
+  /** Line items, or one total row when the merchant gave none. */
+  rows: PaymentLineItem[];
+  mutedRows: PaymentLineItem[];
+  /** The invoice stays open once approved, so the user can see what they paid for. */
+  showInvoice: boolean;
+  /** Saved card that was charged, e.g. "Amex Gold 4242". */
+  chargedCard: string | null;
+}
+
+/** What a payment card says in each state, the same on every surface. */
+export function describePaymentCard(
+  requestStatus: InputRequestStatus,
+  payment: PaymentApprovalMeta,
+  now = Date.now(),
+): PaymentCardView {
+  const description = payment.description?.trim() || null;
+  const amount = payment.finalAmount || payment.amount;
+  const items = payment.items ?? [];
+  const rows = items.filter((item) => !item.muted);
+  const view: PaymentCardView = {
+    subtitle: description ?? 'Approve payment',
+    status: null,
+    rows: rows.length > 0 ? rows : [{ label: 'Total', value: amount }],
+    mutedRows: items.filter((item) => item.muted),
+    showInvoice: requestStatus === 'pending' || requestStatus === 'provided',
+    chargedCard: payment.approvedCardTitle
+      ? [payment.approvedCardTitle, payment.approvedCardLast4].filter(Boolean).join(' ')
+      : null,
+  };
+  if (requestStatus === 'pending') return view;
+  if (requestStatus !== 'provided') {
+    return {
+      ...view,
+      subtitle: payment.amount,
+      status: { label: requestStatus === 'dismissed' ? 'Dismissed' : 'Expired', tone: 'neutral' },
+    };
+  }
+  const settled = description ?? 'Payment';
+  if (isPaymentUnconfirmed(payment, now)) {
+    return { ...view, subtitle: 'Could not confirm the charge', status: { label: 'Unconfirmed', tone: 'neutral' } };
+  }
+  switch (resolvePaymentStatus(requestStatus, payment)) {
+    case 'awaiting_bank':
+      return {
+        ...view,
+        subtitle: settled,
+        status: { label: payment.bankName ? `Approve in ${payment.bankName}` : 'Approve in bank app', tone: 'warn' },
+      };
+    case 'failed':
+      return { ...view, subtitle: payment.failureReason || 'Payment declined', status: { label: 'Failed', tone: 'err' } };
+    case 'paid':
+      return { ...view, subtitle: settled, status: { label: `Paid ${amount}`, tone: 'ok' } };
+    default:
+      return { ...view, subtitle: settled, status: { label: 'Paying…', tone: 'neutral' } };
+  }
+}
+
 /** Only passwords, keys and card numbers are worth keeping in Vault. Codes expire and contact details are not secret. */
 export function canSaveInputToVault(fields: readonly InputField[]): boolean {
   return fields.some((f) => f.kind === 'secret');

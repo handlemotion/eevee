@@ -10,6 +10,8 @@ export * from './chat-attachments.js';
 export * from './devices.js';
 export * from './dictation.js';
 export * from './tasks.js';
+export * from './favicon.js';
+export * from './markdown-file.js';
 export * from './inputs.js';
 export * from './mcp-presets.js';
 export * from './desktop-context.js';

@@ -6,7 +6,6 @@ import type {
   OrbUpdatePayload,
   SettingsTab,
   SpeakerEngineState,
-  WakeWordEngineState,
 } from './bridge.js';
 import type { McpServerStatus } from './mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from './secrets.js';
@@ -33,19 +32,11 @@ const bridge: GranolaBridge = {
   toggleMcpTool: (serverId, toolName, enabled) =>
     ipcRenderer.invoke('granola:mcp-toggle-tool', { serverId, toolName, enabled }),
   checkBackendHealth: (url) => ipcRenderer.invoke('granola:backend-health', url),
-  sendWakeAudio: (samples) => {
-    // Copy exact byte view to send cleanly over structured clone IPC.
-    const view = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
-    ipcRenderer.send('granola:wake-audio', view);
-  },
-  resetWakeStream: () => ipcRenderer.send('granola:wake-reset'),
-  setWakePaused: (paused) => ipcRenderer.send('granola:wake-paused', paused),
-  ensureWakeModel: () => ipcRenderer.invoke('granola:ensure-wake-model'),
   sendCallAudio: (samples) => {
     const view = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
     ipcRenderer.send('granola:call-audio', view);
   },
-  setCallSessionActive: (active, opts) => ipcRenderer.send('granola:call-session-active', { active, ...(opts ?? {}) }),
+  setCallSessionActive: (active) => ipcRenderer.send('granola:call-session-active', { active }),
   setModelSpeaking: (speaking) => ipcRenderer.send('granola:call-model-speaking', speaking),
   reportUserTranscript: (text) => ipcRenderer.send('granola:call-user-transcript', text),
   reportSignOffState: (pending) => ipcRenderer.send('granola:call-signoff-state', pending),
@@ -78,7 +69,6 @@ const bridge: GranolaBridge = {
     const view = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
     return ipcRenderer.invoke('granola:test-voice-profile', view);
   },
-  triggerTestWake: () => ipcRenderer.send('granola:test-wake'),
   reportState: (state) => ipcRenderer.send('granola:state', state),
   reportVoiceError: (message) => ipcRenderer.send('granola:voice-error', message),
   reportLog: (message) => ipcRenderer.send('granola:log', message),
@@ -88,16 +78,6 @@ const bridge: GranolaBridge = {
   readClipboardText: () => ipcRenderer.invoke('granola:read-clipboard'),
   hideWindow: () => ipcRenderer.send('granola:hide-window'),
   quit: () => ipcRenderer.send('granola:quit'),
-  onWakeDetected: (handler) => {
-    const listener = (_event: unknown, keyword: string) => handler(keyword);
-    ipcRenderer.on('granola:wake-detected', listener);
-    return () => ipcRenderer.removeListener('granola:wake-detected', listener);
-  },
-  onWakeStatus: (handler) => {
-    const listener = (_event: unknown, status: WakeWordEngineState) => handler(status);
-    ipcRenderer.on('granola:wake-status', listener);
-    return () => ipcRenderer.removeListener('granola:wake-status', listener);
-  },
   onToggleTalk: (handler) => {
     const listener = () => handler();
     ipcRenderer.on('granola:toggle-talk', listener);

@@ -166,6 +166,27 @@ const MESSAGES: SeedMessage[] = [
   },
   {
     role: 'user',
+    text: 'put the whole trip in one doc for me',
+    ago: 2 * HOUR - 10 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: 'here you go:',
+    meta: {
+      files: [
+        {
+          id: 'seed-trip-doc',
+          title: 'Newark trip.md',
+          mimeType: 'text/markdown',
+          taskId: '__SEED_TASK_0__',
+          artifactId: '__SEED_TASK_0__-art-3',
+        },
+      ],
+    },
+    ago: 2 * HOUR - 11 * MIN,
+  },
+  {
+    role: 'user',
     text: 'putting u in hardware like an alexa, can u find the best pieces at a good price? luisa will design the speaker shell',
     ago: 38 * MIN,
   },
@@ -238,6 +259,40 @@ const MESSAGES: SeedMessage[] = [
     ago: 19 * MIN,
   },
   {
+    // A document whose name is far wider than a phone.
+    role: 'assistant',
+    text: '',
+    meta: {
+      files: [
+        {
+          id: 'seed-long-name',
+          title: 'Water payment receipt details: 5/2026, $134.00 MXN, SEGIAGUA CDMX paid through the BBVA portal.txt',
+          mimeType: 'text/plain',
+          sizeBytes: 1_240,
+          taskId: '__SEED_TASK_0__',
+          artifactId: '__SEED_TASK_0__-art-pdf',
+        },
+        {
+          id: 'seed-docx',
+          title: 'Water service contract.docx',
+          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          sizeBytes: 38_400,
+          taskId: '__SEED_TASK_0__',
+          artifactId: '__SEED_TASK_0__-art-pdf',
+        },
+        {
+          id: 'seed-zip',
+          title: 'Bill photos.zip',
+          mimeType: 'application/zip',
+          sizeBytes: 948_320,
+          taskId: '__SEED_TASK_0__',
+          artifactId: '__SEED_TASK_0__-art-pdf',
+        },
+      ],
+    },
+    ago: 5 * MIN - 5_000,
+  },
+  {
     // A photo sent from the iPhone with no text.
     role: 'user',
     text: '[attachment]',
@@ -287,6 +342,11 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
       description: 'SFO 8:05 AM → 4:41 PM EWR',
       metaLabel: 'Thu Nov 12',
       metaSublabel: 'Nonstop',
+      items: [
+        { label: 'Passenger', value: 'Rodrigo' },
+        { label: '1 × Economy', value: '$289.00' },
+        { label: 'Taxes and fees', value: '$32.00' },
+      ],
       ctaVerb: 'Book',
       cardName: 'amex_gold',
       approvedCardName: 'amex_gold',
@@ -298,6 +358,27 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
     status: 'provided',
     providedNames: ['amex_gold_number', 'payment_card_number'],
     ago: 2 * HOUR - 6 * MIN,
+  },
+  {
+    // No line items and no confirmation. The icon service has this logo only without the "www.".
+    id: 'dev-payment-water',
+    title: 'SEGIAGUA CDMX (BBVA portal)',
+    description: 'Water bill 5/2026',
+    fields: [],
+    payment: {
+      merchant: 'SEGIAGUA CDMX (BBVA portal)',
+      merchantUrl: 'https://www.segiagua.cdmx.gob.mx',
+      amount: '$134.00 MXN',
+      description: 'Water bill 5/2026',
+      approvedCardName: 'nu_visa',
+      approvedCardTitle: 'Nu Visa',
+      approvedCardLast4: '8819',
+      paymentStatus: 'approved',
+      unconfirmed: true,
+    },
+    status: 'provided',
+    providedNames: ['nu_visa_number'],
+    ago: 5 * MIN,
   },
   {
     id: 'dev-payment-cinemex',
@@ -386,6 +467,14 @@ const TASKS: SeedTask[] = [
         mimeType: 'text/csv',
         content:
           '| Airline | Depart | Arrive | Price |\n| --- | --- | --- | --- |\n| United | 8:05 AM | 4:41 PM | $321 |\n| Alaska | 10:30 AM | 7:08 PM | $368 |\n| United | 1:15 PM | 9:52 PM | $394 |',
+      },
+      {
+        kind: 'doc',
+        title: 'Newark trip.md',
+        summary: 'The whole trip in one place',
+        mimeType: 'text/markdown',
+        content:
+          '# Newark Trip, Nov 12–14\n\n**Flight:** United, SFO 8:05 AM to EWR 4:41 PM, nonstop\n**Hotel:** 100 Example Street, Newark. Check-in after 3:00 PM with a keypad.\n- Room **214**, confirmation **EX-5521**\n- Late checkout until 1:00 PM\n\n## Getting there\n\n1. AirTrain to Newark Penn Station\n2. Ten minutes on foot\n',
       },
     ],
     result: 'Booked United 8:05 AM nonstop SFO → EWR for $321.00. Confirmation #UA-849201.',
@@ -499,7 +588,7 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
           files: (meta.files as Array<Record<string, unknown>>).map((f) => ({
             ...f,
             taskId: f.taskId === '__SEED_TASK_0__' ? seedTask0Id : f.taskId,
-            artifactId: f.artifactId === '__SEED_TASK_0__-art-pdf' ? `${seedTask0Id}-art-pdf` : f.artifactId,
+            artifactId: String(f.artifactId).replace('__SEED_TASK_0__', seedTask0Id),
           })),
         };
       }

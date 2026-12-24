@@ -59,8 +59,8 @@
           <div class="setup-header">
             <h1 class="card-title">Connect your Gemini key</h1>
             <p class="card-desc">
-              Granola connects directly from your computer to Gemini Live Duplex over WebRTC.
-              Say <strong>“Hey Eevee”</strong> or <strong>“Oye Eevee”</strong> anytime to talk hands-free.
+              Eevee connects directly from your computer to Gemini Live Duplex over WebRTC.
+              Click Start talking or use your shortcut anytime to start a voice call.
             </p>
           </div>
 
@@ -103,21 +103,11 @@
             </button>
           </div>
         </div>
-
-        <div class="card compact-card">
-          <div class="row-between">
-            <div>
-              <div class="row-title">Offline “Hey Eevee” engine</div>
-              <div id="setup-wake-meta" class="row-meta">Preparing local model…</div>
-            </div>
-            <span id="setup-wake-badge" class="pill pill-neutral">Loading</span>
-          </div>
-        </div>
       </main>
 
       <!-- MAIN VOICE COMPANION VIEW -->
       <main id="view-main" class="view hidden">
-        <section class="card stage-card" id="stage-card" data-phase="listening">
+        <section class="card stage-card" id="stage-card" data-phase="idle">
           <div class="visualizer-wrap" aria-hidden="true">
             <div class="visualizer" id="visualizer">
               <span class="vbar"></span>
@@ -131,8 +121,8 @@
           </div>
 
           <div class="stage-copy">
-            <h1 id="stage-title" class="stage-title">Say “Hey Eevee”</h1>
-            <p id="stage-subtitle" class="stage-subtitle">Local wake word active · ⌘⇧G to talk</p>
+            <h1 id="stage-title" class="stage-title">Ready to talk</h1>
+            <p id="stage-subtitle" class="stage-subtitle">Press ⌘⇧G or click below to start</p>
           </div>
 
           <!-- Rolling captions (shown while in live conversation) -->
@@ -151,27 +141,6 @@
             <button id="btn-talk" class="btn btn-primary btn-grow" type="button">
               Start talking
             </button>
-          </div>
-        </section>
-
-        <!-- Wake word control card -->
-        <section class="card compact-card">
-          <div class="row-between">
-            <div class="row-text">
-              <div class="row-title">
-                “<span id="wake-phrase-label">Hey Eevee</span>” wake word
-              </div>
-              <div id="wake-status-text" class="row-meta">Offline · Ready</div>
-            </div>
-            <div class="row-controls">
-              <button id="btn-download-wake" class="utility-pill hidden" type="button">
-                Download
-              </button>
-              <label class="switch" aria-label="Toggle wake word listening">
-                <input id="toggle-wake" type="checkbox" checked />
-                <span class="switch-track"><span class="switch-knob"></span></span>
-              </label>
-            </div>
           </div>
         </section>
 
@@ -262,28 +231,10 @@
               </div>
             </section>
 
-            <!-- Wake Word & Session Card -->
+            <!-- Call & Session Card -->
             <section class="card settings-card">
               <div class="settings-card-header">
-                <span class="settings-title">Wake Word &amp; Session</span>
-                <button id="btn-test-wake" class="utility-pill" type="button">Test wake</button>
-              </div>
-
-              <div class="setting-row">
-                <span class="setting-label">“Hey Eevee” wake word</span>
-                <label class="switch" aria-label="Toggle wake word in settings">
-                  <input id="toggle-wake-settings" type="checkbox" checked />
-                  <span class="switch-track"><span class="switch-knob"></span></span>
-                </label>
-              </div>
-
-              <div class="setting-row">
-                <span class="setting-label">Sensitivity</span>
-                <div class="segmented" id="seg-sensitivity" role="radiogroup" aria-label="Wake word sensitivity">
-                  <button type="button" class="seg-btn" data-value="0.35">Strict</button>
-                  <button type="button" class="seg-btn" data-value="0.55">Balanced</button>
-                  <button type="button" class="seg-btn" data-value="0.75">Sensitive</button>
-                </div>
+                <span class="settings-title">Call &amp; Session</span>
               </div>
 
               <div class="setting-row">
@@ -297,7 +248,7 @@
               </div>
 
               <div class="setting-row">
-                <span class="setting-label">Wake &amp; end chimes</span>
+                <span class="setting-label">Call &amp; hangup chimes</span>
                 <label class="switch">
                   <input id="toggle-chimes" type="checkbox" checked />
                   <span class="switch-track"><span class="switch-knob"></span></span>
