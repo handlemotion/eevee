@@ -205,7 +205,9 @@ test('payment lifecycle state machine: pending -> approved -> awaiting_bank -> p
   assert.ok(events.includes('awaiting_bank'));
   assert.ok(events.includes('payment_confirmed'));
   assert.ok(events.includes('secrets_revoked'));
-  const serializedLogs = JSON.stringify(logs);
+  // Random ids and timestamps can contain these digits by chance, so leave them out.
+  const generated = new Set(['id', 'requestId', 'grantId', 'createdAt']);
+  const serializedLogs = JSON.stringify(logs, (key, value) => (generated.has(key) ? undefined : value));
   assert.equal(serializedLogs.includes('4111'), false);
   assert.equal(serializedLogs.includes('991'), false);
 });
