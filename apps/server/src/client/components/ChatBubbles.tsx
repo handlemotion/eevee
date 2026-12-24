@@ -507,6 +507,13 @@ function InlineTaskPreviewScreen({
 /** The open steps card: as wide as a chat card, inside its 1px border. */
 const STEPS_WIDTH_CLASS = 'w-[min(378px,calc(100vw-2rem))]';
 
+/** A round control beside the open pill: its slot opens and closes with the card, so the pill never jumps. */
+const PILL_CONTROL_SLOT_STYLE = {
+  width: 'calc(var(--open, 0) * 44px)',
+  marginLeft: 'calc(var(--open, 0) * 8px)',
+  opacity: 'var(--open, 0)',
+};
+
 /** Shared by the pill and the invisible copy that sizes it. The insets include its 1px border. */
 function taskPillStyle(isRunning: boolean) {
   return {
@@ -605,30 +612,24 @@ export const TaskBubble = memo(function TaskBubble({
         afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
-      {/* Never transition border-radius from 9999px (rounded-full) to 16px: 23px is already a
-          perfect pill at 46px height and interpolates 23px <-> 16px with zero corner cropping. */}
+      {/* Everything that moves follows the resize spring's --open (0 pill, 1 card), never its own CSS
+          transition: separate clocks make the pill wander while the box shrinks. */}
       <SmoothResize
         animateWidth
+        open={inlineExpanded}
         onSettled={() => {
           if (!inlineExpanded) setKeepSurfaceMounted(false);
         }}
-        className={
-          showExpandedSurface
-            ? `${CHAT_CARD_WIDTH_CLASS} border transition-[border-color,border-radius,background-color] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
-                inlineExpanded
-                  ? `rounded-[16px] border-[var(--card-border)] ${surfaceClass}`
-                  : `rounded-[23px] border-transparent ${surfaceClass}`
-              }`
-            : 'max-w-[86%] rounded-[23px] border border-transparent bg-transparent sm:max-w-[80%]'
-        }
+        className={`rounded-[calc(23px-var(--open,0)*7px)] border border-[color-mix(in_srgb,var(--card-border)_calc(var(--open,0)*100%),transparent)] ${
+          inlineExpanded ? CHAT_CARD_WIDTH_CLASS : 'max-w-[86%] sm:max-w-[80%]'
+        }`}
         overlay={
           <>
             {/* Live screen / last frame fills the animating outer box; unmounts silently after settle */}
             {showExpandedSurface ? (
               <div
-                className={`absolute inset-0 transition-opacity duration-250 ease-out ${
-                  inlineExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'
-                }`}
+                style={{ opacity: 'var(--open, 0)' }}
+                className={`absolute inset-0 ${surfaceClass} ${inlineExpanded ? '' : 'pointer-events-none'}`}
               >
                 {hasScreen ? (
                   <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
@@ -640,9 +641,8 @@ export const TaskBubble = memo(function TaskBubble({
 
             {/* Single persistent task pill (never unmounts/remounts across grow, shrink, or settle — zero orb flicker) */}
             <div
-              className={`pointer-events-none absolute inset-x-0 z-10 flex items-center justify-center transition-[bottom,gap,padding] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
-                inlineExpanded ? 'bottom-2.5 gap-2 px-3' : 'bottom-0 gap-0 px-0'
-              }`}
+              style={{ bottom: 'calc(var(--open, 0) * 10px)', paddingInline: 'calc(var(--open, 0) * 12px)' }}
+              className="pointer-events-none absolute inset-x-0 z-10 flex items-center justify-center"
             >
               <button
                 type="button"
@@ -656,38 +656,38 @@ export const TaskBubble = memo(function TaskBubble({
                 aria-expanded={inlineExpanded}
                 data-testid={`task-pill-${entry.taskId}`}
                 style={taskPillStyle(isRunning)}
-                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center overflow-hidden rounded-full text-left font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${inlineExpanded ? 'min-w-0' : 'max-w-full'}`}
+                className="eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center overflow-hidden rounded-full text-left font-medium text-white transition-[background-color,transform] duration-200 active:scale-[0.985] min-w-0 max-w-full"
               >
                 {pillContent}
               </button>
 
-              {inlineExpanded && !hasScreen && isTaskActive(progress.status) ? (
-                <StopTaskButton size={44} onStop={() => onStop(entry)} />
+              {showExpandedSurface && !hasScreen && isTaskActive(progress.status) ? (
+                <div inert={!inlineExpanded} style={PILL_CONTROL_SLOT_STYLE} className="shrink-0 overflow-hidden rounded-full">
+                  <StopTaskButton size={44} onStop={() => onStop(entry)} />
+                </div>
               ) : null}
 
               {showExpandedSurface ? (
-                <button
-                  type="button"
-                  aria-label="Minimize preview"
-                  title="Minimize"
-                  data-testid={`task-minimize-${entry.taskId}`}
-                  onClick={handleMinimizeInline}
-                  className={`pointer-events-auto inline-flex h-[44px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-[#161618]/95 text-white/85 backdrop-blur-md transition-[width,opacity,transform,background-color,color] duration-200 hover:bg-[#222226] hover:text-white active:scale-[0.94] ${
-                    inlineExpanded
-                      ? 'w-[44px] scale-100 border border-white/[0.1] opacity-100'
-                      : 'pointer-events-none w-0 scale-75 border-0 opacity-0'
-                  }`}
-                >
-                  <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
-                    <path
-                      d="M6.5 2.5V6.5H2.5M9.5 13.5V9.5H13.5"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </button>
+                <div inert={!inlineExpanded} style={PILL_CONTROL_SLOT_STYLE} className="shrink-0 overflow-hidden rounded-full">
+                  <button
+                    type="button"
+                    aria-label="Minimize preview"
+                    title="Minimize"
+                    data-testid={`task-minimize-${entry.taskId}`}
+                    onClick={handleMinimizeInline}
+                    className="pointer-events-auto flex size-[44px] cursor-pointer items-center justify-center rounded-full border border-white/[0.1] bg-[#161618]/95 text-white/85 backdrop-blur-md transition-[transform,background-color,color] duration-200 hover:bg-[#222226] hover:text-white active:scale-[0.94]"
+                  >
+                    <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none">
+                      <path
+                        d="M6.5 2.5V6.5H2.5M9.5 13.5V9.5H13.5"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                </div>
               ) : null}
             </div>
           </>

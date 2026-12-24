@@ -24,6 +24,13 @@ const DEFAULT_STIFFNESS = 195;
 const DEFAULT_DAMPING = 27;
 const SETTLE_POS = 0.6;
 const SETTLE_VEL = 0.8;
+const OPEN_SCALE = 100;
+
+/** Whole device pixels: fractional heights make a bottom-pinned chat jitter as its scroll offset rounds. */
+function snapHeight(px: number): number {
+  const dpr = window.devicePixelRatio || 1;
+  return Math.max(0, Math.round(px * dpr) / dpr);
+}
 
 function prefersReducedMotion(): boolean {
   return (
@@ -51,6 +58,11 @@ export interface SmoothResizeProps {
   className?: string;
   /** Also animate horizontal width in lockstep with height (useful when morphing pill <-> card). */
   animateWidth?: boolean;
+  /**
+   * Open state of a morphing surface. Its 0..1 progress rides the same spring as the size and is
+   * published as the `--open` CSS variable, so overlay parts move in lockstep with the box.
+   */
+  open?: boolean;
   /** Optional spring tuning override. */
   spring?: SpringConfig;
   /**
@@ -74,6 +86,7 @@ export interface SmoothResizeProps {
 export function SmoothResize({
   className = '',
   animateWidth = false,
+  open = false,
   spring,
   overlay,
   onSettled,
@@ -83,12 +96,16 @@ export function SmoothResize({
   const innerRef = useRef<HTMLDivElement | null>(null);
   const onSettledRef = useRef(onSettled);
   onSettledRef.current = onSettled;
+  const openRef = useRef(open);
+  openRef.current = open;
 
   const stiffness = spring?.stiffness ?? DEFAULT_STIFFNESS;
   const damping = spring?.damping ?? DEFAULT_DAMPING;
 
   const heightAxisRef = useRef<AxisState | null>(null);
   const widthAxisRef = useRef<AxisState | null>(null);
+  /** 0..OPEN_SCALE, so the pixel settle thresholds also suit it. */
+  const openAxisRef = useRef<AxisState | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number>(0);
 
@@ -117,8 +134,36 @@ export function SmoothResize({
 
     const clearInline = () => {
       outer.style.height = '';
-      if (animateWidth) outer.style.width = '';
+      if (animateWidth) {
+        outer.style.width = '';
+        outer.style.maxWidth = '';
+      }
       outer.style.willChange = '';
+    };
+
+    /** Holds the outer box at the current spring values. */
+    const applyFrame = () => {
+      const hAxis = heightAxisRef.current;
+      const wAxis = animateWidth ? widthAxisRef.current : null;
+      const oAxis = openAxisRef.current;
+      if (hAxis) outer.style.height = `${snapHeight(hAxis.current)}px`;
+      if (wAxis) {
+        outer.style.width = `${Math.max(0, wAxis.current)}px`;
+        // The open and closed classes cap the width differently: neither may clip the morph.
+        outer.style.maxWidth = 'none';
+      }
+      if (oAxis) outer.style.setProperty('--open', (oAxis.current / OPEN_SCALE).toFixed(4));
+    };
+
+    /** The width the box rests at, with its class's own width and max-width applied. */
+    const measureRestingWidth = () => {
+      const { width, maxWidth } = outer.style;
+      outer.style.width = '';
+      outer.style.maxWidth = '';
+      const resting = outer.getBoundingClientRect().width;
+      outer.style.width = width;
+      outer.style.maxWidth = maxWidth;
+      return resting;
     };
 
     const stopLoop = () => {
@@ -132,6 +177,7 @@ export function SmoothResize({
     const tick = (now: number) => {
       const hAxis = heightAxisRef.current;
       const wAxis = animateWidth ? widthAxisRef.current : null;
+      const oAxis = openAxisRef.current;
       if (!hAxis) {
         stopLoop();
         clearInline();
@@ -149,17 +195,16 @@ export function SmoothResize({
       const subDt = dt / steps;
       let hDone = false;
       let wDone = !wAxis;
+      let oDone = !oAxis;
       for (let i = 0; i < steps; i += 1) {
         hDone = stepSpring(hAxis, subDt, stiffness, damping);
         if (wAxis) wDone = stepSpring(wAxis, subDt, stiffness, damping);
+        if (oAxis) oDone = stepSpring(oAxis, subDt, stiffness, damping);
       }
 
-      outer.style.height = `${Math.max(0, hAxis.current)}px`;
-      if (wAxis) {
-        outer.style.width = `${Math.max(0, wAxis.current)}px`;
-      }
+      applyFrame();
 
-      if (hDone && wDone) {
+      if (hDone && wDone && oDone) {
         stopLoop();
         clearInline();
         onSettledRef.current?.();
@@ -169,25 +214,34 @@ export function SmoothResize({
     };
 
     const syncTarget = () => {
-      const chrome = getChrome();
-      const rect = inner.getBoundingClientRect();
-      const nextH = rect.height + chrome.y;
-      const nextW = rect.width + chrome.x;
+      const idle = rafRef.current === null;
+      // Hold the old height while measuring, so a shorter target cannot clamp the chat's scroll.
+      if (idle && heightAxisRef.current) outer.style.height = `${snapHeight(heightAxisRef.current.current)}px`;
+      const nextH = inner.getBoundingClientRect().height + getChrome().y;
+      const nextW = animateWidth ? measureRestingWidth() : 0;
+      const nextOpen = openRef.current ? OPEN_SCALE : 0;
 
       if (!heightAxisRef.current) {
         heightAxisRef.current = { current: nextH, target: nextH, velocity: 0 };
         if (animateWidth) {
           widthAxisRef.current = { current: nextW, target: nextW, velocity: 0 };
         }
+        openAxisRef.current = { current: nextOpen, target: nextOpen, velocity: 0 };
+        outer.style.setProperty('--open', String(nextOpen / OPEN_SCALE));
         return;
       }
 
       const hAxis = heightAxisRef.current;
       const wAxis = animateWidth ? widthAxisRef.current : null;
+      const oAxis = openAxisRef.current;
 
       const hChanged = Math.abs(nextH - hAxis.target) >= 0.5;
       const wChanged = Boolean(wAxis && Math.abs(nextW - wAxis.target) >= 0.5);
-      if (!hChanged && !wChanged) return;
+      const oChanged = Boolean(oAxis && nextOpen !== oAxis.target);
+      if (!hChanged && !wChanged && !oChanged) {
+        if (idle) clearInline();
+        return;
+      }
 
       if (prefersReducedMotion()) {
         stopLoop();
@@ -199,6 +253,12 @@ export function SmoothResize({
           wAxis.target = nextW;
           wAxis.velocity = 0;
         }
+        if (oAxis) {
+          oAxis.current = nextOpen;
+          oAxis.target = nextOpen;
+          oAxis.velocity = 0;
+        }
+        applyFrame();
         clearInline();
         onSettledRef.current?.();
         return;
@@ -206,10 +266,10 @@ export function SmoothResize({
 
       hAxis.target = nextH;
       if (wAxis) wAxis.target = nextW;
+      if (oAxis) oAxis.target = nextOpen;
 
       // Immediately pin outer to current interpolated size before browser paints the new target.
-      outer.style.height = `${Math.max(0, hAxis.current)}px`;
-      if (wAxis) outer.style.width = `${Math.max(0, wAxis.current)}px`;
+      applyFrame();
       outer.style.willChange = animateWidth ? 'height, width' : 'height';
 
       if (rafRef.current === null) {
