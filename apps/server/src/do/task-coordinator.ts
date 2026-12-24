@@ -56,9 +56,10 @@ import { openVaultForTask } from '../vault/store.js';
 
 const MAX_LIVE_TASKS = 3;
 const MAX_STARTS_PER_HOUR = 60;
-const WATCHDOG_FIRST_TICK_MS = 20_000;
+const WATCHDOG_FIRST_TICK_MS = 8_000;
 const WATCHDOG_INTERVAL_MS = 30_000;
-const QUEUED_RETRY_WAKE_MS = 15_000;
+const WATCHDOG_QUEUED_INTERVAL_MS = 10_000;
+const QUEUED_RETRY_WAKE_MS = 5_000;
 const QUEUED_TIMEOUT_MS = 180_000;
 const FRAME_TIMEOUT_MS = 5_000;
 const RUNNING_STALE_HEARTBEAT_MS = 120_000;
@@ -230,6 +231,10 @@ export class TaskCoordinator extends DurableObject<Env> {
       };
     }
 
+    // Boot the machine while the task is prepared. Sent even when it looks online: `last_seen_at` stays
+    // fresh for two minutes after it sleeps, and starting a running machine changes nothing.
+    const flyWaking = target === 'cloud' ? wakeFlyMachineIfConfigured(this.env, input.userId) : null;
+
     const taskId = crypto.randomUUID();
     const sessionId = input.sessionId?.trim() || 'browser';
     const urgency = input.urgency ?? 'routine';
@@ -398,10 +403,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       .bind(cloudWorker.id, runner, effectiveModel, Date.now(), taskId)
       .run();
 
-    // Wake sleeping scale-to-zero Fly.io Machine immediately so it claims the queued task.
-    const flyWake = !cloudWorker.online
-      ? await wakeFlyMachineIfConfigured(this.env, input.userId)
-      : { configured: false, woke: false };
+    const flyWake = (await flyWaking) ?? { configured: false, woke: false };
 
     this.ctx.storage.sql.exec(
       "insert or replace into coordinator_meta (k, v) values ('user_id', ?)",
@@ -424,7 +426,7 @@ export class TaskCoordinator extends DurableObject<Env> {
         computerId: cloudWorker.id,
         computerName: cloudWorker.name,
         workerOnline: cloudWorker.online,
-        ...(flyWake.configured ? { flyWoke: flyWake.woke } : {}),
+        ...(flyWake.configured && !cloudWorker?.online ? { flyWoke: flyWake.woke } : {}),
         runner,
         mcpServers: sandboxMcpNames,
         vaultItemCount: vaultItems.length,
@@ -586,6 +588,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       };
     }
 
+    const flyWaking = onUserComputer ? null : wakeFlyMachineIfConfigured(this.env, input.userId);
     await attachChatInputsToTask(this.env, input.userId, input.taskId, input.inputNames).catch(() => []);
     const availableInputs = await listAvailableInputNames(this.env, input.userId, input.taskId).catch(() => []);
     const now = Date.now();
@@ -630,9 +633,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       .bind(resumeComputerId, now, input.taskId, input.userId)
       .run();
 
-    const flyWake = cloudWorker && !cloudWorker.online
-      ? await wakeFlyMachineIfConfigured(this.env, input.userId)
-      : { configured: false, woke: false };
+    const flyWake = (await flyWaking) ?? { configured: false, woke: false };
 
     this.ctx.storage.sql.exec(
       "insert or replace into coordinator_meta (k, v) values ('user_id', ?)",
@@ -646,7 +647,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       metadata: {
         workerMode: cloudWorker ? 'vps' : 'computer',
         inputCount: availableInputs.length,
-        ...(flyWake.configured ? { flyWoke: flyWake.woke } : {}),
+        ...(flyWake.configured && !cloudWorker?.online ? { flyWoke: flyWake.woke } : {}),
       },
     }).catch(() => {});
 
@@ -665,7 +666,7 @@ export class TaskCoordinator extends DurableObject<Env> {
         status: 'queued',
         workerMode: cloudWorker ? 'vps' : 'computer',
         ...(resumeComputerId ? { computerId: resumeComputerId } : {}),
-        ...(flyWake.configured ? { flyWoke: flyWake.woke } : {}),
+        ...(flyWake.configured && !cloudWorker?.online ? { flyWoke: flyWake.woke } : {}),
       },
     };
   }
@@ -758,7 +759,7 @@ export class TaskCoordinator extends DurableObject<Env> {
 
   /**
    * Durable watchdog alarm for cloud tasks:
-   * - Retries waking a sleeping Fly.io Machine if a task sits queued >15s.
+   * - Retries waking a sleeping Fly.io Machine if a task sits queued >5s.
    * - Fails stuck queued tasks (>3m) or stale running tasks (no heartbeat >2m, e.g. OOM/crash)
    *   so tasks never hang forever.
    * - Stops scheduling once no active cloud tasks remain (zero idle DO cost).
@@ -783,6 +784,7 @@ export class TaskCoordinator extends DurableObject<Env> {
 
     const now = Date.now();
     let needsWakeRetry = false;
+    let queued = 0;
     let remaining = 0;
 
     for (const row of active) {
@@ -804,6 +806,7 @@ export class TaskCoordinator extends DurableObject<Env> {
           }).catch(() => {});
         } else {
           if (ageMs >= QUEUED_RETRY_WAKE_MS) needsWakeRetry = true;
+          queued++;
           remaining++;
         }
       } else if (row.status === 'running') {
@@ -837,7 +840,7 @@ export class TaskCoordinator extends DurableObject<Env> {
     }
 
     if (remaining > 0) {
-      await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_INTERVAL_MS);
+      await this.ctx.storage.setAlarm(Date.now() + (queued > 0 ? WATCHDOG_QUEUED_INTERVAL_MS : WATCHDOG_INTERVAL_MS));
     }
   }
 

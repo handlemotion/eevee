@@ -4,8 +4,8 @@
 
 - **Stopped (idle):** \$0/sec compute (~\$1.50/mo for the 10 GB volume)
 - **Active:** ~\$0.035/hr billed per second only while tasks run
-- **Auto-wake:** `TaskCoordinator` calls Fly's Machines API (`POST /v1/apps/:app/machines/:id/start`) whenever a cloud task is queued
-- **Auto-sleep:** After 5 minutes (`EEVEE_IDLE_SHUTDOWN_SECONDS=300`) with no active tasks, `@eevee/vps-worker` exits 0 and Fly stops the machine
+- **Auto-wake:** `TaskCoordinator` calls Fly's Machines API (`POST /v1/apps/:app/machines/:id/start`) whenever a cloud task is queued or resumed
+- **Auto-sleep:** After 10 minutes (`EEVEE_IDLE_SHUTDOWN_SECONDS=600`) with no active tasks, `@eevee/vps-worker` exits 0 and Fly stops the machine
 
 ## Deploying
 

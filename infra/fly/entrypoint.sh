@@ -10,6 +10,9 @@ if [ "$(id -u)" -eq 0 ]; then
   find /tmp -maxdepth 1 -name 'eevee-task-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
   find /data/task-sessions -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null || true
   chown -R eevee:eevee /data /home/eevee
+  # Leftovers of a crashed X server would pass for a ready one below.
+  X_NUM="${EEVEE_DISPLAY:-:99}"
+  rm -f "/tmp/.X11-unix/X${X_NUM#:}" "/tmp/.X${X_NUM#:}-lock"
 
   # Browser access to the screen over `fly proxy`, started by hand when needed.
   cat <<'VNC' >/usr/local/bin/eevee-start-vnc
@@ -35,7 +38,7 @@ VNC
     EEVEE_DISPLAY="${EEVEE_DISPLAY:-:99}" \
     EEVEE_SCREEN_GEOM="${EEVEE_SCREEN_GEOM:-1440x900x24}" \
     EEVEE_WORKER_CONCURRENCY="${EEVEE_WORKER_CONCURRENCY:-2}" \
-    EEVEE_IDLE_SHUTDOWN_SECONDS="${EEVEE_IDLE_SHUTDOWN_SECONDS:-180}" \
+    EEVEE_IDLE_SHUTDOWN_SECONDS="${EEVEE_IDLE_SHUTDOWN_SECONDS:-600}" \
     EEVEE_MAX_UPTIME_SECONDS="${EEVEE_MAX_UPTIME_SECONDS:-3600}" \
     /usr/local/bin/eevee-fly-entrypoint
 fi
@@ -63,7 +66,11 @@ SCREEN_GEOM="${EEVEE_SCREEN_GEOM:-1440x900x24}"
 Xtigervnc "${DISPLAY_NUM}" -geometry "${SCREEN_GEOM%x*}" -depth "${SCREEN_GEOM##*x}" -rfbport 5900 -localhost \
   -SecurityTypes None -AlwaysShared -AcceptSetDesktopSize=0 -FrameRate 30 -ac -noreset +extension GLX >/tmp/xvnc.log 2>&1 &
 X_PID=$!
-sleep 1
+# Go on as soon as the X server listens (usually well under a second), for at most 5s.
+for _ in $(seq 100); do
+  [ -S "/tmp/.X11-unix/X${DISPLAY_NUM#:}" ] && break
+  sleep 0.05
+done
 export DISPLAY="${DISPLAY_NUM}"
 eval "$(dbus-launch --sh-syntax)" >/dev/null 2>&1 || true
 openbox-session >/tmp/openbox.log 2>&1 &
