@@ -6,7 +6,7 @@ import { ActivityIndicator, View } from 'react-native';
 import { API_URL, authHeaders, errorMessage } from '@/api/client';
 import { useToast } from '@/providers/toast';
 import { useTheme } from '@/theme';
-import { ArrowDownIcon, FileIcon } from './icons';
+import { FileIcon } from './icons';
 import { Txt } from './kit';
 import { PressableScale } from './pressable-scale';
 
@@ -33,6 +33,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
   const { colors, scheme } = useTheme();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [pressed, setPressed] = useState(false);
 
   const { title: displayTitle, meta: metaText, page } = describeChatFile(file);
   const line = scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)';
@@ -70,8 +71,10 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
     <PressableScale
       disabled={busy}
       onPress={() => void openFile()}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
       accessibilityRole="button"
-      accessibilityLabel={`Open ${file.title}`}
+      accessibilityLabel={`Download ${file.title}`}
       // The touch area must take the chat's width, or a long file name stretches the card off screen.
       containerStyle={{ width: '100%', maxWidth: CHAT_CARD_PHONE_MAX_WIDTH }}
       style={{
@@ -79,12 +82,14 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
         borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: colors.cardBorder,
-        backgroundColor: colors.bg,
+        // The iPhone's stand-in for the web's hover fill. The page stays white on top of it.
+        backgroundColor: pressed ? (scheme === 'dark' ? 'rgba(255,255,255,0.025)' : '#fafafa') : colors.bg,
         overflow: 'hidden',
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 12,
-        paddingHorizontal: 14,
+        gap: 16,
+        paddingLeft: 14,
+        paddingRight: 20,
         paddingVertical: 11,
       }}
     >
@@ -101,7 +106,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
             borderWidth: 1,
             borderBottomWidth: 0,
             borderColor: colors.cardBorder,
-            backgroundColor: scheme === 'dark' ? '#2a2a2e' : '#fafafa',
+            backgroundColor: scheme === 'dark' ? '#2a2a2e' : '#ffffff',
             paddingHorizontal: 7,
             paddingTop: 9,
             gap: 5,
@@ -128,7 +133,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
       )}
 
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Txt size={14} weight="medium" color="ink" numberOfLines={1}>
+        <Txt size={14} weight="medium" color="ink" numberOfLines={1} ellipsizeMode="middle">
           {displayTitle}
         </Txt>
         <Txt size={12} color="muted" numberOfLines={1}>
@@ -136,22 +141,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
         </Txt>
       </View>
 
-      <View
-        style={{
-          width: 30,
-          height: 30,
-          borderRadius: 15,
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: colors.btnBg,
-        }}
-      >
-        {busy ? (
-          <ActivityIndicator size="small" color={colors.muted} />
-        ) : (
-          <ArrowDownIcon size={15} color={colors.muted} />
-        )}
-      </View>
+      {busy ? <ActivityIndicator size="small" color={colors.muted} /> : null}
     </PressableScale>
   );
 }

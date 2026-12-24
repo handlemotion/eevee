@@ -19,6 +19,7 @@
     "@base-ui/react": "^1.10.0",
     "@central-icons-react/round-filled-radius-2-stroke-2": "^1.2.119",
     "@central-icons-react/round-outlined-radius-2-stroke-2": "^1.2.119",
+    "@chenglou/pretext": "^1.0.0",
     "@eevee/shared": "workspace:*",
     "@fontsource-variable/geist": "^5.3.1",
     "@fontsource-variable/geist-mono": "^5.3.1",

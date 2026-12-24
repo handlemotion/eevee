@@ -27,6 +27,7 @@ import { renderChatText } from '../lib/chat-markdown.js';
 import { hasLastFrame } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
 import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
+import { MiddleTruncate } from './MiddleTruncate.js';
 import { useHold } from './MessageMenu.js';
 import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
@@ -132,7 +133,7 @@ function DocumentPagePeek({ tone }: { tone: FilePageTone }) {
   return (
     <span
       aria-hidden="true"
-      className="relative -mb-3.5 mt-0.5 flex h-[54px] w-[42px] shrink-0 flex-col gap-[5px] overflow-hidden rounded-t-[8px] border border-b-0 border-[var(--card-border)] bg-[#fafafa] px-[7px] pt-[9px] transition-transform duration-200 ease-out group-hover/file:-translate-y-0.5 dark:bg-[#2a2a2e]"
+      className="relative -mb-3.5 mt-0.5 flex h-[54px] w-[42px] shrink-0 flex-col gap-[5px] overflow-hidden rounded-t-[8px] border border-b-0 border-[var(--card-border)] bg-white px-[7px] pt-[9px] transition-transform duration-200 ease-out group-hover/file:-translate-y-0.5 dark:bg-[#2a2a2e]"
     >
       <span className={`h-[2.5px] w-[48%] rounded-full ${PAGE_TONE_CLASS[tone]}`} />
       <span className="h-[2px] w-full rounded-full bg-[var(--muted)]/25" />
@@ -150,52 +151,32 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
   const downloadUrl = rawUrl.includes('?') ? `${rawUrl}&download=1` : `${rawUrl}?download=1`;
 
   return (
-    <div
+    <a
       data-testid="chat-file-attachment"
-      className={`group/file ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-3 overflow-hidden px-3.5 py-2.5`}
+      href={downloadUrl}
+      download={file.title}
+      aria-label={`Download ${file.title}`}
+      title={file.title}
+      className={`group/file ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-4 overflow-hidden py-2.5 pl-3.5 pr-5 text-inherit no-underline transition-colors hover:bg-[var(--card-footer-bg)]`}
     >
-      <a
-        href={rawUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="flex min-w-0 flex-1 items-center gap-3 text-inherit no-underline transition-opacity hover:opacity-90"
-      >
-        {page ? (
-          <DocumentPagePeek tone={page} />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-            </svg>
-          </span>
-        )}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]">
-            {displayTitle}
-          </span>
-          <span className="truncate text-[12px] leading-[1.3] text-[var(--muted)] tabular-nums">
-            {metaText}
-          </span>
+      {page ? (
+        <DocumentPagePeek tone={page} />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+          </svg>
         </span>
-      </a>
-      <a
-        href={downloadUrl}
-        download={file.title}
-        aria-label={`Download ${file.title}`}
-        title={`Download ${file.title}`}
-        className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
-      >
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M12 3v12" />
-          <path d="m7 10 5 5 5-5" />
-          <path d="M5 20h14" />
-        </svg>
-      </a>
-    </div>
+      )}
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <MiddleTruncate text={displayTitle} className="text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]" />
+        <span className="truncate text-[12px] leading-[1.3] text-[var(--muted)] tabular-nums">{metaText}</span>
+      </span>
+    </a>
   );
 }
 
@@ -693,16 +674,19 @@ function MessageWithTime({
   side,
   at,
   onReply,
+  fullWidth = false,
   children,
 }: {
   side: 'left' | 'right';
+  /** For rows holding a card, which sizes itself to the chat instead of to its text. */
+  fullWidth?: boolean;
   at: number;
   onReply?: () => void;
   children: ReactNode;
 }) {
   return (
     <div
-      className={`group/message relative flex max-w-[86%] flex-col sm:max-w-[80%] ${
+      className={`group/message relative flex flex-col ${fullWidth ? 'w-full' : 'max-w-[86%] sm:max-w-[80%]'} ${
         side === 'left' ? 'items-start' : 'items-end'
       }`}
     >
@@ -918,7 +902,7 @@ export const AssistantBubble = memo(function AssistantBubble({
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
       : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
-  }`;
+  } ${entry.meta?.files?.length ? 'max-w-[86%] sm:max-w-[80%]' : ''}`;
 
   const body = entry.error ? (
     entry.error
@@ -958,7 +942,12 @@ export const AssistantBubble = memo(function AssistantBubble({
         >
           <IconArrowCornerUpLeft size={15} />
         </div>
-        <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined}>
+        <MessageWithTime
+          side="left"
+          at={entry.at}
+          onReply={canInteract ? onReply : undefined}
+          fullWidth={files.length > 0}
+        >
           {images.length > 0 ? (
             <div className={`${hasTextBubble || files.length > 0 ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
               {images.map((img) => (
