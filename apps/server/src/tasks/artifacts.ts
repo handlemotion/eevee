@@ -5,6 +5,7 @@
 
 import {
   deriveTaskTitle,
+  FINAL_SCREEN_KEY,
   normalizeArtifactKind,
   summaryOfArtifact,
   type ChatFileAttachment,
@@ -34,6 +35,7 @@ interface ArtifactRow {
 
 interface ArtifactSummaryRow {
   id: string;
+  call_key?: string;
   task_id: string;
   kind: string;
   title: string;
@@ -62,7 +64,7 @@ function decodeBase64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
-function encodeBytesToBase64(bytes: Uint8Array): string {
+export function encodeBytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
@@ -216,6 +218,22 @@ export async function upsertTaskArtifacts(
   }
 }
 
+/** Saves the machine's screen as the task left it. A new id each time, so no client keeps an older run's frame. */
+export async function saveFinalScreen(env: Env, userId: string, taskId: string, frame: unknown): Promise<void> {
+  if (typeof frame !== 'string' || !frame.startsWith('data:image/') || frame.length > MAX_IMAGE_ARTIFACT_BYTES) return;
+  await env.DB.prepare('delete from task_artifacts where task_id = ? and call_key = ? and user_id = ?')
+    .bind(taskId, FINAL_SCREEN_KEY, userId)
+    .run();
+  await saveTaskArtifact(env, userId, taskId, {
+    callKey: FINAL_SCREEN_KEY,
+    kind: 'image',
+    title: 'final-screen.jpg',
+    summary: 'Final screen capture',
+    mimeType: frame.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
+    content: frame,
+  });
+}
+
 export async function listTaskArtifacts(
   env: Env,
   userId: string,
@@ -223,7 +241,7 @@ export async function listTaskArtifacts(
 ): Promise<TaskArtifactSummary[]> {
   await ensureArtifactColumns(env.DB);
   const { results } = await env.DB.prepare(
-    'select id, task_id, kind, title, summary, mime_type, size_bytes, created_at from task_artifacts where task_id = ? and user_id = ? order by created_at asc limit 50',
+    'select id, task_id, call_key, kind, title, summary, mime_type, size_bytes, created_at from task_artifacts where task_id = ? and user_id = ? order by created_at asc limit 50',
   )
     .bind(taskId, userId)
     .all<ArtifactSummaryRow>();
@@ -236,6 +254,7 @@ export async function listTaskArtifacts(
     summary: r.summary,
     mimeType: r.mime_type,
     sizeBytes: r.size_bytes ?? null,
+    ...(r.call_key === FINAL_SCREEN_KEY ? { screen: true } : {}),
     createdAt: r.created_at,
   }));
 }
@@ -250,7 +269,7 @@ export async function listArtifactCountsByTask(
   if (taskIds.length === 0) return out;
   const placeholders = taskIds.map(() => '?').join(', ');
   const { results } = await env.DB.prepare(
-    `select id, task_id, kind, title, summary, mime_type, size_bytes, created_at from task_artifacts where user_id = ? and task_id in (${placeholders}) order by created_at asc`,
+    `select id, task_id, call_key, kind, title, summary, mime_type, size_bytes, created_at from task_artifacts where user_id = ? and task_id in (${placeholders}) order by created_at asc`,
   )
     .bind(userId, ...taskIds)
     .all<ArtifactSummaryRow>();
@@ -265,6 +284,7 @@ export async function listArtifactCountsByTask(
       summary: r.summary,
       mimeType: r.mime_type,
       sizeBytes: r.size_bytes ?? null,
+      ...(r.call_key === FINAL_SCREEN_KEY ? { screen: true } : {}),
       createdAt: r.created_at,
     });
     out.set(r.task_id, list);

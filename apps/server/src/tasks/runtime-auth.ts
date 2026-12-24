@@ -19,7 +19,7 @@ function constantTimeHexEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function computeMac(secret: string, userId: string, taskId: string): Promise<string> {
+async function hmacHex(secret: string, message: string): Promise<string> {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     'raw',
@@ -28,10 +28,36 @@ async function computeMac(secret: string, userId: string, taskId: string): Promi
     false,
     ['sign'],
   );
-  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`eevee-task-runtime-v1|${userId}|${taskId}`));
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(message));
   return Array.from(new Uint8Array(sig))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+const computeMac = (secret: string, userId: string, taskId: string) =>
+  hmacHex(secret, `eevee-task-runtime-v1|${userId}|${taskId}`);
+
+const SCREEN_TICKET_TTL_MS = 60_000;
+const screenTicketMac = (secret: string, userId: string, taskId: string, expiresAt: string) =>
+  hmacHex(secret, `eevee-task-screen-v1|${userId}|${taskId}|${expiresAt}`);
+
+/**
+ * A one-minute pass to open one task's live screen. Browsers cannot put a bearer token on a WebSocket and the
+ * desktop app has no session cookie, so signed-in clients trade their session for this and put it in the URL.
+ */
+export async function mintScreenTicket(env: Env, userId: string, taskId: string, now = Date.now()): Promise<string | null> {
+  const secret = resolveTaskTokenSecret(env);
+  if (!secret) return null;
+  const expiresAt = String(now + SCREEN_TICKET_TTL_MS);
+  return [userId, taskId, expiresAt, await screenTicketMac(secret, userId, taskId, expiresAt)].join('.');
+}
+
+export async function verifyScreenTicket(env: Env, ticket: string, now = Date.now()): Promise<VerifiedTaskToken | null> {
+  const secret = resolveTaskTokenSecret(env);
+  const [userId, taskId, expiresAt, mac, ...extra] = ticket.split('.');
+  if (!secret || !userId || !taskId || !expiresAt || !mac || extra.length > 0) return null;
+  if (!constantTimeHexEqual(mac, await screenTicketMac(secret, userId, taskId, expiresAt))) return null;
+  return Number(expiresAt) > now ? { userId, taskId } : null;
 }
 
 export function resolveTaskTokenSecret(env: Env): string | null {

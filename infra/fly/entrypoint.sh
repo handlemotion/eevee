@@ -11,14 +11,11 @@ if [ "$(id -u)" -eq 0 ]; then
   find /data/task-sessions -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null || true
   chown -R eevee:eevee /data /home/eevee
 
-  # Install on-demand VNC helper (not started at boot to avoid idle CPU/RAM overhead).
+  # Browser access to the screen over `fly proxy`, started by hand when needed.
   cat <<'VNC' >/usr/local/bin/eevee-start-vnc
 #!/usr/bin/env bash
 set -euo pipefail
-DISPLAY_NUM="${EEVEE_DISPLAY:-:99}"
-pkill -f "x11vnc.*5900" 2>/dev/null || true
 pkill -f "websockify.*6080" 2>/dev/null || true
-x11vnc -display "${DISPLAY_NUM}" -localhost -nopw -forever -shared -wait 50 -defer 50 -rfbport 5900 >/tmp/x11vnc.log 2>&1 &
 websockify --web=/usr/share/novnc/ 127.0.0.1:6080 127.0.0.1:5900 >/tmp/novnc.log 2>&1 &
 echo "noVNC listening on 127.0.0.1:6080 (connect via: fly proxy 6080:6080 -a eevee-worker)"
 VNC
@@ -43,7 +40,7 @@ VNC
     /usr/local/bin/eevee-fly-entrypoint
 fi
 
-# Phase 2 (non-root `eevee`): link persistent workspace/browser state and start Xvfb + worker.
+# Phase 2 (non-root `eevee`): link persistent workspace/browser state and start the X server + worker.
 mkdir -p /home/eevee/.config
 link_persist() {
   local src="$1"
@@ -62,15 +59,17 @@ link_persist /data/gh /home/eevee/.config/gh
 DISPLAY_NUM="${EEVEE_DISPLAY:-:99}"
 SCREEN_GEOM="${EEVEE_SCREEN_GEOM:-1440x900x24}"
 
-Xvfb "${DISPLAY_NUM}" -screen 0 "${SCREEN_GEOM}" -ac +extension GLX +render -noreset >/tmp/xvfb.log 2>&1 &
-XVFB_PID=$!
+# The X server is its own VNC server, so the live screen sends only what changed instead of rescanning it.
+Xtigervnc "${DISPLAY_NUM}" -geometry "${SCREEN_GEOM%x*}" -depth "${SCREEN_GEOM##*x}" -rfbport 5900 -localhost \
+  -SecurityTypes None -AlwaysShared -AcceptSetDesktopSize=0 -FrameRate 30 -ac -noreset +extension GLX >/tmp/xvnc.log 2>&1 &
+X_PID=$!
 sleep 1
 export DISPLAY="${DISPLAY_NUM}"
 eval "$(dbus-launch --sh-syntax)" >/dev/null 2>&1 || true
 openbox-session >/tmp/openbox.log 2>&1 &
 
 cleanup() {
-  kill "${XVFB_PID}" 2>/dev/null || true
+  kill "${X_PID}" 2>/dev/null || true
 }
 trap cleanup EXIT
 

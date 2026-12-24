@@ -24,7 +24,21 @@ export interface TaskArtifactSummary {
   summary: string;
   mimeType?: string | null;
   sizeBytes?: number | null;
+  /** The machine's screen as the task left it. The only picture a task's screen may show. */
+  screen?: boolean;
   createdAt: number;
+}
+
+/** Artifact key the machine's last frame is saved under. */
+export const FINAL_SCREEN_KEY = 'final-screen';
+
+/** Where a task's screen comes from: streamed while Eevee's Machine works, frozen on the last frame after. */
+export function isTaskScreenLive(status: string): boolean {
+  return status === 'queued' || status === 'provisioning' || status === 'running';
+}
+
+export function finalScreenOf<T extends { screen?: boolean }>(artifacts: ReadonlyArray<T> | undefined): T | undefined {
+  return artifacts?.find((a) => a.screen);
 }
 
 export interface ChatFileAttachment {
@@ -168,17 +182,16 @@ export function cleanTaskTitle(title: unknown, description: string): string | un
 }
 
 /**
- * Whether a task has a screen to show: a live stream while Eevee's Machine works, or its last picture after.
+ * Whether a task has a screen to show: a live stream while Eevee's Machine works, or its last frame after.
  * Work on the user's own computer is not streamed, so its pill opens into the steps alone.
  */
 export function taskHasScreen(task: {
   status: string;
   target: 'cloud' | 'computer' | 'boat';
-  artifacts?: ReadonlyArray<{ kind: string }>;
+  artifacts?: ReadonlyArray<{ screen?: boolean }>;
 }): boolean {
   if (task.target === 'computer') return false;
-  if (['queued', 'provisioning', 'running', 'paused'].includes(task.status)) return true;
-  return task.artifacts?.some((a) => a.kind === 'image') ?? false;
+  return isTaskScreenLive(task.status) || finalScreenOf(task.artifacts) !== undefined;
 }
 
 /** What a task is doing, or how it ended, in one plain line: for a preview with no picture or no steps. */

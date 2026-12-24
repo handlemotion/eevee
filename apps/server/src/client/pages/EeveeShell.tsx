@@ -2708,12 +2708,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           <TaskPreviewModal
             task={previewTask}
             onClose={() => setPreviewTaskId(null)}
-            onStop={() => handleCancelTask(previewTask)}
-            onOpenExternal={(url) => {
-              if (bridge?.openExternal) void bridge.openExternal(url);
-              else window.open(url, '_blank', 'noopener,noreferrer');
-            }}
-          />
+            onStop={() => handleCancelTask(previewTask)}          />
         </Suspense>
       ) : null}
     </div>

@@ -1,5 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import type { InputField, McpConnectRequestView, PaymentApprovalMeta } from '@eevee/shared';
+import { FINAL_SCREEN_KEY, type InputField, type McpConnectRequestView, type PaymentApprovalMeta } from '@eevee/shared';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -67,6 +67,27 @@ const FLIGHT_SCREENSHOT_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
     <text x="44" y="268" font-family="system-ui,sans-serif" font-size="15" font-weight="600" fill="#141416">1:15 PM – 9:52 PM · United</text>
     <text x="44" y="290" font-family="system-ui,sans-serif" font-size="12" fill="#71717a">Nonstop · 5h 37m · Carry-on included</text>
     <text x="536" y="278" font-family="system-ui,sans-serif" font-size="16" font-weight="600" fill="#141416">$394</text>
+  </svg>`,
+)}`;
+
+/** Eevee's Machine as the flight task left it: Chrome filling the 1440x900 screen. */
+const FLIGHT_FINAL_SCREEN_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" font-family="system-ui,sans-serif">
+    <rect width="1440" height="900" fill="#ffffff"/>
+    <rect width="1440" height="44" fill="#d3e3fd"/>
+    <path d="M12 44V20a10 10 0 0 1 10-10h230a10 10 0 0 1 10 10v24z" fill="#ffffff"/>
+    <text x="34" y="33" font-size="14" fill="#1f1f1f">Trip confirmed | United</text>
+    <rect x="120" y="52" width="1200" height="34" rx="17" fill="#eef2fa"/>
+    <text x="144" y="75" font-size="15" fill="#1f1f1f">united.com/trips/confirmation</text>
+    <rect y="94" width="1440" height="84" fill="#0033a0"/>
+    <text x="120" y="146" font-size="28" font-weight="700" fill="#ffffff">UNITED</text>
+    <text x="120" y="270" font-size="44" font-weight="700" fill="#141416">You're going to Newark</text>
+    <text x="120" y="316" font-size="22" fill="#52525b">Confirmation number UA-849201</text>
+    <rect x="120" y="364" width="1200" height="200" rx="16" fill="#f7f8fb" stroke="#dfe3ec"/>
+    <text x="160" y="430" font-size="30" font-weight="600" fill="#141416">8:05 AM  SFO  →  4:41 PM  EWR</text>
+    <text x="160" y="476" font-size="20" fill="#52525b">Thu, Nov 12 · Nonstop · 5h 36m · Carry-on included</text>
+    <text x="160" y="520" font-size="20" fill="#52525b">Total paid</text>
+    <text x="280" y="520" font-size="20" font-weight="700" fill="#141416">$321.00</text>
   </svg>`,
 )}`;
 
@@ -233,6 +254,8 @@ const INPUT_REQUESTS: SeedInputRequest[] = [
 ];
 
 type SeedArtifact = {
+  /** The machine's last frame, which the task's screen freezes on. */
+  screen?: boolean;
   kind: 'doc' | 'table' | 'image' | 'file';
   title: string;
   summary: string;
@@ -264,6 +287,14 @@ const TASKS: SeedTask[] = [
       { content: 'Download boarding pass PDF', status: 'completed' },
     ],
     artifacts: [
+      {
+        kind: 'image',
+        screen: true,
+        title: 'final-screen.svg',
+        summary: 'Final screen capture',
+        mimeType: 'image/svg+xml',
+        content: FLIGHT_FINAL_SCREEN_SVG,
+      },
       {
         kind: 'image',
         title: 'sfo-ewr-flights.png',
@@ -477,7 +508,7 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
             `${taskId}-art-${j}`,
             taskId,
             userId,
-            `seed-${j}`,
+            art.screen ? FINAL_SCREEN_KEY : `seed-${j}`,
             art.kind,
             art.title,
             art.summary,

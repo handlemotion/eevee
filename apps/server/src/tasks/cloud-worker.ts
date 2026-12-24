@@ -161,7 +161,7 @@ export function buildCloudTaskPrompt(opts: {
     '\n\nEnvironment (Eevee\'s Machine):\n' +
     '- You are running on a persistent Linux machine (`DISPLAY=:99`) with Google Chrome (persistent cookies/profile), `git`, `gh`, `op`, and `cua-driver` exposed as the `computer` MCP server for real browser/GUI interaction.\n' +
     '- Persistent files and cloned repos live in your working directory (`/data/workspace` or `~/eevee-workspace`).\n' +
-    '- Leave Chrome open on the relevant page when finishing a check/lookup (do not close the tab/browser) so if the user replies to buy, book, or continue, this exact task can re-wake right on the same page without starting over.';
+    '- The user watches this screen live, and it freezes on its last frame when you finish. Leave Chrome open and in front on the page that shows the outcome, scrolled to it with popups dismissed (do not close the tab/browser), so if the user replies to buy, book, or continue, this exact task can re-wake right on the same page without starting over.';
   const taskProtocolHint =
     '\n\nTask progress & deliverables:\n' +
     '- Start by creating a short 2–6 step checklist using `eevee-todo set \'[{"content":"...","status":"in_progress"},{"content":"...","status":"pending"}]\'`. Update each step with `eevee-todo update <1-based-index> completed` (or `in_progress`) as you work.\n' +

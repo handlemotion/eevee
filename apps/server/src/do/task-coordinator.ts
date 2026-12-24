@@ -29,6 +29,7 @@ import { CODEX_AUTH_SECRET } from '../openai/codex-sign-in.js';
 import { resolveProactiveModelAdapter } from '../proactive/model.js';
 import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
+import { encodeBytesToBase64 } from '../tasks/artifacts.js';
 import {
   CLOUD_WORKER_CAPABILITY,
   parseCapabilitiesList,
@@ -58,6 +59,7 @@ const WATCHDOG_FIRST_TICK_MS = 20_000;
 const WATCHDOG_INTERVAL_MS = 30_000;
 const QUEUED_RETRY_WAKE_MS = 15_000;
 const QUEUED_TIMEOUT_MS = 180_000;
+const FRAME_TIMEOUT_MS = 5_000;
 const RUNNING_STALE_HEARTBEAT_MS = 120_000;
 const BANK_APPROVAL_STALE_HEARTBEAT_MS = 360_000;
 
@@ -110,6 +112,7 @@ export interface ResumeTaskInput {
 
 export class TaskCoordinator extends DurableObject<Env> {
   private initialized = false;
+  private readonly frameWaiters = new Map<string, Set<(frame: ArrayBuffer | null) => void>>();
 
   private ensureSchema(): void {
     if (this.initialized) return;
@@ -168,6 +171,14 @@ export class TaskCoordinator extends DurableObject<Env> {
       if (request.method === 'GET' && url.pathname === '/vnc/pending') {
         const taskId = url.searchParams.get('taskId') ?? '';
         return Response.json(this.getPendingVncViewers(taskId));
+      }
+      if (request.method === 'GET' && url.pathname === '/screen/machine') {
+        return this.handleMachineWebSocket(request, url.searchParams.get('taskId') ?? '');
+      }
+      if (request.method === 'GET' && url.pathname === '/screen/frame') {
+        return Response.json(
+          await this.requestFrame(url.searchParams.get('taskId') ?? '', url.searchParams.get('seen') ?? ''),
+        );
       }
       return Response.json({ error: 'not_found' }, { status: 404 });
     } catch (error) {
@@ -852,6 +863,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       userId,
       connectedAt: Date.now(),
     });
+    this.tellMachine(taskId, { type: 'viewer', viewerId });
 
     const requestedProtocols = (request.headers.get('sec-websocket-protocol') ?? '')
       .split(',')
@@ -905,6 +917,60 @@ export class TaskCoordinator extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  /** The machine running a task keeps this open, so viewers and frame requests reach it without polling. */
+  private handleMachineWebSocket(request: Request, taskId: string): Response {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return Response.json({ error: 'upgrade_required' }, { status: 426 });
+    }
+    if (!taskId) return Response.json({ error: 'missing_params' }, { status: 400 });
+    const tag = `screen-machine:${taskId}`;
+    for (const old of this.ctx.getWebSockets(tag)) old.close(1000, 'replaced');
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server, [tag]);
+    server.serializeAttachment({ kind: 'screen-machine', taskId });
+    for (const viewerId of this.getPendingVncViewers(taskId).viewerIds) {
+      server.send(JSON.stringify({ type: 'viewer', viewerId }));
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private tellMachine(taskId: string, message: Record<string, string>): boolean {
+    let sent = false;
+    for (const ws of this.ctx.getWebSockets(`screen-machine:${taskId}`)) {
+      try {
+        ws.send(JSON.stringify(message));
+        sent = true;
+      } catch {
+        // Closing: the machine reconnects by itself.
+      }
+    }
+    return sent;
+  }
+
+  /** Asks the machine for one frame. Requests that arrive together share it. */
+  private async requestFrame(taskId: string, seen: string): Promise<{ version: string | null; frame?: string }> {
+    const waiters = this.frameWaiters.get(taskId) ?? new Set();
+    if (waiters.size === 0 && !this.tellMachine(taskId, { type: 'frame' })) return { version: null };
+    this.frameWaiters.set(taskId, waiters);
+    const bytes = await new Promise<ArrayBuffer | null>((resolve) => {
+      const done = (frame: ArrayBuffer | null) => {
+        clearTimeout(timer);
+        waiters.delete(done);
+        resolve(frame);
+      };
+      const timer = setTimeout(() => done(null), FRAME_TIMEOUT_MS);
+      waiters.add(done);
+    });
+    if (!bytes || bytes.byteLength === 0) return { version: null };
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    const version = encodeBytesToBase64(digest).slice(0, 16);
+    if (version === seen) return { version };
+    return { version, frame: `data:image/jpeg;base64,${encodeBytesToBase64(new Uint8Array(bytes))}` };
+  }
+
   private getPendingVncViewers(taskId: string): { viewerIds: string[]; activeViewerCount: number } {
     if (!taskId) return { viewerIds: [], activeViewerCount: 0 };
     const sockets = this.ctx.getWebSockets(`vnc-task:${taskId}`);
@@ -925,7 +991,12 @@ export class TaskCoordinator extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     let viewerId: string | undefined;
     try {
-      const att = ws.deserializeAttachment() as { viewerId?: string } | null;
+      const att = ws.deserializeAttachment() as { kind?: string; taskId?: string; viewerId?: string } | null;
+      if (att?.kind === 'screen-machine') {
+        if (typeof message === 'string') return;
+        for (const done of [...(this.frameWaiters.get(att.taskId ?? '') ?? [])]) done(message);
+        return;
+      }
       viewerId = att?.viewerId;
     } catch {
       return;

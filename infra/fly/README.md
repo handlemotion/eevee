@@ -1,6 +1,6 @@
 # Eevee Scale-to-Zero Fly.io Machine
 
-1 persistent x86_64 Firecracker microVM (`shared-cpu-2x`, 4 GB RAM, `dfw`) running **Claude Code + `cua-driver` MCP + Google Chrome + `Xvfb :99`** on a 10 GB persistent `/data` volume:
+1 persistent x86_64 Firecracker microVM (`shared-cpu-2x`, 4 GB RAM, `dfw`) running **Claude Code + `cua-driver` MCP + Google Chrome + `TigerVNC :99`** on a 10 GB persistent `/data` volume:
 
 - **Stopped (idle):** \$0/sec compute (~\$1.50/mo for the 10 GB volume)
 - **Active:** ~\$0.035/hr billed per second only while tasks run

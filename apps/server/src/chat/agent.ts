@@ -1097,7 +1097,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         const chosen =
           (artifactId ? artifacts.find((a) => a.id === artifactId) : undefined) ??
           (titleQuery ? artifacts.find((a) => a.title.toLowerCase().includes(titleQuery)) : undefined) ??
-          [...artifacts].reverse().find((a) => a.kind === 'file' || a.mimeType === 'application/pdf' || a.kind === 'image') ??
+          [...artifacts].reverse().find((a) => !a.screen && (a.kind === 'file' || a.mimeType === 'application/pdf' || a.kind === 'image')) ??
           artifacts[artifacts.length - 1];
         if (!chosen) return { error: 'No matching attachment found.' };
         if (chosen.kind === 'image') {

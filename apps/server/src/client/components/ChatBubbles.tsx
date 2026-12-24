@@ -16,7 +16,6 @@ import {
   type ChatFileAttachment,
   type ReplyConnectorMode,
   type ReplyTo,
-  type TaskArtifact,
   type TaskArtifactSummary,
   type TaskStep,
   type TaskUpdateItem,
@@ -24,18 +23,19 @@ import {
 import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
 import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
+import { hasLastFrame } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
 import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
 import { useHold } from './MessageMenu.js';
 import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
-import { EeveeOrb } from './Orb.js';
 import { StatusDot } from './Primitives.js';
 import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './ReplyConnector.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS } from './SmoothHeight.js';
 import { SmoothResize } from './SmoothResize.js';
 import { StopTaskButton } from './StopTaskButton.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
+import { TaskScreen } from './TaskScreen.js';
 import { TaskSteps } from './TaskSteps.js';
 
 const artifactImageCache = new Map<string, string>();
@@ -255,6 +255,7 @@ export interface TaskBubbleEntry {
   error?: string;
   steps?: TaskStep[];
   updates?: TaskUpdateItem[];
+  artifacts?: TaskArtifactSummary[];
   pauseMessage?: string | null;
   createdAt: number;
   updatedAt: number;
@@ -348,111 +349,6 @@ function InlineTaskPreviewScreen({
   entry: TaskBubbleEntry;
   onExpandBig: () => void;
 }) {
-  const isActive =
-    entry.status === 'queued' ||
-    entry.status === 'provisioning' ||
-    entry.status === 'running' ||
-    entry.status === 'paused';
-  const isCloud = entry.target === 'cloud' || entry.target === 'boat';
-  const showLiveVnc = isActive && isCloud;
-
-  const [vncState, setVncState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
-  const [frameSrc, setFrameSrc] = useState<string | null>(() => {
-    const cached = artifactImageCache.get(`task-frame:${entry.taskId}`);
-    return cached ?? null;
-  });
-  const [frameLoading, setFrameLoading] = useState(!showLiveVnc && !frameSrc);
-  const vncContainerRef = useRef<HTMLDivElement | null>(null);
-
-  // Live noVNC stream while task is active on cloud.
-  useEffect(() => {
-    if (!showLiveVnc) return;
-    const container = vncContainerRef.current;
-    if (!container) return;
-
-    let disposed = false;
-    let rfbRef: { disconnect: () => void } | null = null;
-    let disconnected = false;
-    setVncState('connecting');
-
-    void import('@novnc/novnc')
-      .then(({ default: RFB }) => {
-        if (disposed || !vncContainerRef.current) return;
-        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const wsUrl = `${wsProto}//${window.location.host}/v1/tasks/${encodeURIComponent(entry.taskId)}/vnc/ws`;
-        const rfb = new RFB(vncContainerRef.current, wsUrl, { wsProtocols: ['binary'] });
-        rfb.scaleViewport = true;
-        rfb.resizeSession = false;
-        rfb.viewOnly = true;
-        rfb.background = '#0d0d0f';
-        rfb.qualityLevel = 6;
-        rfb.compressionLevel = 2;
-        rfbRef = rfb;
-        rfb.addEventListener('connect', () => {
-          if (!disposed) setVncState('connected');
-        });
-        rfb.addEventListener('disconnect', () => {
-          disconnected = true;
-          if (!disposed) setVncState('disconnected');
-        });
-      })
-      .catch(() => {
-        if (!disposed) setVncState('disconnected');
-      });
-
-    return () => {
-      disposed = true;
-      if (rfbRef && !disconnected) {
-        try {
-          rfbRef.disconnect();
-        } catch {}
-      }
-    };
-  }, [showLiveVnc, entry.taskId]);
-
-  // Load last captured image frame for completed/inactive tasks.
-  useEffect(() => {
-    if (showLiveVnc) return;
-    if (frameSrc) {
-      setFrameLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setFrameLoading(true);
-    api<{ task?: { artifacts?: TaskArtifactSummary[] } }>(
-      `/v1/tasks/${encodeURIComponent(entry.taskId)}`,
-    )
-      .then(async (res) => {
-        if (cancelled) return;
-        const list = res.task?.artifacts ?? [];
-        let lastImg: TaskArtifactSummary | null = null;
-        for (let i = list.length - 1; i >= 0; i -= 1) {
-          if (list[i]!.kind === 'image') {
-            lastImg = list[i]!;
-            break;
-          }
-        }
-        if (!lastImg) return;
-        const artRes = await api<{ artifact?: TaskArtifact }>(
-          `/v1/tasks/${encodeURIComponent(entry.taskId)}/artifacts/${encodeURIComponent(lastImg.id)}`,
-        );
-        if (cancelled) return;
-        const content = artRes.artifact?.content;
-        if (isSafeImageSrc(content)) {
-          artifactImageCache.set(`task-frame:${entry.taskId}`, content);
-          setFrameSrc(content);
-        }
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setFrameLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [showLiveVnc, entry.taskId, frameSrc]);
-
   return (
     <div
       role="button"
@@ -467,45 +363,13 @@ function InlineTaskPreviewScreen({
       }}
       className="relative h-full w-full cursor-pointer overflow-hidden"
     >
-      {showLiveVnc ? (
-        <div className="relative h-full w-full bg-[#0d0d0f]">
-          <div ref={vncContainerRef} className="pointer-events-none h-full w-full" />
-          {vncState !== 'connected' ? (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0d0d0f] px-4 text-center">
-              <EeveeOrb size="sm" dark />
-              <span className="text-[12px] font-medium text-white/75">
-                {entry.status === 'queued' || entry.status === 'provisioning'
-                  ? "Waking Eevee's Machine…"
-                  : "Connecting to Eevee's Machine…"}
-              </span>
-            </div>
-          ) : null}
-        </div>
-      ) : frameSrc ? (
-        <img
-          src={frameSrc}
-          alt={entry.title || entry.description}
-          draggable={false}
-          className="h-full w-full object-contain"
-        />
-      ) : frameLoading ? (
-        <div className="flex h-full w-full items-center justify-center bg-[#0d0d0f]">
-          <EeveeOrb size="sm" dark />
-        </div>
-      ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0d0d0f] px-5 text-center text-white/60">
-          <TaskStatusIcon status={entry.status} size={22} />
-          <p className="m-0 line-clamp-2 max-w-[300px] text-[12.5px] leading-snug">
-            {entry.result?.trim() || entry.error || entry.description}
-          </p>
-        </div>
-      )}
+      <TaskScreen task={entry} />
     </div>
   );
 }
 
-/** The open steps card: as wide as a chat card, inside its 1px border. */
-const STEPS_WIDTH_CLASS = 'w-[min(378px,calc(100vw-2rem))]';
+/** An open task: as wide as a chat card, inside its 1px border. */
+const TASK_CARD_WIDTH_CLASS = 'w-[min(378px,calc(100vw-2rem))]';
 
 /** Shared by the pill and the invisible copy that sizes it. The insets include its 1px border. */
 function taskPillStyle(isRunning: boolean) {
@@ -536,7 +400,7 @@ export const TaskBubble = memo(function TaskBubble({
   onStop: (entry: TaskBubbleEntry) => Promise<void> | void;
 }) {
   const [inlineExpanded, setInlineExpanded] = useState(false);
-  const hasScreen = taskHasScreen(entry);
+  const hasScreen = taskHasScreen(entry) || hasLastFrame(entry.taskId);
   // Keep the preview card surface & overlay mounted while shrinking back to pill size
   // so shrink is 100% symmetric with grow (never vanishes on frame 1).
   const [keepSurfaceMounted, setKeepSurfaceMounted] = useState(false);
@@ -633,7 +497,7 @@ export const TaskBubble = memo(function TaskBubble({
                 {hasScreen ? (
                   <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
                 ) : (
-                  <div className={STEPS_WIDTH_CLASS}>{stepsBody}</div>
+                  <div className={TASK_CARD_WIDTH_CLASS}>{stepsBody}</div>
                 )}
               </div>
             ) : null}
@@ -697,7 +561,7 @@ export const TaskBubble = memo(function TaskBubble({
         {inlineExpanded ? (
           <div
             aria-hidden="true"
-            className={hasScreen ? 'aspect-[16/10] w-[min(440px,calc(100vw-2rem))]' : `invisible ${STEPS_WIDTH_CLASS}`}
+            className={hasScreen ? `aspect-[16/10] ${TASK_CARD_WIDTH_CLASS}` : `invisible ${TASK_CARD_WIDTH_CLASS}`}
             data-testid={`task-inline-card-${entry.taskId}`}
           >
             {stepsBody}

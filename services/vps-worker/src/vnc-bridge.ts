@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createConnection, type Socket } from 'node:net';
 import type { VpsWorkerConfig } from './config.js';
+import { createRfbGreeting } from './rfb-greeting.js';
 import type { VpsWorkerLogger } from './worker.js';
 
 const VNC_PORT = 5900;
@@ -17,10 +18,11 @@ interface ActiveBridge {
 
 /**
  * On-demand VNC bridge for the cloud worker:
- * - Starts `x11vnc` on `DISPLAY` only when a viewer connects, and stops it after 60s idle.
+ * - The machine's X server (TigerVNC) already serves its screen on port 5900. On older machines with a plain
+ *   Xvfb, starts `x11vnc` when a viewer connects, and stops it after 60s idle.
  * - For each viewer requesting a live preview, opens a local TCP connection to `x11vnc`
  *   and an outbound authenticated WebSocket to `/v1/computers/:id/tasks/:taskId/vnc/ws`,
- *   piping raw binary RFB frames 1:1.
+ *   piping raw binary RFB frames 1:1 after the greeting (see rfb-greeting.ts).
  */
 export class VncBridgeManager {
   private readonly config: VpsWorkerConfig;
@@ -102,6 +104,7 @@ export class VncBridgeManager {
     }
 
     const tcp = createConnection({ host: VNC_HOST, port: VNC_PORT });
+    tcp.setNoDelay(true);
     const bridge: ActiveBridge = { taskId, viewerId, tcp, ws, closed: false };
     this.bridges.set(viewerId, bridge);
 
@@ -112,8 +115,17 @@ export class VncBridgeManager {
       this.teardownBridge(viewerId);
     };
 
-    tcp.on('data', (chunk: Buffer) => {
+    const greeting = createRfbGreeting((data) => tcp.write(data));
+
+    tcp.on('data', (raw: Buffer) => {
       if (bridge.closed) return;
+      const chunk = greeting.fromServer(raw);
+      if (!chunk) {
+        this.logger.warn(`VNC server refused the live preview (task=${taskId})`);
+        close();
+        return;
+      }
+      if (chunk.length === 0) return;
       if (!wsOpen) {
         pendingToWs.push(chunk);
         return;
@@ -153,14 +165,9 @@ export class VncBridgeManager {
 
     ws.addEventListener('message', (event) => {
       if (bridge.closed || tcp.destroyed) return;
-      const data = event.data;
-      if (data instanceof ArrayBuffer) {
-        tcp.write(Buffer.from(data));
-      } else if (ArrayBuffer.isView(data)) {
-        tcp.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
-      } else if (typeof data === 'string') {
-        tcp.write(Buffer.from(data, 'utf8'));
-      }
+      if (!(event.data instanceof ArrayBuffer)) return;
+      const data = greeting.fromViewer(Buffer.from(event.data));
+      if (data.length > 0) tcp.write(data);
     });
 
     ws.addEventListener('close', () => close());
@@ -213,11 +220,10 @@ export class VncBridgeManager {
             '-nopw',
             '-forever',
             '-shared',
-            '-noxdamage',
             '-wait',
-            '40',
+            '20',
             '-defer',
-            '40',
+            '10',
             '-rfbport',
             String(VNC_PORT),
           ],

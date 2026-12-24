@@ -209,7 +209,8 @@ test('only tasks with a stream or a last picture have a screen', () => {
   assert.equal(taskHasScreen({ status: 'running', target: 'computer' }), false);
   assert.equal(taskHasScreen({ status: 'running', target: 'cloud' }), true);
   assert.equal(taskHasScreen({ status: 'completed', target: 'cloud' }), false);
-  assert.equal(taskHasScreen({ status: 'completed', target: 'cloud', artifacts: [{ kind: 'image' }] }), true);
+  assert.equal(taskHasScreen({ status: 'completed', target: 'cloud', artifacts: [{}] }), false);
+  assert.equal(taskHasScreen({ status: 'completed', target: 'cloud', artifacts: [{ screen: true }] }), true);
 });
 
 test('desktop prompts say the work runs on the user computer and carry the follow-up', () => {

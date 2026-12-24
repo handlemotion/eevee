@@ -1,4 +1,4 @@
-import { deriveTaskTitle, TASK_PILL, taskHasScreen, taskStatusLine } from '@eevee/shared';
+import { deriveTaskTitle, finalScreenOf, isTaskScreenLive, TASK_PILL, taskHasScreen, taskStatusLine } from '@eevee/shared';
 import { Image } from 'expo-image';
 import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { Pressable, Text, useWindowDimensions, View } from 'react-native';
@@ -7,6 +7,7 @@ import Svg, { Path, Rect } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { CloudTask } from '@/api/types';
 import { useArtifactImage } from '@/hooks/use-artifact-image';
+import { hasLastFrame, useLiveScreen } from '@/hooks/use-live-screen';
 import { useTask } from '@/hooks/use-task';
 import { useAccount } from '@/providers/eevee';
 import { fonts, useTheme } from '@/theme';
@@ -60,7 +61,7 @@ export function TaskPill({ task }: { task: CloudTask }) {
       }),
     );
   };
-  const hasScreen = taskHasScreen({ status, target: task.target, artifacts: task.artifacts });
+  const hasScreen = taskHasScreen({ status, target: task.target, artifacts: task.artifacts }) || hasLastFrame(task.id);
   /** Work on the user's own computer has no screen, so its steps are all there is. */
   const showSteps = stepsAsked || !hasScreen;
   const showStop = showSteps && isTaskActive(task);
@@ -251,12 +252,11 @@ function TaskPreview({
   onPress?: () => void;
   onHeight: (height: number) => void;
 }) {
-  const { task: detail, loaded, error } = useTask(summary.id);
+  const { task: detail } = useTask(summary.id);
   const task = detail ?? summary;
   const status = taskStatus(task);
   const steps = task.steps ?? [];
   const line = taskStatusLine({ ...task, status });
-  const currentStep = steps.find((s) => s.status === 'in_progress')?.content;
   return (
     <Pressable
       disabled={!onPress}
@@ -277,30 +277,40 @@ function TaskPreview({
         </View>
       ) : (
         <View style={{ width, height: (width * 10) / 16 }}>
-          <TaskScreen task={task} line={(status === 'running' && currentStep) || line} waiting={!loaded && !error} />
+          <TaskScreen task={task} />
         </View>
       )}
     </Pressable>
   );
 }
 
-/** The last thing on the task's screen, or what it is doing until there is a picture. */
-function TaskScreen({ task, line, waiting }: { task: CloudTask; line: string; waiting: boolean }) {
-  const lastImage = task.artifacts?.findLast((a) => a.kind === 'image');
-  const { src, failed } = useArtifactImage(task.id, lastImage?.id);
-  const active = isTaskActive(task);
+/** Eevee's Machine at work, and nothing else: live, then the last frame once the task stops (web: TaskScreen.tsx). */
+function TaskScreen({ task }: { task: CloudTask }) {
+  const status = taskStatus(task);
+  const live = isTaskScreenLive(status);
+  const lastFrame = useLiveScreen(task.id, live);
+  const { src: finalFrame } = useArtifactImage(task.id, live ? undefined : finalScreenOf(task.artifacts)?.id);
+  const src = (live ? null : finalFrame) ?? lastFrame;
 
-  if (src) return <Image source={src} accessibilityLabel={lastImage?.title ?? 'Last screen'} contentFit="contain" style={{ flex: 1 }} />;
-
-  const loading = !active && (waiting || (lastImage && !failed));
+  if (src) {
+    return (
+      <Image
+        source={src}
+        accessibilityLabel={live ? "Eevee's Machine, live" : 'The screen as Eevee left it'}
+        cachePolicy="none"
+        contentFit="contain"
+        style={{ flex: 1 }}
+      />
+    );
+  }
   return (
     <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 24, paddingBottom: TASK_PILL.height + 10 }}>
-      {active || loading ? <Orb size={32} live /> : <TaskStatusIcon status={taskStatus(task)} size={22} />}
-      {loading ? null : (
-        <Txt size={13} numberOfLines={3} style={{ textAlign: 'center', color: '#a9a9ad' }}>
-          {line}
+      <Orb size={32} live />
+      {live ? (
+        <Txt size={13} style={{ textAlign: 'center', color: '#a9a9ad' }}>
+          {status === 'running' ? "Connecting to Eevee's Machine…" : "Waking Eevee's Machine…"}
         </Txt>
-      )}
+      ) : null}
     </View>
   );
 }
