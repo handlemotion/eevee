@@ -100,16 +100,17 @@ export const CHAT_CARD_PHONE_MAX_WIDTH = 440;
 export const CHAT_IMAGE_MAX_HEIGHT = 420;
 
 /**
- * Several images in one message: together they take the space of one image (`ratio`), in two columns,
- * each with its own rounded corners. Two are squares. With three, the first fills the left column.
- * Past `maxTiles`, the last tile counts the rest.
+ * Several images in one message: small squares, each with its own rounded corners. Three sit in a row,
+ * the rest in two columns, so four are as tall as one image and narrower. Past `maxTiles`, the last
+ * tile counts the rest. Tiles shrink when the row does not fit.
  */
-export const IMAGE_ALBUM = { gap: 6, maxTiles: 4, ratio: 16 / 10, pairRatio: 2, moreFontSize: 22, moreOverlay: 'rgba(0,0,0,0.5)' } as const;
+export const IMAGE_ALBUM = { gap: 6, maxTiles: 4, tile: 116, moreFontSize: 22, moreOverlay: 'rgba(0,0,0,0.5)' } as const;
 
-/** How many of an album's images get a tile, how many hide behind the last one, the whole album's shape, and whether the first is tall. */
-export function albumLayout(count: number): { tiles: number; hidden: number; ratio: number; tallFirst: boolean } {
+/** How many of an album's images get a tile, how many hide behind the last one, and the grid they sit in. */
+export function albumLayout(count: number): { tiles: number; hidden: number; columns: number; width: number } {
   const tiles = Math.min(count, IMAGE_ALBUM.maxTiles);
-  return { tiles, hidden: count - tiles, ratio: count === 2 ? IMAGE_ALBUM.pairRatio : IMAGE_ALBUM.ratio, tallFirst: count === 3 };
+  const columns = tiles === 3 ? 3 : 2;
+  return { tiles, hidden: count - tiles, columns, width: columns * IMAGE_ALBUM.tile + (columns - 1) * IMAGE_ALBUM.gap };
 }
 
 /** Several links in one message share a card, one row each. Every row's picture takes the same slot. */

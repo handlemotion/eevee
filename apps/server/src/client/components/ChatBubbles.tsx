@@ -117,11 +117,11 @@ function SyncedImages({ images }: { images: ChatImageAttachment[] }) {
   const ready = items.flatMap(({ image, src }) => (src ? [{ id: image.id, src, alt: image.title || 'Attachment' }] : []));
   if (items.length === 0) return null;
 
-  const { tiles, hidden, ratio, tallFirst } = albumLayout(items.length);
+  const { tiles, hidden, columns, width } = albumLayout(items.length);
   const album = items.length > 1;
   const shown = items.slice(0, tiles).map(({ image, src }, i) => {
     const more = i === tiles - 1 ? hidden : 0;
-    const shape = album ? `relative size-full min-h-0 ${tallFirst && i === 0 ? 'row-span-2' : ''}` : 'w-full';
+    const shape = album ? 'relative aspect-square w-full' : 'w-full';
     if (!src) {
       return (
         <div
@@ -170,8 +170,8 @@ function SyncedImages({ images }: { images: ChatImageAttachment[] }) {
       {album ? (
         <div
           data-testid="chat-image-album"
-          className={`grid w-full grid-cols-2 ${tiles > 2 ? 'grid-rows-2' : ''}`}
-          style={{ gap: IMAGE_ALBUM.gap, aspectRatio: ratio }}
+          className="grid max-w-full"
+          style={{ width, gap: IMAGE_ALBUM.gap, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
         >
           {shown}
         </div>
@@ -1083,7 +1083,7 @@ export const UserBubble = memo(function UserBubble({
         </div>
         <MessageWithTime side="right" at={entry.at} onReply={onReply} withAttachments={withAttachments}>
           {images.length > 0 ? (
-            <div className={`${CHAT_CARD_WIDTH_CLASS} ${text ? 'mb-2' : ''}`}>
+            <div className={`${CHAT_CARD_WIDTH_CLASS} flex flex-col items-end ${text ? 'mb-2' : ''}`}>
               <SyncedImages images={images} />
             </div>
           ) : null}

@@ -139,11 +139,9 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
     );
   }
 
-  const { tiles, hidden, ratio, tallFirst } = albumLayout(items.length);
+  const { tiles, hidden, columns, width: albumWidth } = albumLayout(items.length);
   const shown = items.slice(0, tiles);
-  const columns = tallFirst
-    ? [shown.slice(0, 1), shown.slice(1)]
-    : [shown.filter((_, i) => i % 2 === 0), shown.filter((_, i) => i % 2 === 1)];
+  const rows = [shown.slice(0, columns), shown.slice(columns)].filter((row) => row.length > 0);
   const ready = items.flatMap(({ image, src }) => (src ? [{ image, src }] : []));
 
   const openViewer = (id: string) => {
@@ -157,16 +155,14 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
     <>
       <View
         style={{
-          width: '100%',
-          maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
-          aspectRatio: ratio,
-          flexDirection: 'row',
+          width: albumWidth,
+          maxWidth: '100%',
           gap: IMAGE_ALBUM.gap,
         }}
       >
-        {columns.map((column) => (
-          <View key={column[0]!.image.id} style={{ flex: 1, gap: IMAGE_ALBUM.gap }}>
-            {column.map(({ image, src }) => {
+        {rows.map((row) => (
+          <View key={row[0]!.image.id} style={{ flexDirection: 'row', gap: IMAGE_ALBUM.gap }}>
+            {row.map(({ image, src }) => {
               const more = image.id === shown[tiles - 1]!.image.id ? hidden : 0;
               return (
                 <View
@@ -177,6 +173,7 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
                   collapsable={false}
                   style={{
                     flex: 1,
+                    aspectRatio: 1,
                     overflow: 'hidden',
                     borderRadius: MESSAGE_BUBBLE.borderRadius,
                     borderCurve: 'continuous',

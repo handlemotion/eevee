@@ -299,6 +299,19 @@ const MESSAGES: SeedMessage[] = [
     ago: 30 * MIN,
   },
   {
+    // Three images sent by the person: a row of squares on their side.
+    role: 'user',
+    text: 'what about these?',
+    meta: {
+      images: [
+        { id: 'seed-sent-1', title: 'DigiKey', url: shopScreenshot('DigiKey', 'ReSpeaker Lite', 'US$29.90', '#b91c1c') },
+        { id: 'seed-sent-2', title: 'Mouser', url: shopScreenshot('Mouser', 'ReSpeaker Lite', 'US$31.20', '#1d4ed8') },
+        { id: 'seed-sent-3', title: 'Amazon', url: shopScreenshot('Amazon', 'ReSpeaker Lite', 'MX$1,240', '#232f3e') },
+      ],
+    },
+    ago: 29 * MIN,
+  },
+  {
     role: 'user',
     text: 'show me all the shops you checked',
     ago: 28 * MIN,
