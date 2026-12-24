@@ -7,7 +7,7 @@
  * via `chat.upsert` WebSocket) so the user immediately sees the answer in chat.
  */
 
-import { LIVE_INTERACTIONS_API_BASE, stripChatMarkdown } from '@eevee/shared';
+import { isMarkdownFile, LIVE_INTERACTIONS_API_BASE, stripChatMarkdown } from '@eevee/shared';
 import { DEFAULT_EDGE_CHAT_MODEL, FALLBACK_EDGE_CHAT_MODEL } from '../chat/constants.js';
 import { resolveEdgeGeminiModel, type ThinkingLevel } from '../chat/edge-chat.js';
 import { resolveChatLinkAttachments, type LinkAttachmentInput } from '../chat/link-preview.js';
@@ -50,8 +50,6 @@ export interface TaskCompletionReplyInput {
   /** What the work saved. Eevee picks which of these to send. */
   images?: ChatImageAttachment[];
   files?: ChatFileAttachment[];
-  /** Saves the full written result as a file. Called only when Eevee decides to send it. */
-  saveReport?: () => Promise<ChatFileAttachment | null>;
   /** Number of times this task has been resumed/re-woken so each run gets a distinct message id. */
   resumeCount?: number;
   /** Optional dependency injection for deterministic unit tests. */
@@ -71,13 +69,12 @@ export interface TaskCompletionReplyResult {
 const MAX_DEFAULT_ATTACHMENTS = 4;
 
 /** Reads and removes the `SEND:` line. `picks` is null when Eevee gave none; numbers are 1-based. */
-export function parseAttachmentChoice(raw: string): { text: string; picks: number[] | null; report: boolean } {
+export function parseAttachmentChoice(raw: string): { text: string; picks: number[] | null } {
   const line = /^[ \t]*SEND:(.*)$/im.exec(raw);
-  if (!line) return { text: raw.trim(), picks: null, report: false };
+  if (!line) return { text: raw.trim(), picks: null };
   return {
     text: raw.replace(line[0], '').trim(),
     picks: [...line[1]!.matchAll(/\d+/g)].map((m) => Number(m[0])),
-    report: /\breport\b/i.test(line[1]!),
   };
 }
 
@@ -231,7 +228,6 @@ function buildCompletionPrompts(input: {
   error?: string | null;
   images: ChatImageAttachment[];
   files: ChatFileAttachment[];
-  canSendReport: boolean;
   payment: { merchant: string; amount: string } | null;
 }): { systemInstruction: string; userPrompt: string } {
   const historyBlock = input.recentHistory
@@ -249,7 +245,6 @@ function buildCompletionPrompts(input: {
     ...input.images.map((a) => `${a.title ?? 'Screenshot'} (image)`),
     ...input.files.map((a) => `${a.title} (file)`),
   ].map((label, i) => `${i + 1}. ${label}`);
-  if (input.canSendReport) available.push('report. The full write-up of the outcome below, as a document');
   const systemInstruction = [
     'You are Eevee texting the user back in chat after finishing some work behind the scenes.',
     'Write like a sharp, casual personal assistant sending a quick text, NEVER a verbose report or agent summary.',
@@ -268,12 +263,8 @@ function buildCompletionPrompts(input: {
     ...(available.length > 0
       ? [
           '- ATTACHMENTS: you decide what is worth sending. Your FIRST line must be exactly "SEND: " followed by the numbers from the available list separated by commas, or "SEND: none". It is removed before the user sees the message. The text goes on the next line.',
-          '- Send what the user asked for or will need: tickets, receipts, confirmations, a requested document, the one screenshot that shows the answer. Skip working files, near-duplicates, notes that only repeat what your text says, and login, loading or blank screens. Never say you attached something you did not list.',
-          ...(input.canSendReport
-            ? [
-                '- Add "report" to the SEND line (e.g. "SEND: 1, report") whenever the outcome is a list of multiple links or shopping picks, research, a comparison, or a plan where a short text would lose the details or turn into a wall of inline URLs. Put the links/details in the report attachment card and keep the chat bubble to 1 to 2 short lines without pasting the list of URLs inline.',
-              ]
-            : []),
+          '- Send what the user asked for or will need: tickets, receipts, confirmations, a requested document, the one screenshot that shows the answer. Skip working files, near-duplicates, and login, loading or blank screens. Never say you attached something you did not list.',
+          '- NEVER send a write-up: skip every .md file, report, summary, notes, comparison or list of links, however detailed the outcome is. Nobody wants to read a document in a chat. Say the bottom line in your text and put the pages worth opening in LINK lines. The only exception is when the user asked for a document in the conversation above.',
         ]
       : []),
     ...(input.payment
@@ -393,7 +384,7 @@ export async function reportTaskCompletionToChat(
 
   const images = input.images ?? [];
   const files = input.files ?? [];
-  let choice: { picks: number[] | null; report: boolean } = { picks: null, report: false };
+  let choice: { picks: number[] | null } = { picks: null };
   let parsedLinks: LinkAttachmentInput[] = [];
   /** The text to send, once Eevee's pick of attachments is taken out of it. */
   const readReply = (raw: string) => {
@@ -419,7 +410,6 @@ export async function reportTaskCompletionToChat(
     error: input.error,
     images,
     files,
-    canSendReport: Boolean(input.saveReport),
     payment,
   });
 
@@ -506,9 +496,7 @@ export async function reportTaskCompletionToChat(
   const sendImages = picks ? images.filter((_, i) => picks.includes(i + 1)) : images.slice(0, MAX_DEFAULT_ATTACHMENTS);
   const sendFiles = picks
     ? files.filter((_, i) => picks.includes(images.length + i + 1))
-    : files.slice(0, MAX_DEFAULT_ATTACHMENTS);
-  const report = choice.report ? await input.saveReport?.().catch(() => null) : null;
-  if (report) sendFiles.push(report);
+    : files.filter((f) => !isMarkdownFile(f)).slice(0, MAX_DEFAULT_ATTACHMENTS);
 
   const resumeCount = typeof input.resumeCount === 'number' && input.resumeCount > 0 ? input.resumeCount : 0;
   const messageId = resumeCount > 0 ? `task-complete:${input.taskId}:r${resumeCount}` : `task-complete:${input.taskId}`;

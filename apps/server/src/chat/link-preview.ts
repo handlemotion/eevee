@@ -361,6 +361,12 @@ async function fetchOgMetadata(
   return { finalUrl: currentUrl, og: {} };
 }
 
+/** A page that asks for a login, such as login.aliexpress.com or /signin. */
+function isSignInPage(rawUrl: string): boolean {
+  const { hostname, pathname } = new URL(rawUrl);
+  return /^(login|signin|passport|accounts?|auth|sso)\./i.test(hostname) || /\/(login|log-in|signin|sign-in)(\/|\.|$)/i.test(pathname);
+}
+
 function stableLinkId(url: string, index: number): string {
   let hash = 2166136261;
   for (let i = 0; i < url.length; i += 1) {
@@ -399,8 +405,11 @@ export async function resolveChatLinkAttachments(
 
   const resolved = await Promise.all(
     deduped.map(async (item, index): Promise<ChatLinkAttachment> => {
-      const { finalUrl, og } = await fetchOgMetadata(item.url, opts);
-      const url = isSafePublicFetchUrl(finalUrl) ? finalUrl : item.url;
+      const page = await fetchOgMetadata(item.url, opts);
+      // A shop that sends our fetch to its login still shows the product to the user: keep the link we were given.
+      const walled = isSafePublicFetchUrl(page.finalUrl) && isSignInPage(page.finalUrl) && !isSignInPage(item.url);
+      const og: ParsedOpenGraph = walled ? {} : page.og;
+      const url = !walled && isSafePublicFetchUrl(page.finalUrl) ? page.finalUrl : item.url;
       const host = linkHostOf(url);
       const fallbackTitle = cleanMetaText(item.title, 180);
       const fallbackDescription = cleanMetaText(item.description, 280);

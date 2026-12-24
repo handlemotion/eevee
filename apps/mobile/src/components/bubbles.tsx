@@ -25,16 +25,16 @@ import Animated, {
   withSpring,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import type { ChatImageAttachment } from '@/api/types';
 import type { AssistantEntry, CallEntry, TimelineRow, UserEntry } from '@/utils/chat-timeline';
 import { parseChatText } from '@/utils/chat-text';
 import { fonts, useTheme } from '@/theme';
 import { InputRequestCard } from './cards/input-request-card';
 import { McpConnectCard } from './cards/mcp-connect-card';
 import { ChatFile } from './chat-file';
-import { ChatImage, ChatImageFrame, ChatImages } from './chat-image';
-import { ChatLink } from './chat-link';
+import { ChatImageAlbum } from './chat-image';
+import { ChatLinks } from './chat-link';
 import { CallIcon, ReplyFilledIcon } from './icons';
-import { ImageViewer } from './image-viewer';
 import { Txt } from './kit';
 import { HoldMessageContext } from './message-menu';
 import { MessageReceipt } from './message-receipt';
@@ -303,41 +303,13 @@ function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
 }
 
 function UserBubble({ entry }: { entry: UserEntry }) {
-  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
-  const syncedImages = entry.attachments?.length ? [] : (entry.images ?? []);
-  const text = sentMessageText(entry.text, syncedImages.length > 0 || Boolean(entry.attachments?.length));
+  const images: ChatImageAttachment[] = entry.attachments?.length
+    ? entry.attachments.map((a) => ({ id: a.id, title: a.name, url: `data:${a.mimeType};base64,${a.dataBase64}` }))
+    : (entry.images ?? []);
+  const text = sentMessageText(entry.text, images.length > 0);
   return (
     <View style={{ alignItems: 'flex-end', gap: 4 }}>
-      {entry.attachments?.length ? (
-        <ChatImages columns>
-          {entry.attachments.map((a, idx) => (
-            <ChatImageFrame
-              key={a.id}
-              src={`data:${a.mimeType};base64,${a.dataBase64}`}
-              label={`Open ${a.name}`}
-              onPress={() => setViewerIndex(idx)}
-            />
-          ))}
-        </ChatImages>
-      ) : null}
-      {viewerIndex !== null && entry.attachments?.length ? (
-        <ImageViewer
-          images={entry.attachments.map((a) => ({
-            source: { uri: `data:${a.mimeType};base64,${a.dataBase64}` },
-            alt: a.name || 'Image',
-          }))}
-          index={Math.min(viewerIndex, entry.attachments.length - 1)}
-          onShown={() => {}}
-          onClosed={() => setViewerIndex(null)}
-        />
-      ) : null}
-      {syncedImages.length ? (
-        <ChatImages columns>
-          {syncedImages.map((image) => (
-            <ChatImage key={image.id} image={image} />
-          ))}
-        </ChatImages>
-      ) : null}
+      {images.length > 0 ? <ChatImageAlbum images={images} /> : null}
       {text ? <HoldableBubble entry={entry} /> : null}
     </View>
   );
@@ -351,19 +323,11 @@ function AssistantBubble({ entry }: { entry: AssistantEntry }) {
   return (
     <View style={{ alignItems: 'flex-start', gap: 6 }}>
       {entry.text ? <HoldableBubble entry={entry} /> : null}
-      {entry.images?.length ? (
-        <ChatImages>
-          {entry.images.map((image) => (
-            <ChatImage key={image.id} image={image} />
-          ))}
-        </ChatImages>
-      ) : null}
+      {entry.images?.length ? <ChatImageAlbum images={entry.images} /> : null}
       {entry.files?.map((file) => (
         <ChatFile key={file.id} file={file} />
       ))}
-      {links.map((link) => (
-        <ChatLink key={link.id} link={link} />
-      ))}
+      <ChatLinks links={links} />
       {entry.error ? (
         <View style={[bubble, { maxWidth: '86%', backgroundColor: colors.errorBubble }]}>
           <Txt size={16} color="err" selectable>

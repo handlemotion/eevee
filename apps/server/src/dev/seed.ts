@@ -112,6 +112,22 @@ const RESPEAKER_OG_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
   </svg>`,
 )}`;
 
+/** A shop's page as Eevee's Machine would capture it. */
+const shopScreenshot = (shop: string, item: string, price: string, color: string) =>
+  `data:image/svg+xml;utf8,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" font-family="system-ui,sans-serif">
+      <rect width="640" height="400" fill="#ffffff"/>
+      <rect width="640" height="56" fill="${color}"/>
+      <text x="24" y="36" font-size="22" font-weight="700" fill="#ffffff">${shop}</text>
+      <rect x="24" y="80" width="200" height="200" rx="12" fill="#f1f1f4"/>
+      <circle cx="124" cy="180" r="52" fill="#27272a"/>
+      <circle cx="124" cy="180" r="24" fill="#71717a"/>
+      <text x="248" y="112" font-size="20" font-weight="600" fill="#141416">${item}</text>
+      <text x="248" y="156" font-size="30" font-weight="700" fill="#141416">${price}</text>
+      <rect x="248" y="184" width="160" height="44" rx="22" fill="${color}"/>
+    </svg>`,
+  )}`;
+
 /** Natural, chronologically ordered conversation showcasing images, PDFs, links, tasks, MCP, and payments. */
 const MESSAGES: SeedMessage[] = [
   {
@@ -242,6 +258,66 @@ const MESSAGES: SeedMessage[] = [
       ],
     },
     ago: 34 * MIN,
+  },
+  {
+    role: 'user',
+    text: 'yes i need the actual posting pages and prices',
+    ago: 32 * MIN,
+  },
+  {
+    // Several images and several links in one message: an album and a shared link card.
+    id: 'respeaker-prices',
+    role: 'assistant',
+    text: 'best deal is the seeed store on aliexpress: kit + 5W speaker, MX$695.95 with free shipping. want me to grab it?',
+    meta: {
+      images: [
+        { id: 'seed-shop-1', title: 'AliExpress cart', url: shopScreenshot('AliExpress', 'ReSpeaker Lite kit', 'MX$695.95', '#d9001b') },
+        { id: 'seed-shop-2', title: 'Seeed Studio checkout', url: shopScreenshot('Seeed Studio', 'ReSpeaker Lite kit', 'US$55.56', '#0f766e') },
+      ],
+      links: [
+        {
+          id: 'seed-price-aliexpress',
+          url: 'https://www.aliexpress.com/item/1005000000000000.html',
+          title: 'AliExpress (Seeed store)',
+          siteName: 'aliexpress.com',
+        },
+        {
+          id: 'seed-price-seeed',
+          url: 'https://www.seeedstudio.com/ReSpeaker-Lite-Voice-Assistant-Kit.html',
+          title: 'ReSpeaker Lite Voice Assistant Kit, Full Kit of 2 Mic Array, pre-soldered XIAO ESP32S3',
+          siteName: 'seeedstudio.com',
+          imageUrl: RESPEAKER_OG_SVG,
+        },
+        {
+          id: 'seed-price-board',
+          url: 'https://www.seeedstudio.com/ReSpeaker-Lite-p-5928.html',
+          title: 'reSpeaker Lite 2-Mic Array Voice Kit',
+          siteName: 'seeedstudio.com',
+        },
+      ],
+    },
+    ago: 30 * MIN,
+  },
+  {
+    role: 'user',
+    text: 'show me all the shops you checked',
+    ago: 28 * MIN,
+  },
+  {
+    id: 'respeaker-shops',
+    role: 'assistant',
+    text: 'these are all six, aliexpress still wins.',
+    meta: {
+      images: [
+        { id: 'seed-all-1', title: 'AliExpress', url: shopScreenshot('AliExpress', 'ReSpeaker Lite kit', 'MX$695.95', '#d9001b') },
+        { id: 'seed-all-2', title: 'Seeed Studio', url: shopScreenshot('Seeed Studio', 'ReSpeaker Lite kit', 'US$55.56', '#0f766e') },
+        { id: 'seed-all-3', title: 'DigiKey', url: shopScreenshot('DigiKey', 'ReSpeaker Lite', 'US$29.90', '#b91c1c') },
+        { id: 'seed-all-4', title: 'Mouser', url: shopScreenshot('Mouser', 'ReSpeaker Lite', 'US$31.20', '#1d4ed8') },
+        { id: 'seed-all-5', title: 'Amazon', url: shopScreenshot('Amazon', 'ReSpeaker Lite', 'MX$1,240', '#232f3e') },
+        { id: 'seed-all-6', title: 'Mercado Libre', url: shopScreenshot('Mercado Libre', 'ReSpeaker Lite', 'MX$1,399', '#ca8a04') },
+      ],
+    },
+    ago: 27 * MIN,
   },
   {
     role: 'user',

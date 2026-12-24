@@ -30,7 +30,7 @@ import type { AssistantEntry, ChatEntry, UserEntry } from '@/utils/chat-timeline
 import { TopEdgeBlur } from '../../modules/eevee-blur';
 import { Composer } from '@/screens/chat/composer';
 import { MessageBubble, TypingBubble } from './bubbles';
-import { ChatLink } from './chat-link';
+import { ChatLinks } from './chat-link';
 import { HEADER, HEADER_BUTTON, HeaderButton } from './header';
 import { CrossIcon } from './icons';
 import { Txt } from './kit';
@@ -209,9 +209,7 @@ export function ReplyThreadOverlay({
                     {shownReceipt?.messageId === entry.id ? <MessageReceipt phase={shownReceipt.phase} /> : null}
                     {entry.kind === 'assistant' && entry.links && entry.links.length > 0 ? (
                       <View style={{ width: '100%', gap: 6, marginTop: entry.text ? 6 : 0 }}>
-                        {entry.links.map((link) => (
-                          <ChatLink key={link.id} link={link} />
-                        ))}
+                        <ChatLinks links={entry.links} />
                       </View>
                     ) : null}
                   </View>

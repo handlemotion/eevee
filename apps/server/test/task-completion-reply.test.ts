@@ -243,7 +243,7 @@ test('reportTaskCompletionToChat falls back cleanly without API keys and flatten
   assert.equal(broadcasted.length, 1);
 });
 
-test('completion reply prompt guides multi-link lists into the report attachment card', async () => {
+test('completion reply prompt keeps research out of documents and puts pages in link cards', async () => {
   const { env } = createTestEnv({ geminiApiKey: 'test-gemini-key' });
   let seenSystem = '';
   const out = await reportTaskCompletionToChat({
@@ -254,14 +254,7 @@ test('completion reply prompt guides multi-link lists into the report attachment
     previousStatus: 'running',
     description: 'Find direct Amazon MX product links for ESP32 parts',
     result: '- ESP32-S3: https://www.amazon.com.mx/dp/B0EXAMPLE1\n- INMP441: https://www.amazon.com.mx/dp/B0EXAMPLE2',
-    saveReport: async () => ({
-      id: 'art-links',
-      artifactId: 'art-links',
-      taskId: 'task-amazon-links',
-      title: 'Amazon MX links.md',
-      mimeType: 'text/markdown',
-      url: '/api/tasks/task-amazon-links/artifacts/art-links/raw',
-    }),
+    files: [{ id: 'notes', artifactId: 'notes', taskId: 'task-amazon-links', title: 'Links.md', mimeType: 'text/markdown' }],
     fetchImpl: async (_url, init) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as {
         systemInstruction?: { parts?: Array<{ text?: string }> };
@@ -271,7 +264,7 @@ test('completion reply prompt guides multi-link lists into the report attachment
         candidates: [
           {
             content: {
-              parts: [{ text: 'SEND: report\ngrabbed the cheapest direct links on amazon mx for all 5 parts.' }],
+              parts: [{ text: 'SEND: none\ngrabbed the cheapest direct links on amazon mx for all 5 parts.' }],
             },
           },
         ],
@@ -280,8 +273,8 @@ test('completion reply prompt guides multi-link lists into the report attachment
   });
 
   assert.equal(out.posted, true);
-  assert.match(seenSystem, /list of multiple links or shopping picks/i);
-  assert.match(seenSystem, /report attachment card/i);
+  assert.match(seenSystem, /NEVER send a write-up/);
+  assert.match(seenSystem, /LINKS AS ATTACHMENTS/);
 });
 
 test('reportTaskCompletionToChat skips duplicate reporting when previousStatus is already terminal', async () => {
@@ -632,7 +625,6 @@ const pdf = (id: string, title: string) => ({ ...pick(id, title), mimeType: 'app
 
 async function replyWith(modelText: string) {
   const { sqlite, env } = createTestEnv({ geminiApiKey: 'test-gemini-key' });
-  let reportsSaved = 0;
   const out = await reportTaskCompletionToChat({
     env,
     userId: 'user-1',
@@ -642,35 +634,26 @@ async function replyWith(modelText: string) {
     description: 'Buy the tickets',
     result: 'Bought.',
     images: [pick('login', 'Login page'), pick('seats', 'Seat map')],
-    files: [pdf('ticket', 'Tickets.pdf')],
-    saveReport: async () => {
-      reportsSaved += 1;
-      return pdf('report', 'Report.md');
-    },
+    files: [pdf('ticket', 'Tickets.pdf'), { ...pdf('notes', 'Findings.md'), mimeType: 'text/markdown' }],
     fetchImpl: async () => Response.json({ candidates: [{ content: { parts: [{ text: modelText }] } }] }),
   });
   const row = sqlite.prepare("select meta_json as meta from chat_messages where id = 'task-complete:task-pick'").get() as {
     meta: string | null;
   };
   const meta = JSON.parse(row.meta ?? '{}') as Record<'images' | 'files', { id: string }[] | undefined>;
-  return { text: out.text, sent: [...(meta.images ?? []), ...(meta.files ?? [])].map((a) => a.id), reportsSaved };
+  return { text: out.text, sent: [...(meta.images ?? []), ...(meta.files ?? [])].map((a) => a.id) };
 }
 
 test('Eevee picks which task files to send, and the pick never shows in her message', async () => {
   assert.deepEqual(await replyWith('SEND: 2, 3\ngot them, F5 to F7'), {
     text: 'got them, F5 to F7',
     sent: ['seats', 'ticket'],
-    reportsSaved: 0,
   });
   assert.deepEqual((await replyWith('SEND: none\nall done')).sent, []);
-  assert.deepEqual(await replyWith('SEND: report\nhere is the full comparison'), {
-    text: 'here is the full comparison',
-    sent: ['report'],
-    reportsSaved: 1,
-  });
+  assert.deepEqual((await replyWith('SEND: 4\nhere is the doc you asked for')).sent, ['notes']);
 });
 
-test('files are still sent when Eevee makes no choice', async () => {
+test('files are still sent when Eevee makes no choice, but never a write-up', async () => {
   assert.deepEqual((await replyWith('all done')).sent, ['login', 'seats', 'ticket']);
 });
 

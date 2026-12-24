@@ -12,6 +12,39 @@ export function useArtifactImage(taskId?: string, artifactId?: string) {
   );
 }
 
+async function loadStoredImage(key: string): Promise<string> {
+  const known = cache.get(key);
+  if (known) return known;
+  const res = await api<{ artifact: TaskArtifact } | { content: string }>(key);
+  const src = 'artifact' in res ? imageSource(res.artifact.content, res.artifact.mimeType) : res.content;
+  cache.set(key, src);
+  return src;
+}
+
+/** Several images stored on the server, by API path. A path is missing while it loads and false once it failed. */
+export function useStoredImages(keys: string[]): Record<string, string | false> {
+  const [loaded, setLoaded] = useState<Record<string, string | false>>(() =>
+    Object.fromEntries(keys.flatMap((key) => (cache.has(key) ? [[key, cache.get(key)!]] : []))),
+  );
+  const joined = keys.join('\n');
+
+  useEffect(() => {
+    let cancelled = false;
+    for (const key of joined ? joined.split('\n') : []) {
+      loadStoredImage(key)
+        .catch(() => false as const)
+        .then((src) => {
+          if (!cancelled) setLoaded((prev) => (prev[key] === src ? prev : { ...prev, [key]: src }));
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [joined]);
+
+  return loaded;
+}
+
 /** An image stored on the server, by its API path. */
 export function useStoredImage(key: string | null) {
   const [src, setSrc] = useState(() => (key ? (cache.get(key) ?? null) : null));
@@ -21,12 +54,7 @@ export function useStoredImage(key: string | null) {
     if (!key) return;
     let cancelled = false;
     const load = async () => {
-      let next = cache.get(key);
-      if (!next) {
-        const res = await api<{ artifact: TaskArtifact } | { content: string }>(key);
-        next = 'artifact' in res ? imageSource(res.artifact.content, res.artifact.mimeType) : res.content;
-        cache.set(key, next);
-      }
+      const next = await loadStoredImage(key);
       if (cancelled) return;
       setSrc(next);
       setFailed(false);

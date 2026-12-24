@@ -1,7 +1,7 @@
-import { CHAT_CARD_PHONE_MAX_WIDTH, linkHostOf, MESSAGE_BUBBLE, type ChatLinkAttachment } from '@eevee/shared';
+import { CHAT_CARD_PHONE_MAX_WIDTH, LINK_GROUP, linkHostOf, MESSAGE_BUBBLE, type ChatLinkAttachment } from '@eevee/shared';
 import { Image } from 'expo-image';
 import { useEffect, useState } from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { useTheme } from '@/theme';
 import { GlobeIcon } from './icons';
 import { Favicon, Txt } from './kit';
@@ -21,8 +21,9 @@ function isSafeLinkImage(src: string | undefined): src is string {
  *   backdrop (keeping transparent light-page artwork legible in dark mode), followed by title and domain.
  * - Without an OG image (or if the image fails to load): clean single-row card with a circular
  *   favicon/globe badge, truncated title, and site · domain subtitle.
+ * - `grouped`: a row inside the card that several links share, with the OG image as a small square.
  */
-export function ChatLink({ link }: { link: ChatLinkAttachment }) {
+function ChatLink({ link, grouped = false }: { link: ChatLinkAttachment; grouped?: boolean }) {
   const { colors } = useTheme();
   const [imageFailed, setImageFailed] = useState(false);
   const [faviconFailed, setFaviconFailed] = useState(false);
@@ -42,7 +43,7 @@ export function ChatLink({ link }: { link: ChatLinkAttachment }) {
   const picture = !imageFailed && isSafeLinkImage(link.imageUrl) ? link.imageUrl : undefined;
   const explicitFavicon = !faviconFailed && isSafeLinkImage(link.faviconUrl) ? link.faviconUrl : undefined;
 
-  if (!picture) {
+  if (!picture || grouped) {
     return (
       <PressableScale
         onPress={() => openLink(link.url)}
@@ -50,48 +51,80 @@ export function ChatLink({ link }: { link: ChatLinkAttachment }) {
         accessibilityLabel={`Open ${link.title}`}
         style={{
           width: '100%',
-          maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
-          borderRadius: MESSAGE_BUBBLE.borderRadius,
-          borderCurve: 'continuous',
-          borderWidth: 1,
-          borderColor: colors.cardBorder,
-          backgroundColor: colors.bg,
-          overflow: 'hidden',
           flexDirection: 'row',
           alignItems: 'center',
-          gap: 12,
-          paddingHorizontal: 14,
-          paddingVertical: 12,
+          ...(grouped
+            ? { gap: LINK_GROUP.gap, paddingHorizontal: LINK_GROUP.paddingX, paddingVertical: LINK_GROUP.paddingY }
+            : {
+                maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
+                borderRadius: MESSAGE_BUBBLE.borderRadius,
+                borderCurve: 'continuous',
+                borderWidth: 1,
+                borderColor: colors.cardBorder,
+                backgroundColor: colors.bg,
+                overflow: 'hidden',
+                gap: 12,
+                paddingHorizontal: 14,
+                paddingVertical: 12,
+              }),
         }}
       >
-        <View
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: 18,
-            backgroundColor: colors.btnBg,
-            alignItems: 'center',
-            justifyContent: 'center',
-            overflow: 'hidden',
-          }}
-        >
-          {explicitFavicon ? (
+        {picture ? (
+          <View
+            style={{ width: LINK_GROUP.slot, height: LINK_GROUP.slot, borderRadius: LINK_GROUP.pictureRadius, overflow: 'hidden' }}
+          >
             <Image
-              source={explicitFavicon}
-              contentFit="contain"
-              style={{ width: 20, height: 20, borderRadius: 4 }}
-              onError={() => setFaviconFailed(true)}
+              source={picture}
+              contentFit="cover"
+              style={{ width: '100%', height: '100%', backgroundColor: '#ffffff' }}
+              onError={() => setImageFailed(true)}
               accessible={false}
             />
-          ) : (
-            <Favicon
-              url={link.url}
-              name={link.title}
-              size={20}
-              fallback={<GlobeIcon size={17} color={colors.muted} />}
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                top: 0,
+                right: 0,
+                bottom: 0,
+                left: 0,
+                borderRadius: LINK_GROUP.pictureRadius,
+                borderWidth: 1,
+                borderColor: colors.cardBorder,
+              }}
             />
-          )}
-        </View>
+          </View>
+        ) : (
+          <View
+            style={{
+              margin: grouped ? (LINK_GROUP.slot - LINK_GROUP.badge) / 2 : 0,
+              width: 36,
+              height: 36,
+              borderRadius: 18,
+              backgroundColor: colors.btnBg,
+              alignItems: 'center',
+              justifyContent: 'center',
+              overflow: 'hidden',
+            }}
+          >
+            {explicitFavicon ? (
+              <Image
+                source={explicitFavicon}
+                contentFit="contain"
+                style={{ width: 20, height: 20, borderRadius: 4 }}
+                onError={() => setFaviconFailed(true)}
+                accessible={false}
+              />
+            ) : (
+              <Favicon
+                url={link.url}
+                name={link.title}
+                size={20}
+                fallback={<GlobeIcon size={17} color={colors.muted} />}
+              />
+            )}
+          </View>
+        )}
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
           <Txt size={14.5} weight="medium" color="ink" numberOfLines={1} style={{ lineHeight: 20 }}>
             {link.title}
@@ -167,5 +200,41 @@ export function ChatLink({ link }: { link: ChatLinkAttachment }) {
         </View>
       </View>
     </PressableScale>
+  );
+}
+
+/** One link keeps its big preview; several share one card, a row each. */
+export function ChatLinks({ links }: { links: ChatLinkAttachment[] }) {
+  const { colors } = useTheme();
+  if (links.length === 0) return null;
+  if (links.length === 1) return <ChatLink link={links[0]!} />;
+  return (
+    <View
+      style={{
+        width: '100%',
+        maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
+        borderRadius: MESSAGE_BUBBLE.borderRadius,
+        borderCurve: 'continuous',
+        borderWidth: 1,
+        borderColor: colors.cardBorder,
+        backgroundColor: colors.bg,
+        overflow: 'hidden',
+      }}
+    >
+      {links.map((link, i) => (
+        <View key={link.id}>
+          {i > 0 ? (
+            <View
+              style={{
+                height: StyleSheet.hairlineWidth,
+                marginLeft: LINK_GROUP.paddingX + LINK_GROUP.slot + LINK_GROUP.gap,
+                backgroundColor: colors.rowDivider,
+              }}
+            />
+          ) : null}
+          <ChatLink link={link} grouped />
+        </View>
+      ))}
+    </View>
   );
 }
