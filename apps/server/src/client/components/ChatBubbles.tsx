@@ -9,6 +9,7 @@ import {
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
   REPLY_THREAD,
+  sentMessageText,
   TASK_PILL,
   taskHasScreen,
   taskStatusLine,
@@ -43,8 +44,12 @@ function isSafeImageSrc(src: string | undefined): src is string {
   return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
 }
 
-function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
-  const cacheKey = image.taskId && image.artifactId ? `${image.taskId}:${image.artifactId}` : null;
+function SyncedImage({ image }: { image: ChatImageAttachment }) {
+  const cacheKey = image.attachmentId
+    ? `/v1/chat/attachments/${encodeURIComponent(image.attachmentId)}`
+    : image.taskId && image.artifactId
+      ? `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`
+      : null;
   const initialSrc = isSafeImageSrc(image.url)
     ? image.url
     : cacheKey
@@ -54,13 +59,11 @@ function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (src || failed || !cacheKey || !image.taskId || !image.artifactId) return;
+    if (src || failed || !cacheKey) return;
     let cancelled = false;
-    api<{ artifact?: { content?: string } }>(
-      `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`,
-    )
+    api<{ content?: string; artifact?: { content?: string } }>(cacheKey)
       .then((res) => {
-        const content = res.artifact?.content;
+        const content = res.content ?? res.artifact?.content;
         if (cancelled) return;
         if (!isSafeImageSrc(content)) {
           setFailed(true);
@@ -75,7 +78,7 @@ function AssistantImageAttachment({ image }: { image: ChatImageAttachment }) {
     return () => {
       cancelled = true;
     };
-  }, [src, failed, cacheKey, image.taskId, image.artifactId]);
+  }, [src, failed, cacheKey]);
 
   const lightboxImages = useMemo<LightboxImage[]>(
     () => (src ? [{ id: image.id, src, alt: image.title || 'Attachment' }] : []),
@@ -200,6 +203,8 @@ export interface UserBubbleEntry {
   at: number;
   source?: 'text' | 'voice';
   attachments?: ChatAttachment[];
+  /** The same images as stored on the server, when they were sent from another device. */
+  images?: ChatImageAttachment[];
   replyTo?: ReplyTo;
 }
 
@@ -935,6 +940,8 @@ export const UserBubble = memo(function UserBubble({
       })),
     [entry.attachments],
   );
+  const syncedImages = entry.attachments?.length ? [] : (entry.images ?? []);
+  const text = sentMessageText(entry.text, syncedImages.length > 0 || Boolean(entry.attachments?.length));
   const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
   return (
     <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-end ${topClass}`}>
@@ -956,7 +963,7 @@ export const UserBubble = memo(function UserBubble({
         <MessageWithTime side="right" at={entry.at} onReply={onReply}>
           {entry.attachments && entry.attachments.length > 0 ? (
             <ImageLightbox images={userLightboxImages} label="Sent images">
-              <div className={`${entry.text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
+              <div className={`${text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
                 {entry.attachments.map((att, index) => (
                   <ImageTrigger
                     key={att.id}
@@ -981,7 +988,15 @@ export const UserBubble = memo(function UserBubble({
             </ImageLightbox>
           ) : null}
 
-          {entry.text ? (
+          {syncedImages.length > 0 ? (
+            <div className={`${text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
+              {syncedImages.map((img) => (
+                <SyncedImage key={img.id} image={img} />
+              ))}
+            </div>
+          ) : null}
+
+          {text ? (
             <div
               data-selectable
               data-msg-id={entry.id}
@@ -989,7 +1004,7 @@ export const UserBubble = memo(function UserBubble({
               style={MESSAGE_BUBBLE_STYLE}
               className={`${MESSAGE_BUBBLE_CLASS} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
             >
-              {entry.text}
+              {text}
             </div>
           ) : null}
         </MessageWithTime>
@@ -1080,7 +1095,7 @@ export const AssistantBubble = memo(function AssistantBubble({
           {images.length > 0 ? (
             <div className={`${hasTextBubble || files.length > 0 ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
               {images.map((img) => (
-                <AssistantImageAttachment key={img.id} image={img} />
+                <SyncedImage key={img.id} image={img} />
               ))}
             </div>
           ) : null}

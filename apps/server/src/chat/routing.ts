@@ -57,6 +57,11 @@ const HEAVY_WORK_PATTERNS: readonly RegExp[] = [
   /\b(1password|vault|password|credit\s+card|billing\s+card|2fa|otp|sealed\s+input)\b/i,
 ];
 
+/** Whether something is paid or owed: answered on the biller's own site, not in the user's documents. */
+const ACCOUNT_STATUS_RE =
+  /\b(bill|bills|invoice|fine|fines|tax|taxes|fee|fees|boleta|recibo|multa|multas|tenencia|predial)\b[\s\S]*\b(paid|unpaid|owed|owes?|due|overdue|debt|balance|status|adeudos?|pagad[oa]s?)\b|\b(paid|unpaid|owed|debt|balance|adeudos?)\b[\s\S]*\b(bill|bills|fine|fines|tax|taxes|boleta|recibo|multas?|tenencia|predial)\b/i;
+const PERSONAL_SOURCE_RE = /\b(e-?mails?|gmail|inbox|drive|notion|slack|calendar)\b/i;
+
 /** Signals in a user chat turn that benefit from `medium` thinking in `auto` mode. */
 const COMPLEX_CHAT_PATTERNS: readonly RegExp[] = [
   ...HEAVY_WORK_PATTERNS,
@@ -159,6 +164,10 @@ export function evaluateInlineDelegationRedirect(input: DelegationGuardInput): D
 
   // Never intercept genuinely heavy / autonomous work.
   if (HEAVY_WORK_PATTERNS.some((re) => re.test(task))) {
+    return { shouldRedirectInline: false, suggestedTools: [] };
+  }
+
+  if (ACCOUNT_STATUS_RE.test(task) && !PERSONAL_SOURCE_RE.test(task)) {
     return { shouldRedirectInline: false, suggestedTools: [] };
   }
 

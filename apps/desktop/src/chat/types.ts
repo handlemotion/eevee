@@ -26,6 +26,8 @@ export interface UserChatEntry {
   source: 'text' | 'voice';
   mode: ChatMode;
   attachments?: ChatAttachment[];
+  /** The same images as stored on the server, when they were sent from another device. */
+  images?: unknown[];
   replyTo?: ReplyTo;
 }
 

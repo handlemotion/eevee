@@ -6,6 +6,7 @@ export * from './embedding.js';
 export * from './events.js';
 export * from './machine.js';
 export * from './persona.js';
+export * from './chat-attachments.js';
 export * from './devices.js';
 export * from './dictation.js';
 export * from './tasks.js';

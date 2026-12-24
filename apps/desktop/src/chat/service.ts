@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  ATTACHMENT_ONLY_TEXT,
   EEVEE_CHAT_SYSTEM_INSTRUCTION,
   LIVE_INTERACTIONS_API_BASE,
   formatCurrentTimeContext,
@@ -223,6 +224,7 @@ function parseSyncedChatEntry(m: SyncedChatMessage): UserChatEntry | AssistantCh
     at: m.at,
     source: m.source === 'voice' ? 'voice' : 'text',
     mode: 'chat',
+    ...(Array.isArray(m.meta?.images) && m.meta.images.length > 0 ? { images: m.meta.images } : {}),
     ...(replyTo ? { replyTo } : {}),
   };
 }
@@ -718,7 +720,16 @@ export class ChatService {
       void this.deps
         .getBackend()
         .saveChatMessages(
-          [{ id: userEntry.id, role: 'user', text: trimmed || '[attachment]', source: 'text', at: now }],
+          [
+            {
+              id: userEntry.id,
+              role: 'user',
+              text: trimmed || ATTACHMENT_ONLY_TEXT,
+              source: 'text',
+              at: now,
+              ...(attachments.length > 0 ? { attachments } : {}),
+            },
+          ],
           deviceId,
         )
         .catch(() => undefined);
@@ -859,7 +870,7 @@ export class ChatService {
             sessionId: 'desktop-chat',
             deviceId: this.deps.desktopStore.getOrCreateDeviceId(),
             turns: [
-              { source: 'user', text: trimmed || '[attachment]', at: now },
+              { source: 'user', text: trimmed || ATTACHMENT_ONLY_TEXT, at: now },
               { source: 'model', text: accumulatedText, at: replyAt },
             ],
           })
@@ -867,7 +878,7 @@ export class ChatService {
         void backend
           .saveChatMessages(
             [
-              { id: userEntry.id, role: 'user', text: trimmed || '[attachment]', source: 'text', at: now },
+              { id: userEntry.id, role: 'user', text: trimmed || ATTACHMENT_ONLY_TEXT, source: 'text', at: now },
               { id: assistantId, role: 'assistant', text: accumulatedText, source: 'text', at: replyAt },
             ],
             deviceId,

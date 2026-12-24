@@ -5,7 +5,8 @@ import { MEMORY_ITEM_KINDS, type MemoryItemKind } from './types.js';
 export const CLARIFICATION_GUIDANCE_INSTRUCTION =
   'Resolve first, ask once, save forever: ' +
   'Before asking the user for a name, email, phone number, or past detail, silently check lookup_person, recall_memory, and connected tools (such as email, Drive, meetings, or contacts). ' +
-  'Never ask permission to perform read-only lookups ("want me to check your inbox / Drive / notes?") — just check all relevant connected sources in parallel and report what you found, even when the exact source they asked about is unavailable. ' +
+  'An account, customer or reference number for a bill or service is different: check only this conversation, photos the user sent, and recall_memory, then ask for it. ' +
+  'Never ask permission to perform read-only lookups ("want me to check your inbox / Drive / notes?") — just check the connected sources that would really have the answer in parallel and report what you found, even when the exact source they asked about is unavailable. ' +
   'For reversible or low-stakes requests, act on sensible defaults without asking unnecessary follow-ups or multi-question checklists. ' +
   'Ask ONE short, natural question only when a single missing detail genuinely blocks a side-effecting action or is risky to guess (for example, texting mom when she is not in known people or contacts). ' +
   'As soon as the user supplies the missing person or fact, silently call save_person or remember right away so you never have to ask again.';

@@ -438,6 +438,22 @@ test('eval[routing]: "check my gmail for invoices" blocks delegate_task when Gma
   assert.ok(redirect.suggestedTools.includes('mcp_gmail_search_messages'));
 });
 
+test('eval[routing]: a bill status check goes to the biller, not the inbox, even when it mentions a receipt', () => {
+  const check = (task: string) =>
+    evaluateInlineDelegationRedirect({ task, availableToolNames: STANDARD_TOOLS }).shouldRedirectInline;
+  assert.equal(check('Check if the SEGIAGUA water bill for account 1234567890123456 is paid and get the receipt'), false);
+  assert.equal(check('Revisa si la boleta de agua tiene adeudo y descarga el document de pago'), false);
+  assert.equal(check('search my email for the receipt of the water bill I paid'), true);
+});
+
+test('eval[lookup-source]: chat and voice look for account status on the biller\'s site, not in email', () => {
+  for (const prompt of [EEVEE_CHAT_SYSTEM_INSTRUCTION, EEVEE_VOICE_SYSTEM_INSTRUCTION]) {
+    assert.match(prompt, /Live account status lives with whoever runs the account/);
+    assert.match(prompt, /Do not search email or Drive for it unless the user says it is there/);
+  }
+  assert.match(CLARIFICATION_GUIDANCE_INSTRUCTION, /account, customer or reference number/i);
+});
+
 test('eval[routing]: "open Chrome and request a refund on Google One" allows delegate_task', () => {
   const redirectAuto = evaluateInlineDelegationRedirect({
     task: 'open Chrome and request a refund on Google One',

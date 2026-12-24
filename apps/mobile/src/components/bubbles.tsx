@@ -5,6 +5,7 @@ import {
   MESSAGE_GAP,
   MESSAGE_TEXT,
   REPLY_THREAD,
+  sentMessageText,
   TIMELINE_GAP,
   toReplyTo,
   type ReplyTo,
@@ -289,6 +290,8 @@ function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
 
 function UserBubble({ entry }: { entry: UserEntry }) {
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const syncedImages = entry.attachments?.length ? [] : (entry.images ?? []);
+  const text = sentMessageText(entry.text, syncedImages.length > 0 || Boolean(entry.attachments?.length));
   return (
     <View style={{ alignItems: 'flex-end', gap: 4 }}>
       {entry.attachments?.map((a, idx) => (
@@ -317,7 +320,10 @@ function UserBubble({ entry }: { entry: UserEntry }) {
           onClosed={() => setViewerIndex(null)}
         />
       ) : null}
-      {entry.text ? <HoldableBubble entry={entry} /> : null}
+      {syncedImages.map((image) => (
+        <ChatImage key={image.id} image={image} />
+      ))}
+      {text ? <HoldableBubble entry={entry} /> : null}
     </View>
   );
 }

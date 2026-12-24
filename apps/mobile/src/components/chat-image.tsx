@@ -2,18 +2,26 @@ import { Image } from 'expo-image';
 import { useRef, useState, type ComponentRef } from 'react';
 import { Pressable, View } from 'react-native';
 import type { ChatImageAttachment } from '@/api/types';
-import { useArtifactImage } from '@/hooks/use-artifact-image';
+import { useStoredImage } from '@/hooks/use-artifact-image';
 import { useTheme } from '@/theme';
 import { ImageViewer, type Rect } from './image-viewer';
 
 const MAX_WIDTH = 300;
 const MAX_HEIGHT = 260;
 
-/** A picture Eevee sent, e.g. a screenshot from a task. Morphs open into Dorks's full-screen ImageViewer. */
+/** A picture stored on the server: one Eevee sent, or one the person sent from another device. Morphs open into Dorks's full-screen ImageViewer. */
 export function ChatImage({ image }: { image: ChatImageAttachment }) {
   const { colors } = useTheme();
   const url = image.url && /^(https:|data:image\/)/i.test(image.url) ? image.url : null;
-  const artifact = useArtifactImage(url ? undefined : image.taskId, image.artifactId);
+  const artifact = useStoredImage(
+    url
+      ? null
+      : image.attachmentId
+        ? `/v1/chat/attachments/${encodeURIComponent(image.attachmentId)}`
+        : image.taskId && image.artifactId
+          ? `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`
+          : null,
+  );
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [open, setOpen] = useState(false);
   const [origin, setOrigin] = useState<Rect | undefined>(undefined);

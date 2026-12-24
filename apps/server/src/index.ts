@@ -136,6 +136,7 @@ import { registerPushDevice, removePushDevice } from './push/apns.js';
 import { executePlacesTool } from './reflex/places.js';
 import { executeServerTimerTool } from './reflex/timers.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
+import { deleteChatImages, getChatImage, saveChatImages, withStoredChatImages, type StoredChatImage } from './chat/attachments.js';
 import { type Env } from './env.js';
 import {
   createCloudLiveInteraction,
@@ -3496,7 +3497,7 @@ app.post('/v1/chat/stream', async (c) => {
           ...(apiKey ? { apiKey } : {}),
           ...(useChatGpt && chatgptAccessToken ? { chatgptAccessToken } : {}),
           ...(accountSettings.chatgptModel ? { chatgptModel: accountSettings.chatgptModel } : {}),
-          messages: rawMessages,
+          messages: await withStoredChatImages(c.env.DB, user.id, rawMessages).catch(() => rawMessages),
           mode,
           location: resolvedLocation,
           ...(typeof body.systemInstruction === 'string' ? { systemInstruction: body.systemInstruction } : {}),
@@ -3781,6 +3782,7 @@ app.post('/v1/chat/messages', async (c) => {
       source?: string;
       error?: string | null;
       meta?: { replyTo?: unknown };
+      attachments?: unknown;
       at?: number;
     }>;
   }>(c);
@@ -3797,11 +3799,12 @@ app.post('/v1/chat/messages', async (c) => {
     text: string;
     source: 'text' | 'voice' | 'proactive';
     error?: string;
-    meta?: { replyTo: ReplyTo };
+    meta?: Record<string, unknown>;
     at: number;
   }> = [];
-  const stmts = items
-    .map((item, idx) => {
+  await ensureChatMessagesTable(c.env.DB);
+  const stmts = (
+    await Promise.all(items.map(async (item, idx) => {
       const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 128) : crypto.randomUUID();
       const role = item.role === 'assistant' ? 'assistant' : item.role === 'call' ? 'call' : 'user';
       const text = typeof item.text === 'string' ? item.text.slice(0, 64_000) : '';
@@ -3811,7 +3814,11 @@ app.post('/v1/chat/messages', async (c) => {
       if (!text && !error) return null;
       // Everything else in meta is written by the server itself.
       const replyTo = role === 'user' || role === 'assistant' ? parseReplyTo(item.meta?.replyTo) : undefined;
-      const meta = replyTo ? { replyTo } : undefined;
+      const images: StoredChatImage[] =
+        role === 'user' ? await saveChatImages(c.env.DB, user.id, id, item.attachments) : [];
+      const meta = replyTo || images.length > 0
+        ? { ...(replyTo ? { replyTo } : {}), ...(images.length > 0 ? { images } : {}) }
+        : undefined;
       savedMessages.push({
         id,
         role,
@@ -3826,15 +3833,31 @@ app.post('/v1/chat/messages', async (c) => {
          values (?, ?, ?, ?, ?, ?, ?, ?)
          on conflict(id) do update set
            text = excluded.text,
-           error = excluded.error
+           error = excluded.error,
+           meta_json = case when json_extract(excluded.meta_json, '$.images') is not null
+             then excluded.meta_json else chat_messages.meta_json end
          where chat_messages.user_id = excluded.user_id`,
       ).bind(id, user.id, role, text, source, error, meta ? JSON.stringify(meta) : null, createdAt);
-    })
+    }))
+  )
     .filter((s): s is NonNullable<typeof s> => s !== null);
 
   if (stmts.length > 0) {
-    await ensureChatMessagesTable(c.env.DB);
     await c.env.DB.batch(stmts);
+    // A message is saved again once Eevee answered, without its images: broadcast the stored meta so they stay.
+    const userMessages = savedMessages.filter((m) => m.role === 'user');
+    if (userMessages.length > 0) {
+      const { results } = await c.env.DB.prepare(
+        `select id, meta_json as metaJson from chat_messages where user_id = ? and id in (${userMessages.map(() => '?').join(', ')})`,
+      )
+        .bind(user.id, ...userMessages.map((m) => m.id))
+        .all<{ id: string; metaJson: string | null }>();
+      for (const row of results ?? []) {
+        const meta = parseChatMetaJson(row.metaJson);
+        const message = userMessages.find((m) => m.id === row.id);
+        if (message && meta) message.meta = meta;
+      }
+    }
     broadcastChatEvent(
       c,
       user.id,
@@ -3845,10 +3868,19 @@ app.post('/v1/chat/messages', async (c) => {
   return c.json({ ok: true, count: stmts.length });
 });
 
+app.get('/v1/chat/attachments/:id', async (c) => {
+  const user = c.get('user');
+  const image = await getChatImage(c.env.DB, user.id, c.req.param('id'));
+  if (!image) return c.json({ error: 'not_found' }, 404);
+  c.header('cache-control', 'private, max-age=86400');
+  return c.json({ content: `data:${image.mimeType};base64,${image.dataBase64}` });
+});
+
 app.delete('/v1/chat/messages', async (c) => {
   const user = c.get('user');
   await ensureChatMessagesTable(c.env.DB);
   await c.env.DB.prepare('delete from chat_messages where user_id = ?').bind(user.id).run();
+  await deleteChatImages(c.env.DB, user.id);
   broadcastChatEvent(c, user.id, { type: 'chat.clear' }, c.req.header('x-eevee-device-id') ?? undefined);
   return c.json({ ok: true });
 });
@@ -3859,6 +3891,7 @@ app.delete('/v1/chat/messages/:id', async (c) => {
   if (!id) return c.json({ error: 'invalid_request' }, 400);
   await ensureChatMessagesTable(c.env.DB);
   await c.env.DB.prepare('delete from chat_messages where user_id = ? and id = ?').bind(user.id, id).run();
+  await deleteChatImages(c.env.DB, user.id, id);
   broadcastChatEvent(c, user.id, { type: 'chat.delete', id }, c.req.header('x-eevee-device-id') ?? undefined);
   return c.json({ ok: true });
 });
