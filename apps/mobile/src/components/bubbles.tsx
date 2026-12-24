@@ -8,6 +8,7 @@ import {
   sentMessageText,
   TIMELINE_GAP,
   toReplyTo,
+  TYPING_DOTS,
   type ReplyTo,
 } from '@eevee/shared';
 import * as Haptics from 'expo-haptics';
@@ -36,6 +37,7 @@ import { CallIcon, ReplyFilledIcon } from './icons';
 import { ImageViewer } from './image-viewer';
 import { Txt } from './kit';
 import { HoldMessageContext } from './message-menu';
+import { MessageReceipt } from './message-receipt';
 import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './reply-connector';
 import { RichText } from './rich-text';
 import { TaskPill } from './task/task-pill';
@@ -46,11 +48,13 @@ export const ReplyThreadContext = createContext<(target: { root: ReplyTo; autoFo
 );
 
 const riseIn = { from: { opacity: 0, transform: [{ translateY: 6 }] }, to: { opacity: 1, transform: [{ translateY: 0 }] } };
-const wave = {
-  '0%': { opacity: 0.3, transform: [{ translateY: 0 }] },
-  '30%': { opacity: 1, transform: [{ translateY: -3 }] },
-  '60%': { opacity: 0.3, transform: [{ translateY: 0 }] },
-  '100%': { opacity: 0.3, transform: [{ translateY: 0 }] },
+/** The web's `eevee-dot-hop`. */
+const dotRest = { opacity: TYPING_DOTS.restOpacity, transform: [{ translateY: 0 }] };
+const dotHop = {
+  '0%': dotRest,
+  '22%': { opacity: 0.95, transform: [{ translateY: -TYPING_DOTS.lift }] },
+  '50%': dotRest,
+  '100%': dotRest,
 };
 const EASE_OUT = cubicBezier(0.23, 1, 0.32, 1);
 const SNAP_BACK = { duration: 360, dampingRatio: 0.85, reduceMotion: ReduceMotion.System } as const;
@@ -78,7 +82,8 @@ function sameRow(a: { row: TimelineRow }, b: { row: TimelineRow }): boolean {
     a.row.isFirst === b.row.isFirst &&
     a.row.replyLink === b.row.replyLink &&
     a.row.replyParentSide === b.row.replyParentSide &&
-    a.row.threadCount === b.row.threadCount
+    a.row.threadCount === b.row.threadCount &&
+    a.row.receipt === b.row.receipt
   );
 }
 
@@ -146,6 +151,8 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
           <McpConnectCard request={item.request} />
         )}
 
+        {row.receipt ? <MessageReceipt phase={row.receipt} /> : null}
+
         {row.threadCount > 0 && openExistingThread ? (
           <ReplyCountLink count={row.threadCount} side={side} onPress={openExistingThread} />
         ) : null}
@@ -159,7 +166,10 @@ const bubble = {
   paddingVertical: MESSAGE_BUBBLE.paddingY,
   borderRadius: MESSAGE_BUBBLE.borderRadius,
   borderCurve: 'continuous',
+  minWidth: MESSAGE_BUBBLE.minWidth,
 } as const;
+/** Texts this short can be narrower than the smallest bubble, so they sit in its middle. */
+const SHORT_TEXT = 6;
 const bubbleText = { fontFamily: fonts.regular, ...MESSAGE_TEXT.phone } as const;
 
 /** A sent text message, as it looks in the chat, lifted above its menu, and inside a reply thread. */
@@ -171,7 +181,11 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
     <Pressable
       accessible={false}
       onLongPress={onLongPress}
-      style={[bubble, { backgroundColor: mine ? colors.userBubble : colors.eeveeBubble }]}
+      style={[
+        bubble,
+        { backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
+        entry.text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
+      ]}
     >
       <RichText
         blocks={parseChatText(entry.text)}
@@ -370,20 +384,26 @@ export function TypingBubble() {
       accessibilityLabel="Eevee is typing"
       style={[
         bubble,
-        { alignSelf: 'flex-start', height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: colors.eeveeBubble },
+        { alignSelf: 'flex-start', justifyContent: 'center', height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2, flexDirection: 'row', alignItems: 'center', gap: TYPING_DOTS.gap, backgroundColor: colors.eeveeBubble },
       ]}
     >
-      {[0, 180, 360].map((delay) => (
+      {[0, 1, 2].map((i) => (
         <Animated.View
-          key={delay}
+          key={i}
           style={[
-            { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.muted },
+            {
+              width: TYPING_DOTS.size,
+              height: TYPING_DOTS.size,
+              borderRadius: TYPING_DOTS.size / 2,
+              backgroundColor: colors.muted,
+              opacity: TYPING_DOTS.restOpacity,
+            },
             reduced
               ? null
               : {
-                  animationName: wave,
-                  animationDuration: 1260,
-                  animationDelay: delay,
+                  animationName: dotHop,
+                  animationDuration: TYPING_DOTS.durationMs,
+                  animationDelay: i * TYPING_DOTS.staggerMs,
                   animationIterationCount: 'infinite',
                   animationTimingFunction: 'ease-in-out',
                 },

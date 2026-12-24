@@ -1,4 +1,12 @@
-import { ATTACHMENT_ONLY_TEXT, withReplyContext, type ReplyTo } from '@eevee/shared';
+import {
+  ATTACHMENT_ONLY_TEXT,
+  isReplyHidden,
+  trackReceipt,
+  withReplyContext,
+  type ChatReceipt,
+  type ReceiptTracker,
+  type ReplyTo,
+} from '@eevee/shared';
 import * as Crypto from 'expo-crypto';
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
@@ -28,7 +36,10 @@ export type LoadState = { status: 'loading' } | { status: 'ready' } | { status: 
 interface ChatApi {
   load: LoadState;
   retry(): void;
+  /** What the chat shows: a reply joins once Eevee is writing it. */
   entries: ChatEntry[];
+  /** Sent and Read for the newest message. */
+  receipt: ChatReceipt | null;
   hasMore: boolean;
   loadOlder(): void;
   send(text: string, attachments?: ChatAttachment[], replyTo?: ReplyTo): void;
@@ -84,7 +95,9 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
   const [tasks, setTasks] = useState<CloudTask[]>([]);
   const [inputs, setInputs] = useState<InputRequestView[]>([]);
   const [connections, setConnectionList] = useState<McpConnection[]>([]);
+  const [receipt, setReceipt] = useState<ChatReceipt | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const receiptTracker = useRef<ReceiptTracker | null>(null);
   const loadingOlder = useRef(false);
   const loaded = useRef(false);
 
@@ -298,6 +311,9 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
         { id: replyId, kind: 'assistant', text: '', at: now + 1, streaming: true, ...(replyTo ? { replyTo } : {}) },
       ]);
       setStreamingId(replyId);
+      receiptTracker.current?.cancel();
+      const tracker = trackReceipt({ messageId: userId, replyId }, setReceipt);
+      receiptTracker.current = tracker;
 
       const userMessage: SyncedChatMessage = {
         id: userId,
@@ -310,7 +326,10 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
       // Saved right away so the other devices show it while Eevee is still answering.
       const userMessageWithImages = { ...userMessage, ...(attachments.length ? { attachments } : {}) };
       const userMessageSaved = saveMessages([userMessageWithImages]).then(
-        () => true,
+        () => {
+          tracker.delivered();
+          return true;
+        },
         () => false,
       );
 
@@ -371,7 +390,9 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
               if (event.startedTask) void refreshTasks().catch(() => undefined);
             },
             controller.signal,
+            tracker.opened,
           );
+          tracker.replied();
           // The reply introduces the cards it created, so it has to sort above them.
           const at = Math.min(Date.now(), firstCardAt - 1);
           const assistantMeta =
@@ -407,6 +428,7 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
               : []),
           ]).catch(() => undefined);
         } catch (err) {
+          tracker.failed();
           patchReply({ streaming: false, ...(controller.signal.aborted ? {} : { error: errorMessage(err) }) });
         } finally {
           setStreamingId((id) => (id === replyId ? null : id));
@@ -461,9 +483,10 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
     void bootstrap();
   }, [bootstrap]);
 
+  const shownEntries = useMemo(() => entries.filter((e) => !isReplyHidden(e, receipt)), [entries, receipt]);
   const chat = useMemo<ChatApi>(
-    () => ({ load, retry, entries, hasMore, loadOlder, send, saveCall }),
-    [load, retry, entries, hasMore, loadOlder, send, saveCall],
+    () => ({ load, retry, entries: shownEntries, receipt, hasMore, loadOlder, send, saveCall }),
+    [load, retry, shownEntries, receipt, hasMore, loadOlder, send, saveCall],
   );
   const account = useMemo<AccountApi>(
     () => ({

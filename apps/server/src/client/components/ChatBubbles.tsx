@@ -27,6 +27,7 @@ import {
   type TaskArtifactSummary,
   type TaskStep,
   type TaskUpdateItem,
+  type ReceiptPhase,
 } from '@eevee/shared';
 import { memo, useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
 import { api, isDesktopApp, openExternalUrl, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
@@ -37,6 +38,7 @@ import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox
 import { MiddleTruncate } from './MiddleTruncate.js';
 import { MarkdownFileCard } from './MarkdownFileCard.js';
 import { useHold } from './MessageMenu.js';
+import { MessageReceipt } from './MessageReceipt.js';
 import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
 import { StatusDot } from './Primitives.js';
@@ -48,6 +50,7 @@ import { StopTaskButton } from './StopTaskButton.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
 import { TaskScreen } from './TaskScreen.js';
 import { TaskSteps } from './TaskSteps.js';
+import { TypingDots } from './TypingDots.js';
 
 const artifactImageCache = new Map<string, string>();
 
@@ -764,6 +767,7 @@ const messageBubbleClass = (withAttachments: boolean) =>
 const MESSAGE_BUBBLE_STYLE = {
   padding: `${MESSAGE_BUBBLE.paddingY}px ${MESSAGE_BUBBLE.paddingX}px`,
   borderRadius: MESSAGE_BUBBLE.borderRadius,
+  minWidth: MESSAGE_BUBBLE.minWidth,
   fontSize: MESSAGE_TEXT.desktop.fontSize,
   lineHeight: `${MESSAGE_TEXT.desktop.lineHeight}px`,
 };
@@ -953,6 +957,7 @@ export const UserBubble = memo(function UserBubble({
   replyLink = 'none',
   replyParentSide = null,
   threadCount = 0,
+  receipt,
   onOpenThread,
   onReply,
   onHold,
@@ -964,6 +969,7 @@ export const UserBubble = memo(function UserBubble({
   replyLink?: ReplyConnectorMode;
   replyParentSide?: 'left' | 'right' | null;
   threadCount?: number;
+  receipt?: ReceiptPhase;
   onOpenThread?: () => void;
   onReply?: () => void;
   onHold?: MessageHoldHandler;
@@ -1045,11 +1051,13 @@ export const UserBubble = memo(function UserBubble({
               style={MESSAGE_BUBBLE_STYLE}
               className={`${messageBubbleClass(withAttachments)} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
             >
-              {text}
+              <div className="mx-auto w-fit">{text}</div>
             </div>
           ) : null}
         </MessageWithTime>
       </div>
+
+      {receipt ? <MessageReceipt phase={receipt} /> : null}
 
       {threadCount > 0 && onOpenThread ? (
         <ReplyCountLink count={threadCount} side="right" onClick={onOpenThread} />
@@ -1101,14 +1109,10 @@ export const AssistantBubble = memo(function AssistantBubble({
   const body = entry.error ? (
     entry.error
   ) : entry.streaming && !entry.text ? (
-    <div className="flex h-5 items-center gap-[5px] px-0.5" role="status" aria-label="Thinking">
-      <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)]" />
-      <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)] [animation-delay:180ms]" />
-      <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)] [animation-delay:360ms]" />
-    </div>
+    <TypingDots />
   ) : (
     <div
-      className={entry.streaming ? 'eevee-md animate-text-in' : 'eevee-md'}
+      className={`eevee-md mx-auto w-fit ${entry.streaming ? 'animate-text-in' : ''}`}
       onClick={onBubbleClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />

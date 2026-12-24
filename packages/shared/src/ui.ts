@@ -90,7 +90,8 @@ export const MESSAGE_TYPOGRAPHY = {
   phone: { paragraphGap: 9, introToListGap: 4, listItemGap: 5 },
 } as const;
 
-export const MESSAGE_BUBBLE = { paddingX: 16, paddingY: 14, borderRadius: 24 } as const;
+/** `minWidth` keeps a word like "hi" a pill instead of a circle; its text is centered. */
+export const MESSAGE_BUBBLE = { paddingX: 16, paddingY: 14, borderRadius: 24, minWidth: 58 } as const;
 
 /** Cards fill the chat's width on phones, up to this. Desktop caps them at 380 (`CHAT_CARD_WIDTH_CLASS`). */
 export const CHAT_CARD_PHONE_MAX_WIDTH = 440;
@@ -205,6 +206,19 @@ export const REPLY_THREAD = {
   swipeThreshold: 52,
   swipeMax: 72,
 } as const;
+
+/** Eevee's typing dots: each hops in turn, left to right, then all rest before the next wave. */
+export const TYPING_DOTS = {
+  size: 8,
+  gap: 4,
+  lift: 6,
+  restOpacity: 0.45,
+  durationMs: 1300,
+  staggerMs: 150,
+} as const;
+
+/** "Sent" and "Read" under the newest message, with their checks. Sent rolls up and out as Read rolls in from below. */
+export const RECEIPT = { fontSize: 12, height: 16, icon: 16, gap: 3, marginTop: 8, endInset: 6, swapMs: 320, shift: 8 } as const;
 
 /** The empty composer. Eevee is someone you message, not a prompt box. */
 export const COMPOSER_PLACEHOLDER = 'Message Eevee';

@@ -533,6 +533,8 @@ export class BackendClient {
     ) => void,
     signal?: AbortSignal,
     fetchImpl: typeof fetch = fetch,
+    /** Eevee has the message and started on the answer. */
+    onOpen?: () => void,
   ): Promise<void> {
     const token = this.getBearerToken?.();
     const response = await fetchImpl(`${this.baseUrl.replace(/\/+$/, '')}/v1/chat/stream`, {
@@ -550,6 +552,7 @@ export class BackendClient {
       throw new BackendHttpError(response.status, '/v1/chat/stream', text.slice(0, 300) || `HTTP ${response.status}`);
     }
 
+    onOpen?.();
     const { readGeminiSseStream } = await import('./chat/service.js');
     await readGeminiSseStream(response.body, onDelta);
   }

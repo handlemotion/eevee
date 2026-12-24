@@ -1,9 +1,11 @@
 import {
   collectThread,
   formatSessionDivider,
+  receiptForLatest,
   MESSAGE_GAP,
   SESSION_GAP_MS,
   TIMELINE_GAP,
+  type ChatReceipt,
   type ReplyTo,
 } from '@eevee/shared';
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
@@ -32,6 +34,7 @@ import { ChatLink } from './chat-link';
 import { HEADER, HEADER_BUTTON, HeaderButton } from './header';
 import { CrossIcon } from './icons';
 import { Txt } from './kit';
+import { MessageReceipt } from './message-receipt';
 import { Orb } from './orb';
 
 /** Same full-screen native blur stretch used by MessageMenu so the top even band fills the screen. */
@@ -54,11 +57,13 @@ export interface ActiveReplyThread {
 export function ReplyThreadOverlay({
   thread,
   entries,
+  receipt,
   onSend,
   onClose,
 }: {
   thread: ActiveReplyThread;
   entries: ChatEntry[];
+  receipt: ChatReceipt | null;
   onSend: (text: string, attachments: ChatAttachment[], replyTo: ReplyTo) => void;
   onClose: () => void;
 }) {
@@ -89,6 +94,7 @@ export function ReplyThreadOverlay({
         : { id: thread.root.id, kind: 'assistant', text: thread.root.text, at: replies[0]?.at ?? Date.now() });
     return [rootEntry, ...replies];
   }, [entries, thread.root]);
+  const shownReceipt = receiptForLatest(entries, receipt);
 
   useEffect(() => {
     if (reduced) {
@@ -200,6 +206,7 @@ export function ReplyThreadOverlay({
                         <MessageBubble entry={entry} />
                       </View>
                     ) : null}
+                    {shownReceipt?.messageId === entry.id ? <MessageReceipt phase={shownReceipt.phase} /> : null}
                     {entry.kind === 'assistant' && entry.links && entry.links.length > 0 ? (
                       <View style={{ width: '100%', gap: 6, marginTop: entry.text ? 6 : 0 }}>
                         {entry.links.map((link) => (
