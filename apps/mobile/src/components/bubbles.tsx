@@ -5,6 +5,7 @@ import {
   MESSAGE_GAP,
   MESSAGE_TEXT,
   REPLY_THREAD,
+  TIMELINE_GAP,
   toReplyTo,
   type ReplyTo,
 } from '@eevee/shared';
@@ -72,6 +73,7 @@ function sameRow(a: { row: TimelineRow }, b: { row: TimelineRow }): boolean {
     a.row.dividerAt === b.row.dividerAt &&
     a.row.isRun === b.row.isRun &&
     a.row.flushTop === b.row.flushTop &&
+    a.row.beforeDivider === b.row.beforeDivider &&
     a.row.isFirst === b.row.isFirst &&
     a.row.replyLink === b.row.replyLink &&
     a.row.replyParentSide === b.row.replyParentSide &&
@@ -84,12 +86,15 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
   const reduced = useReducedMotion();
   const openThread = use(ReplyThreadContext);
   const { item } = row;
-  const divider = row.dividerAt !== null ? <SessionDivider at={row.dividerAt} isFirst={row.isFirst} /> : null;
+  const divider =
+    row.dividerAt !== null ? (
+      <SessionDivider at={row.dividerAt} isFirst={row.isFirst} beforeCall={item.kind === 'call'} />
+    ) : null;
   if (item.kind === 'call') {
     return (
       <View>
         {divider}
-        <CallRow call={item} flushTop={row.dividerAt !== null} />
+        <CallRow call={item} afterDivider={row.dividerAt !== null} beforeDivider={row.beforeDivider} />
       </View>
     );
   }
@@ -374,7 +379,15 @@ export function TypingBubble() {
   );
 }
 
-function CallRow({ call, flushTop }: { call: CallEntry; flushTop: boolean }) {
+function CallRow({
+  call,
+  afterDivider,
+  beforeDivider,
+}: {
+  call: CallEntry;
+  afterDivider: boolean;
+  beforeDivider: boolean;
+}) {
   const { colors } = useTheme();
   const duration = formatDuration(call.durationMs);
   return (
@@ -384,8 +397,8 @@ function CallRow({ call, flushTop }: { call: CallEntry; flushTop: boolean }) {
         alignItems: 'center',
         justifyContent: 'center',
         gap: 6,
-        paddingTop: flushTop ? 0 : 24,
-        paddingBottom: 24,
+        paddingTop: afterDivider ? TIMELINE_GAP.dividerToCall : TIMELINE_GAP.outer,
+        paddingBottom: beforeDivider ? 0 : TIMELINE_GAP.outer,
       }}
     >
       <CallIcon size={13} color={colors.muted} />
@@ -396,9 +409,17 @@ function CallRow({ call, flushTop }: { call: CallEntry; flushTop: boolean }) {
   );
 }
 
-function SessionDivider({ at, isFirst }: { at: number; isFirst: boolean }) {
+function SessionDivider({ at, isFirst, beforeCall }: { at: number; isFirst: boolean; beforeCall: boolean }) {
   return (
-    <Txt size={12.5} color="muted" style={{ textAlign: 'center', paddingTop: isFirst ? 4 : 32, paddingBottom: 12 }}>
+    <Txt
+      size={12.5}
+      color="muted"
+      style={{
+        textAlign: 'center',
+        paddingTop: isFirst ? TIMELINE_GAP.firstDividerTop : TIMELINE_GAP.outer,
+        paddingBottom: beforeCall ? 0 : TIMELINE_GAP.outer,
+      }}
+    >
       {formatSessionDivider(at)}
     </Txt>
   );

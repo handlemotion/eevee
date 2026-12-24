@@ -257,7 +257,7 @@ export function ReplyThreadOverlay({
             return (
               <div key={entry.id} className="flex flex-col">
                 {showDivider ? (
-                  <div className="pt-6 pb-2.5 text-center text-[12.5px] text-[var(--muted)] select-none">
+                  <div className="py-6 text-center text-[12.5px] text-[var(--muted)] select-none">
                     {formatSessionDivider(entry.at)}
                   </div>
                 ) : null}
