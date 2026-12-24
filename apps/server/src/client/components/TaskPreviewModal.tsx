@@ -256,10 +256,10 @@ export function TaskPreviewModal({
             <button
               type="button"
               onClick={() => setInteractive((v) => !v)}
-              className={`shrink-0 cursor-pointer rounded-full px-3 py-[7px] text-[12px] leading-none font-medium ring-1 transition-colors ${
+              className={`h-[34px] shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-4 text-[12.5px] leading-none font-medium backdrop-blur-md transition-colors ${
                 interactive
-                  ? 'bg-[#30d158]/20 text-[#30d158] ring-[#30d158]/35'
-                  : 'bg-[#161618]/92 text-white/70 ring-white/[0.08] hover:bg-[#1f1f23] hover:text-white'
+                  ? 'border-[#30d158]/35 bg-[#30d158]/20 text-[#30d158]'
+                  : 'border-white/[0.1] bg-[#161618]/95 text-white/85 hover:bg-[#222226] hover:text-white'
               }`}
             >
               {interactive ? 'Interactive' : 'Take control'}
