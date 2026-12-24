@@ -115,24 +115,25 @@ const PAGE_TONES: Record<FilePageTone, { light: string; dark: string }> = {
 
 function ArchiveFolder() {
   return (
-    <Svg
-      width={ARCHIVE_ART.width}
-      height={ARCHIVE_ART.height}
-      viewBox={`0 0 ${ARCHIVE_ART.width} ${ARCHIVE_ART.height}`}
-      style={{ marginVertical: 2 }}
-    >
-      <Defs>
-        {Object.entries(ARCHIVE_ART.gradients).map(([name, { from, to }]) => (
-          <LinearGradient key={name} id={name} x1="0" y1="0" x2="1" y2="1">
-            <Stop offset="0" stopColor={from} />
-            <Stop offset="1" stopColor={to} />
-          </LinearGradient>
+    <View style={{ ...ARCHIVE_ART.slot, alignItems: 'center', justifyContent: 'center' }}>
+      <Svg
+        width={ARCHIVE_ART.width}
+        height={ARCHIVE_ART.height}
+        viewBox={ARCHIVE_ART.viewBox}
+      >
+        <Defs>
+          {Object.entries(ARCHIVE_ART.gradients).map(([name, { from, to }]) => (
+            <LinearGradient key={name} id={name} x1="0" y1="0" x2="1" y2="1">
+              <Stop offset="0" stopColor={from} />
+              <Stop offset="1" stopColor={to} />
+            </LinearGradient>
+          ))}
+        </Defs>
+        {ARCHIVE_ART.shapes.map(({ d, fill }) => (
+          <Path key={d} d={d} fill={fill in ARCHIVE_ART.gradients ? `url(#${fill})` : fill} />
         ))}
-      </Defs>
-      {ARCHIVE_ART.shapes.map(({ d, fill }) => (
-        <Path key={d} d={d} fill={fill in ARCHIVE_ART.gradients ? `url(#${fill})` : fill} />
-      ))}
-    </Svg>
+      </Svg>
+    </View>
   );
 }
 
@@ -261,6 +262,9 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
           style={{
             width: 36,
             height: 36,
+            // Fills the same 48x42 slot as a page, so names line up across rows.
+            marginHorizontal: 6,
+            marginVertical: 3,
             borderRadius: 10,
             borderCurve: 'continuous',
             alignItems: 'center',

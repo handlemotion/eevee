@@ -79,19 +79,22 @@ const ARCHIVE_MIME = /^application\/(x-)?(zip|zip-compressed|rar-compressed|vnd\
  * Web and iPhone render these same shapes.
  */
 export const ARCHIVE_ART = {
-  width: 48,
-  height: 38,
+  viewBox: '0 0 42 38',
+  width: 36,
+  height: 33,
+  /** The space a document's page takes, so names line up across rows. */
+  slot: { width: 48, height: 42 },
   gradients: {
     back: { from: '#fbbd23', to: '#eea20c' },
     front: { from: '#ffe596', to: '#ffc833' },
   },
   shapes: [
-    { d: 'M1 6a4 4 0 0 1 4-4h10.6c1.3 0 2.5.6 3.3 1.6L21.6 7H43a4 4 0 0 1 4 4v21a4 4 0 0 1-4 4H5a4 4 0 0 1-4-4z', fill: 'back' },
+    { d: 'M1 6a4 4 0 0 1 4-4h10.6c1.3 0 2.5.6 3.3 1.6L21.6 7H37a4 4 0 0 1 4 4v21a4 4 0 0 1-4 4H5a4 4 0 0 1-4-4z', fill: 'back' },
     { d: 'M3 10.5A2.5 2.5 0 0 1 5.5 8H25v7H3z', fill: '#ffffff' },
-    { d: 'M1 15.2a3.2 3.2 0 0 1 3.2-3.2h13c1.2 0 2.3-.4 3.2-1.2l1.4-1.3a4.6 4.6 0 0 1 3.1-1.2H43a4 4 0 0 1 4 4V32a4 4 0 0 1-4 4H5a4 4 0 0 1-4-4z', fill: 'front' },
-    { d: 'M33 9.6h3v1.5h-3zM35 11.8h3v1.5h-3zM33 14h3v1.5h-3zM35 16.2h3v1.5h-3zM33 18.4h3v1.5h-3z', fill: '#c07f0a' },
-    { d: 'M34.6 20.8h1.8a1.6 1.6 0 0 1 1.6 1.6v5a2.5 2.5 0 0 1-5 0v-5a1.6 1.6 0 0 1 1.6-1.6z', fill: '#ffffff' },
-    { d: 'M35.5 25.6a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z', fill: '#c07f0a' },
+    { d: 'M1 15.2a3.2 3.2 0 0 1 3.2-3.2h13c1.2 0 2.3-.4 3.2-1.2l1.4-1.3a4.6 4.6 0 0 1 3.1-1.2H37a4 4 0 0 1 4 4V32a4 4 0 0 1-4 4H5a4 4 0 0 1-4-4z', fill: 'front' },
+    { d: 'M28 9.6h3v1.5h-3zM30 11.8h3v1.5h-3zM28 14h3v1.5h-3zM30 16.2h3v1.5h-3zM28 18.4h3v1.5h-3z', fill: '#c07f0a' },
+    { d: 'M29.6 20.8h1.8a1.6 1.6 0 0 1 1.6 1.6v5a2.5 2.5 0 0 1-5 0v-5a1.6 1.6 0 0 1 1.6-1.6z', fill: '#ffffff' },
+    { d: 'M30.5 25.6a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z', fill: '#c07f0a' },
   ],
 } as const;
 

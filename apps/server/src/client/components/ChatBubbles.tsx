@@ -161,25 +161,27 @@ function DocumentPagePeek({ tone }: { tone: FilePageTone }) {
 function ArchiveFolder() {
   const id = useId();
   return (
-    <svg
-      aria-hidden="true"
-      width={ARCHIVE_ART.width}
-      height={ARCHIVE_ART.height}
-      viewBox={`0 0 ${ARCHIVE_ART.width} ${ARCHIVE_ART.height}`}
-      className="my-0.5 shrink-0"
-    >
-      <defs>
-        {Object.entries(ARCHIVE_ART.gradients).map(([name, { from, to }]) => (
-          <linearGradient key={name} id={`${id}-${name}`} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stopColor={from} />
-            <stop offset="1" stopColor={to} />
-          </linearGradient>
+    <span className="flex shrink-0 items-center justify-center" style={ARCHIVE_ART.slot}>
+      <svg
+        aria-hidden="true"
+        width={ARCHIVE_ART.width}
+        height={ARCHIVE_ART.height}
+        viewBox={ARCHIVE_ART.viewBox}
+        className="shrink-0"
+      >
+        <defs>
+          {Object.entries(ARCHIVE_ART.gradients).map(([name, { from, to }]) => (
+            <linearGradient key={name} id={`${id}-${name}`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stopColor={from} />
+              <stop offset="1" stopColor={to} />
+            </linearGradient>
+          ))}
+        </defs>
+        {ARCHIVE_ART.shapes.map(({ d, fill }) => (
+          <path key={d} d={d} fill={fill in ARCHIVE_ART.gradients ? `url(#${id}-${fill})` : fill} />
         ))}
-      </defs>
-      {ARCHIVE_ART.shapes.map(({ d, fill }) => (
-        <path key={d} d={d} fill={fill in ARCHIVE_ART.gradients ? `url(#${id}-${fill})` : fill} />
-      ))}
-    </svg>
+      </svg>
+    </span>
   );
 }
 
@@ -207,7 +209,7 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
       ) : (
         <span
           aria-hidden="true"
-          className="inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
+          className="mx-1.5 my-[3px] inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
