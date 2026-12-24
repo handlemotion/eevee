@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { View, type TextInputProps } from 'react-native';
-import { canSaveInputToVault, isPaymentUnconfirmed, MESSAGE_BUBBLE, resolvePaymentStatus } from '@eevee/shared';
+import { canSaveInputToVault, describePaymentCard, MESSAGE_BUBBLE, resolvePaymentStatus } from '@eevee/shared';
 import { api, errorMessage } from '@/api/client';
 import type { InputRequestView } from '@/api/types';
-import { CardIcon, CheckIcon, ChevronRightIcon, ExternalLinkIcon, KeyIcon } from '@/components/icons';
+import { CardIcon, CheckIcon, ChevronGrabberIcon, ExternalLinkIcon, KeyIcon } from '@/components/icons';
 import { Button, Favicon, Field, IconBadge, Toggle, Txt } from '@/components/kit';
 import { PressableScale } from '@/components/pressable-scale';
 import { openLink } from '@/components/rich-text';
@@ -11,7 +11,7 @@ import { useAccount } from '@/providers/eevee';
 import { useToast } from '@/providers/toast';
 import { useTheme } from '@/theme';
 import { hostOf } from '@/utils/format';
-import { ChatCard, StatusPill } from './chat-card';
+import { CHAT_CARD_PADDING, ChatCard, StatusPill } from './chat-card';
 
 interface InputResult {
   request: InputRequestView;
@@ -29,60 +29,7 @@ const KEYBOARD: Record<InputRequestView['fields'][number]['kind'], TextInputProp
   otp: { keyboardType: 'number-pad', textContentType: 'oneTimeCode', autoComplete: 'one-time-code' },
 };
 
-function statusText(request: InputRequestView): {
-  subtitle: string;
-  pill?: string;
-  tone?: 'neutral' | 'ok' | 'warn' | 'err';
-} {
-  const payment = request.payment;
-  if (payment) {
-    const paymentStatus = resolvePaymentStatus(request.status, payment);
-    const approvedLabel = payment.approvedCardTitle
-      ? `${payment.approvedCardTitle}${payment.approvedCardLast4 ? ` ${payment.approvedCardLast4}` : ''}`
-      : null;
-    const displayAmount = payment.finalAmount || payment.amount;
-    if (request.status === 'dismissed') {
-      return { subtitle: `${payment.amount} · Dismissed`, pill: 'Dismissed', tone: 'neutral' };
-    }
-    if (request.status === 'expired') {
-      return { subtitle: `${payment.amount} · Expired`, pill: 'Expired', tone: 'neutral' };
-    }
-    if (request.status === 'provided') {
-      if (isPaymentUnconfirmed(payment)) {
-        return { subtitle: `${payment.amount} · Could not confirm the charge`, pill: 'Unconfirmed', tone: 'neutral' };
-      }
-      if (paymentStatus === 'approved') {
-        return {
-          subtitle: approvedLabel ? `${payment.amount} · ${approvedLabel}` : `${payment.amount} · Submitting…`,
-          pill: 'Paying…',
-          tone: 'neutral',
-        };
-      }
-      if (paymentStatus === 'awaiting_bank') {
-        return {
-          subtitle: `${payment.amount} · Waiting for ${payment.bankName || 'bank'} approval`,
-          pill: payment.bankName ? `Approve in ${payment.bankName}` : 'Approve in bank app',
-          tone: 'warn',
-        };
-      }
-      if (paymentStatus === 'failed') {
-        return {
-          subtitle: `${payment.amount} · ${payment.failureReason || 'Payment declined'}`,
-          pill: 'Failed',
-          tone: 'err',
-        };
-      }
-      return {
-        subtitle: approvedLabel
-          ? `${displayAmount} · ${approvedLabel}${payment.receiptNumber ? ` · #${payment.receiptNumber}` : ''}`
-          : `${displayAmount}${payment.receiptNumber ? ` · #${payment.receiptNumber}` : ' · Paid'}`,
-        pill: 'Paid',
-        tone: 'ok',
-      };
-    }
-    return { subtitle: payment.description?.trim() || 'Approve payment' };
-  }
-
+function statusText(request: InputRequestView): { subtitle: string; pill?: string } {
   switch (request.status) {
     case 'provided':
       return request.savedVaultName
@@ -118,7 +65,7 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
     : request.fields.every((f) => f.optional || values[f.name]) && (!allOptional || Object.values(values).some(Boolean));
   const link = request.link?.url.startsWith('https://') ? request.link : null;
   const serviceUrl = request.link?.url ?? request.fields.find((f) => f.url)?.url;
-  const { subtitle, pill, tone } = statusText(request);
+  const { subtitle, pill } = statusText(request);
   const paymentStatus = payment ? resolvePaymentStatus(request.status, payment) : null;
   const canRetryPayment = Boolean(
     payment && isSavedCardPayment && request.status === 'provided' && paymentStatus === 'failed',
@@ -153,9 +100,10 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
 
   if (payment) {
     const activeCard = availableCards.find((c) => c.name === selectedCard) ?? availableCards[0] ?? null;
-    const lineItems = payment.items ?? [];
-    const primaryItems = lineItems.filter((item) => !item.muted);
-    const mutedItems = lineItems.filter((item) => item.muted);
+    const view = describePaymentCard(request.status, payment);
+    // The invoice's footer holds the outcome where the Pay button was, so the card keeps its size.
+    const statusInFooter = view.showInvoice && !showPaymentForm;
+    const statusPill = view.status ? <StatusPill {...view.status} /> : null;
     const ctaLabel = canRetryPayment
       ? `Retry ${payment.amount}`
       : `${payment.ctaVerb?.trim() || 'Pay'} ${payment.amount}`;
@@ -164,7 +112,16 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
       <ChatCard
         badge={
           payment.merchantUrl ? (
-            <Favicon url={payment.merchantUrl} name={payment.merchant} size={34} />
+            <Favicon
+              url={payment.merchantUrl}
+              name={payment.merchant}
+              size={36}
+              fallback={
+                <IconBadge>
+                  <CardIcon size={20} color={colors.muted} />
+                </IconBadge>
+              }
+            />
           ) : (
             <IconBadge>
               <CardIcon size={20} color={colors.muted} />
@@ -172,10 +129,11 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
           )
         }
         title={payment.merchant}
-        subtitle={subtitle}
+        subtitle={view.subtitle}
+        subtitleLines={2}
         trailing={
-          pill ? (
-            <StatusPill label={pill} tone={tone ?? 'neutral'} />
+          statusPill && !statusInFooter ? (
+            statusPill
           ) : payment.metaLabel || payment.metaSublabel ? (
             <View style={{ alignItems: 'flex-end' }}>
               {payment.metaLabel ? (
@@ -192,55 +150,50 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
           ) : null
         }
       >
-        {showPaymentForm ? (
+        {view.showInvoice ? (
           <>
-            {request.status === 'pending' && (lineItems.length > 0 || payment.amount) ? (
-              <View style={{ gap: 10, paddingTop: 4, paddingBottom: 6 }}>
-                {(primaryItems.length > 0
-                  ? primaryItems
-                  : [{ label: payment.description?.trim() || 'Total', value: payment.amount }]
-                ).map((item, idx) => (
-                  <View
-                    key={`${item.label}-${idx}`}
-                    style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}
-                  >
-                    <Txt size={15} style={{ flex: 1 }} numberOfLines={1}>
-                      {item.label}
-                    </Txt>
-                    <Txt size={15} weight="medium">
-                      {item.value}
-                    </Txt>
-                  </View>
-                ))}
-                {mutedItems.length > 0 ? (
-                  <View
-                    style={{
-                      borderTopWidth: 1,
-                      borderTopColor: colors.rowDivider,
-                      paddingTop: 10,
-                      marginTop: 2,
-                      gap: 8,
-                    }}
-                  >
-                    {mutedItems.map((item, idx) => (
-                      <View
-                        key={`muted-${item.label}-${idx}`}
-                        style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}
-                      >
-                        <Txt size={15} color="muted" style={{ flex: 1 }} numberOfLines={1}>
-                          {item.label}
-                        </Txt>
-                        <Txt size={15} weight="medium">
-                          {item.value}
-                        </Txt>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
+            <View style={{ gap: 14, paddingTop: 4 }}>
+              {view.rows.map((item, idx) => (
+                <View
+                  key={`${item.label}-${idx}`}
+                  style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}
+                >
+                  <Txt size={15} style={{ flex: 1 }} numberOfLines={1}>
+                    {item.label}
+                  </Txt>
+                  <Txt size={15} weight="medium">
+                    {item.value}
+                  </Txt>
+                </View>
+              ))}
+              {view.mutedRows.length > 0 ? (
+                <View
+                  style={{
+                    borderTopWidth: 1,
+                    borderTopColor: colors.rowDivider,
+                    paddingTop: 10,
+                    marginTop: 2,
+                    gap: 8,
+                  }}
+                >
+                  {view.mutedRows.map((item, idx) => (
+                    <View
+                      key={`muted-${item.label}-${idx}`}
+                      style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}
+                    >
+                      <Txt size={15} color="muted" style={{ flex: 1 }} numberOfLines={1}>
+                        {item.label}
+                      </Txt>
+                      <Txt size={15} weight="medium">
+                        {item.value}
+                      </Txt>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </View>
 
-            {!isSavedCardPayment ? (
+            {showPaymentForm && !isSavedCardPayment ? (
               <>
                 {request.fields.map((field) => (
                   <Field
@@ -269,7 +222,7 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
               </>
             ) : null}
 
-            {isSavedCardPayment && pickerOpen && availableCards.length > 1 ? (
+            {showPaymentForm && isSavedCardPayment && pickerOpen && availableCards.length > 1 ? (
               <View
                 style={{
                   borderRadius: 12,
@@ -320,20 +273,32 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
                 borderTopWidth: 1,
                 borderTopColor: colors.rowDivider,
                 backgroundColor: scheme === 'light' ? '#fafafa' : 'rgba(255,255,255,0.025)',
-                marginHorizontal: -16,
-                marginBottom: -14,
-                paddingLeft: 16,
+                marginHorizontal: -CHAT_CARD_PADDING,
+                marginBottom: -CHAT_CARD_PADDING,
+                paddingLeft: CHAT_CARD_PADDING,
                 paddingRight: 12,
                 paddingVertical: 12,
                 borderBottomLeftRadius: MESSAGE_BUBBLE.borderRadius - 1,
                 borderBottomRightRadius: MESSAGE_BUBBLE.borderRadius - 1,
               }}
             >
-              {isSavedCardPayment && activeCard ? (
+              {statusInFooter ? (
+                <View style={{ flex: 1, minWidth: 0, height: 34, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  {view.chargedCard ? (
+                    <>
+                      <CardIcon size={16} color={colors.ink} />
+                      <Txt size={13.5} weight="medium" numberOfLines={1} style={{ flexShrink: 1 }}>
+                        {view.chargedCard}
+                      </Txt>
+                    </>
+                  ) : null}
+                </View>
+              ) : isSavedCardPayment && activeCard ? (
                 <PressableScale
                   disabled={busy || availableCards.length <= 1}
                   onPress={() => setPickerOpen((open) => !open)}
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}
+                  containerStyle={{ flex: 1, minWidth: 0 }}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
                 >
                   <CardIcon size={16} color={colors.ink} />
                   <Txt size={13.5} weight="medium" numberOfLines={1} style={{ flexShrink: 1 }}>
@@ -344,20 +309,22 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
                       {activeCard.last4}
                     </Txt>
                   ) : null}
-                  {availableCards.length > 1 ? <ChevronRightIcon size={14} color={colors.muted} /> : null}
+                  {availableCards.length > 1 ? <ChevronGrabberIcon size={14} color={colors.muted} /> : null}
                 </PressableScale>
               ) : (
                 <View style={{ flex: 1 }} />
               )}
 
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              {statusInFooter ? (
+                statusPill
+              ) : (
                 <Button
                   title={busy ? 'Approving…' : ctaLabel}
                   variant="primary"
                   disabled={busy || !ready}
                   onPress={provide}
                 />
-              </View>
+              )}
             </View>
           </>
         ) : null}
@@ -369,7 +336,16 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
     <ChatCard
       badge={
         serviceUrl ? (
-          <Favicon url={serviceUrl} name={request.title} size={34} />
+          <Favicon
+            url={serviceUrl}
+            name={request.title}
+            size={36}
+            fallback={
+              <IconBadge>
+                <KeyIcon size={20} color={colors.muted} />
+              </IconBadge>
+            }
+          />
         ) : (
           <IconBadge>
             <KeyIcon size={20} color={colors.muted} />

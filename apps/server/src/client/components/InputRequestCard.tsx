@@ -12,10 +12,11 @@ import { useId, useState } from 'react';
 import { Select } from '@base-ui/react/select';
 import {
   canSaveInputToVault,
-  isPaymentUnconfirmed,
+  describePaymentCard,
   resolvePaymentStatus,
   type InputField,
   type InputRequestView,
+  type PaymentCardView,
 } from '@eevee/shared';
 import { api } from '../api.js';
 import {
@@ -68,6 +69,24 @@ export interface InputRequestCardProps {
   onOpenExternal?: (url: string) => void;
 }
 
+const STATUS_TONE_CLASS = {
+  ok: 'bg-[var(--ok)] pl-2.5 pr-3 font-medium text-white',
+  warn: 'bg-[#ff9f0a]/15 px-2.5 font-medium text-[#c97a00] dark:text-[#ffb340]',
+  err: 'bg-[var(--err)]/12 px-2.5 font-medium text-[var(--err)]',
+  neutral: 'bg-[var(--btn-bg)] px-2.5 text-[var(--muted)]',
+} as const;
+
+function PaymentStatusPill({ label, tone }: NonNullable<PaymentCardView['status']>) {
+  return (
+    <span
+      className={`inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full text-[13px] leading-none select-none [&_svg]:size-[14px] ${STATUS_TONE_CLASS[tone]}`}
+    >
+      {tone === 'ok' ? <CheckIcon /> : null}
+      <span>{label}</span>
+    </span>
+  );
+}
+
 export function InputRequestCard({ request, onResolved, onOpenExternal }: InputRequestCardProps) {
   const vaultSwitchId = useId();
   const payment = request.payment ?? null;
@@ -83,7 +102,6 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
 
   const isPending = request.status === 'pending';
   const paymentStatus = payment ? resolvePaymentStatus(request.status, payment) : null;
-  const isUnconfirmed = request.status === 'provided' && isPaymentUnconfirmed(payment);
   const canRetryPayment = Boolean(
     payment && isSavedCardPayment && request.status === 'provided' && paymentStatus === 'failed',
   );
@@ -164,60 +182,18 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
     }
   };
 
-  const approvedCardLabel = payment?.approvedCardTitle
-    ? `${payment.approvedCardTitle}${payment.approvedCardLast4 ? ` ${payment.approvedCardLast4}` : ''}`
-    : null;
-  const displayAmount = payment?.finalAmount || payment?.amount || '';
-
-  const subtitle = payment
-    ? isPending
-      ? payment.description?.trim() || 'Approve payment'
-      : request.status === 'dismissed'
-        ? `${payment.amount} · Dismissed`
-        : request.status === 'expired'
-          ? `${payment.amount} · Expired`
-          : isUnconfirmed
-            ? `${payment.amount} · Could not confirm the charge`
-            : paymentStatus === 'approved'
-            ? approvedCardLabel
-              ? `${payment.amount} · ${approvedCardLabel}`
-              : `${payment.amount} · Submitting…`
-            : paymentStatus === 'awaiting_bank'
-              ? `${payment.amount} · Waiting for ${payment.bankName || 'bank'} approval`
-              : paymentStatus === 'failed'
-                ? `${payment.amount} · ${payment.failureReason || 'Payment declined'}`
-                : approvedCardLabel
-                  ? `${displayAmount} · ${approvedCardLabel}${payment.receiptNumber ? ` · #${payment.receiptNumber}` : ''}`
-                  : `${displayAmount}${payment.receiptNumber ? ` · #${payment.receiptNumber}` : ' · Paid'}`
-    : isPending
-      ? request.description?.trim() || 'Encrypted · Eevee never sees this'
-      : request.status === 'provided'
-        ? request.savedVaultName
-          ? 'Saved to Vault · Never shown in chat'
-          : 'Provided · Never shown in chat'
-        : request.status === 'dismissed'
-          ? 'Dismissed'
-          : 'Expired';
-
-  const statusPill = payment
-    ? request.status === 'dismissed'
-      ? 'Dismissed'
-      : request.status === 'expired'
-        ? 'Expired'
-        : request.status === 'provided'
-          ? isUnconfirmed
-            ? 'Unconfirmed'
-            : paymentStatus === 'approved'
-            ? 'Paying…'
-            : paymentStatus === 'awaiting_bank'
-              ? payment.bankName
-                ? `Approve in ${payment.bankName}`
-                : 'Approve in bank app'
-              : paymentStatus === 'failed'
-                ? 'Failed'
-                : 'Paid'
-          : null
+  const subtitle = isPending
+    ? request.description?.trim() || 'Encrypted · Eevee never sees this'
     : request.status === 'provided'
+      ? request.savedVaultName
+        ? 'Saved to Vault · Never shown in chat'
+        : 'Provided · Never shown in chat'
+      : request.status === 'dismissed'
+        ? 'Dismissed'
+        : 'Expired';
+
+  const statusPill =
+    request.status === 'provided'
       ? request.savedVaultName
         ? 'Saved'
         : 'Provided'
@@ -230,15 +206,13 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
   if (payment) {
     const activeCard =
       availableCards.find((c) => c.name === selectedCard) ?? availableCards[0] ?? null;
-    const lineItems = payment.items ?? [];
-    const primaryItems = lineItems.filter((item) => !item.muted);
-    const mutedItems = lineItems.filter((item) => item.muted);
+    const view = describePaymentCard(request.status, payment);
+    // The invoice's footer holds the outcome where the Pay button was, so the card keeps its size.
+    const statusInFooter = view.showInvoice && !showPaymentForm;
+    const statusPill = view.status ? <PaymentStatusPill {...view.status} /> : null;
     const ctaLabel = canRetryPayment
       ? `Retry ${payment.amount}`
       : `${payment.ctaVerb?.trim() || 'Pay'} ${payment.amount}`;
-    const isConfirmedPaid = request.status === 'provided' && paymentStatus === 'paid';
-    const isAwaitingBank = request.status === 'provided' && paymentStatus === 'awaiting_bank' && !isUnconfirmed;
-    const isPaymentFailed = request.status === 'provided' && paymentStatus === 'failed';
 
     return (
       <SmoothHeight className={`${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} min-w-0`}>
@@ -273,29 +247,16 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
                     {payment.merchant}
                   </span>
                   <span
-                    title={subtitle}
+                    title={view.subtitle}
                     className="truncate text-[12.5px] leading-[1.35] text-[var(--muted)]"
                   >
-                    {subtitle}
+                    {view.subtitle}
                   </span>
                 </div>
               </div>
 
-              {statusPill ? (
-                <span
-                  className={
-                    isConfirmedPaid
-                      ? 'inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full bg-[var(--ok)] pl-2.5 pr-3 text-[13px] font-medium leading-none text-white select-none [&_svg]:size-[14px]'
-                      : isAwaitingBank
-                        ? 'inline-flex h-[30px] shrink-0 items-center rounded-full bg-[#ff9f0a]/15 px-2.5 text-[12.5px] font-medium leading-none text-[#c97a00] dark:text-[#ffb340] select-none'
-                        : isPaymentFailed
-                          ? 'inline-flex h-[30px] shrink-0 items-center rounded-full bg-[var(--err)]/12 px-2.5 text-[13px] font-medium leading-none text-[var(--err)] select-none'
-                          : 'inline-flex h-[30px] shrink-0 items-center rounded-full bg-[var(--btn-bg)] px-2.5 text-[13px] leading-none text-[var(--muted)] select-none'
-                  }
-                >
-                  {isConfirmedPaid ? <CheckIcon /> : null}
-                  <span>{statusPill}</span>
-                </span>
+              {statusPill && !statusInFooter ? (
+                statusPill
               ) : payment.metaLabel || payment.metaSublabel ? (
                 <div className="flex shrink-0 flex-col items-end gap-0.5 text-right">
                   {payment.metaLabel ? (
@@ -312,12 +273,9 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
               ) : null}
             </div>
 
-            {isPending && (lineItems.length > 0 || payment.amount) ? (
+            {view.showInvoice ? (
               <div className="mt-5 flex flex-col gap-3.5">
-                {(primaryItems.length > 0
-                  ? primaryItems
-                  : [{ label: payment.description?.trim() || 'Total', value: payment.amount }]
-                ).map((item, idx) => (
+                {view.rows.map((item, idx) => (
                   <div
                     key={`${item.label}-${idx}`}
                     className="flex items-baseline justify-between gap-4 text-[14px] leading-[1.4]"
@@ -328,9 +286,9 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
                     </span>
                   </div>
                 ))}
-                {mutedItems.length > 0 ? (
+                {view.mutedRows.length > 0 ? (
                   <div className="mt-1 flex flex-col gap-2.5 border-t border-[var(--row-divider)] pt-3">
-                    {mutedItems.map((item, idx) => (
+                    {view.mutedRows.map((item, idx) => (
                       <div
                         key={`muted-${item.label}-${idx}`}
                         className="flex items-baseline justify-between gap-4 text-[14px] leading-[1.4]"
@@ -346,6 +304,25 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
               </div>
             ) : null}
           </div>
+
+          {statusInFooter ? (
+            <>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 rounded-b-[23px] bg-[var(--card-footer-bg)] py-3.5 pl-5 pr-3.5">
+                <div className="flex h-[30px] min-w-0 items-center gap-2 text-[13px] leading-none">
+                  {view.chargedCard ? (
+                    <>
+                      <span className="inline-flex shrink-0 items-center">
+                        <CardIllustration title={payment.approvedCardTitle ?? ''} />
+                      </span>
+                      <span className="truncate font-medium text-[var(--ink)]">{view.chargedCard}</span>
+                    </>
+                  ) : null}
+                </div>
+                {statusPill}
+              </div>
+            </>
+          ) : null}
 
           {showPaymentForm ? (
             <>

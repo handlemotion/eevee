@@ -4,7 +4,7 @@ import {
   deriveTaskTitle,
   formatClock,
   formatDuration,
-  formatFileSize,
+  describeChatFile,
   formatMonthDay,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
@@ -14,6 +14,7 @@ import {
   taskHasScreen,
   taskStatusLine,
   type ChatFileAttachment,
+  type FilePageTone,
   type ReplyConnectorMode,
   type ReplyTo,
   type TaskArtifactSummary,
@@ -119,13 +120,21 @@ function SyncedImage({ image }: { image: ChatImageAttachment }) {
   );
 }
 
-function PdfPagePeek() {
+const PAGE_TONE_CLASS: Record<FilePageTone, string> = {
+  red: 'bg-[#e5484d]/85 dark:bg-[#ff6961]/85',
+  blue: 'bg-[#3b82f6]/85 dark:bg-[#6ea8ff]/85',
+  green: 'bg-[#2f9e5b]/85 dark:bg-[#5fd08a]/85',
+  orange: 'bg-[#e8772e]/85 dark:bg-[#ff9f5a]/85',
+  neutral: 'bg-[var(--muted)]/60',
+};
+
+function DocumentPagePeek({ tone }: { tone: FilePageTone }) {
   return (
     <span
       aria-hidden="true"
       className="relative -mb-3.5 mt-0.5 flex h-[54px] w-[42px] shrink-0 flex-col gap-[5px] overflow-hidden rounded-t-[8px] border border-b-0 border-[var(--card-border)] bg-[#fafafa] px-[7px] pt-[9px] transition-transform duration-200 ease-out group-hover/file:-translate-y-0.5 dark:bg-[#2a2a2e]"
     >
-      <span className="h-[2.5px] w-[48%] rounded-full bg-[#e5484d]/85 dark:bg-[#ff6961]/85" />
+      <span className={`h-[2.5px] w-[48%] rounded-full ${PAGE_TONE_CLASS[tone]}`} />
       <span className="h-[2px] w-full rounded-full bg-[var(--muted)]/25" />
       <span className="h-[2px] w-[78%] rounded-full bg-[var(--muted)]/25" />
     </span>
@@ -133,23 +142,17 @@ function PdfPagePeek() {
 }
 
 function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
-  const isPdf = file.mimeType === 'application/pdf' || file.title.toLowerCase().endsWith('.pdf');
-  const displayTitle = isPdf ? file.title.replace(/\.pdf$/i, '') : file.title;
+  const { title: displayTitle, meta: metaText, page } = describeChatFile(file);
   const rawUrl =
     file.url && /^https?:\/\//i.test(file.url)
       ? file.url
       : `/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}/raw`;
   const downloadUrl = rawUrl.includes('?') ? `${rawUrl}&download=1` : `${rawUrl}?download=1`;
-  const sizeLabel = formatFileSize(file.sizeBytes);
-  const typeLabel = isPdf ? 'PDF' : file.mimeType.split('/')[1]?.toUpperCase().slice(0, 8) || 'FILE';
-  const metaText = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
 
   return (
     <div
       data-testid="chat-file-attachment"
-      className={`group/file ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-3 overflow-hidden px-3.5 ${
-        isPdf ? 'pt-2.5 pb-2.5' : 'py-2.5'
-      }`}
+      className={`group/file ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-3 overflow-hidden px-3.5 py-2.5`}
     >
       <a
         href={rawUrl}
@@ -157,8 +160,8 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
         rel="noopener noreferrer"
         className="flex min-w-0 flex-1 items-center gap-3 text-inherit no-underline transition-opacity hover:opacity-90"
       >
-        {isPdf ? (
-          <PdfPagePeek />
+        {page ? (
+          <DocumentPagePeek tone={page} />
         ) : (
           <span
             aria-hidden="true"

@@ -3,15 +3,18 @@ import { useState } from 'react';
 import { View } from 'react-native';
 import { api, errorMessage } from '@/api/client';
 import type { McpConnection, McpConnectRequestView } from '@/api/types';
-import { Button, Favicon, Field, FormError } from '@/components/kit';
+import { ConnectionsIcon } from '@/components/icons';
+import { Button, Favicon, Field, FormError, IconBadge } from '@/components/kit';
 import { useAccount } from '@/providers/eevee';
 import { useToast } from '@/providers/toast';
+import { useTheme } from '@/theme';
 import { needsOAuthClient, signInToConnection } from '@/utils/connect';
 import { hostOf } from '@/utils/format';
 import { ChatCard, StatusPill } from './chat-card';
 
 /** Eevee's offer to connect a service, answered without leaving the chat. */
 export function McpConnectCard({ request }: { request: McpConnectRequestView }) {
+  const { colors } = useTheme();
   const toast = useToast();
   const { connections, setConnections, refreshConnections } = useAccount();
   const [form, setForm] = useState<'none' | 'token' | 'oauth_client'>('none');
@@ -83,9 +86,21 @@ export function McpConnectCard({ request }: { request: McpConnectRequestView }) 
 
   return (
     <ChatCard
-      badge={<Favicon url={request.faviconUrl || request.url} name={request.name} size={34} />}
+      badge={
+        <Favicon
+          url={request.faviconUrl || request.url}
+          name={request.name}
+          size={36}
+          fallback={
+            <IconBadge>
+              <ConnectionsIcon size={20} color={colors.muted} />
+            </IconBadge>
+          }
+        />
+      }
       title={request.name}
       subtitle={request.description?.trim() || hostOf(request.url)}
+      subtitleLines={2}
       trailing={
         connected ? (
           <StatusPill label="Connected" />

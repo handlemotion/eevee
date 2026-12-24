@@ -1,4 +1,4 @@
-import { CHAT_CARD_PHONE_MAX_WIDTH, formatFileSize, MESSAGE_BUBBLE, type ChatFileAttachment } from '@eevee/shared';
+import { CHAT_CARD_PHONE_MAX_WIDTH, describeChatFile, MESSAGE_BUBBLE, type ChatFileAttachment, type FilePageTone } from '@eevee/shared';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { useState } from 'react';
@@ -20,17 +20,22 @@ function safeCacheFilename(file: ChatFileAttachment): string {
   return `${file.id.slice(0, 8)}-${base}${suffix}`;
 }
 
+const PAGE_TONES: Record<FilePageTone, { light: string; dark: string }> = {
+  red: { light: 'rgba(229,72,77,0.85)', dark: 'rgba(255,105,97,0.85)' },
+  blue: { light: 'rgba(59,130,246,0.85)', dark: 'rgba(110,168,255,0.85)' },
+  green: { light: 'rgba(47,158,91,0.85)', dark: 'rgba(95,208,138,0.85)' },
+  orange: { light: 'rgba(232,119,46,0.85)', dark: 'rgba(255,159,90,0.85)' },
+  neutral: { light: 'rgba(0,0,0,0.32)', dark: 'rgba(255,255,255,0.4)' },
+};
+
 /** A compact PDF/file attachment card sent by Eevee. Downloads with auth headers and opens QuickLook / Share sheet. */
 export function ChatFile({ file }: { file: ChatFileAttachment }) {
   const { colors, scheme } = useTheme();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
 
-  const isPdf = file.mimeType === 'application/pdf' || file.title.toLowerCase().endsWith('.pdf');
-  const displayTitle = isPdf ? file.title.replace(/\.pdf$/i, '') : file.title;
-  const sizeLabel = formatFileSize(file.sizeBytes);
-  const typeLabel = isPdf ? 'PDF' : file.mimeType.split('/')[1]?.toUpperCase().slice(0, 8) || 'FILE';
-  const metaText = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
+  const { title: displayTitle, meta: metaText, page } = describeChatFile(file);
+  const line = scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)';
 
   const openFile = async () => {
     if (busy) return;
@@ -67,9 +72,9 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
       onPress={() => void openFile()}
       accessibilityRole="button"
       accessibilityLabel={`Open ${file.title}`}
+      // The touch area must take the chat's width, or a long file name stretches the card off screen.
+      containerStyle={{ width: '100%', maxWidth: CHAT_CARD_PHONE_MAX_WIDTH }}
       style={{
-        width: '100%',
-        maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
         borderRadius: MESSAGE_BUBBLE.borderRadius,
         borderCurve: 'continuous',
         borderWidth: 1,
@@ -83,7 +88,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
         paddingVertical: 11,
       }}
     >
-      {isPdf ? (
+      {page ? (
         <View
           style={{
             width: 42,
@@ -102,9 +107,9 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
             gap: 5,
           }}
         >
-          <View style={{ height: 2.5, width: '48%', borderRadius: 1.5, backgroundColor: scheme === 'dark' ? 'rgba(255,105,97,0.85)' : 'rgba(229,72,77,0.85)' }} />
-          <View style={{ height: 2, width: '100%', borderRadius: 1, backgroundColor: scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)' }} />
-          <View style={{ height: 2, width: '78%', borderRadius: 1, backgroundColor: scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)' }} />
+          <View style={{ height: 2.5, width: '48%', borderRadius: 1.5, backgroundColor: PAGE_TONES[page][scheme] }} />
+          <View style={{ height: 2, width: '100%', borderRadius: 1, backgroundColor: line }} />
+          <View style={{ height: 2, width: '78%', borderRadius: 1, backgroundColor: line }} />
         </View>
       ) : (
         <View
@@ -122,7 +127,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
         </View>
       )}
 
-      <View style={{ flex: 1, gap: 2 }}>
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Txt size={14} weight="medium" color="ink" numberOfLines={1}>
           {displayTitle}
         </Txt>

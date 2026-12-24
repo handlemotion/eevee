@@ -51,6 +51,47 @@ export interface ChatFileAttachment {
   url?: string;
 }
 
+/** Ink on the small page drawn in a document's row. */
+export type FilePageTone = 'red' | 'blue' | 'green' | 'orange' | 'neutral';
+
+const DOCUMENT_TYPES: Record<string, { mimes: string[]; tone: FilePageTone }> = {
+  pdf: { mimes: ['application/pdf'], tone: 'red' },
+  docx: { mimes: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'], tone: 'blue' },
+  doc: { mimes: ['application/msword'], tone: 'blue' },
+  odt: { mimes: ['application/vnd.oasis.opendocument.text'], tone: 'blue' },
+  rtf: { mimes: ['application/rtf', 'text/rtf'], tone: 'blue' },
+  xlsx: { mimes: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'], tone: 'green' },
+  xls: { mimes: ['application/vnd.ms-excel'], tone: 'green' },
+  csv: { mimes: ['text/csv'], tone: 'green' },
+  pptx: { mimes: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'], tone: 'orange' },
+  ppt: { mimes: ['application/vnd.ms-powerpoint'], tone: 'orange' },
+  md: { mimes: ['text/markdown', 'text/x-markdown'], tone: 'neutral' },
+  txt: { mimes: ['text/plain'], tone: 'neutral' },
+  html: { mimes: ['text/html'], tone: 'neutral' },
+  json: { mimes: ['application/json'], tone: 'neutral' },
+};
+
+/** How a file's row in the chat names it. `page` is null for files that are not documents (zips, audio). */
+export function describeChatFile(file: Pick<ChatFileAttachment, 'title' | 'mimeType' | 'sizeBytes'>): {
+  title: string;
+  meta: string;
+  page: FilePageTone | null;
+} {
+  const mime = file.mimeType.split(';')[0]!.trim().toLowerCase();
+  const found = /\.([a-z0-9]{1,8})$/i.exec(file.title)?.[1]?.toLowerCase();
+  const extension = found === 'markdown' ? 'md' : found === 'htm' ? 'html' : found;
+  const type =
+    extension && Object.hasOwn(DOCUMENT_TYPES, extension)
+      ? extension
+      : Object.keys(DOCUMENT_TYPES).find((key) => DOCUMENT_TYPES[key]!.mimes.includes(mime));
+  const label = type ?? extension ?? mime.split('/')[1]?.slice(0, 8) ?? 'file';
+  return {
+    title: type && type === extension ? file.title.slice(0, -(found!.length + 1)) || file.title : file.title,
+    meta: [label.toUpperCase(), formatFileSize(file.sizeBytes)].filter(Boolean).join(' · '),
+    page: type ? DOCUMENT_TYPES[type]!.tone : null,
+  };
+}
+
 export function formatFileSize(bytes: number | null | undefined): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes < 1024) return `${Math.round(bytes)} B`;
