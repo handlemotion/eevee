@@ -100,7 +100,6 @@ export function McpConnectCard({ request }: { request: McpConnectRequestView }) 
       }
       title={request.name}
       subtitle={request.description?.trim() || hostOf(request.url)}
-      subtitleLines={2}
       trailing={
         connected ? (
           <StatusPill label="Connected" />

@@ -280,8 +280,8 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
                     key={`${item.label}-${idx}`}
                     className="flex items-baseline justify-between gap-4 text-[14px] leading-[1.4]"
                   >
-                    <span className="min-w-0 truncate text-[var(--text)]">{item.label}</span>
-                    <span className="shrink-0 font-medium tabular-nums text-[var(--ink)]">
+                    <span className="max-w-[55%] shrink-0 truncate text-[var(--text)]">{item.label}</span>
+                    <span title={item.value} className="min-w-0 truncate font-medium tabular-nums text-[var(--ink)]">
                       {item.value}
                     </span>
                   </div>
@@ -293,8 +293,8 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
                         key={`muted-${item.label}-${idx}`}
                         className="flex items-baseline justify-between gap-4 text-[14px] leading-[1.4]"
                       >
-                        <span className="min-w-0 truncate text-[var(--muted)]">{item.label}</span>
-                        <span className="shrink-0 tabular-nums text-[var(--ink)]">
+                        <span className="max-w-[55%] shrink-0 truncate text-[var(--muted)]">{item.label}</span>
+                        <span title={item.value} className="min-w-0 truncate tabular-nums text-[var(--ink)]">
                           {item.value}
                         </span>
                       </div>

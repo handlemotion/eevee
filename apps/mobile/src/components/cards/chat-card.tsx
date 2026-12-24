@@ -17,15 +17,15 @@ export function ChatCard({
   badge,
   title,
   subtitle,
-  subtitleLines,
+  wrapSubtitle = false,
   trailing,
   children,
 }: {
   badge?: ReactNode;
   title: string;
   subtitle?: string;
-  /** Truncates a long subtitle. Leave unset for instructions the user must read in full. */
-  subtitleLines?: number;
+  /** Only for instructions the user must read in full. Card text otherwise stays on one line. */
+  wrapSubtitle?: boolean;
   trailing?: ReactNode;
   children?: ReactNode;
 }) {
@@ -46,11 +46,11 @@ export function ChatCard({
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           {badge}
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <Txt size={15} weight="medium" color="ink" numberOfLines={2}>
+            <Txt size={15} weight="medium" color="ink" numberOfLines={1}>
               {title}
             </Txt>
             {subtitle ? (
-              <Txt size={13} color="muted" numberOfLines={subtitleLines}>
+              <Txt size={13} color="muted" numberOfLines={wrapSubtitle ? undefined : 1}>
                 {subtitle}
               </Txt>
             ) : null}

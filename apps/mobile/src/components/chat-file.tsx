@@ -18,7 +18,7 @@ import { api, API_URL, authHeaders, errorMessage } from '@/api/client';
 import { useToast } from '@/providers/toast';
 import { fonts, useTheme } from '@/theme';
 import { parseMarkdown } from '@/utils/chat-text';
-import { ArrowDownIcon, FileIcon } from './icons';
+import { FileIcon } from './icons';
 import { Txt } from './kit';
 import { PressableScale } from './pressable-scale';
 import { RichText } from './rich-text';
@@ -151,24 +151,6 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
     }
   };
 
-  const download = (
-    <View
-      style={{
-        width: 30,
-        height: 30,
-        borderRadius: 15,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: colors.btnBg,
-      }}
-    >
-      {busy ? (
-        <ActivityIndicator size="small" color={colors.muted} />
-      ) : (
-        <ArrowDownIcon size={15} color={colors.muted} />
-      )}
-    </View>
-  );
   // The touch area must take the chat's width, or long text stretches the card off screen.
   const touchArea = { width: '100%', maxWidth: CHAT_CARD_PHONE_MAX_WIDTH } as const;
   const surface = {
@@ -176,7 +158,8 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
     borderCurve: 'continuous',
     borderWidth: 1,
     borderColor: colors.cardBorder,
-    backgroundColor: colors.bg,
+    // The iPhone's stand-in for the web's hover fill. The page stays white on top of it.
+    backgroundColor: pressed ? (scheme === 'dark' ? 'rgba(255,255,255,0.025)' : '#fafafa') : colors.bg,
     overflow: 'hidden',
   } as const;
 
@@ -186,16 +169,18 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
       <PressableScale
         disabled={busy}
         onPress={() => void openFile()}
+        onPressIn={() => setPressed(true)}
+        onPressOut={() => setPressed(false)}
         accessibilityRole="button"
-        accessibilityLabel={`Open ${title}`}
+        accessibilityLabel={`Download ${file.title}`}
         containerStyle={touchArea}
         style={{ ...surface, padding: MARKDOWN_CARD.inset, gap: 8 }}
       >
-        <View style={{ minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 8, paddingRight: 3 }}>
-          <Txt size={17} weight="medium" color="ink" numberOfLines={2} style={{ flex: 1 }}>
+        <View style={{ minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 8 }}>
+          <Txt size={17} weight="medium" color="ink" numberOfLines={1} style={{ flex: 1 }}>
             {title}
           </Txt>
-          {download}
+          {busy ? <ActivityIndicator size="small" color={colors.muted} /> : null}
         </View>
         {markdown.text === null || body ? <MarkdownPreview body={body} loading={markdown.text === null} /> : null}
       </PressableScale>
@@ -213,8 +198,6 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
       containerStyle={touchArea}
       style={{
         ...surface,
-        // The iPhone's stand-in for the web's hover fill. The page stays white on top of it.
-        backgroundColor: pressed ? (scheme === 'dark' ? 'rgba(255,255,255,0.025)' : '#fafafa') : colors.bg,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 16,
@@ -226,7 +209,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
       {page ? (
         <View
           style={{
-            width: 42,
+            width: 48,
             height: 54,
             marginTop: 2,
             marginBottom: -14,
@@ -262,7 +245,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
         </View>
       )}
 
-      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+      <View style={{ flex: 1, minWidth: 0, gap: 2, transform: [{ translateY: 1 }] }}>
         <Txt size={14} weight="medium" color="ink" numberOfLines={1} ellipsizeMode="middle">
           {displayTitle}
         </Txt>

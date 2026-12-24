@@ -148,7 +148,7 @@ function DocumentPagePeek({ tone }: { tone: FilePageTone }) {
   return (
     <span
       aria-hidden="true"
-      className="relative -mb-3.5 mt-0.5 flex h-[54px] w-[42px] shrink-0 flex-col gap-[5px] overflow-hidden rounded-t-[8px] border border-b-0 border-[var(--card-border)] bg-white px-[7px] pt-[9px] transition-transform duration-200 ease-out group-hover/file:-translate-y-0.5 dark:bg-[#2a2a2e]"
+      className="relative -mb-3.5 mt-0.5 flex h-[54px] w-[48px] shrink-0 flex-col gap-[5px] overflow-hidden rounded-t-[8px] border border-b-0 border-[var(--card-border)] bg-white px-[7px] pt-[9px] transition-transform duration-200 ease-out group-hover/file:-translate-y-0.5 dark:bg-[#2a2a2e]"
     >
       <span className={`h-[2.5px] w-[48%] rounded-full ${PAGE_TONE_CLASS[tone]}`} />
       <span className="h-[2px] w-full rounded-full bg-[var(--muted)]/25" />
@@ -164,22 +164,6 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
       ? file.url
       : `/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}/raw`;
   const downloadUrl = rawUrl.includes('?') ? `${rawUrl}&download=1` : `${rawUrl}?download=1`;
-
-  const download = (
-    <a
-      href={downloadUrl}
-      download={file.title}
-      aria-label={`Download ${file.title}`}
-      title={`Download ${file.title}`}
-      className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
-    >
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M12 3v12" />
-        <path d="m7 10 5 5 5-5" />
-        <path d="M5 20h14" />
-      </svg>
-    </a>
-  );
 
   const card = (
     <a
@@ -203,14 +187,14 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
           </svg>
         </span>
       )}
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span className="flex min-w-0 flex-1 translate-y-px flex-col gap-0.5">
         <MiddleTruncate text={displayTitle} className="text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]" />
         <span className="truncate text-[12px] leading-[1.3] text-[var(--muted)] tabular-nums">{metaText}</span>
       </span>
     </a>
   );
 
-  return isMarkdownFile(file) ? <MarkdownFileCard file={file} href={rawUrl} download={download} fallback={card} /> : card;
+  return isMarkdownFile(file) ? <MarkdownFileCard file={file} downloadUrl={downloadUrl} fallback={card} /> : card;
 }
 
 export interface UserBubbleEntry {

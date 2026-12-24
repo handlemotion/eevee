@@ -130,7 +130,6 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
         }
         title={payment.merchant}
         subtitle={view.subtitle}
-        subtitleLines={2}
         trailing={
           statusPill && !statusInFooter ? (
             statusPill
@@ -158,10 +157,10 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
                   key={`${item.label}-${idx}`}
                   style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}
                 >
-                  <Txt size={15} style={{ flex: 1 }} numberOfLines={1}>
+                  <Txt size={15} style={{ flexShrink: 0, maxWidth: '55%' }} numberOfLines={1}>
                     {item.label}
                   </Txt>
-                  <Txt size={15} weight="medium">
+                  <Txt size={15} weight="medium" numberOfLines={1} style={{ flex: 1, textAlign: 'right' }}>
                     {item.value}
                   </Txt>
                 </View>
@@ -181,10 +180,10 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
                       key={`muted-${item.label}-${idx}`}
                       style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}
                     >
-                      <Txt size={15} color="muted" style={{ flex: 1 }} numberOfLines={1}>
+                      <Txt size={15} color="muted" style={{ flexShrink: 0, maxWidth: '55%' }} numberOfLines={1}>
                         {item.label}
                       </Txt>
-                      <Txt size={15} weight="medium">
+                      <Txt size={15} weight="medium" numberOfLines={1} style={{ flex: 1, textAlign: 'right' }}>
                         {item.value}
                       </Txt>
                     </View>
@@ -287,7 +286,7 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
                   {view.chargedCard ? (
                     <>
                       <CardIcon size={16} color={colors.ink} />
-                      <Txt size={13.5} weight="medium" numberOfLines={1} style={{ flexShrink: 1 }}>
+                      <Txt size={13.5} weight="medium" numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 1 }}>
                         {view.chargedCard}
                       </Txt>
                     </>
