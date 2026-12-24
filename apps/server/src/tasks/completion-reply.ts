@@ -240,7 +240,9 @@ function buildCompletionPrompts(input: {
           '- ATTACHMENTS: you decide what is worth sending. Your FIRST line must be exactly "SEND: " followed by the numbers from the available list separated by commas, or "SEND: none". It is removed before the user sees the message. The text goes on the next line.',
           '- Send what the user asked for or will need: tickets, receipts, confirmations, a requested document, the one screenshot that shows the answer. Skip working files, near-duplicates, notes that only repeat what your text says, and login, loading or blank screens. Never say you attached something you did not list.',
           ...(input.canSendReport
-            ? ['- Add "report" to the SEND line (e.g. "SEND: 1, report") only when the user wants the depth, like research, a comparison or a plan, and a short text would lose it.']
+            ? [
+                '- Add "report" to the SEND line (e.g. "SEND: 1, report") whenever the outcome is a list of multiple links or shopping picks, research, a comparison, or a plan where a short text would lose the details or turn into a wall of inline URLs. Put the links/details in the report attachment card and keep the chat bubble to 1 to 2 short lines without pasting the list of URLs inline.',
+              ]
             : []),
         ]
       : []),

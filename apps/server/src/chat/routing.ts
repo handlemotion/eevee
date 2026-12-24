@@ -313,11 +313,17 @@ export function evaluateInlineDelegationRedirect(input: DelegationGuardInput): D
   }
 
   // 6. Simple one-shot web lookup when web_search is available.
+  // Never redirect when the task asks for direct product/listing pages or shopping URLs
+  // (e.g. Amazon/MercadoLibre postings) that require a real browser instead of search links.
+  const needsDirectListingLinks =
+    /\b(direct\s+links?|product\s+(?:pages?|links?|urls?)|listing\s+(?:pages?|links?|urls?)|postings?|amazon|mercadolibre|mercado\s+libre)\b/i.test(
+      task,
+    );
   const isQuickWebLookup =
     /^(search|look\s*up|find|check|get)\s+(the\s+)?(latest|current|today'?s)?\s*(news|score|scores|price|stock|weather|hours|address|phone|directions|traffic|definition|status|exchange\s+rate|flight\s+status)/i.test(
       task,
     );
-  if (isQuickWebLookup && task.length < 140 && toolSet.has('web_search')) {
+  if (isQuickWebLookup && !needsDirectListingLinks && task.length < 140 && toolSet.has('web_search')) {
     return {
       shouldRedirectInline: true,
       category: 'web_lookup',
