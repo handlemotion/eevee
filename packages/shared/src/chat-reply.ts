@@ -75,7 +75,26 @@ export function replySummaryLabel(count: number): string {
   return count === 1 ? '1 Reply' : `${count} Replies`;
 }
 
-/** Gathers a thread's root message (when loaded) and every reply to it in chronological order. */
+/**
+ * Whether Eevee quoting `targetIds` (a message and its thread root) tells the person anything. With
+ * one message waiting, her answer lands right under it, so quoting that message, the one it replies
+ * to or the one just before it adds nothing. With several waiting, the quote says which one she means.
+ */
+export function replyNeedsQuote(
+  messages: readonly { id?: string; role: 'user' | 'model'; replyTo?: ReplyTo }[],
+  targetIds: readonly string[],
+): boolean {
+  const latest = messages.at(-1);
+  const previous = messages.at(-2);
+  if (latest?.role !== 'user' || previous?.role === 'user') return true;
+  const obvious = [latest.id, latest.replyTo?.id, previous?.id];
+  return !targetIds.some((id) => obvious.includes(id));
+}
+
+/**
+ * Gathers a thread's root message (when loaded) and every reply to it in chronological order. Eevee's
+ * answer to a reply counts even when she did not quote anything, so the open thread shows it.
+ */
 export function collectThread<
   T extends { id: string; kind: 'user' | 'assistant'; text: string; at: number; replyTo?: ReplyTo },
 >(
@@ -84,9 +103,12 @@ export function collectThread<
 ): { root: T | undefined; rootQuote: ReplyTo | undefined; replies: T[] } {
   let root: T | undefined;
   const replies: T[] = [];
-  for (const m of messages) {
+  for (const [i, m] of messages.entries()) {
+    const prev = messages[i - 1];
+    const answersReply =
+      m.kind === 'assistant' && !m.replyTo && prev?.kind === 'user' && prev.replyTo?.id === rootId;
     if (m.id === rootId) root = m;
-    else if (m.replyTo?.id === rootId) replies.push(m);
+    else if (m.replyTo?.id === rootId || answersReply) replies.push(m);
   }
   replies.sort((a, b) => a.at - b.at);
   const rootQuote = root

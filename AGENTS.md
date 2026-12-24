@@ -20,6 +20,7 @@
 - Eevee is a person you message, not a prompt box: the composer has no Stop button while a reply is on its way, only Send.
 - Dropping images anywhere in the web or desktop window attaches them to the composer on screen (`ImageDropZone`).
 - A reply quotes the message it answers inside its own bubble. The quote is stored in `meta.replyTo` and reaches the model through `withReplyContext` (`packages/shared/src/chat-reply.ts`).
+- Eevee decides whether her answer quotes a message (`reply_to_message`); clients never copy the user's quote onto it. One waiting message gets a plain answer: `replyNeedsQuote` drops a quote that says nothing.
 
 ## App Shell
 - The main page is just the chat: no nav rail or bottom bar. The avatar (top right) opens Settings, whose pages (General, Connections, Vault) show as horizontal tabs along the top; the back arrow or the avatar returns to the chat.

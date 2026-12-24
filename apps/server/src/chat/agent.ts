@@ -19,6 +19,7 @@ import {
   isTimerReflexToolName,
   normalizeMcpUrl,
   parseReplyTo,
+  replyNeedsQuote,
   PLACES_REFLEX_TOOLS,
   RECOMMENDED_MCPS,
   MAX_CHAT_LINKS,
@@ -317,14 +318,16 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const recentMessageIdsHint = (() => {
     const withIds = input.messages
       .slice(-12)
-      .filter((m): m is UnifiedChatInputMessage & { id: string } => typeof m.id === 'string' && m.id.trim().length > 0 && Boolean(m.text.trim()));
-    if (withIds.length < 2) return '';
+      .filter((m): m is UnifiedChatInputMessage & { id: string } => typeof m.id === 'string' && m.id.trim().length > 0 && Boolean(m.text.trim()))
+      // Messages that need no quote are left out, so Eevee is not tempted.
+      .filter((m) => replyNeedsQuote(input.messages, [m.id, ...(m.replyTo ? [m.replyTo.id] : [])]));
+    if (withIds.length === 0) return '';
     const lines = withIds.map((m) => {
       const who = m.role === 'model' ? 'eevee' : 'user';
       const snippet = m.text.replace(/\s+/g, ' ').trim().slice(0, 110);
       return `- ${m.id} (${who}): "${snippet}"`;
     });
-    return `Recent message IDs you can reference with reply_to_message (use ONLY when replying to an earlier topic or one specific message out of several — skip for normal back-to-back replies):\n${lines.join('\n')}`;
+    return `Recent message IDs you can reference with reply_to_message (your choice, and usually no: ONLY when several topics are open and the user could not tell which message you mean):\n${lines.join('\n')}`;
   })();
 
   const systemInstruction = assemblePromptSections({
@@ -609,7 +612,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'reply_to_message',
       description:
-        'Attach your current response as an inline thread reply to a specific earlier message in the chat. Use this when answering an older question, circling back to an earlier topic, or responding to one specific message out of several — skip it for normal back-to-back replies.',
+        'Quote a specific earlier message above your response. Most responses need no quote: use this only when several topics are open and the user could not tell which message you are answering, such as circling back to an older question or picking one of several messages they sent in a row. Never use it when the user sent a single message and you are answering it, even if their message was itself a reply.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
@@ -729,6 +732,13 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const mcpRequests: McpConnectRequestView[] = [];
   const attachedLinks: ChatLinkAttachment[] = [];
   let selectedReplyTo: ReplyTo | undefined;
+  const quoteMessage = (messageId: string, quote: ReplyTo) => {
+    if (!replyNeedsQuote(input.messages, [messageId, quote.id])) {
+      return { ok: true, quoted: false, note: 'No quote needed: your response already lands right under this message. Just answer.' };
+    }
+    selectedReplyTo = quote;
+    return { ok: true, quoted: true, replyingTo: quote };
+  };
   const clientActions: DesktopClientAction[] = [];
   const sessionId = input.sessionId?.trim() || 'web-chat';
   const useChatGpt = Boolean(input.chatgptAccessToken);
@@ -947,14 +957,15 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         if (!messageId) return { error: 'message_id is required' };
         const fromHistory = input.messages.find((m) => m.id === messageId);
         if (fromHistory && fromHistory.text.trim()) {
-          selectedReplyTo =
+          return quoteMessage(
+            messageId,
             fromHistory.replyTo ??
-            toReplyTo({
-              id: messageId,
-              role: fromHistory.role === 'model' ? 'assistant' : 'user',
-              text: fromHistory.text,
-            });
-          return { ok: true, replyingTo: selectedReplyTo };
+              toReplyTo({
+                id: messageId,
+                role: fromHistory.role === 'model' ? 'assistant' : 'user',
+                text: fromHistory.text,
+              }),
+          );
         }
         try {
           const row = await env.DB.prepare(
@@ -971,8 +982,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
                 // Ignore malformed meta_json
               }
             }
-            selectedReplyTo = existingReplyTo ?? toReplyTo({ id: row.id, role: row.role, text: row.text });
-            return { ok: true, replyingTo: selectedReplyTo };
+            return quoteMessage(messageId, existingReplyTo ?? toReplyTo({ id: row.id, role: row.role, text: row.text }));
           }
         } catch {
           // Non-fatal in minimal test envs
