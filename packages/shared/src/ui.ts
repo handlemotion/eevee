@@ -115,6 +115,17 @@ export function albumLayout(count: number): { tiles: number; hidden: number; col
   return { tiles, hidden: count - tiles, columns, width: columns * IMAGE_ALBUM.tile + (columns - 1) * IMAGE_ALBUM.gap };
 }
 
+/**
+ * What a message opens with, which is what a reply's line has to reach: a text bubble, a card or image
+ * as wide as the cards, or an album of the given width. `images` counts only those above the text.
+ */
+export type ReplyOpening = 'bubble' | 'card' | number;
+
+export function replyOpening(images: number, hasText: boolean): ReplyOpening {
+  if (images > 1) return albumLayout(images).width;
+  return images === 1 || !hasText ? 'card' : 'bubble';
+}
+
 /** Several links in one message share a card, one row each. Every row's picture takes the same slot. */
 export const LINK_GROUP = { slot: 48, badge: 36, pictureRadius: 12, gap: 12, paddingX: 14, paddingY: 10 } as const;
 
@@ -225,6 +236,8 @@ export const REPLY_THREAD = {
   edgeInset: 22,
   gap: 16,
   endGap: 6,
+  /** With less space than this beside a card or album, the line goes straight down onto it instead. */
+  minElbowRoom: 36,
   quote: { paddingX: 14, paddingY: 9, borderRadius: 20 },
   swipeThreshold: 52,
   swipeMax: 72,

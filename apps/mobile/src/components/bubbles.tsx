@@ -5,6 +5,7 @@ import {
   MESSAGE_GAP,
   MESSAGE_TEXT,
   replyJoin,
+  replyOpening,
   REPLY_THREAD,
   sentMessageText,
   TIMELINE_GAP,
@@ -14,7 +15,7 @@ import {
 } from '@eevee/shared';
 import * as Haptics from 'expo-haptics';
 import { createContext, memo, use, useRef, useState, type ComponentRef } from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
   cubicBezier,
@@ -68,10 +69,19 @@ function rootForEntry(entry: UserEntry | AssistantEntry): ReplyTo {
   return entry.replyTo ?? toReplyTo({ id: entry.id, role: entry.kind, text: entry.text });
 }
 
-/** Whether the message opens with a text bubble, not with an image or card as wide as the chat. */
-function startsWithBubble(entry: UserEntry | AssistantEntry): boolean {
-  if (entry.kind === 'user') return !entry.attachments?.length && !entry.images?.length;
-  return Boolean(entry.text || entry.streaming);
+/** The chat list's side padding (`screens/chat/index.tsx`). */
+const CHAT_PADDING = 14;
+
+/** Whether a line from the other side can curve into the reply, or must drop onto something as wide as the chat. */
+function hasElbowRoom(entry: UserEntry | AssistantEntry, chatWidth: number): boolean {
+  const opening =
+    entry.kind === 'user'
+      ? replyOpening(entry.attachments?.length || (entry.images?.length ?? 0), true)
+      : entry.text || entry.streaming
+        ? 'bubble'
+        : replyOpening(entry.images?.length ?? 0, false);
+  if (opening === 'bubble') return true;
+  return opening !== 'card' && chatWidth - opening >= REPLY_THREAD.minElbowRoom;
 }
 
 /** Every streamed token rebuilds the rows; only the ones that changed should render again. */
@@ -98,6 +108,7 @@ function sameRow(a: { row: TimelineRow }, b: { row: TimelineRow }): boolean {
 export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }: { row: TimelineRow; freshAfter: number }) {
   const reduced = useReducedMotion();
   const openThread = use(ReplyThreadContext);
+  const { width: windowWidth } = useWindowDimensions();
   const { item } = row;
   const divider =
     row.dividerAt !== null ? (
@@ -121,7 +132,7 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
       : undefined;
 
   const join = replyJoin({ link: row.replyLink, parentSide: row.replyParentSide, replyTo, flushTop: row.flushTop });
-  const elbow = isChatMessage && join !== null && join.from !== side && startsWithBubble(item);
+  const elbow = isChatMessage && join !== null && join.from !== side && hasElbowRoom(item, windowWidth - CHAT_PADDING * 2);
   // A quote belongs to the reply under it, so it keeps its distance from the message above.
   const topGap =
     row.flushTop || (join && !join.quote)
@@ -316,8 +327,13 @@ function UserBubble({ entry, elbow }: { entry: UserEntry; elbow: boolean }) {
   const text = sentMessageText(entry.text, images.length > 0);
   return (
     <View style={{ alignItems: 'flex-end', gap: 4 }}>
-      {images.length > 0 ? <ChatImageAlbum images={images} /> : null}
-      {text ? <HoldableBubble entry={entry} elbow={elbow} /> : null}
+      {images.length > 0 ? (
+        <View style={{ width: '100%', flexDirection: 'row', justifyContent: 'flex-end' }}>
+          {elbow ? <ReplyElbow to="right" /> : null}
+          <ChatImageAlbum images={images} />
+        </View>
+      ) : null}
+      {text ? <HoldableBubble entry={entry} elbow={elbow && images.length === 0} /> : null}
     </View>
   );
 }
@@ -337,7 +353,12 @@ function AssistantBubble({ entry, elbow }: { entry: AssistantEntry; elbow: boole
   return (
     <View style={{ alignItems: 'flex-start', gap: 6 }}>
       {entry.text ? <HoldableBubble entry={entry} elbow={elbow} /> : null}
-      {entry.images?.length ? <ChatImageAlbum images={entry.images} /> : null}
+      {entry.images?.length ? (
+        <View style={{ width: '100%', flexDirection: 'row' }}>
+          <ChatImageAlbum images={entry.images} />
+          {elbow && !entry.text ? <ReplyElbow to="left" /> : null}
+        </View>
+      ) : null}
       {entry.files?.map((file) => (
         <ChatFile key={file.id} file={file} />
       ))}

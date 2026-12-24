@@ -1,4 +1,4 @@
-import { MESSAGE_BUBBLE, MESSAGE_TEXT, REPLY_THREAD, replySummaryLabel, type ReplyTo } from '@eevee/shared';
+import { MESSAGE_BUBBLE, MESSAGE_TEXT, REPLY_THREAD, replySummaryLabel, type ReplyOpening, type ReplyTo } from '@eevee/shared';
 import { CHAT_CARD_WIDTH_CLASS } from './SmoothHeight.js';
 
 type Side = 'left' | 'right';
@@ -7,23 +7,32 @@ const { strokeWidth: STROKE, cornerRadius, edgeInset, gap: GAP, endGap: END_GAP,
 const LINE = 'var(--reply-line)';
 const ELBOW_HEIGHT = GAP + MESSAGE_BUBBLE.paddingY + MESSAGE_TEXT.desktop.lineHeight / 2 + STROKE / 2;
 
+/**
+ * Where a card or album leaves the line room to curve into its side (`minElbowRoom`), as window widths:
+ * its width, the room and the chat's 14px gutters. A two-column album always does.
+ */
+function elbowClasses(opening: Exclude<ReplyOpening, 'bubble'>): { stem: string; elbow: string } {
+  if (opening === 'card') return { stem: 'min-[504px]:hidden', elbow: 'hidden min-[504px]:flex' };
+  if (opening > 300) return { stem: 'min-[424px]:hidden', elbow: 'hidden min-[424px]:flex' };
+  return { stem: 'hidden', elbow: 'flex' };
+}
+
 /** What sits above a reply: the quote, when its parent is not right there, and the space its line crosses. */
 export function ReplyLead({
   quote,
   from,
   to,
-  card,
+  opening,
   onClick,
 }: {
   quote: ReplyTo | null;
   from: Side;
   to: Side;
-  /** The reply starts with a card or an image, which fills a phone's width and leaves no side to curve into. */
-  card: boolean;
+  opening: ReplyOpening;
   onClick?: () => void;
 }) {
   const align = from === 'right' ? 'self-end' : 'self-start';
-  const stemClass = from === to ? '' : card ? 'min-[504px]:hidden' : 'hidden';
+  const stemClass = from === to ? '' : opening === 'bubble' ? 'hidden' : elbowClasses(opening).stem;
   return (
     <>
       {quote ? (
@@ -63,7 +72,7 @@ export function ReplyLead({
  * The line from a parent on the other side, curving into the reply at its first line. It fills the
  * space beside the bubble, so it always stops just short of the bubble, whatever its width.
  */
-export function ReplyElbow({ to, card }: { to: Side; card: boolean }) {
+export function ReplyElbow({ to, opening }: { to: Side; opening: ReplyOpening }) {
   const from = to === 'right' ? 'left' : 'right';
   const line = (
     <div aria-hidden="true" className="pointer-events-none relative min-w-0 flex-1 self-stretch">
@@ -88,13 +97,13 @@ export function ReplyElbow({ to, card }: { to: Side; card: boolean }) {
       </div>
     </div>
   );
-  if (!card) return line;
+  if (opening === 'bubble') return line;
   return (
     <div
-      className={`pointer-events-none absolute inset-x-0 top-0 hidden min-[504px]:flex ${to === 'left' ? 'flex-row-reverse' : ''}`}
+      className={`pointer-events-none absolute inset-x-0 top-0 ${elbowClasses(opening).elbow} ${to === 'left' ? 'flex-row-reverse' : ''}`}
     >
       {line}
-      <div className={CHAT_CARD_WIDTH_CLASS} />
+      {opening === 'card' ? <div className={CHAT_CARD_WIDTH_CLASS} /> : <div style={{ width: opening, maxWidth: '100%' }} />}
     </div>
   );
 }

@@ -18,6 +18,7 @@ import {
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
   replyJoin,
+  replyOpening,
   REPLY_THREAD,
   sentMessageText,
   TASK_PILL,
@@ -1064,12 +1065,13 @@ export const UserBubble = memo(function UserBubble({
   );
   const withAttachments = images.length > 0;
   const text = sentMessageText(entry.text, withAttachments);
+  const opening = replyOpening(images.length, Boolean(text));
   const join = replyJoin({ link: replyLink, parentSide: replyParentSide, replyTo: entry.replyTo, flushTop: afterCall });
   // A quote belongs to the reply under it, so it keeps its distance from the message above.
   const topClass = afterCall || (join && !join.quote) ? 'mt-0' : isRun && !join ? 'mt-2' : 'mt-5';
   return (
     <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-end ${topClass}`}>
-      {join ? <ReplyLead {...join} to="right" card={withAttachments} onClick={onOpenThread} /> : null}
+      {join ? <ReplyLead {...join} to="right" opening={opening} onClick={onOpenThread} /> : null}
 
       <div className="relative flex w-full items-center justify-end">
         <div
@@ -1080,7 +1082,7 @@ export const UserBubble = memo(function UserBubble({
         >
           <IconArrowCornerUpLeft size={15} />
         </div>
-        {join?.from === 'left' ? <ReplyElbow to="right" card={withAttachments} /> : null}
+        {join?.from === 'left' ? <ReplyElbow to="right" opening={opening} /> : null}
         <MessageWithTime side="right" at={entry.at} onReply={onReply} withAttachments={withAttachments}>
           {images.length > 0 ? (
             <div className={`${CHAT_CARD_WIDTH_CLASS} flex flex-col items-end ${text ? 'mb-2' : ''}`}>
@@ -1146,7 +1148,8 @@ export const AssistantBubble = memo(function AssistantBubble({
   const links = entry.meta?.links ?? [];
   const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
   // Images sit above the text; files and links under it.
-  const cardFirst = images.length > 0 || !hasTextBubble;
+  const opening = replyOpening(images.length, hasTextBubble);
+  const cardFirst = opening !== 'bubble';
   const bubbleClass = `${messageBubbleClass(cardFirst)} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
@@ -1174,7 +1177,7 @@ export const AssistantBubble = memo(function AssistantBubble({
 
   return (
     <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-start ${topClass}`}>
-      {join ? <ReplyLead {...join} to="left" card={cardFirst} onClick={onOpenThread} /> : null}
+      {join ? <ReplyLead {...join} to="left" opening={opening} onClick={onOpenThread} /> : null}
 
       <div className="relative flex w-full items-center justify-start">
         <div
@@ -1215,7 +1218,7 @@ export const AssistantBubble = memo(function AssistantBubble({
             )
           ) : null}
         </MessageWithTime>
-        {join?.from === 'right' ? <ReplyElbow to="left" card={cardFirst} /> : null}
+        {join?.from === 'right' ? <ReplyElbow to="left" opening={opening} /> : null}
       </div>
 
       {files.length > 0 ? (

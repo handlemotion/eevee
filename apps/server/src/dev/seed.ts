@@ -312,6 +312,18 @@ const MESSAGES: SeedMessage[] = [
     ago: 62 * MIN,
   },
   {
+    id: 'wall-corner',
+    role: 'assistant',
+    text: 'and the corner next to it?',
+    ago: 61 * MIN,
+  },
+  {
+    role: 'user',
+    text: '[attachment]',
+    meta: { images: [{ id: 'seed-corner-1', title: 'Corner', url: WALL_PHOTO_SVG }, { id: 'seed-corner-2', title: 'Corner, closer', url: WALL_PHOTO_SVG }], replyTo: { id: 'wall-corner', role: 'assistant', text: 'and the corner next to it?' } },
+    ago: 60 * MIN,
+  },
+  {
     role: 'user',
     text: 'putting u in hardware like an alexa, can u find the best pieces at a good price? luisa will design the speaker shell',
     ago: 38 * MIN,
@@ -418,6 +430,7 @@ const MESSAGES: SeedMessage[] = [
     role: 'user',
     text: 'what about these?',
     meta: {
+      replyTo: { id: 'respeaker-prices', role: 'assistant', text: 'best deal is the seeed store on aliexpress: kit + 5W speaker, MX$695.95 with free shipping. want me to grab it?' },
       images: [
         { id: 'seed-sent-1', title: 'DigiKey', url: shopScreenshot('DigiKey', 'ReSpeaker Lite', 'US$29.90', '#b91c1c') },
         { id: 'seed-sent-2', title: 'Mouser', url: shopScreenshot('Mouser', 'ReSpeaker Lite', 'US$31.20', '#1d4ed8') },
