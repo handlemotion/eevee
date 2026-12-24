@@ -760,7 +760,6 @@ export class ChatService {
       let changed = false;
       if (delta.length > 0) {
         accumulatedText += delta;
-        changed = true;
       }
       for (const q of queries) {
         if (!seenQueries.has(q)) {
@@ -798,15 +797,16 @@ export class ChatService {
         }
       }
       if (!changed) return;
-      this.deps.chatStore.update(assistantId, (entry) =>
-        entry.kind === 'assistant'
-          ? {
-              ...entry,
-              text: accumulatedText,
-              ...(traces.length > 0 ? { traces: [...traces] } : {}),
-            }
-          : entry,
-      );
+      if (traces.length > 0) {
+        this.deps.chatStore.update(assistantId, (entry) =>
+          entry.kind === 'assistant'
+            ? {
+                ...entry,
+                traces: [...traces],
+              }
+            : entry,
+        );
+      }
       this.emit();
     };
 
