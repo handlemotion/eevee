@@ -7,7 +7,13 @@ const cache = new Map<string, string>();
 
 /** An image a task made, ready for `<Image source>`. The last one stays up while the next one loads. */
 export function useArtifactImage(taskId?: string, artifactId?: string) {
-  const key = taskId && artifactId ? `${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}` : null;
+  return useStoredImage(
+    taskId && artifactId ? `/v1/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}` : null,
+  );
+}
+
+/** An image stored on the server, by its API path. */
+export function useStoredImage(key: string | null) {
   const [src, setSrc] = useState(() => (key ? (cache.get(key) ?? null) : null));
   const [failed, setFailed] = useState(false);
 
@@ -17,8 +23,8 @@ export function useArtifactImage(taskId?: string, artifactId?: string) {
     const load = async () => {
       let next = cache.get(key);
       if (!next) {
-        const { artifact } = await api<{ artifact: TaskArtifact }>(`/v1/tasks/${key}`);
-        next = imageSource(artifact.content, artifact.mimeType);
+        const res = await api<{ artifact: TaskArtifact } | { content: string }>(key);
+        next = 'artifact' in res ? imageSource(res.artifact.content, res.artifact.mimeType) : res.content;
         cache.set(key, next);
       }
       if (cancelled) return;

@@ -6,6 +6,7 @@ import { IconArrowLeft } from '@central-icons-react/round-outlined-radius-2-stro
 import { IconArrowRotateClockwise } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowRotateClockwise';
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
+  ATTACHMENT_ONLY_TEXT,
   formatDuration,
   formatSessionDivider,
   LEGACY_VOICE_CALL_GAP_MS,
@@ -31,6 +32,7 @@ import {
   streamWebChat,
   type BootstrapPayload,
   type ChatAttachment,
+  type ChatImageAttachment,
   type CloudTaskSummary,
   type McpConnection,
   type SessionUser,
@@ -83,6 +85,7 @@ interface UserChatEntry {
   at: number;
   source?: 'text' | 'voice';
   attachments?: ChatAttachment[];
+  images?: ChatImageAttachment[];
   replyTo?: ReplyTo;
 }
 
@@ -1205,6 +1208,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               text: m.text,
               at: m.at,
               source: m.source === 'voice' ? 'voice' : 'text',
+              ...(m.meta?.images?.length ? { images: m.meta.images } : {}),
               ...(m.meta?.replyTo ? { replyTo: m.meta.replyTo } : {}),
             };
 
@@ -1479,6 +1483,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 text: m.text,
                 at: m.at,
                 source: m.source === 'voice' ? 'voice' : 'text',
+                ...(m.meta?.images?.length ? { images: m.meta.images } : {}),
+                ...(m.meta?.replyTo ? { replyTo: m.meta.replyTo } : {}),
               },
       );
       setHasMoreMessages(Boolean(res.hasMore));
@@ -1656,7 +1662,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     const savedUserMessage = {
       id: userId,
       role: 'user',
-      text: text || '[attachment]',
+      text: text || ATTACHMENT_ONLY_TEXT,
       source: 'text',
       at: now,
       ...(currentReply ? { meta: { replyTo: currentReply } } : {}),
@@ -1717,13 +1723,20 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     }));
 
     // Persist & broadcast the user prompt immediately so desktop sees it live.
-    void api('/v1/chat/messages', {
+    const userMessageWithImages = {
+      ...savedUserMessage,
+      ...(currentAttachments.length > 0 ? { attachments: currentAttachments } : {}),
+    };
+    const userMessageSaved = api('/v1/chat/messages', {
       method: 'POST',
       headers: { 'x-eevee-device-id': webDeviceIdRef.current },
       body: JSON.stringify({
-        messages: [savedUserMessage],
+        messages: [userMessageWithImages],
       }),
-    }).catch(() => undefined);
+    }).then(
+      () => true,
+      () => false,
+    );
 
     let accumulated = '';
     let earliestCardAt = Infinity;
@@ -1832,12 +1845,14 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         ),
       }));
 
+      // The images only go up again if the first save failed.
+      const savedAlready = await userMessageSaved;
       void api('/v1/chat/messages', {
         method: 'POST',
         headers: { 'x-eevee-device-id': webDeviceIdRef.current },
         body: JSON.stringify({
           messages: [
-            savedUserMessage,
+            savedAlready ? savedUserMessage : userMessageWithImages,
             ...(accumulated.trim()
               ? [
                   {

@@ -19,6 +19,8 @@ export interface UserEntry {
   at: number;
   voice?: boolean;
   attachments?: ChatAttachment[];
+  /** The same images as stored on the server, when they were sent from another device. */
+  images?: ChatImageAttachment[];
   replyTo?: ReplyTo;
 }
 
@@ -100,7 +102,8 @@ export function toEntry(m: SyncedChatMessage): ChatEntry {
   }
   const voice = m.source === 'voice';
   const replyTo = parseReplyTo(m.meta?.replyTo);
-  if (m.role === 'user') return { id: m.id, kind: 'user', text: m.text, at: m.at, voice, ...(replyTo ? { replyTo } : {}) };
+  const images = m.meta?.images?.length ? { images: m.meta.images } : {};
+  if (m.role === 'user') return { id: m.id, kind: 'user', text: m.text, at: m.at, voice, ...images, ...(replyTo ? { replyTo } : {}) };
   return {
     id: m.id,
     kind: 'assistant',
@@ -108,7 +111,7 @@ export function toEntry(m: SyncedChatMessage): ChatEntry {
     at: m.at,
     voice,
     ...(m.meta?.mcpRequest ? { mcpRequest: m.meta.mcpRequest } : {}),
-    ...(m.meta?.images?.length ? { images: m.meta.images } : {}),
+    ...images,
     ...(m.meta?.files?.length ? { files: m.meta.files } : {}),
     ...(replyTo ? { replyTo } : {}),
     ...(m.error ? { error: m.error } : {}),

@@ -256,6 +256,7 @@ export class BackendClient {
       text: string;
       source?: 'text' | 'voice';
       error?: string | null;
+      attachments?: Array<{ name: string; mimeType: string; dataBase64: string }>;
       at?: number;
     }>,
     deviceId?: string,

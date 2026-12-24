@@ -22,6 +22,12 @@ test('images sent from this phone survive the server echo, which has no attachme
   assert.deepEqual(merged[0], user('u', 1, { text: '', attachments }));
 });
 
+test('images sent from another device come with the synced message', () => {
+  const images = [{ id: 'u-0', title: 'bill.jpg', attachmentId: 'u-0' }];
+  const entry = toEntry({ id: 'u', role: 'user', text: '[attachment]', at: 1, meta: { images } });
+  assert.deepEqual(entry.kind === 'user' && entry.images, images);
+});
+
 test('back-to-back calls become one row with the combined length, and a live call has no row', () => {
   const call = (id: string, startedAt: number, endedAt: number, status = 'ended') =>
     toEntry({ id, role: 'call', at: startedAt, text: JSON.stringify({ startedAt, endedAt, status }) });

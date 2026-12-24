@@ -34,6 +34,8 @@ export interface ChatImageAttachment {
   url?: string;
   taskId?: string;
   artifactId?: string;
+  /** An image a person sent, stored at `/v1/chat/attachments/:id`. */
+  attachmentId?: string;
 }
 
 export interface SyncedChatMessage {

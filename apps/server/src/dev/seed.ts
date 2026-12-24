@@ -37,6 +37,18 @@ const SEED_TICKET_PDF_DATA_URL =
       'trailer<< /Size 6 /Root 1 0 R >>\nstartxref\n436\n%%EOF\n',
   );
 
+const WATER_BILL_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320" font-family="system-ui,sans-serif">
+    <rect width="480" height="320" fill="#f4f1ea"/>
+    <rect width="480" height="56" fill="#0f5c7a"/>
+    <text x="24" y="36" font-size="20" font-weight="600" fill="#ffffff">Boleta de agua</text>
+    <text x="24" y="100" font-size="14" fill="#6b6b6b">Número de cuenta</text>
+    <text x="24" y="126" font-size="22" font-weight="600" fill="#1a1a1a">0000 0000 0000 0000</text>
+    <text x="24" y="182" font-size="14" fill="#6b6b6b">Bimestre 5, 2026</text>
+    <text x="24" y="222" font-size="30" font-weight="600" fill="#1a1a1a">$612.00</text>
+  </svg>`,
+)}`;
+
 const FLIGHT_SCREENSHOT_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
     <rect width="640" height="360" fill="#fafafa"/>
@@ -126,6 +138,18 @@ const MESSAGES: SeedMessage[] = [
     role: 'assistant',
     text: 'two blockers in the current cycle: ENG-412 (oauth token rotation) and ENG-419 (desktop updater signing).',
     ago: 19 * MIN,
+  },
+  {
+    // A photo sent from the iPhone with no text.
+    role: 'user',
+    text: '[attachment]',
+    meta: { images: [{ id: 'seed-water-bill', title: 'Water bill', url: WATER_BILL_SVG }] },
+    ago: 6 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: 'on it, checking that account.',
+    ago: 6 * MIN - 5_000,
   },
   {
     role: 'user',

@@ -1,4 +1,4 @@
-import { withReplyContext, type ReplyTo } from '@eevee/shared';
+import { ATTACHMENT_ONLY_TEXT, withReplyContext, type ReplyTo } from '@eevee/shared';
 import * as Crypto from 'expo-crypto';
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
@@ -68,7 +68,7 @@ function upsertInputs(prev: InputRequestView[], next: InputRequestView[]): Input
   return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
 }
 
-function saveMessages(messages: SyncedChatMessage[]) {
+function saveMessages(messages: (SyncedChatMessage & { attachments?: ChatAttachment[] })[]) {
   return api('/v1/chat/messages', { method: 'POST', headers: DEVICE_HEADERS, body: { messages } });
 }
 
@@ -301,13 +301,17 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
       const userMessage: SyncedChatMessage = {
         id: userId,
         role: 'user',
-        text: prompt || '[attachment]',
+        text: prompt || ATTACHMENT_ONLY_TEXT,
         source: 'text',
         at: now,
         ...(replyTo ? { meta: { replyTo } } : {}),
       };
       // Saved right away so the other devices show it while Eevee is still answering.
-      void saveMessages([userMessage]).catch(() => undefined);
+      const userMessageWithImages = { ...userMessage, ...(attachments.length ? { attachments } : {}) };
+      const userMessageSaved = saveMessages([userMessageWithImages]).then(
+        () => true,
+        () => false,
+      );
 
       const patchReply = (patch: { text?: string; at?: number; streaming?: boolean; error?: string; replyTo?: ReplyTo }) =>
         setEntries((prev) => prev.map((e) => (e.id === replyId && e.kind === 'assistant' ? { ...e, ...patch } : e)));
@@ -354,8 +358,10 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
           const at = Math.min(Date.now(), firstCardAt - 1);
           patchReply({ at, streaming: false, ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}) });
           setEntries((prev) => [...prev].sort((a, b) => a.at - b.at));
+          // The images only go up again if the first save failed.
+          const savedAlready = await userMessageSaved;
           void saveMessages([
-            userMessage,
+            savedAlready ? userMessage : userMessageWithImages,
             ...(reply.trim()
               ? [{ id: replyId, role: 'assistant' as const, text: reply, source: 'text' as const, at, ...(effectiveReplyTo ? { meta: { replyTo: effectiveReplyTo } } : {}) }]
               : []),
