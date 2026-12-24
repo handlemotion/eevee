@@ -18,7 +18,6 @@ import {
 } from '@eevee/shared';
 import type { LiveInteractionGrant } from '../src/live/interactions.js';
 import { LiveSession, type LiveConnectionLike } from '../src/session/live-session.js';
-import { WakeAudioRingBuffer } from '../src/speaker/onnx-engine.js';
 import { VoiceProfileStore } from '../src/speaker/profile-store.js';
 
 function makeDeterministicVector(seed: number, dim = 64): number[] {
@@ -268,18 +267,7 @@ test('LiveSession keeps post-thanks auto-close active when multi-speaker chatter
   assert.equal(session.state, 'closed');
 });
 
-test('WakeAudioRingBuffer preserves trailing window and VoiceProfileStore persists & reloads cleanly', () => {
-  const ring = new WakeAudioRingBuffer(100, 16_000); // 1600 samples
-  const chunk1 = new Float32Array(1000).fill(0.25);
-  const chunk2 = new Float32Array(1000).fill(0.75);
-  ring.push(chunk1);
-  ring.push(chunk2);
-  const snap = ring.snapshot();
-  assert.equal(snap.length, 1600);
-  assert.equal(snap[0], 0.25);
-  assert.equal(snap[600], 0.75);
-  assert.equal(snap[1599], 0.75);
-
+test('VoiceProfileStore persists & reloads cleanly', () => {
   const dir = mkdtempSync(join(tmpdir(), 'eevee-voice-profile-'));
   try {
     const store = new VoiceProfileStore(dir);

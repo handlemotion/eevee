@@ -108,7 +108,7 @@ function playSynthWakeFallback(): void {
   playTone(ctx, 659.25, 0.08, 0.18, 0.08); // E5
 }
 
-/** Preloads all 3 WAV listening chimes so wake-word playback is instantaneous. */
+/** Preloads all 3 WAV call-start chimes so playback is instantaneous. */
 export function preloadListeningChimes(): void {
   if (typeof Audio === 'undefined') return;
   for (const src of LISTENING_CHIME_FILES) {

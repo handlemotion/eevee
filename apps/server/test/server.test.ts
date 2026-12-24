@@ -135,7 +135,7 @@ test('normalizeAccountSettings validates and clamps values', () => {
   );
 });
 
-test('normalizeDeviceSettings validates and clamps per-device overrides', () => {
+test('normalizeDeviceSettings validates per-device overrides and strips legacy wake-word fields', () => {
   assert.deepEqual(normalizeDeviceSettings(undefined), DEFAULT_DEVICE_SETTINGS);
   assert.deepEqual(
     normalizeDeviceSettings({
@@ -144,20 +144,14 @@ test('normalizeDeviceSettings validates and clamps per-device overrides', () => 
       soundEffects: false,
     }),
     {
-      wakeWordEnabled: false,
-      wakeSensitivity: 0.75,
       soundEffects: false,
     },
   );
   assert.deepEqual(
     normalizeDeviceSettings({
-      wakeWordEnabled: 'yes',
-      wakeSensitivity: 5,
       soundEffects: 1,
     }),
     {
-      wakeWordEnabled: true,
-      wakeSensitivity: 0.9,
       soundEffects: true,
     },
   );

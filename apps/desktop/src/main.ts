@@ -62,7 +62,6 @@ import type {
   RendererStateReport,
   SettingsTab,
   SpeakerEngineState,
-  WakeWordEngineState,
 } from './bridge.js';
 import { loadDesktopConfig } from './config.js';
 import { ActiveWindowTracker, type ActiveWindowInfo } from './context/active-window.js';
@@ -116,29 +115,24 @@ import { isAllowedOAuthUrl } from './mcp/oauth.js';
 import { DesktopStore, type SecretCipher, type UserSettings } from './secrets.js';
 import { TrayController } from './tray.js';
 import { UpdateController, type AutoUpdaterLike, type UpdateStatus } from './updater.js';
-import { HeyGranolaWakeWordEngine } from './wakeword/kws-engine.js';
-import { downloadKwsModel, findExistingKwsModel } from './wakeword/model-manager.js';
 import { downloadSpeakerModels, findExistingSpeakerModels } from './speaker/model-manager.js';
 import {
   LiveSpeakerPipeline,
   OnnxSpeakerEngine,
-  WakeAudioRingBuffer,
 } from './speaker/onnx-engine.js';
 import { VoiceProfileStore } from './speaker/profile-store.js';
 import { SpeakerWorkerClient } from './speaker/worker-client.js';
 
 /**
- * Electron main process for Granola (macOS native menu-bar duplex voice app).
+ * Electron main process for Eevee (macOS & Windows desktop app).
  *
  * Responsibilities:
- * - Owns the Apple-native macOS menu-bar waveform icon & native NSMenu (no Dock icon).
- * - Runs a hidden background renderer window for microphone capture, offline
- *   "Hey Granola" wake-word streaming, and WebRTC duplex voice — also shown as
- *   a centered Settings / API Key window when requested or on first run.
+ * - Owns the native menu-bar / system-tray icon & menu.
+ * - Runs a hidden background renderer window for active WebRTC duplex voice calls.
  * - Shows a frameless, transparent, click-through shader speech orb centered at
- *   the bottom of the active display whenever Granola is listening (`connecting`
+ *   the bottom of the active display whenever a voice call is active (`connecting`
  *   or `live`).
- * - Stores the Gemini API key encrypted via macOS Keychain (`safeStorage`); the
+ * - Stores the Gemini API key encrypted via OS keychain (`safeStorage`); the
  *   renderer never sees the long-lived key.
  */
 
@@ -199,15 +193,11 @@ let composerDialogOpen = false;
 let orbVisible = false;
 let orbPhase: OrbUpdatePayload['phase'] = 'hidden';
 let orbHideTimer: NodeJS.Timeout | undefined;
-let wakeEngine: HeyGranolaWakeWordEngine | undefined;
-let wakeStatus: WakeWordEngineState = { status: 'loading', detail: 'Initializing wake word…' };
-let wakeDownloadInFlight: Promise<WakeWordEngineState> | undefined;
 let voiceProfileStore: VoiceProfileStore | undefined;
 let speakerEngine: OnnxSpeakerEngine | undefined;
 let speakerWorker: SpeakerWorkerClient | undefined;
 let speakerStatus: SpeakerEngineState = { status: 'loading', detail: 'Initializing voice recognition…' };
 let speakerDownloadInFlight: Promise<SpeakerEngineState> | undefined;
-const wakeAudioRing = new WakeAudioRingBuffer(2_600);
 const speakerPipeline = new LiveSpeakerPipeline({
   onContextHint: (hint, state) => {
     sendToRenderer('granola:speaker-context-hint', { hint, state });
@@ -488,11 +478,6 @@ function mimeTypeForImagePath(filePath: string): string {
   }
 }
 
-function setWakeStatus(next: WakeWordEngineState): void {
-  wakeStatus = next;
-  sendToRenderer('granola:wake-status', next);
-}
-
 function defaultDeviceName(): string {
   const raw = hostname().replace(/\.local$/i, '').trim();
   return raw || (process.platform === 'darwin' ? 'Mac' : process.platform === 'win32' ? 'Windows PC' : 'Computer');
@@ -587,9 +572,6 @@ async function copyDebugInfo(): Promise<void> {
             Voice: settings.voice,
             Microphone: microphoneAccess(),
             Output: settings.audioOutputLabel ?? 'system default',
-            'Wake word': settings.wakeWordEnabled
-              ? `${wakeStatus.status}${'detail' in wakeStatus && wakeStatus.detail ? `: ${wakeStatus.detail}` : ''}`
-              : 'off',
             Call: chat.voicePhase,
             'Last error': chat.voiceError
               ? `${new Date(chat.voiceError.at).toISOString()} ${chat.voiceError.message}`
@@ -702,12 +684,6 @@ function applyRemoteConfig(config: CloudComputerConfig): void {
   if (config.account.voice !== current.voice) patch.voice = config.account.voice;
   if (config.account.thinkingLevel !== current.thinkingLevel) patch.thinkingLevel = config.account.thinkingLevel;
   if (config.account.idleTimeoutMs !== current.idleTimeoutMs) patch.idleTimeoutMs = config.account.idleTimeoutMs;
-  if (config.computer.settings.wakeWordEnabled !== current.wakeWordEnabled) {
-    patch.wakeWordEnabled = config.computer.settings.wakeWordEnabled;
-  }
-  if (Math.abs(config.computer.settings.wakeSensitivity - current.wakeSensitivity) > 0.001) {
-    patch.wakeSensitivity = config.computer.settings.wakeSensitivity;
-  }
   if (config.computer.settings.soundEffects !== current.soundEffects) {
     patch.soundEffects = config.computer.settings.soundEffects;
   }
@@ -789,8 +765,6 @@ async function registerAndSyncCloudConfig(): Promise<void> {
         ...(tvPaired ? ['tv_control'] : []),
       ],
       settings: {
-        wakeWordEnabled: settings.wakeWordEnabled,
-        wakeSensitivity: settings.wakeSensitivity,
         soundEffects: settings.soundEffects,
         ...(settings.audioOutputId ? { audioOutputId: settings.audioOutputId } : {}),
         ...(settings.audioOutputLabel ? { audioOutputLabel: settings.audioOutputLabel } : {}),
@@ -834,7 +808,7 @@ function handleCloudSignOut(): void {
   chatService?.stopCloudSync();
   const status = store.clearCloudSession();
   tray?.setAuthState(false, '');
-  tray?.setStatus(status.configured ? 'listening' : 'setup');
+  tray?.setStatus(status.configured ? 'idle' : 'setup');
   sendToRenderer('granola:api-key-changed', status);
 }
 
@@ -887,7 +861,7 @@ function startCloudSignIn(
           name: exchanged.user.name,
         });
         tray?.setAuthState(true, exchanged.user.email);
-        tray?.setStatus('listening');
+        tray?.setStatus('idle');
         sendToRenderer('granola:api-key-changed', status);
         computerTaskRunner?.start();
         chatService?.startCloudSync();
@@ -1086,39 +1060,14 @@ function applySettingsPatch(
     }
   }
 
-  if (wakeEngine !== undefined) {
-    if (updated.wakePhrase !== previous.wakePhrase || updated.wakeSensitivity !== previous.wakeSensitivity) {
-      try {
-        wakeEngine.reconfigure({ phrase: updated.wakePhrase, sensitivity: updated.wakeSensitivity });
-      } catch (error) {
-        setWakeStatus({
-          status: 'unavailable',
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    wakeEngine.setPaused(!updated.wakeWordEnabled);
-    if (wakeEngine.isReady) {
-      setWakeStatus(
-        updated.wakeWordEnabled
-          ? { status: 'ready', phrase: wakeEngine.activePhrase }
-          : { status: 'paused', phrase: wakeEngine.activePhrase },
-      );
-    }
-  }
-
   if (options.pushRemote !== false && store.getCloudSession() !== undefined) {
     const devicePatch: Partial<{
-      wakeWordEnabled: boolean;
-      wakeSensitivity: number;
       soundEffects: boolean;
       audioOutputId: string;
       audioOutputLabel: string;
       availableOutputs: Array<{ id: string; label: string }>;
       audioAlias: string;
     }> = {};
-    if (updated.wakeWordEnabled !== previous.wakeWordEnabled) devicePatch.wakeWordEnabled = updated.wakeWordEnabled;
-    if (updated.wakeSensitivity !== previous.wakeSensitivity) devicePatch.wakeSensitivity = updated.wakeSensitivity;
     if (updated.soundEffects !== previous.soundEffects) devicePatch.soundEffects = updated.soundEffects;
     if ((updated.audioOutputId ?? '') !== (previous.audioOutputId ?? '')) {
       devicePatch.audioOutputId = updated.audioOutputId ?? '';
@@ -1140,90 +1089,6 @@ function applySettingsPatch(
   tray.setSettings(updated);
   sendToRenderer('granola:settings-changed', updated);
   return updated;
-}
-
-async function initWakeWordEngine(allowDownload: boolean): Promise<WakeWordEngineState> {
-  if (wakeDownloadInFlight !== undefined) return wakeDownloadInFlight;
-
-  const task = (async (): Promise<WakeWordEngineState> => {
-    const settings = store.getSettings();
-    const userDataDir = app.getPath('userData');
-    const explicitDir = process.env.GRANOLA_KWS_MODEL_DIR?.trim();
-
-    let modelPaths = findExistingKwsModel({
-      resourcesPath: process.resourcesPath,
-      userDataDir,
-      ...(explicitDir !== undefined && explicitDir !== '' ? { explicitDir } : {}),
-    });
-
-    if (modelPaths === undefined) {
-      if (!allowDownload) {
-        const missing: WakeWordEngineState = {
-          status: 'unavailable',
-          detail: 'Wake-word model not downloaded yet.',
-        };
-        setWakeStatus(missing);
-        return missing;
-      }
-
-      setWakeStatus({ status: 'downloading', percent: 0, detail: 'Downloading offline wake-word model (~5.5 MB)…' });
-      try {
-        modelPaths = await downloadKwsModel(join(userDataDir, 'models', 'kws'), (progress) => {
-          setWakeStatus({
-            status: 'downloading',
-            percent: progress.percent,
-            detail:
-              progress.percent !== null
-                ? `Downloading wake-word model (${progress.percent}%)…`
-                : 'Downloading wake-word model…',
-          });
-        });
-      } catch (error) {
-        const failed: WakeWordEngineState = {
-          status: 'unavailable',
-          detail: error instanceof Error ? error.message : String(error),
-        };
-        setWakeStatus(failed);
-        return failed;
-      }
-    }
-
-    try {
-      wakeEngine?.dispose();
-      const engine = new HeyGranolaWakeWordEngine({
-        modelPaths,
-        runtimeDir: join(userDataDir, 'kws-runtime'),
-        phrase: settings.wakePhrase,
-        sensitivity: settings.wakeSensitivity,
-        onDetected: (keyword) => {
-          sendToRenderer('granola:wake-detected', keyword);
-        },
-      });
-      engine.init();
-      engine.setPaused(!settings.wakeWordEnabled);
-      wakeEngine = engine;
-
-      const readyState: WakeWordEngineState = settings.wakeWordEnabled
-        ? { status: 'ready', phrase: engine.activePhrase }
-        : { status: 'paused', phrase: engine.activePhrase };
-      setWakeStatus(readyState);
-      return readyState;
-    } catch (error) {
-      const failed: WakeWordEngineState = {
-        status: 'unavailable',
-        detail: error instanceof Error ? error.message : String(error),
-      };
-      setWakeStatus(failed);
-      return failed;
-    }
-  })();
-
-  wakeDownloadInFlight = task;
-  try {
-    return await task;
-  } finally {
-    wakeDownloadInFlight = undefined;
-  }
 }
 
 function setSpeakerStatus(next: SpeakerEngineState): void {
@@ -1372,7 +1237,7 @@ async function createSettingsWindow(): Promise<BrowserWindow> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      backgroundThrottling: false, // Keep wake-word AudioWorklet running while hidden!
+      backgroundThrottling: false, // Keep active WebRTC voice calls running while hidden.
     },
   });
 
@@ -1715,7 +1580,6 @@ function registerIpcHandlers(): void {
           ? { name: fallbackName, email: '' }
           : null,
       deviceId: store.getOrCreateDeviceId(),
-      wakeWord: wakeStatus,
       mcpServers: mcpManager.listStatuses(),
       platform: process.platform,
       shortcutLabel: SHORTCUT_LABEL,
@@ -2096,18 +1960,6 @@ function registerIpcHandlers(): void {
     checkBackendHealthStatus(urlOverride),
   );
 
-  ipcMain.on('granola:wake-audio', (_event, rawBytes: Uint8Array) => {
-    if (wakeEngine === undefined || !wakeEngine.isReady || wakeEngine.isPaused) return;
-    if (!(rawBytes instanceof Uint8Array) || rawBytes.byteLength < 4) return;
-    // Align buffer copy before viewing as Float32Array.
-    const aligned =
-      rawBytes.byteOffset % 4 === 0
-        ? new Float32Array(rawBytes.buffer, rawBytes.byteOffset, Math.floor(rawBytes.byteLength / 4))
-        : new Float32Array(rawBytes.slice().buffer);
-    wakeAudioRing.push(aligned);
-    wakeEngine.processFrame(aligned, 16_000);
-  });
-
   ipcMain.on('granola:call-audio', (_event, rawBytes: Uint8Array) => {
     if (!(rawBytes instanceof Uint8Array) || rawBytes.byteLength < 4) return;
     const aligned =
@@ -2117,14 +1969,12 @@ function registerIpcHandlers(): void {
     speakerPipeline.processFrame(aligned);
   });
 
-  ipcMain.on('granola:call-session-active', (_event, payload: { active?: boolean; trigger?: string }) => {
+  ipcMain.on('granola:call-session-active', (_event, payload: { active?: boolean }) => {
     if (payload?.active) {
       if (!speakerWorker?.isReady && !speakerEngine?.isReady) {
         void initSpeakerEngine(true);
       }
-      const preAudio = payload.trigger === 'wake word' ? wakeAudioRing.snapshot() : undefined;
-      wakeAudioRing.clear();
-      speakerPipeline.startSession(preAudio);
+      speakerPipeline.startSession();
     } else {
       speakerPipeline.stopSession();
     }
@@ -2271,22 +2121,6 @@ function registerIpcHandlers(): void {
         ? new Float32Array(rawBytes.buffer, rawBytes.byteOffset, Math.floor(rawBytes.byteLength / 4))
         : new Float32Array(rawBytes.slice().buffer);
     return await speakerPipeline.testVoiceClip(aligned);
-  });
-
-  ipcMain.on('granola:wake-reset', () => {
-    wakeEngine?.resetStream();
-  });
-
-  ipcMain.on('granola:wake-paused', (_event, paused: boolean) => {
-    if (wakeEngine === undefined) return;
-    const enabled = store.getSettings().wakeWordEnabled;
-    wakeEngine.setPaused(paused || !enabled);
-  });
-
-  ipcMain.handle('granola:ensure-wake-model', () => initWakeWordEngine(true));
-
-  ipcMain.on('granola:test-wake', () => {
-    sendToRenderer('granola:wake-detected', store.getSettings().wakePhrase);
   });
 
   ipcMain.on('granola:state', (_event, state: RendererStateReport) => {
@@ -2665,10 +2499,6 @@ if (!gotSingleInstanceLock) {
           // Ignore if Dock icon cannot be overridden.
         }
       }
-      const micAccess = systemPreferences.getMediaAccessStatus('microphone');
-      if (micAccess === 'not-determined') {
-        void systemPreferences.askForMediaAccess('microphone').catch(() => undefined);
-      }
     } else if (process.platform === 'win32') {
       app.setAppUserModelId('com.handlemotion.granola');
     }
@@ -2858,7 +2688,7 @@ if (!gotSingleInstanceLock) {
     const initialSession = store.getCloudSession();
     tray.init(store.getSettings(), updater.getStatus());
     tray.setAuthState(initialSession !== undefined, initialSession?.email ?? '');
-    tray.setStatus(store.getApiKeyStatus().configured ? 'listening' : 'setup');
+    tray.setStatus(store.getApiKeyStatus().configured ? 'idle' : 'setup');
 
     if (!app.isPackaged && process.env.EEVEE_SEED_PREVIEW === '1') {
       const existing = chatStore.list();
@@ -3052,11 +2882,8 @@ if (!gotSingleInstanceLock) {
     speakerPipeline.setOwnerProfile(voiceProfileStore.get());
     void syncVoiceProfileFromCloud();
 
-    // Boot offline wake-word & speaker-recognition engines in the background (download once if missing).
-    if (process.env.EEVEE_SKIP_WAKEWORD !== '1') {
-      void initWakeWordEngine(true);
-      void initSpeakerEngine(true);
-    }
+    // Boot offline speaker-recognition engine in the background (download once if missing).
+    void initSpeakerEngine(true);
 
     const launchedHidden = process.argv.includes('--hidden');
     const showOnStart =
@@ -3107,7 +2934,6 @@ if (!gotSingleInstanceLock) {
     void localBridge?.close();
     computerTaskRunner?.dispose();
     chatService?.dispose();
-    wakeEngine?.dispose();
     updater?.applyPendingUpdateOnQuit();
     updater?.dispose();
     void mcpManager?.dispose();

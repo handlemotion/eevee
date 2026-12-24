@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Granola v1 macOS installer
-# Builds Granola.app with the offline "Hey Granola" wake-word model bundled,
-# ad-hoc signs it for local macOS Microphone & Keychain permissions, installs
-# it into /Applications/Granola.app, and launches it into the menu bar.
+# Eevee macOS installer
+# Builds Eevee.app, ad-hoc signs it for local macOS Microphone & Keychain
+# permissions, installs it into /Applications/Eevee.app, and launches it.
 #
 # Usage:
 #   ./apps/desktop/scripts/install-mac.sh          # build, install to /Applications, launch

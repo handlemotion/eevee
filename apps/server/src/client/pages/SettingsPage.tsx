@@ -119,8 +119,6 @@ const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
 };
 
 const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
-  wakeWordEnabled: true,
-  wakeSensitivity: 0.55,
   soundEffects: true,
 };
 
@@ -136,18 +134,6 @@ const IDLE_TIMEOUT_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '45000', label: '45 seconds' },
   { value: '60000', label: '60 seconds' },
 ];
-
-const SENSITIVITY_OPTIONS: Array<{ value: '0.35' | '0.55' | '0.75'; label: string }> = [
-  { value: '0.35', label: 'Strict' },
-  { value: '0.55', label: 'Balanced' },
-  { value: '0.75', label: 'Sensitive' },
-];
-
-function sensitivityPreset(val: number): '0.35' | '0.55' | '0.75' {
-  if (val <= 0.45) return '0.35';
-  if (val >= 0.65) return '0.75';
-  return '0.55';
-}
 
 function getInitialTheme(): ThemeMode {
   return getStoredTheme() as ThemeMode;
@@ -376,8 +362,6 @@ export function SettingsPage({
   // Per-device edit dialog state
   const [editingDevice, setEditingDevice] = useState<Computer | null>(null);
   const [editName, setEditName] = useState('');
-  const [editWakeWord, setEditWakeWord] = useState(true);
-  const [editSensitivity, setEditSensitivity] = useState<'0.35' | '0.55' | '0.75'>('0.55');
   const [editSoundEffects, setEditSoundEffects] = useState(true);
   const [editAudioOutputId, setEditAudioOutputId] = useState('');
   const [editAudioAlias, setEditAudioAlias] = useState('');
@@ -414,8 +398,6 @@ export function SettingsPage({
     const s = device.settings ?? DEFAULT_DEVICE_SETTINGS;
     setEditingDevice(device);
     setEditName(device.name);
-    setEditWakeWord(s.wakeWordEnabled);
-    setEditSensitivity(sensitivityPreset(s.wakeSensitivity));
     setEditSoundEffects(s.soundEffects);
     setEditAudioOutputId(s.audioOutputId ?? '');
     setEditAudioAlias(s.audioAlias ?? '');
@@ -670,8 +652,6 @@ export function SettingsPage({
         : isMobile
           ? undefined
           : {
-              wakeWordEnabled: editWakeWord,
-              wakeSensitivity: Number(editSensitivity),
               soundEffects: editSoundEffects,
               audioOutputId: editAudioOutputId,
               audioOutputLabel: editAudioOutputId
@@ -2026,39 +2006,10 @@ export function SettingsPage({
                 <RowDivider />
                 <div className="flex items-center justify-between gap-3 h-[48px] px-3">
                   <span className="text-[13px] font-normal text-[var(--text)]">
-                    “Hey Eevee” wake word
+                    Call &amp; hangup chimes
                   </span>
                   <ToggleSwitch
-                    ariaLabel="Hey Eevee wake word"
-                    checked={editWakeWord}
-                    onChange={setEditWakeWord}
-                    disabled={deviceSaving}
-                  />
-                </div>
-                <RowDivider />
-                <div className="flex items-center justify-between gap-3 h-[48px] px-3">
-                  <span
-                    className={`text-[13px] font-normal ${
-                      editWakeWord ? 'text-[var(--text)]' : 'text-[var(--muted)]'
-                    }`}
-                  >
-                    Sensitivity
-                  </span>
-                  <InlineSelect
-                    ariaLabel="Wake word sensitivity"
-                    value={editSensitivity}
-                    options={SENSITIVITY_OPTIONS}
-                    disabled={deviceSaving || !editWakeWord}
-                    onChange={setEditSensitivity}
-                  />
-                </div>
-                <RowDivider />
-                <div className="flex items-center justify-between gap-3 h-[48px] px-3">
-                  <span className="text-[13px] font-normal text-[var(--text)]">
-                    Listening & hangup chimes
-                  </span>
-                  <ToggleSwitch
-                    ariaLabel="Listening and hangup chimes"
+                    ariaLabel="Call and hangup chimes"
                     checked={editSoundEffects}
                     onChange={setEditSoundEffects}
                     disabled={deviceSaving}

@@ -179,9 +179,8 @@ export class OnnxSpeakerEngine {
   }
 
   /**
-   * Extracts a clean speaker embedding from a recorded 16 kHz clip (enrollment,
-   * voice test, or pre-connect wake-word audio) using Silero VAD to strip
-   * silence and room noise.
+   * Extracts a clean speaker embedding from a recorded 16 kHz clip (enrollment
+   * or voice test) using Silero VAD to strip silence and room noise.
    */
   extractFromClip(
     samples: Float32Array,
@@ -260,59 +259,6 @@ export class OnnxSpeakerEngine {
     this.liveVad = undefined;
     this.extractor = undefined;
     this.sherpa = undefined;
-  }
-}
-
-/**
- * Lightweight rolling ring buffer holding the last ~2.5 seconds of 16 kHz wake-word
- * mic audio so the moment "Hey Eevee" fires we can identify the speaker while
- * WebRTC is still connecting (0 ms added startup delay).
- */
-export class WakeAudioRingBuffer {
-  private readonly capacity: number;
-  private readonly buf: Float32Array;
-  private writePos = 0;
-  private filled = 0;
-
-  constructor(durationMs = 2_600, sampleRate = SAMPLE_RATE) {
-    this.capacity = Math.max(SILERO_WINDOW_SAMPLES, Math.round((durationMs / 1000) * sampleRate));
-    this.buf = new Float32Array(this.capacity);
-  }
-
-  push(samples: Float32Array): void {
-    if (samples.length === 0) return;
-    if (samples.length >= this.capacity) {
-      this.buf.set(samples.subarray(samples.length - this.capacity), 0);
-      this.writePos = 0;
-      this.filled = this.capacity;
-      return;
-    }
-    const firstPart = Math.min(samples.length, this.capacity - this.writePos);
-    this.buf.set(samples.subarray(0, firstPart), this.writePos);
-    const remaining = samples.length - firstPart;
-    if (remaining > 0) {
-      this.buf.set(samples.subarray(firstPart), 0);
-    }
-    this.writePos = (this.writePos + samples.length) % this.capacity;
-    this.filled = Math.min(this.capacity, this.filled + samples.length);
-  }
-
-  snapshot(): Float32Array {
-    if (this.filled === 0) return new Float32Array(0);
-    const out = new Float32Array(this.filled);
-    if (this.filled < this.capacity) {
-      out.set(this.buf.subarray(0, this.filled), 0);
-      return out;
-    }
-    const tailLen = this.capacity - this.writePos;
-    out.set(this.buf.subarray(this.writePos), 0);
-    out.set(this.buf.subarray(0, this.writePos), tailLen);
-    return out;
-  }
-
-  clear(): void {
-    this.writePos = 0;
-    this.filled = 0;
   }
 }
 

@@ -1,11 +1,10 @@
 /**
  * Microphone capture with WebRTC Acoustic Echo Cancellation (AEC), live RMS
- * level metering, and a 16 kHz mono PCM tap for the local "Hey Granola"
- * keyword spotter.
+ * level metering, and a 16 kHz mono PCM tap for local speaker recognition
+ * during active calls.
  *
- * Echo cancellation matters for two reasons: the assistant's own voice must
- * not loop back into the mic, and speaker output must not trigger a false
- * wake word or a phantom barge-in.
+ * Echo cancellation matters so the assistant's own voice does not loop back
+ * into the mic or cause a phantom barge-in.
  */
 export interface MicOptions {
   echoCancellation: boolean;
@@ -13,7 +12,7 @@ export interface MicOptions {
   autoGainControl: boolean;
   /**
    * When true (default), prefer the built-in Mac microphone over Bluetooth
-   * headset mics (e.g. AirPods HFP) so wake-word audio stays clean 48 kHz and
+   * headset mics (e.g. AirPods HFP) so call audio stays clean 48 kHz and
    * AirPods playback isn't forced into low-bandwidth SCO mode.
    */
   preferBuiltInOverBluetooth?: boolean;
@@ -60,7 +59,7 @@ function stripDefaultPrefix(label: string): string {
 }
 
 /**
- * Picks the cleanest physical microphone `deviceId` for wake-word / voice capture.
+ * Picks the cleanest physical microphone `deviceId` for voice capture.
  *
  * Always prefers an explicit physical `deviceId` over the virtual `'default'`
  * device so macOS cannot silently reroute an already-open capture stream onto
@@ -127,8 +126,8 @@ export interface MicStream {
   onLevel(handler: (level: number) => void): () => void;
   /**
    * Streams 16 kHz mono Float32 PCM chunks (~160 ms / 2560 samples) for local
-   * wake-word spotting. Automatically tears down the capture graph when all
-   * subscribers unsubscribe.
+   * speaker recognition during calls. Automatically tears down the capture
+   * graph when all subscribers unsubscribe.
    */
   onPcm16k(handler: (samples: Float32Array) => void): () => void;
   stop(): void;
@@ -297,7 +296,7 @@ export async function openMicrophone(options: MicOptions = DEFAULT_MIC_OPTIONS):
   }
 
   // Use 16 kHz + playback latency hint + silent sink (`sinkId: { type: 'none' }`)
-  // for this local monitoring/wake-word AudioContext so CoreAudio NEVER opens an
+  // for this local monitoring AudioContext so CoreAudio NEVER opens an
   // output stream (preventing AirPods Auto-Switch hijacking from iPhone) and
   // avoids JS resampling in the AudioWorklet.
   let context: AudioContext;

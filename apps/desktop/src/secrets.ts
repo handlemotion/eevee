@@ -24,9 +24,6 @@ export interface UserSettings {
   model: LiveModelId;
   voice: string;
   thinkingLevel: ThinkingLevel;
-  wakeWordEnabled: boolean;
-  wakePhrase: string;
-  wakeSensitivity: number;
   idleTimeoutMs: number;
   soundEffects: boolean;
   openAtLogin: boolean;
@@ -74,9 +71,6 @@ export function defaultUserSettings(config: DesktopConfig): UserSettings {
     model: DEFAULT_LIVE_MODEL,
     voice: DEFAULT_VOICE,
     thinkingLevel: config.thinkingLevel,
-    wakeWordEnabled: true,
-    wakePhrase: 'Hey Eevee',
-    wakeSensitivity: 0.55,
     idleTimeoutMs: config.idleTimeoutMs,
     soundEffects: true,
     openAtLogin: false,
@@ -159,9 +153,7 @@ export class DesktopStore {
     if (next.thinkingLevel !== 'low' && next.thinkingLevel !== 'medium' && next.thinkingLevel !== 'high') {
       next.thinkingLevel = DEFAULT_THINKING_LEVEL;
     }
-    next.wakeSensitivity = Math.max(0.1, Math.min(0.9, Number(next.wakeSensitivity) || 0.55));
     next.idleTimeoutMs = Math.max(10_000, Math.min(120_000, Number(next.idleTimeoutMs) || 25_000));
-    next.wakePhrase = next.wakePhrase.trim() || 'Hey Eevee';
     next.voice = next.voice.trim() || 'Fola';
     next.systemInstruction = next.systemInstruction.trim() || DEFAULT_SYSTEM_INSTRUCTION;
 
@@ -179,10 +171,6 @@ export class DesktopStore {
         ...defaults,
         ...parsed,
       };
-      // Migrate legacy default Granola wake phrases to Eevee while preserving custom user phrases.
-      if (/^(?:(?:hey|hi|ok|okay|oye|hola|ey)\s+)?granola$/i.test(merged.wakePhrase.trim())) {
-        merged.wakePhrase = defaults.wakePhrase;
-      }
       // Migrate legacy built-in voice system instructions to the latest fast Eevee prompt while preserving custom edits.
       if (isLegacyDefaultVoiceInstruction(merged.systemInstruction)) {
         merged.systemInstruction = defaults.systemInstruction;

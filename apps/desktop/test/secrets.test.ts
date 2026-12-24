@@ -81,24 +81,22 @@ test('DesktopStore falls back to GEMINI_API_KEY env when no Keychain secret is s
     assert.equal(status.source, 'env');
     assert.equal(status.maskedKey, 'AIza••••••1122');
 
-    // Persisting user settings clamps sensitivity and timeout bounds.
+    // Persisting user settings clamps timeout bounds.
     const updated = store.updateSettings({
       voice: 'Aoede',
       thinkingLevel: 'high',
-      wakeSensitivity: 2.5,
       idleTimeoutMs: 500,
     });
     assert.equal(updated.voice, 'Aoede');
     assert.equal(updated.thinkingLevel, 'high');
-    assert.equal(updated.wakeSensitivity, 0.9);
     assert.equal(updated.idleTimeoutMs, 10_000);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('DesktopStore defaults wakePhrase to Hey Eevee and migrates legacy Hey Granola settings', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'granola-wake-migration-'));
+test('DesktopStore migrates legacy Granola system instructions while preserving custom edits', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'granola-settings-migration-'));
   try {
     const fresh = new DesktopStore({
       userDataDir: dir,
@@ -106,14 +104,12 @@ test('DesktopStore defaults wakePhrase to Hey Eevee and migrates legacy Hey Gran
       defaults: loadDesktopConfig({}),
       env: {},
     });
-    assert.equal(fresh.getSettings().wakePhrase, 'Hey Eevee');
     assert.equal(fresh.getSettings().thinkingLevel, 'low');
 
-    // Legacy persisted settings with "Hey Granola" and legacy default prompt migrate automatically to Eevee.
+    // Legacy persisted settings with legacy default prompt migrate automatically to Eevee.
     writeFileSync(
       join(dir, 'settings.json'),
       JSON.stringify({
-        wakePhrase: 'Hey Granola',
         systemInstruction: 'You are Granola, a sharp, concise personal voice assistant living in the user\'s macOS menu bar.',
       }),
       'utf8',
@@ -124,14 +120,13 @@ test('DesktopStore defaults wakePhrase to Hey Eevee and migrates legacy Hey Gran
       defaults: loadDesktopConfig({}),
       env: {},
     });
-    assert.equal(migrated.getSettings().wakePhrase, 'Hey Eevee');
     assert.match(migrated.getSettings().systemInstruction, /You are Eevee/);
     assert.match(migrated.getSettings().systemInstruction, /colgar/i);
 
-    // Custom user wake phrases and custom system instructions are preserved.
+    // Custom system instructions are preserved.
     writeFileSync(
       join(dir, 'settings.json'),
-      JSON.stringify({ wakePhrase: 'Hey Computer', systemInstruction: 'Custom pirate assistant.' }),
+      JSON.stringify({ systemInstruction: 'Custom pirate assistant.' }),
       'utf8',
     );
     const custom = new DesktopStore({
@@ -140,7 +135,6 @@ test('DesktopStore defaults wakePhrase to Hey Eevee and migrates legacy Hey Gran
       defaults: loadDesktopConfig({}),
       env: {},
     });
-    assert.equal(custom.getSettings().wakePhrase, 'Hey Computer');
     assert.equal(custom.getSettings().systemInstruction, 'Custom pirate assistant.');
   } finally {
     rmSync(dir, { recursive: true, force: true });
