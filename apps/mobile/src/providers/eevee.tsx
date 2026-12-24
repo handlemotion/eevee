@@ -308,7 +308,7 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
       setEntries((prev) => [
         ...prev,
         { id: userId, kind: 'user', text: prompt, at: now, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}) },
-        { id: replyId, kind: 'assistant', text: '', at: now + 1, streaming: true, ...(replyTo ? { replyTo } : {}) },
+        { id: replyId, kind: 'assistant', text: '', at: now + 1, streaming: true },
       ]);
       setStreamingId(replyId);
       receiptTracker.current?.cancel();
@@ -346,7 +346,8 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
       const run = async () => {
         let reply = '';
         let firstCardAt = Infinity;
-        let effectiveReplyTo = replyTo;
+        // Eevee decides whether her answer quotes a message, so it starts without one.
+        let effectiveReplyTo: ReplyTo | undefined;
         let attachedLinks: ChatLinkAttachment[] = [];
         try {
           await streamChat(

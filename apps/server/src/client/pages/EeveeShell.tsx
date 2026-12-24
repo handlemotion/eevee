@@ -1741,7 +1741,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       text: '',
       at: now + 1,
       source: 'text',
-      ...(currentReply ? { replyTo: currentReply } : {}),
       streaming: true,
     };
 
@@ -1817,7 +1816,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
     let accumulated = '';
     let earliestCardAt = Infinity;
-    let effectiveReplyTo: ReplyTo | undefined = currentReply ?? undefined;
+    // Eevee decides whether her answer quotes a message, so it starts without one.
+    let effectiveReplyTo: ReplyTo | undefined;
     let attachedLinks: NonNullable<NonNullable<SyncedChatMessage['meta']>['links']> = [];
     const bridgeStatus = localBridgeRef.current;
     const webHasLocalTv = Boolean(
