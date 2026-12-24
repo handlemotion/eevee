@@ -313,10 +313,10 @@ export function evaluateInlineDelegationRedirect(input: DelegationGuardInput): D
   }
 
   // 6. Simple one-shot web lookup when web_search is available.
-  // Never redirect when the task asks for direct product/listing pages or shopping URLs
-  // (e.g. Amazon/MercadoLibre postings) that require a real browser instead of search links.
+  // Never redirect when the task asks for direct store/product/listing pages, shopping URLs,
+  // or exact shipped/checkout totals that require a real browser instead of web_search snippets.
   const needsDirectListingLinks =
-    /\b(direct\s+links?|product\s+(?:pages?|links?|urls?)|listing\s+(?:pages?|links?|urls?)|postings?|amazon|mercadolibre|mercado\s+libre)\b/i.test(
+    /\b(direct\s+links?|product\s+(?:pages?|links?|urls?)|listing\s+(?:pages?|links?|urls?)|store\s+(?:pages?|links?|urls?)|buy\s+links?|postings?|shipped\s+total|shipping\s+(?:cost|total|quote|estimate)|checkout\s+total|ddp|amazon|mercadolibre|mercado\s+libre|seeed|mouser|digikey|digi-key|aliexpress)\b/i.test(
       task,
     );
   const isQuickWebLookup =

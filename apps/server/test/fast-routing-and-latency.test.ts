@@ -182,12 +182,18 @@ test('evaluateInlineDelegationRedirect intercepts over-delegated everyday action
   });
   assert.equal(bookingDecision.shouldRedirectInline, false);
 
-  // Direct product/listing link lookups on shopping sites must NOT be redirected to web_search
+  // Direct product/listing link lookups and exact shipped totals on shopping/distributor sites must NOT be redirected to web_search
   const amazonLinksDecision = evaluateInlineDelegationRedirect({
     task: 'Find the cheapest prices and direct product links on Amazon MX for ESP32-S3-N16R8 and INMP441',
     availableToolNames: richTools,
   });
   assert.equal(amazonLinksDecision.shouldRedirectInline, false);
+
+  const seeedShippedDecision = evaluateInlineDelegationRedirect({
+    task: 'Check the exact shipped total to CDMX and store links on Seeed Studio and Mouser for ReSpeaker Lite',
+    availableToolNames: richTools,
+  });
+  assert.equal(seeedShippedDecision.shouldRedirectInline, false);
 
   const refundDecision = evaluateInlineDelegationRedirect({
     task: 'Open a support ticket and request a refund for my Google One subscription',
