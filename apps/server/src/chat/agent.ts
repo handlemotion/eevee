@@ -89,7 +89,7 @@ import { executePlacesTool } from '../reflex/places.js';
 import { executeServerTimerTool } from '../reflex/timers.js';
 import { broadcastInputRequestUpdated, postMcpConnectCard } from '../tasks/notify.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
-import { listTaskArtifacts } from '../tasks/artifacts.js';
+import { artifactChatFile, listTaskArtifacts, saveTaskReport } from '../tasks/artifacts.js';
 import { postEeveeChatMessage } from '../tasks/notify.js';
 import { searchUserTasks } from '../tasks/search.js';
 import {
@@ -566,12 +566,12 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'send_task_attachment',
       description:
-        'Send a saved PDF, ticket, receipt, QR image, or file artifact from a recent task directly into chat as an attachment card or inline image. Call list_tasks first if you need to find the taskId or artifactId.',
+        'Send a saved PDF, ticket, receipt, QR image, or file artifact from a past task directly into chat as an attachment card or inline image, or its full written result as a document. The user has no other way to see these files, so send one whenever it helps. Call list_tasks first if you need to find the taskId or artifactId.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
           taskId: { type: 'string', description: 'Task ID from list_tasks.' },
-          artifactId: { type: 'string', description: 'Optional specific artifact ID to send. If omitted, matches by titleQuery or sends the latest PDF/file/image artifact.' },
+          artifactId: { type: 'string', description: 'Optional specific artifact ID to send, or "report" for the full written result. If omitted, matches by titleQuery or sends the latest PDF/file/image artifact.' },
           titleQuery: { type: 'string', description: 'Optional keyword to match the artifact title (e.g. "ticket", "pdf", "receipt", "qr").' },
           caption: { type: 'string', description: 'Optional short caption to include with the attachment.' },
         },
@@ -1081,11 +1081,18 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       if (name === 'send_task_attachment') {
         const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
         if (!taskId) return { error: 'taskId is required' };
+        const caption = typeof args.caption === 'string' ? args.caption.trim() : '';
+        const artifactId = typeof args.artifactId === 'string' ? args.artifactId.trim() : '';
+        if (artifactId === 'report') {
+          const report = await saveTaskReport(env, userId, taskId).catch(() => null);
+          if (!report) return { error: 'That work has no written result to send.' };
+          await postEeveeChatMessage(env, userId, caption, { files: [report] });
+          return { ok: true, sent: { id: report.id, title: report.title, kind: 'doc', mimeType: report.mimeType } };
+        }
         const artifacts = await listTaskArtifacts(env, userId, taskId).catch(() => []);
         if (artifacts.length === 0) {
           return { error: 'No artifacts found for that task.' };
         }
-        const artifactId = typeof args.artifactId === 'string' ? args.artifactId.trim() : '';
         const titleQuery = typeof args.titleQuery === 'string' ? args.titleQuery.trim().toLowerCase() : '';
         const chosen =
           (artifactId ? artifacts.find((a) => a.id === artifactId) : undefined) ??
@@ -1093,7 +1100,6 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           [...artifacts].reverse().find((a) => a.kind === 'file' || a.mimeType === 'application/pdf' || a.kind === 'image') ??
           artifacts[artifacts.length - 1];
         if (!chosen) return { error: 'No matching attachment found.' };
-        const caption = typeof args.caption === 'string' ? args.caption.trim() : '';
         if (chosen.kind === 'image') {
           await postEeveeChatMessage(env, userId, caption, {
             images: [
@@ -1108,16 +1114,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           });
         } else {
           await postEeveeChatMessage(env, userId, caption, {
-            files: [
-              {
-                id: chosen.id,
-                title: chosen.title,
-                mimeType: chosen.mimeType || 'application/octet-stream',
-                ...(typeof chosen.sizeBytes === 'number' ? { sizeBytes: chosen.sizeBytes } : {}),
-                taskId,
-                artifactId: chosen.id,
-              },
-            ],
+            files: [artifactChatFile(chosen)],
           });
         }
         return {

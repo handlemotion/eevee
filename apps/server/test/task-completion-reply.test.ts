@@ -9,7 +9,13 @@ import {
   formatRecentCompletedTasksContext,
 } from '../src/chat/turn-context.js';
 import type { Env } from '../src/env.js';
-import { upsertTaskArtifacts } from '../src/tasks/artifacts.js';
+import {
+  getTaskArtifactRaw,
+  listSentArtifactIds,
+  saveTaskReport,
+  upsertTaskArtifacts,
+} from '../src/tasks/artifacts.js';
+import { postEeveeChatMessage } from '../src/tasks/notify.js';
 import {
   formatTaskCompletionFallback,
   reportTaskCompletionToChat,
@@ -556,4 +562,69 @@ test('server index and TaskCoordinator wire reportTaskCompletionToChat, runtime 
   assert.doesNotMatch(updateBlock, /postEeveeChatMessage/);
   assert.match(coordSrc, /import \{ reportTaskCompletionToChat \} from '\.\.\/tasks\/completion-reply\.js';/);
   assert.match(coordSrc, /reportTaskCompletionToChat\(\{/);
+});
+
+const pick = (id: string, title: string) => ({ id, title, mimeType: 'image/png', taskId: 'task-pick', artifactId: id });
+const pdf = (id: string, title: string) => ({ ...pick(id, title), mimeType: 'application/pdf' });
+
+async function replyWith(modelText: string) {
+  const { sqlite, env } = createTestEnv({ geminiApiKey: 'test-gemini-key' });
+  let reportsSaved = 0;
+  const out = await reportTaskCompletionToChat({
+    env,
+    userId: 'user-1',
+    taskId: 'task-pick',
+    status: 'completed',
+    previousStatus: 'running',
+    description: 'Buy the tickets',
+    result: 'Bought.',
+    images: [pick('login', 'Login page'), pick('seats', 'Seat map')],
+    files: [pdf('ticket', 'Tickets.pdf')],
+    saveReport: async () => {
+      reportsSaved += 1;
+      return pdf('report', 'Report.md');
+    },
+    fetchImpl: async () => Response.json({ candidates: [{ content: { parts: [{ text: modelText }] } }] }),
+  });
+  const row = sqlite.prepare("select meta_json as meta from chat_messages where id = 'task-complete:task-pick'").get() as {
+    meta: string | null;
+  };
+  const meta = JSON.parse(row.meta ?? '{}') as Record<'images' | 'files', { id: string }[] | undefined>;
+  return { text: out.text, sent: [...(meta.images ?? []), ...(meta.files ?? [])].map((a) => a.id), reportsSaved };
+}
+
+test('Eevee picks which task files to send, and the pick never shows in her message', async () => {
+  assert.deepEqual(await replyWith('SEND: 2, 3\ngot them, F5 to F7'), {
+    text: 'got them, F5 to F7',
+    sent: ['seats', 'ticket'],
+    reportsSaved: 0,
+  });
+  assert.deepEqual((await replyWith('SEND: none\nall done')).sent, []);
+  assert.deepEqual(await replyWith('SEND: report\nhere is the full comparison'), {
+    text: 'here is the full comparison',
+    sent: ['report'],
+    reportsSaved: 1,
+  });
+});
+
+test('files are still sent when Eevee makes no choice', async () => {
+  assert.deepEqual((await replyWith('all done')).sent, ['login', 'seats', 'ticket']);
+});
+
+test('a task report is saved as a document and counts as sent once it is in the chat', async () => {
+  const { sqlite, env } = createTestEnv();
+  sqlite
+    .prepare(
+      "insert into tasks (id, user_id, session_id, target, title, description, status, result, created_at, updated_at) values ('task-report', 'user-1', 'web:main', 'boat', 'Laptop comparison', 'Compare laptops', 'completed', '# Más ligero', 1, 1)",
+    )
+    .run();
+  const report = await saveTaskReport(env, 'user-1', 'task-report');
+  assert.equal(report?.title, 'Laptop comparison.md');
+  const raw = await getTaskArtifactRaw(env, 'user-1', 'task-report', report!.artifactId);
+  assert.equal(raw?.mimeType, 'text/markdown; charset=utf-8');
+  assert.equal(new TextDecoder().decode(raw!.bytes), '# Más ligero');
+
+  assert.equal(await saveTaskReport(env, 'someone-else', 'task-report'), null);
+  await postEeveeChatMessage(env, 'user-1', 'here', { files: [report!] });
+  assert.deepEqual([...(await listSentArtifactIds(env, 'user-1', 'task-report'))], [report!.artifactId]);
 });

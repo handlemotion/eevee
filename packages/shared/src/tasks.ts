@@ -5,6 +5,8 @@
  * and extends it for Antigravity (`agy`) `update_steps`, `eevee-todo`, and `eevee-artifact`.
  */
 
+import { stripChatMarkdown } from './persona.js';
+
 export type TaskStepStatus = 'pending' | 'in_progress' | 'completed';
 
 export interface TaskStep {
@@ -167,7 +169,7 @@ export function cleanTaskTitle(title: unknown, description: string): string | un
 
 /**
  * Whether a task has a screen to show: a live stream while Eevee's Machine works, or its last picture after.
- * Work on the user's own computer is not streamed, so its pill opens the task instead of an empty screen.
+ * Work on the user's own computer is not streamed, so its pill opens into the steps alone.
  */
 export function taskHasScreen(task: {
   status: string;
@@ -177,6 +179,32 @@ export function taskHasScreen(task: {
   if (task.target === 'computer') return false;
   if (['queued', 'provisioning', 'running', 'paused'].includes(task.status)) return true;
   return task.artifacts?.some((a) => a.kind === 'image') ?? false;
+}
+
+/** What a task is doing, or how it ended, in one plain line: for a preview with no picture or no steps. */
+export function taskStatusLine(task: {
+  status: string;
+  description: string;
+  pauseMessage?: string | null;
+  updates?: ReadonlyArray<{ message: string }>;
+  result?: string | null;
+  error?: string | null;
+}): string {
+  switch (task.status) {
+    case 'queued':
+    case 'provisioning':
+      return 'Getting started…';
+    case 'paused':
+      return task.pauseMessage?.trim() || 'Waiting for you to continue.';
+    case 'running':
+      return task.updates?.at(-1)?.message.trim() || 'Working on it…';
+    case 'cancelled':
+      return 'Stopped.';
+    case 'failed':
+      return task.error?.trim() || "This didn't work out.";
+    default:
+      return stripChatMarkdown(task.result ?? '').replace(/\s+/g, ' ').trim() || task.description;
+  }
 }
 
 /**

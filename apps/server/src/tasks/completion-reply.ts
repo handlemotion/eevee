@@ -38,8 +38,11 @@ export interface TaskCompletionReplyInput {
   stdout?: string | null;
   stderr?: string | null;
   error?: string | null;
+  /** What the work saved. Eevee picks which of these to send. */
   images?: ChatImageAttachment[];
   files?: ChatFileAttachment[];
+  /** Saves the full written result as a file. Called only when Eevee decides to send it. */
+  saveReport?: () => Promise<ChatFileAttachment | null>;
   /** Number of times this task has been resumed/re-woken so each run gets a distinct message id. */
   resumeCount?: number;
   /** Optional dependency injection for deterministic unit tests. */
@@ -53,6 +56,20 @@ export interface TaskCompletionReplyResult {
   mode?: 'chatgpt' | 'gemini' | 'fallback';
   messageId?: string;
   text?: string;
+}
+
+/** Sent per kind when no model was there to choose. */
+const MAX_DEFAULT_ATTACHMENTS = 4;
+
+/** Reads and removes the `SEND:` line. `picks` is null when Eevee gave none; numbers are 1-based. */
+export function parseAttachmentChoice(raw: string): { text: string; picks: number[] | null; report: boolean } {
+  const line = /^[ \t]*SEND:(.*)$/im.exec(raw);
+  if (!line) return { text: raw.trim(), picks: null, report: false };
+  return {
+    text: raw.replace(line[0], '').trim(),
+    picks: [...line[1]!.matchAll(/\d+/g)].map((m) => Number(m[0])),
+    report: /\breport\b/i.test(line[1]!),
+  };
 }
 
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled']);
@@ -145,8 +162,9 @@ function buildCompletionPrompts(input: {
   stdout?: string | null;
   stderr?: string | null;
   error?: string | null;
-  imageCount?: number;
-  fileTitles?: string[];
+  images: ChatImageAttachment[];
+  files: ChatFileAttachment[];
+  canSendReport: boolean;
 }): { systemInstruction: string; userPrompt: string } {
   const historyBlock = input.recentHistory
     .slice(-8)
@@ -158,32 +176,41 @@ function buildCompletionPrompts(input: {
       ? (input.result || input.stdout || '').trim().slice(0, MAX_RAW_RESULT_CHARS) || '(no output returned)'
       : `Failed. Internal detail: ${(input.error || input.stderr || 'unknown').trim().slice(0, 600)}`;
 
-  const hasImages = Boolean(input.imageCount && input.imageCount > 0);
+  const hasImages = input.images.length > 0;
+  const available = [
+    ...input.images.map((a) => `${a.title ?? 'Screenshot'} (image)`),
+    ...input.files.map((a) => `${a.title} (file)`),
+  ].map((label, i) => `${i + 1}. ${label}`);
+  if (input.canSendReport) available.push('report. The full write-up of the outcome below, as a document');
   const systemInstruction = [
     'You are Eevee texting the user back in chat after finishing some work behind the scenes.',
     'Write like a sharp, casual personal assistant sending a quick text, NEVER a verbose report or agent summary.',
     'Match the user\'s language and vibe from the recent conversation (e.g. casual lowercase English or Spanish).',
     'STRICT RULES:',
     hasImages
-      ? '- ULTRA-SHORT WITH SCREENSHOT: An image screenshot is attached to this message and carries the visual details. Write only 1 to 2 short lines (roughly 15 to 30 words): give the headline answer + key price, and if it is buyable/bookable (tickets, flights, reservations, items), ask directly if they want you to grab/book it for them. Do NOT transcribe or list every row, seat, or item already visible in the screenshot, and do NOT dump a checkout link telling them to buy it themselves.'
+      ? '- ULTRA-SHORT WITH SCREENSHOT: When you send a screenshot it carries the visual details. Write only 1 to 2 short lines (roughly 15 to 30 words): give the headline answer + key price, and if it is buyable/bookable (tickets, flights, reservations, items), ask directly if they want you to grab/book it for them. Do NOT transcribe or list every row, seat, or item already visible in the screenshot, and do NOT dump a checkout link telling them to buy it themselves.'
       : '- KEEP IT SHORT: 1 to 3 quick lines max (roughly 20 to 50 words). Lead with the bottom line, give only the top 1 to 2 specifics the user actually needs, and if it is buyable/bookable (tickets, flights, reservations, items), end by asking if they want you to grab/book it for them instead of relaying a checkout link for them to do it themselves.',
     '- HARD BAN on em-dashes: NEVER use "—". Use commas, periods, or line breaks instead.',
     '- NEVER mention "task", "background task", "done:", "sandbox", "cloud machine", "agent", exit codes, or narrate what you clicked/opened.',
     '- Plain text only: NO markdown headings, bold, italics, inline code, code fences, or raw markdown pipe tables (turn any table rows into brief plain lines). Keep URLs clean and clickable.',
     '- Give the real concrete answer (times, best pick, price, link, etc.), never just "it finished".',
     '- If the work failed or returned nothing useful, explain in 1 short casual line without exposing technical errors and offer to retry.',
+    ...(available.length > 0
+      ? [
+          '- ATTACHMENTS: you decide what is worth sending. Your FIRST line must be exactly "SEND: " followed by the numbers from the available list separated by commas, or "SEND: none". It is removed before the user sees the message. The text goes on the next line.',
+          '- Send what the user asked for or will need: tickets, receipts, confirmations, a requested document, the one screenshot that shows the answer. Skip working files, near-duplicates, and login, loading or blank screens. Never say you attached something you did not list.',
+          ...(input.canSendReport
+            ? ['- Add "report" to the SEND line (e.g. "SEND: 1, report") only when the user wants the depth, like research, a comparison or a plan, and a short text would lose it.']
+            : []),
+        ]
+      : []),
   ].join('\n');
 
   const userPrompt = [
     historyBlock ? `Recent conversation:\n${historyBlock}` : '',
     `Work summary: ${input.description.trim().slice(0, 400)}`,
     `Outcome status: ${input.status}`,
-    hasImages
-      ? `Attached images: ${input.imageCount} screenshot(s) will be sent directly with this bubble. Keep the text super short (1 to 2 lines) since the screenshot shows the details.`
-      : '',
-    input.fileTitles && input.fileTitles.length > 0
-      ? `Attached files: ${input.fileTitles.join(', ')} will be attached directly to this message.`
-      : '',
+    available.length > 0 ? `Available to send:\n${available.join('\n')}` : '',
     `Outcome details:\n${rawResult}`,
     'Write the short chat text to send the user right now:',
   ]
@@ -205,7 +232,7 @@ async function callGeminiCompletion(input: {
   const doFetch = input.fetchImpl;
   const generationConfig: Record<string, unknown> = {
     temperature: 0.3,
-    maxOutputTokens: 320,
+    maxOutputTokens: 360,
   };
   const lower = input.model.toLowerCase();
   if (input.thinkingLevel && (lower.includes('helium') || lower.includes('gemini-3') || lower.includes('gemini-2.5'))) {
@@ -282,6 +309,17 @@ export async function reportTaskCompletionToChat(
     Boolean(chatgptToken) &&
     (accountSettings.chatEngine === 'chatgpt' || accountSettings.chatEngine === 'auto');
 
+  const images = input.images ?? [];
+  const files = input.files ?? [];
+  let choice: { picks: number[] | null; report: boolean } = { picks: null, report: false };
+  /** The text to send, once Eevee's pick of attachments is taken out of it. */
+  const readReply = (raw: string) => {
+    const { text, ...picked } = parseAttachmentChoice(raw);
+    const cleaned = stripChatMarkdown(flattenMarkdownTables(text), { preserveLinks: true }).trim();
+    if (cleaned) choice = picked;
+    return cleaned;
+  };
+
   const { systemInstruction, userPrompt } = buildCompletionPrompts({
     recentHistory,
     description: input.description,
@@ -290,8 +328,9 @@ export async function reportTaskCompletionToChat(
     stdout: input.stdout,
     stderr: input.stderr,
     error: input.error,
-    imageCount: input.images?.length ?? 0,
-    ...(input.files && input.files.length > 0 ? { fileTitles: input.files.map((f) => f.title) } : {}),
+    images,
+    files,
+    canSendReport: Boolean(input.saveReport),
   });
 
   let reply = '';
@@ -307,7 +346,7 @@ export async function reportTaskCompletionToChat(
         timeoutMs: SYNTHESIS_TIMEOUT_MS,
         fetchImpl: doFetch,
       });
-      const cleaned = stripChatMarkdown(flattenMarkdownTables(synthesized), { preserveLinks: true }).trim();
+      const cleaned = readReply(synthesized);
       if (cleaned) {
         reply = cleaned;
         mode = 'chatgpt';
@@ -342,7 +381,7 @@ export async function reportTaskCompletionToChat(
         });
       }
       if (res.ok && res.text) {
-        const cleaned = stripChatMarkdown(flattenMarkdownTables(res.text), { preserveLinks: true }).trim();
+        const cleaned = readReply(res.text);
         if (cleaned) {
           reply = cleaned;
           mode = 'gemini';
@@ -364,12 +403,20 @@ export async function reportTaskCompletionToChat(
     return { posted: false, skippedReason: 'empty' };
   }
 
+  const { picks } = choice;
+  const sendImages = picks ? images.filter((_, i) => picks.includes(i + 1)) : images.slice(0, MAX_DEFAULT_ATTACHMENTS);
+  const sendFiles = picks
+    ? files.filter((_, i) => picks.includes(images.length + i + 1))
+    : files.slice(0, MAX_DEFAULT_ATTACHMENTS);
+  const report = choice.report ? await input.saveReport?.().catch(() => null) : null;
+  if (report) sendFiles.push(report);
+
   const resumeCount = typeof input.resumeCount === 'number' && input.resumeCount > 0 ? input.resumeCount : 0;
   const messageId = resumeCount > 0 ? `task-complete:${input.taskId}:r${resumeCount}` : `task-complete:${input.taskId}`;
   const posted = await postMessage(input.env, input.userId, reply, {
     id: messageId,
-    ...(input.images && input.images.length > 0 ? { images: input.images } : {}),
-    ...(input.files && input.files.length > 0 ? { files: input.files } : {}),
+    ...(sendImages.length > 0 ? { images: sendImages } : {}),
+    ...(sendFiles.length > 0 ? { files: sendFiles } : {}),
   });
   return {
     posted: Boolean(posted),

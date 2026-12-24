@@ -13,6 +13,7 @@ import {
   messageCopyText,
   replyConnectorMode,
   replyCountByRoot,
+  taskHasScreen,
   toReplyTo,
   withReplyContext,
   type ConfirmationRequest,
@@ -56,7 +57,6 @@ import { McpConnectCard } from '../components/McpConnectCard.js';
 import { MiniOrb } from '../components/MiniOrb.js';
 import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button } from '../components/Primitives.js';
-import { TasksPage } from '../components/TasksPage.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from '../components/SmoothHeight.js';
 import { notify } from '../components/Toast.js';
 import { controlLocalTv, getLocalBridgeStatus, type LocalBridgeStatus } from '../local-tv.js';
@@ -67,11 +67,9 @@ import { AppNav, SectionTabs, type AppNavSection } from '../components/AppNav.js
 import type { SettingsTab } from './SettingsPage.js';
 
 const loadSettingsPage = () => import('./SettingsPage.js');
-const loadTaskDetailView = () => import('../components/TaskDetailView.js');
 const loadTaskPreviewModal = () => import('../components/TaskPreviewModal.js');
 
 const SettingsPage = lazy(() => loadSettingsPage().then((m) => ({ default: m.SettingsPage })));
-const TaskDetailView = lazy(() => loadTaskDetailView().then((m) => ({ default: m.TaskDetailView })));
 const TaskPreviewModal = lazy(() =>
   loadTaskPreviewModal().then((m) => ({ default: m.TaskPreviewModal })),
 );
@@ -212,7 +210,7 @@ interface DesktopBridge {
   onOpenSettings?(handler: (tab?: SettingsTab) => void): () => void;
 }
 
-type ActiveSection = 'chat' | 'tasks' | SettingsTab;
+type ActiveSection = 'chat' | SettingsTab;
 
 function getDesktopBridge(): DesktopBridge | undefined {
   return (window as unknown as { granola?: DesktopBridge }).granola;
@@ -220,7 +218,6 @@ function getDesktopBridge(): DesktopBridge | undefined {
 
 function getInitialSection(): ActiveSection {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
-  if (path === '/tasks') return 'tasks';
   if (path === '/connections') return 'connections';
   if (path === '/vault') return 'vault';
   if (path === '/memory') return 'general';
@@ -231,7 +228,7 @@ function getInitialSection(): ActiveSection {
     return 'chat';
   }
   const tab = params.get('tab');
-  if (tab === 'tasks' || tab === 'connections' || tab === 'vault' || tab === 'general') {
+  if (tab === 'connections' || tab === 'vault' || tab === 'general') {
     return tab;
   }
   if (
@@ -602,7 +599,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       : undefined,
   );
   const isWindowsDesktop = isDesktop && desktopPlatform === 'win32';
-  const computerTargetLabel = isDesktop ? (isWindowsDesktop ? 'This PC' : 'This Mac') : 'Computer';
 
   const [desktopUser, setDesktopUser] = useState<SessionUser | null>(null);
   const [desktopCloudTasks, setDesktopCloudTasks] = useState<TaskChatEntry[]>([]);
@@ -666,15 +662,13 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     },
     [],
   );
-  const [searchQuery, setSearchQuery] = useState('');
   const [activeSection, setActiveSection] = useState<ActiveSection>(getInitialSection);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [previewTaskId, setPreviewTaskId] = useState<string | null>(null);
   const [stickToBottom, setStickToBottom] = useState(true);
   const [composerHeight, setComposerHeight] = useState(76);
   const [settingsMounted, setSettingsMounted] = useState(() => {
     const initial = getInitialSection();
-    return initial !== 'chat' && initial !== 'tasks';
+    return initial !== 'chat';
   });
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -691,8 +685,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const settingsTopFadeRef = useRef<HTMLDivElement | null>(null);
   const lastSettingsFadeRef = useRef<{ top: string; topEl?: HTMLElement | null }>({ top: '' });
   const settingsScrollRef = useRef<HTMLDivElement | null>(null);
-  const tasksScrollRef = useRef<HTMLDivElement | null>(null);
-  const taskDetailScrollRef = useRef<HTMLDivElement | null>(null);
   const handleSettingsScrollTop = useCallback((scrollTop: number) => {
     updateTopFade(scrollTop, settingsTopFadeRef.current, lastSettingsFadeRef.current);
   }, []);
@@ -768,11 +760,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         ? tasks.find((t) => t.id === previewTaskId || t.taskId === previewTaskId) ?? null
         : null,
     [tasks, previewTaskId],
-  );
-
-  const selectedTask = useMemo(
-    () => (selectedTaskId ? tasks.find((t) => t.id === selectedTaskId) ?? null : null),
-    [tasks, selectedTaskId],
   );
 
   // Desktop calls run in a hidden window, so their failures arrive with the chat state.
@@ -855,9 +842,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
   const selectSection = useCallback(
     (next: ActiveSection) => {
-      setSelectedTaskId(null);
       setActiveSection(next);
-      if (next !== 'chat' && next !== 'tasks') {
+      if (next !== 'chat') {
         setSettingsMounted(true);
       } else if (next === 'chat' && !isMobileWeb) {
         requestAnimationFrame(() => inputRef.current?.focus());
@@ -1039,7 +1025,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     if (!bridge) return;
 
     const focusComposer = () => {
-      if (activeSection === 'chat' && !selectedTaskId) {
+      if (activeSection === 'chat') {
         inputRef.current?.focus();
         requestAnimationFrame(() => inputRef.current?.focus());
       }
@@ -1080,12 +1066,10 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
     const offChat = bridge.onChatUpdated((next) => setChatState(next));
     const offFocus = bridge.onComposerFocus(() => {
-      setSelectedTaskId(null);
       setActiveSection('chat');
       requestAnimationFrame(() => inputRef.current?.focus());
     });
     const offDraft = bridge.onChatDraft((d) => {
-      setSelectedTaskId(null);
       setActiveSection('chat');
       setDraft(d.text);
       setAttachments([...d.attachments]);
@@ -1446,11 +1430,11 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     });
   }, [bridge, activeSection]);
 
-  // Idle-prefetch Settings and TaskDetailView chunks after initial paint so screen switches feel instant.
+  // Idle-prefetch Settings and task preview chunks after initial paint so screen switches feel instant.
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadSettingsPage();
-      void loadTaskDetailView();
+      void loadTaskPreviewModal();
     }, 1_500);
     return () => window.clearTimeout(timer);
   }, []);
@@ -1549,7 +1533,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   // Keep chat scrolled to bottom before paint when entering chat (e.g. returning from Settings)
   // or when content changes while stickToBottom is active.
   useLayoutEffect(() => {
-    const isChatVisible = activeSection === 'chat' && !selectedTask;
+    const isChatVisible = activeSection === 'chat';
     const justEnteredChat = isChatVisible && !wasChatVisibleRef.current;
     wasChatVisibleRef.current = isChatVisible;
 
@@ -1583,29 +1567,23 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     pendingConfirmations,
     inputRequests,
     tasks,
-    selectedTask,
     composerHeight,
     activeSection,
     snapChatToBottom,
   ]);
 
-  // Sync the Settings/Tasks top fade before paint when switching sections or returning from Chat.
+  // Sync the Settings top fade before paint when switching sections or returning from Chat.
   useLayoutEffect(() => {
-    if (activeSection === 'chat' && !selectedTask) {
+    if (activeSection === 'chat') {
       lastSettingsFadeRef.current = { top: '' };
       return;
     }
-    const activeScroller = selectedTask
-      ? taskDetailScrollRef.current
-      : activeSection === 'tasks'
-        ? tasksScrollRef.current
-        : settingsScrollRef.current;
-    updateTopFade(activeScroller?.scrollTop ?? 0, settingsTopFadeRef.current, lastSettingsFadeRef.current);
-  }, [activeSection, selectedTask]);
+    updateTopFade(settingsScrollRef.current?.scrollTop ?? 0, settingsTopFadeRef.current, lastSettingsFadeRef.current);
+  }, [activeSection]);
 
   // Observe composer + thread content size for dynamic bottom padding & auto-scroll
   useEffect(() => {
-    if (activeSection !== 'chat' || selectedTask) return;
+    if (activeSection !== 'chat') return;
     const viewport = viewportRef.current;
     const content = threadContentRef.current;
     const composerWrap = composerWrapRef.current;
@@ -1628,7 +1606,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     if (composerWrap) ro.observe(composerWrap);
 
     return () => ro.disconnect();
-  }, [activeSection, selectedTask, snapChatToBottom]);
+  }, [activeSection, snapChatToBottom]);
 
   const handleSubmit = async (
     overrideText?: string,
@@ -1924,32 +1902,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     addFiles(files);
   };
 
-  const handlePauseTask = async (task: TaskChatEntry) => {
-    if (!task.taskId) return;
-    try {
-      await api(`/v1/tasks/${encodeURIComponent(task.taskId)}/pause`, { method: 'POST', body: '{}' });
-      const nowTs = Date.now();
-      const patch = (entry: TaskChatEntry): TaskChatEntry =>
-        entry.taskId === task.taskId
-          ? {
-              ...entry,
-              status: 'paused',
-              pauseKind: 'user',
-              pauseMessage: 'Paused by you. Resume whenever you are ready.',
-              pausedAt: nowTs,
-              updatedAt: nowTs,
-            }
-          : entry;
-      setDesktopCloudTasks((prev) => prev.map(patch));
-      setChatState((prev) => ({
-        ...prev,
-        entries: prev.entries.map((e) => (e.kind === 'task' ? patch(e) : e)),
-      }));
-    } catch (err) {
-      notify.error(err instanceof Error ? err.message : 'Could not pause task.');
-    }
-  };
-
   const handleResumeTask = async (task: TaskChatEntry, message?: string) => {
     if (!task.taskId) return;
     try {
@@ -2015,36 +1967,26 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   };
 
   const handleCancelTask = async (task: TaskChatEntry) => {
-    if (bridge) {
-      const isLocalEntry = chatState.entries.some((e) => e.kind === 'task' && e.id === task.id);
-      if (isLocalEntry) {
-        await bridge.cancelChatTask(task.id);
-        return;
-      }
-      if (task.taskId) {
-        await api(`/v1/tasks/${encodeURIComponent(task.taskId)}/cancel`, { method: 'POST', body: '{}' }).catch(
-          () => undefined,
-        );
-        setDesktopCloudTasks((prev) =>
-          prev.map((entry) =>
-            entry.id === task.id
-              ? { ...entry, status: 'cancelled', finishedAt: Date.now(), updatedAt: Date.now() }
-              : entry,
-          ),
-        );
-      }
+    if (bridge && chatState.entries.some((e) => e.kind === 'task' && e.id === task.id)) {
+      await bridge.cancelChatTask(task.id);
       return;
     }
-    await api(`/v1/tasks/${encodeURIComponent(task.taskId)}/cancel`, { method: 'POST', body: '{}' }).catch(
-      () => undefined,
-    );
+    try {
+      await api(`/v1/tasks/${encodeURIComponent(task.taskId)}/cancel`, { method: 'POST', body: '{}' });
+    } catch (err) {
+      // Never show it as stopped when she may still be working.
+      notify.error('Could not stop the task', {
+        description: err instanceof Error ? err.message : 'Try again in a moment.',
+      });
+      return;
+    }
+    const now = Date.now();
+    const patch = (entry: TaskChatEntry): TaskChatEntry =>
+      entry.id === task.id ? { ...entry, status: 'cancelled', finishedAt: now, updatedAt: now } : entry;
+    setDesktopCloudTasks((prev) => prev.map(patch));
     setChatState((prev) => ({
       ...prev,
-      entries: prev.entries.map((entry) =>
-        entry.id === task.id && entry.kind === 'task'
-          ? { ...entry, status: 'cancelled', finishedAt: Date.now(), updatedAt: Date.now() }
-          : entry,
-      ),
+      entries: prev.entries.map((e) => (e.kind === 'task' ? patch(e) : e)),
     }));
   };
 
@@ -2074,8 +2016,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     [bridge],
   );
 
-  const isSettingsView = !selectedTask && activeSection !== 'chat' && activeSection !== 'tasks';
-  const navCurrent = selectedTask ? 'tasks' : activeSection;
+  const isSettingsView = activeSection !== 'chat';
   const connectionsAttention =
     mcpAuthRequired.length > 0
       ? `${mcpAuthRequired.map((c) => c.name).join(', ')} need${mcpAuthRequired.length === 1 ? 's' : ''} sign-in`
@@ -2091,7 +2032,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     });
   }, []);
 
-  const activeTaskCount = useMemo(() => tasks.filter((t) => isTaskActive(t.status)).length, [tasks]);
   const chatPausedTasks = useMemo(() => {
     const pendingInputIds = new Set(
       inputRequests.filter((r) => r.status === 'pending').map((r) => r.id),
@@ -2134,61 +2074,19 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
             isMobileWeb ? 'pt-[env(safe-area-inset-top)]' : ''
           }`}
         >
-          {/* Non-chat shell (Tasks / Settings): floating top tabs + Chat-identical top fade & blur */}
-          <div className={navCurrent !== 'chat' ? 'relative flex min-h-0 flex-1 flex-col' : 'hidden'}>
+          {/* Non-chat shell (Settings): floating top tabs + Chat-identical top fade & blur */}
+          <div className={isSettingsView ? 'relative flex min-h-0 flex-1 flex-col' : 'hidden'}>
             <div ref={settingsTopFadeRef} className="chat-top-fade settings-top-fade" aria-hidden="true">
               <FadeLayers />
             </div>
 
             <SectionTabs
-              current={navCurrent}
-              activeTaskCount={activeTaskCount}
+              current={activeSection}
               connectionsAttention={connectionsAttention}
               onSelect={(section: AppNavSection) => selectSection(section)}
               windowChrome={isDesktop}
               windowsChrome={isWindowsDesktop}
             />
-
-            {/* Task detail view */}
-            {selectedTask ? (
-              <Suspense fallback={<div className="flex flex-1 items-center justify-center text-[13px] text-[var(--muted)]">Loading…</div>}>
-                <TaskDetailView
-                  task={selectedTask}
-                  taskInputs={inputRequests}
-                  computerTargetLabel={computerTargetLabel}
-                  scrollRef={taskDetailScrollRef}
-                  onScrollTopChange={handleSettingsScrollTop}
-                  onBack={() => {
-                    setSelectedTaskId(null);
-                    setActiveSection('tasks');
-                  }}
-                  onPause={(t) => void handlePauseTask(t as TaskChatEntry)}
-                  onResume={(t, msg) => void handleResumeTask(t as TaskChatEntry, msg)}
-                  onInputResolved={handleInputResolved}
-                  onCancel={() => void handleCancelTask(selectedTask)}
-                  onOpenPreview={(t) => setPreviewTaskId(t.id)}
-                  onOpenExternal={(url) => {
-                    if (bridge?.openExternal) void bridge.openExternal(url);
-                    else window.open(url, '_blank', 'noopener,noreferrer');
-                  }}
-                />
-              </Suspense>
-            ) : null}
-
-            {/* Tasks list page (accessible from top rail) */}
-            {!selectedTask && activeSection === 'tasks' ? (
-              <TasksPage
-                tasks={tasks}
-                searchQuery={searchQuery}
-                onSearchQueryChange={setSearchQuery}
-                computerTargetLabel={computerTargetLabel}
-                scrollRef={tasksScrollRef}
-                onScrollTopChange={handleSettingsScrollTop}
-                onSelectTask={(taskId) => setSelectedTaskId(taskId)}
-                onResumeTask={(task) => void handleResumeTask(task as TaskChatEntry)}
-                onCancelTask={(task) => void handleCancelTask(task as TaskChatEntry)}
-              />
-            ) : null}
 
             {/* Embedded Settings sections (General / Connections / Vault) */}
             {settingsMounted && activeUser ? (
@@ -2198,9 +2096,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                     user={activeUser}
                     scrollRef={settingsScrollRef}
                     onScrollTopChange={handleSettingsScrollTop}
-                    embeddedSection={
-                      activeSection === 'chat' || activeSection === 'tasks' ? 'general' : activeSection
-                    }
+                    embeddedSection={activeSection === 'chat' ? 'general' : activeSection}
                     onUserUpdated={(next) => {
                       if (isDesktop) setDesktopUser(next);
                       onUserUpdated?.(next);
@@ -2275,7 +2171,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           </div>
 
           {/* Chat view */}
-          {!selectedTask && activeSection === 'chat' ? (
+          {activeSection === 'chat' ? (
             <div className="relative flex min-h-0 flex-1 flex-col">
               <div ref={topFadeRef} className="chat-top-fade" aria-hidden="true">
                 <FadeLayers />
@@ -2375,7 +2271,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                               afterCall={afterCall}
                               animate={shouldAnimate}
                               onClick={(t) => setPreviewTaskId(t.id)}
-                              onOpenTask={(t) => setSelectedTaskId(t.id)}
+                              onStop={(t) => handleCancelTask(t as TaskChatEntry)}
                             />
                           );
                         } else if (entry.kind === 'input_request' || entry.kind === 'mcp_request') {
@@ -2492,7 +2388,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                 pauseMessage={task.pauseMessage}
                                 onResume={(msg) => handleResumeTask(task, msg)}
                                 onCancel={() => handleCancelTask(task)}
-                                onOpenTask={() => setSelectedTaskId(task.id)}
+                                {...(taskHasScreen(task) ? { onView: () => setPreviewTaskId(task.id) } : {})}
                               />
                             </div>
                           ))}
@@ -2671,7 +2567,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
       {/* An open thread takes the drop into its own composer. */}
       {activeThread ? null : (
-        <ImageDropZone enabled={activeSection === 'chat' && !selectedTask} onDrop={addFiles} />
+        <ImageDropZone enabled={activeSection === 'chat'} onDrop={addFiles} />
       )}
 
       {activeThread ? (
@@ -2692,7 +2588,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
       {/* Same nav on web and desktop (mirrored to top-left on Windows for native top-right caption buttons). */}
       <AppNav
-        current={navCurrent}
+        current={activeSection}
         connectionsAttention={connectionsAttention}
         user={activeUser}
         onSelect={(section: AppNavSection) => selectSection(section)}
@@ -2732,7 +2628,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 Update
               </button>
             ) : null}
-            {navCurrent === 'chat' ? (
+            {activeSection === 'chat' ? (
               <button
                 type="button"
                 onClick={handleToggleCall}
@@ -2756,10 +2652,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           <TaskPreviewModal
             task={previewTask}
             onClose={() => setPreviewTaskId(null)}
-            onOpenDetails={(t) => {
-              setSelectedTaskId(t.id);
-              setActiveSection('tasks');
-            }}
+            onStop={() => handleCancelTask(previewTask)}
             onOpenExternal={(url) => {
               if (bridge?.openExternal) void bridge.openExternal(url);
               else window.open(url, '_blank', 'noopener,noreferrer');

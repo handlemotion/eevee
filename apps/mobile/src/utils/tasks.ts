@@ -38,22 +38,4 @@ export function imageSource(content: string, mimeType?: string | null): string {
   return /^(data:|https?:)/.test(content) ? content : `data:${mimeType ?? 'image/png'};base64,${content}`;
 }
 
-export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
-  queued: 'Queued',
-  provisioning: 'Starting',
-  running: 'Running',
-  paused: 'Waiting',
-  completed: 'Completed',
-  failed: 'Failed',
-  cancelled: 'Cancelled',
-};
-
 export type Tone = 'ok' | 'warn' | 'err' | 'idle';
-
-export function taskTone(task: Pick<CloudTask, 'status'>): Tone {
-  const status = taskStatus(task);
-  if (status === 'completed') return 'ok';
-  if (status === 'failed') return 'err';
-  if (status === 'cancelled') return 'idle';
-  return 'warn';
-}

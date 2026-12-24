@@ -11,6 +11,7 @@ import {
   REPLY_THREAD,
   TASK_PILL,
   taskHasScreen,
+  taskStatusLine,
   type ChatFileAttachment,
   type ReplyConnectorMode,
   type ReplyTo,
@@ -22,6 +23,7 @@ import {
 import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
 import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
+import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
 import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
 import { useHold } from './MessageMenu.js';
 import { MorphBubble } from './MorphBubble.js';
@@ -31,7 +33,9 @@ import { StatusDot } from './Primitives.js';
 import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './ReplyConnector.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS } from './SmoothHeight.js';
 import { SmoothResize } from './SmoothResize.js';
+import { StopTaskButton } from './StopTaskButton.js';
 import { TaskOrbShader } from './TaskOrbShader.js';
+import { TaskSteps } from './TaskSteps.js';
 
 const artifactImageCache = new Map<string, string>();
 
@@ -495,6 +499,9 @@ function InlineTaskPreviewScreen({
   );
 }
 
+/** The open steps card: as wide as a chat card, inside its 1px border. */
+const STEPS_WIDTH_CLASS = 'w-[min(378px,calc(100vw-2rem))]';
+
 /** Shared by the pill and the invisible copy that sizes it. The insets include its 1px border. */
 function taskPillStyle(isRunning: boolean) {
   return {
@@ -514,19 +521,17 @@ export const TaskBubble = memo(function TaskBubble({
   afterCall,
   animate,
   onClick,
-  onOpenTask,
+  onStop,
 }: {
   entry: TaskBubbleEntry;
   isRun: boolean;
   afterCall: boolean;
   animate?: boolean;
   onClick: (entry: TaskBubbleEntry) => void;
-  /** Opens the task itself, for tasks with no screen to preview. */
-  onOpenTask: (entry: TaskBubbleEntry) => void;
+  onStop: (entry: TaskBubbleEntry) => Promise<void> | void;
 }) {
-  const [expandRequested, setInlineExpanded] = useState(false);
+  const [inlineExpanded, setInlineExpanded] = useState(false);
   const hasScreen = taskHasScreen(entry);
-  const inlineExpanded = expandRequested && hasScreen;
   // Keep the preview card surface & overlay mounted while shrinking back to pill size
   // so shrink is 100% symmetric with grow (never vanishes on frame 1).
   const [keepSurfaceMounted, setKeepSurfaceMounted] = useState(false);
@@ -538,6 +543,23 @@ export const TaskBubble = memo(function TaskBubble({
   );
 
   const showExpandedSurface = inlineExpanded || keepSurfaceMounted;
+  // The full-screen view has the steps of a task with a screen. One without opens into them here.
+  const { task: progress } = useTaskProgress(entry, showExpandedSurface && !hasScreen);
+  const steps = progress.steps ?? [];
+  const showStatusLine = steps.length === 0 || progress.status === 'failed' || progress.status === 'paused';
+  useEffect(() => {
+    if (!hasScreen) setInlineExpanded(false);
+  }, [hasScreen]);
+  const stepsBody = hasScreen ? null : (
+    <div className="flex flex-col gap-2.5 px-4 pt-4 pb-[68px]" data-testid={`task-steps-${entry.taskId}`}>
+      {steps.length > 0 ? <TaskSteps steps={steps} active={isTaskActive(progress.status)} /> : null}
+      {showStatusLine ? (
+        <p className="m-0 line-clamp-4 text-[13px] leading-[1.4] break-words text-white/60">{taskStatusLine(progress)}</p>
+      ) : null}
+    </div>
+  );
+
+  const surfaceClass = hasScreen ? 'bg-[var(--canvas-bg)]' : 'bg-[#0d0d0f]';
 
   const handleExpandInline = () => {
     setKeepSurfaceMounted(true);
@@ -589,8 +611,8 @@ export const TaskBubble = memo(function TaskBubble({
           showExpandedSurface
             ? `${CHAT_CARD_WIDTH_CLASS} border transition-[border-color,border-radius,background-color] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
                 inlineExpanded
-                  ? 'rounded-[16px] border-[var(--card-border)] bg-[var(--canvas-bg)]'
-                  : 'rounded-[23px] border-transparent bg-[var(--canvas-bg)]'
+                  ? `rounded-[16px] border-[var(--card-border)] ${surfaceClass}`
+                  : `rounded-[23px] border-transparent ${surfaceClass}`
               }`
             : 'max-w-[86%] rounded-[23px] border border-transparent bg-transparent sm:max-w-[80%]'
         }
@@ -603,7 +625,11 @@ export const TaskBubble = memo(function TaskBubble({
                   inlineExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'
                 }`}
               >
-                <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
+                {hasScreen ? (
+                  <InlineTaskPreviewScreen entry={entry} onExpandBig={() => onClick(entry)} />
+                ) : (
+                  <div className={STEPS_WIDTH_CLASS}>{stepsBody}</div>
+                )}
               </div>
             ) : null}
 
@@ -618,16 +644,21 @@ export const TaskBubble = memo(function TaskBubble({
                 title={inlineExpanded ? undefined : formatClock(entry.createdAt)}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (!hasScreen) onOpenTask(entry);
-                  else if (inlineExpanded) onClick(entry);
-                  else handleExpandInline();
+                  if (!inlineExpanded) handleExpandInline();
+                  else if (hasScreen) onClick(entry);
+                  else setInlineExpanded(false);
                 }}
+                aria-expanded={inlineExpanded}
                 data-testid={`task-pill-${entry.taskId}`}
                 style={taskPillStyle(isRunning)}
-                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center overflow-hidden rounded-full text-left font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${inlineExpanded ? 'max-w-[calc(100%-52px)]' : 'max-w-full'}`}
+                className={`eevee-task-pill pointer-events-auto group relative inline-flex cursor-pointer items-center overflow-hidden rounded-full text-left font-medium text-white transition-[max-width,background-color,transform] duration-200 active:scale-[0.985] ${inlineExpanded ? 'min-w-0' : 'max-w-full'}`}
               >
                 {pillContent}
               </button>
+
+              {inlineExpanded && !hasScreen && isTaskActive(progress.status) ? (
+                <StopTaskButton size={44} onStop={() => onStop(entry)} />
+              ) : null}
 
               {showExpandedSurface ? (
                 <button
@@ -661,9 +692,11 @@ export const TaskBubble = memo(function TaskBubble({
         {inlineExpanded ? (
           <div
             aria-hidden="true"
-            className="aspect-[16/10] w-[min(440px,calc(100vw-2rem))]"
+            className={hasScreen ? 'aspect-[16/10] w-[min(440px,calc(100vw-2rem))]' : `invisible ${STEPS_WIDTH_CLASS}`}
             data-testid={`task-inline-card-${entry.taskId}`}
-          />
+          >
+            {stepsBody}
+          </div>
         ) : (
           <div
             aria-hidden="true"

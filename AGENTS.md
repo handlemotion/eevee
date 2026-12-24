@@ -13,8 +13,10 @@
 - A reply quotes the message it answers inside its own bubble. The quote is stored in `meta.replyTo` and reaches the model through `withReplyContext` (`packages/shared/src/chat-reply.ts`).
 
 ## App Shell
-- The main page is just the chat: no nav rail or bottom bar. The avatar (top right) opens Settings, whose pages (General, Tasks, Connections, Vault) show as horizontal tabs along the top; the back arrow or the avatar returns to the chat.
+- The main page is just the chat: no nav rail or bottom bar. The avatar (top right) opens Settings, whose pages (General, Connections, Vault) show as horizontal tabs along the top; the back arrow or the avatar returns to the chat.
 - Memory has no page: Eevee manages it in the background.
+- Tasks have no page either. A task lives in the chat as a pill that opens into its live screen; opening that shows the steps and Stop (full screen on web and desktop, in the same card on iPhone). Never stack the screen and the steps in one chat card. A task with no screen (on the user's own computer) opens straight into its steps. Do not add a task list or detail page. Eevee finds, pauses, resumes and cancels tasks through her tools.
+- Eevee decides which of a task's files reach the chat (the `SEND:` line in `apps/server/src/tasks/completion-reply.ts`, or `send_task_attachment` later). Long results go as a document. The user has no other way to see them.
 - Web and desktop render the same `EeveeShell` and must look the same. Do not fork the layout on `isDesktop`; desktop may only add window chrome (the draggable title strip and the update pill). Change the shell once, for both.
 
 ## Every Surface: Web, Desktop And iPhone

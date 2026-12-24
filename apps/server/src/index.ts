@@ -34,11 +34,14 @@ import {
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import {
+  artifactChatFile,
   getTaskArtifact,
   getTaskArtifactRaw,
   listArtifactCountsByTask,
+  listSentArtifactIds,
   listTaskArtifacts,
   saveTaskArtifact,
+  saveTaskReport,
   upsertTaskArtifacts,
 } from './tasks/artifacts.js';
 import { reportTaskCompletionToChat } from './tasks/completion-reply.js';
@@ -2484,13 +2487,16 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
     existing?.status !== 'cancelled'
   ) {
     try {
-      const savedArtifacts =
+      const [saved, sent] =
         status === 'completed'
-          ? await listTaskArtifacts(c.env, user.id, taskId).catch(() => [])
-          : [];
-      const images = savedArtifacts
+          ? await Promise.all([
+              listTaskArtifacts(c.env, user.id, taskId).catch(() => []),
+              listSentArtifactIds(c.env, user.id, taskId).catch(() => new Set<string>()),
+            ])
+          : [[], new Set<string>()];
+      const unsent = saved.filter((a) => !sent.has(a.id));
+      const images = unsent
         .filter((a) => a.kind === 'image')
-        .slice(0, 4)
         .map((a) => ({
           id: a.id,
           title: a.title,
@@ -2498,17 +2504,13 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
           taskId,
           artifactId: a.id,
         }));
-      const files = savedArtifacts
-        .filter((a) => a.kind === 'file' || a.mimeType === 'application/pdf')
-        .slice(0, 4)
-        .map((a) => ({
-          id: a.id,
-          title: a.title,
-          mimeType: a.mimeType || 'application/octet-stream',
-          ...(typeof a.sizeBytes === 'number' ? { sizeBytes: a.sizeBytes } : {}),
-          taskId,
-          artifactId: a.id,
-        }));
+      // Files and PDFs first: when Eevee makes no choice, only the first few are sent.
+      const isFile = (a: (typeof unsent)[number]) => a.kind === 'file' || a.mimeType === 'application/pdf';
+      const files = [
+        ...unsent.filter(isFile),
+        ...unsent.filter((a) => a.kind !== 'image' && !isFile(a)),
+      ].map(artifactChatFile);
+      const longResult = status === 'completed' && parsed.result.trim().length > 700;
       const notifyRes = await reportTaskCompletionToChat({
         env: c.env,
         userId: user.id,
@@ -2523,6 +2525,7 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
         resumeCount: currentRuntime?.resumeCount ?? 0,
         ...(images.length > 0 ? { images } : {}),
         ...(files.length > 0 ? { files } : {}),
+        ...(longResult ? { saveReport: () => saveTaskReport(c.env, user.id, taskId) } : {}),
       });
       completionNotified = notifyRes.posted;
     } catch {

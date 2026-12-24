@@ -1,5 +1,4 @@
 import { IconArrowLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowLeft';
-import { IconChecklist } from '@central-icons-react/round-filled-radius-2-stroke-2/IconChecklist';
 import { IconKeyhole2 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconKeyhole2';
 import { IconPuzzle } from '@central-icons-react/round-filled-radius-2-stroke-2/IconPuzzle';
 import { IconSettingsGear1 } from '@central-icons-react/round-filled-radius-2-stroke-2/IconSettingsGear1';
@@ -7,7 +6,7 @@ import type { ReactNode } from 'react';
 import type { SessionUser } from '../api.js';
 import { StatusDot, UserAvatar } from './Primitives.js';
 
-export type AppNavSection = 'chat' | 'tasks' | 'connections' | 'vault' | 'general';
+export type AppNavSection = 'chat' | 'connections' | 'vault' | 'general';
 
 /**
  * The shell has no nav rail: the main page is just the chat. The avatar (top right) opens the
@@ -115,7 +114,7 @@ function Tab({ label, title, active, onClick, children, badge }: TabProps) {
   );
 }
 
-function tabIcon(Icon: typeof IconChecklist, active: boolean) {
+function tabIcon(Icon: typeof IconSettingsGear1, active: boolean) {
   return (
     <Icon
       size={16}
@@ -130,14 +129,12 @@ function tabIcon(Icon: typeof IconChecklist, active: boolean) {
 /** Settings pages as horizontal tabs along the top, with a way back to the chat. */
 export function SectionTabs({
   current,
-  activeTaskCount,
   connectionsAttention,
   onSelect,
   windowChrome = false,
   windowsChrome = false,
 }: {
   current: string;
-  activeTaskCount: number;
   connectionsAttention: string | null;
   onSelect: (section: AppNavSection) => void;
   windowChrome?: boolean;
@@ -168,14 +165,6 @@ export function SectionTabs({
         </button>
         <Tab label="General" active={current === 'general'} onClick={() => onSelect('general')}>
           {tabIcon(IconSettingsGear1, current === 'general')}
-        </Tab>
-        <Tab
-          label="Tasks"
-          active={current === 'tasks'}
-          onClick={() => onSelect('tasks')}
-          badge={activeTaskCount > 0 ? <StatusDot tone="connected" /> : null}
-        >
-          {tabIcon(IconChecklist, current === 'tasks')}
         </Tab>
         <Tab
           label="Connections"
