@@ -18,6 +18,7 @@ export { IconTelevision as TvIcon } from '@central-icons-react-native/round-fill
 
 export { IconArrowCornerUpLeft as ReplyIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
 export { IconArrowDown as ArrowDownIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowDown';
+export { IconArrowInbox as DownloadIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowInbox';
 export { IconArrowRight as ArrowRightIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowRight';
 export { IconArrowUp as ArrowUpIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconArrowUp';
 export { IconCheckmark2Small as CheckIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconCheckmark2Small';

@@ -20,7 +20,7 @@ import { api, API_URL, authHeaders, errorMessage } from '@/api/client';
 import { useToast } from '@/providers/toast';
 import { fonts, useTheme } from '@/theme';
 import { parseMarkdown } from '@/utils/chat-text';
-import { FileIcon } from './icons';
+import { DownloadIcon, FileIcon } from './icons';
 import { Txt } from './kit';
 import { PressableScale } from './pressable-scale';
 import { RichText } from './rich-text';
@@ -285,7 +285,28 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
         </Txt>
       </View>
 
-      {busy ? <ActivityIndicator size="small" color={colors.muted} /> : null}
+      {archive ? (
+        // Part of the row, which is the button: it fills while the row is pressed, as on hover on the web.
+        <View
+          style={{
+            width: 32,
+            height: 32,
+            marginRight: -8,
+            borderRadius: 16,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: pressed ? colors.btnBg : 'transparent',
+          }}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={colors.muted} />
+          ) : (
+            <DownloadIcon size={18} color={pressed ? colors.ink : colors.muted} />
+          )}
+        </View>
+      ) : busy ? (
+        <ActivityIndicator size="small" color={colors.muted} />
+      ) : null}
     </PressableScale>
   );
 }

@@ -1,5 +1,6 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
 import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
+import { IconArrowInbox } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowInbox';
 import {
   CHAT_IMAGE_MAX_HEIGHT,
   deriveTaskTitle,
@@ -221,6 +222,15 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
         <MiddleTruncate text={displayTitle} className="text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]" />
         <span className="truncate text-[12px] leading-[1.3] text-[var(--muted)] tabular-nums">{metaText}</span>
       </span>
+      {archive ? (
+        // Looks like a ghost button; the click is the row's own download link.
+        <span
+          aria-hidden="true"
+          className="-mr-2 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--btn-bg)] hover:text-[var(--ink)]"
+        >
+          <IconArrowInbox size={18} />
+        </span>
+      ) : null}
     </a>
   );
 
