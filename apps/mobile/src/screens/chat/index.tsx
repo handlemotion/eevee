@@ -49,7 +49,10 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   // The list is inverted: the newest row is first, and "top" padding sits at the bottom of the screen.
   const rows = toRows(buildTimeline(chat.entries, tasks, inputs, chat.hasMore)).reverse();
   const askedTaskIds = new Set(inputs.filter((r) => r.status === 'pending').map((r) => r.taskId));
-  const paused = tasks.filter((t) => taskStatus(t) === 'paused' && !askedTaskIds.has(t.id));
+  // An 'action' pause is a question Eevee already asked in a message; the user answers it in the chat.
+  const paused = tasks.filter(
+    (t) => taskStatus(t) === 'paused' && t.pauseKind !== 'action' && !askedTaskIds.has(t.id),
+  );
   const isEmpty = chat.load.status === 'ready' && rows.length === 0 && paused.length === 0;
   const bottomInset = Math.max(insets.bottom, GAP);
 

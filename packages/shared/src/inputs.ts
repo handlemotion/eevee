@@ -123,6 +123,8 @@ export interface PaymentApprovalMeta {
   failureReason?: string | null;
   /** Epoch ms when payment was confirmed paid. */
   paidAt?: number | null;
+  /** The work ended without learning whether the approved charge went through. */
+  unconfirmed?: boolean;
 }
 
 /** Extracts a normalized lowercase hostname (without leading `www.`) from an http(s) URL. */
@@ -167,6 +169,34 @@ export function resolvePaymentStatus(
     return payment.paymentStatus;
   }
   return requestStatus === 'provided' ? 'paid' : 'pending';
+}
+
+const UNCONFIRMED_AFTER_MS = 60 * 60_000;
+
+/** True once an approved charge can no longer be in progress but nobody reported how it ended. */
+export function isPaymentUnconfirmed(payment: PaymentApprovalMeta | null | undefined, now = Date.now()): boolean {
+  if (payment?.paymentStatus !== 'approved' && payment?.paymentStatus !== 'awaiting_bank') return false;
+  return (
+    payment.unconfirmed === true ||
+    (typeof payment.grantExpiresAt === 'number' && payment.grantExpiresAt + UNCONFIRMED_AFTER_MS < now)
+  );
+}
+
+/** Only passwords, keys and card numbers are worth keeping in Vault. Codes expire and contact details are not secret. */
+export function canSaveInputToVault(fields: readonly InputField[]): boolean {
+  return fields.some((f) => f.kind === 'secret');
+}
+
+/** Why a request must be asked as a normal chat message instead of a secure card, or null when a card is right. */
+export function plainChatInputReason(title: string, fields: readonly InputField[]): string | null {
+  const words = [title, ...fields.flatMap((f) => [f.name, f.label])].join(' ');
+  if (/captcha/i.test(words) && !/key/i.test(words)) {
+    return 'A CAPTCHA is not a secret, so it never goes in a secure card. Read it yourself first. If you really cannot, send its picture to the chat and ask for the letters in a normal message.';
+  }
+  if (!fields.some((f) => f.kind === 'secret' || f.kind === 'otp')) {
+    return 'Nothing here is secret (emails, phone numbers, names and addresses are not), so no secure card. Ask for it in one short normal chat message instead. Inside a task: eevee-task pause --message "<your question>".';
+  }
+  return null;
 }
 
 /** Public view of a secure input or payment approval request: never carries raw values. */

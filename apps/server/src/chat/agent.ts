@@ -377,12 +377,12 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'request_secure_input',
       description:
-        'Show a secure inline form in chat to collect sensitive info (login credentials, password, payment card, API key, or one-time code) without raw values ever entering chat history or model context. Sealed values can then be passed directly into delegate_task.',
+        'Show a secure inline form in chat to collect sensitive info (password, login, payment card, API key, or one-time code) without raw values ever entering chat history or model context. Sealed values can then be passed directly into delegate_task. NEVER for things that are not secret (email or phone alone, name, address, CAPTCHA letters): ask for those in a normal message.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
-          title: { type: 'string', description: 'Short card heading, e.g. "Google sign-in" or "Billing card".' },
-          description: { type: 'string', description: 'Brief 1-line explanation of why this is needed.' },
+          title: { type: 'string', description: 'Card heading, 2 to 4 words, e.g. "Google sign-in" or "Billing card".' },
+          description: { type: 'string', description: 'Why it is needed, at most 8 words. Shown on the card.' },
           fields: {
             type: 'array',
             description: '1 to 8 fields to collect.',
@@ -490,7 +490,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         type: 'object',
         properties: {
           title: { type: 'string', description: TASK_TITLE_GUIDANCE },
-          task: { type: 'string', description: 'Clear, self-contained instruction for the agent.' },
+          task: { type: 'string', description: 'Clear, self-contained instruction for the agent. Include what you already know that a form may ask for (phone number, full name, address, account numbers) so it never has to ask the user.' },
           target: {
             type: 'string',
             enum: ['auto', 'cloud', 'computer'],
@@ -761,7 +761,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
             requestId: req.id,
             status: req.status,
             refs: req.fields.map((f) => secretRef(f.name)),
-            note: 'A secure input form is now displayed inline in chat. Ask the user briefly to fill it in — raw values stay sealed and will be passed safely to delegated tasks.',
+            note: 'A secure input form is now displayed inline in chat. It already says what is needed and why, so do not repeat any of that: reply with 6 words or fewer (e.g. "need your login for this").',
           };
         } catch (err) {
           return {
@@ -794,7 +794,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
             merchant: req.payment?.merchant,
             amount: req.payment?.amount,
             hasSavedCards: (req.payment?.availableCards?.length ?? 0) > 0,
-            note: 'A standardized payment approval card is now shown inline in chat. Ask the user briefly to approve it — card details stay sealed and never enter chat or the worker.',
+            note: 'A standardized payment approval card is now shown inline in chat. It already shows the merchant, amount and details, so do not repeat any of that: reply with 6 words or fewer (e.g. "ready when you are").',
           };
         } catch (err) {
           return {

@@ -11,6 +11,7 @@ import {
   INPUT_NAME,
   isHttpsUrl,
   isPaymentHostAllowed,
+  plainChatInputReason,
   MAX_INPUT_DESCRIPTION,
   MAX_INPUT_TITLE,
   MAX_INPUT_VALUE,
@@ -419,6 +420,8 @@ export async function createInputRequest(
 
   const fieldsCheck = validateInputFields(params.fields);
   if (!fieldsCheck.ok) throw new InputError('invalid', fieldsCheck.error);
+  const askInChat = plainChatInputReason(title, fieldsCheck.fields);
+  if (askInChat) throw new InputError('invalid', askInChat);
 
   const linkCheck = validateInputLink(params.link);
   if (!linkCheck.ok) throw new InputError('invalid', linkCheck.error);
@@ -820,6 +823,7 @@ export async function answerInputRequest(
       grantExpiresAt,
       bankName: null,
       failureReason: null,
+      unconfirmed: false,
     };
     const nextPaymentJson = JSON.stringify(nextPayment);
 
@@ -1166,6 +1170,7 @@ export async function confirmTaskPayment(
     grantExpiresAt: now,
     bankName: null,
     failureReason: null,
+    unconfirmed: false,
     ...(receiptNumber ? { receiptNumber } : {}),
     ...(finalAmount ? { finalAmount } : {}),
     paidAt: now,
@@ -1262,6 +1267,37 @@ export async function failTaskPayment(
     request: toView({ ...row, payment_json: nextPaymentJson }),
     revokedCount,
   };
+}
+
+/** The task's approved charge that nobody has reported as paid or failed yet, if there is one. */
+export async function getUnsettledPayment(
+  env: Env,
+  userId: string,
+  taskId: string,
+): Promise<{ requestId: string; merchant: string; amount: string } | null> {
+  const row = await findTaskPaymentRequestRow(env, userId, taskId);
+  const payment = row ? paymentOf(row) : null;
+  if (!row || !payment) return null;
+  const status = resolvePaymentStatus(row.status, payment);
+  if (row.status !== 'provided' || (status !== 'approved' && status !== 'awaiting_bank')) return null;
+  return { requestId: row.id, merchant: payment.merchant, amount: payment.amount };
+}
+
+/** The work ended without saying how the charge went: stop showing it as in progress, and claim nothing. */
+export async function markPaymentUnconfirmed(
+  env: Env,
+  userId: string,
+  taskId: string,
+  requestId: string,
+): Promise<InputRequestView | null> {
+  const row = await findTaskPaymentRequestRow(env, userId, taskId, requestId);
+  const payment = row ? paymentOf(row) : null;
+  if (!row || !payment) return null;
+  const nextPaymentJson = JSON.stringify({ ...payment, unconfirmed: true } satisfies PaymentApprovalMeta);
+  await env.DB.prepare('update input_requests set payment_json = ? where id = ? and user_id = ?')
+    .bind(nextPaymentJson, row.id, userId)
+    .run();
+  return toView({ ...row, payment_json: nextPaymentJson });
 }
 
 /** Checks whether a payment card substitution targeting `targetHost` is permitted under the task's grant. */

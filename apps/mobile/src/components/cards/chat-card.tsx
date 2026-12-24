@@ -1,4 +1,4 @@
-import { MESSAGE_BUBBLE } from '@eevee/shared';
+import { CHAT_CARD_PHONE_MAX_WIDTH, MESSAGE_BUBBLE } from '@eevee/shared';
 import type { ReactNode } from 'react';
 import { View } from 'react-native';
 import { CheckIcon } from '@/components/icons';
@@ -27,8 +27,8 @@ export function ChatCard({
   return (
     <SmoothHeight
       style={{
-        width: '82%',
-        maxWidth: 380,
+        width: '100%',
+        maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
         borderRadius: MESSAGE_BUBBLE.borderRadius,
         borderCurve: 'continuous',
         borderWidth: 1,

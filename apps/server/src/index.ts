@@ -75,7 +75,10 @@ import {
   InputError,
   listAvailableInputNames,
   listInputRequests,
+  getInputRequest,
+  getUnsettledPayment,
   markPaymentAwaitingBank,
+  markPaymentUnconfirmed,
   openSecureInputsForTask,
   recordPaymentAuditEvent,
   type PaymentAuditEventType,
@@ -1144,9 +1147,7 @@ app.post('/v1/task-runtime/:taskId/inputs', async (c) => {
   await broadcastInputRequestUpdated(c.env, auth.userId, req);
 
   if (body.pause !== false) {
-    const pauseMessage = req.description
-      ? `I need your ${req.title.toLowerCase()} (${req.description}).`
-      : `I need your ${req.title.toLowerCase()} to continue.`;
+    const pauseMessage = req.title;
     await taskStub(c.env, auth.userId).fetch('https://task-coordinator/pause', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1191,6 +1192,9 @@ app.post('/v1/task-runtime/:taskId/payment-approval', async (c) => {
     .first<{ sessionId: string }>()
     .catch(() => null);
 
+  // A new charge means the last one is over, even if nobody said how it ended.
+  const earlier = await getUnsettledPayment(c.env, auth.userId, taskId).catch(() => null);
+
   const req = await createPaymentApprovalRequest(c.env, auth.userId, {
     merchant: typeof body.merchant === 'string' ? body.merchant : '',
     merchantUrl: typeof body.merchantUrl === 'string' ? body.merchantUrl : null,
@@ -1206,14 +1210,15 @@ app.post('/v1/task-runtime/:taskId/payment-approval', async (c) => {
     taskId,
     sessionId: taskRow?.sessionId ?? 'web-chat',
   });
+  if (earlier) {
+    const closed = await markPaymentUnconfirmed(c.env, auth.userId, taskId, earlier.requestId).catch(() => null);
+    if (closed) await broadcastInputRequestUpdated(c.env, auth.userId, closed);
+  }
   await broadcastInputRequestUpdated(c.env, auth.userId, req);
 
   if (body.pause !== false) {
     const p = req.payment!;
-    const hasSavedCard = (p.availableCards?.length ?? 0) > 0;
-    const pauseMessage = hasSavedCard
-      ? `ready to pay ${p.amount} at ${p.merchant}${p.description ? ` (${p.description})` : ''}. approve the card below and i'll finish checkout.`
-      : `ready to pay ${p.amount} at ${p.merchant}${p.description ? ` (${p.description})` : ''}. add a card below and i'll finish checkout.`;
+    const pauseMessage = `Approve ${p.amount} at ${p.merchant}`;
     await taskStub(c.env, auth.userId).fetch('https://task-coordinator/pause', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -2360,6 +2365,23 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
     .first<{ status: string; startedAt: number | null; description: string }>()
     .catch(() => null);
   const currentRuntime = await getTaskRuntimeState(c.env, user.id, taskId).catch(() => null);
+
+  // The user can answer a card before the run that asked for it has finished exiting. The task is already
+  // moving again by then, so this late report must not pause it a second time or finish it.
+  const requeued = existing?.status === 'queued' && (currentRuntime?.resumeCount ?? 0) > 0;
+  if (existing && existing.status !== 'cancelled' && currentRuntime?.state !== 'paused' && (requeued || parsed.pauseRequest)) {
+    const askedId = parsed.pauseRequest?.inputRequestId;
+    const asked = askedId ? await getInputRequest(c.env, user.id, askedId).catch(() => null) : null;
+    if (requeued || asked?.status === 'provided' || asked?.status === 'dismissed') {
+      if (parsed.artifacts.length > 0) {
+        await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts).catch(() => {});
+      }
+      if (effectiveSessionId && !currentRuntime?.runnerSessionId) {
+        await upsertTaskRuntimeState(c.env, user.id, taskId, { runnerSessionId: effectiveSessionId }).catch(() => {});
+      }
+      return c.json({ ok: true, taskId, status: existing.status });
+    }
+  }
 
   let coordinatorPaused = false;
   if (existing?.status !== 'cancelled' && currentRuntime?.state !== 'paused') {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { View, type TextInputProps } from 'react-native';
-import { MESSAGE_BUBBLE, resolvePaymentStatus } from '@eevee/shared';
+import { canSaveInputToVault, isPaymentUnconfirmed, MESSAGE_BUBBLE, resolvePaymentStatus } from '@eevee/shared';
 import { api, errorMessage } from '@/api/client';
 import type { InputRequestView } from '@/api/types';
 import { CardIcon, CheckIcon, ChevronRightIcon, ExternalLinkIcon, KeyIcon } from '@/components/icons';
@@ -48,6 +48,9 @@ function statusText(request: InputRequestView): {
       return { subtitle: `${payment.amount} · Expired`, pill: 'Expired', tone: 'neutral' };
     }
     if (request.status === 'provided') {
+      if (isPaymentUnconfirmed(payment)) {
+        return { subtitle: `${payment.amount} · Could not confirm the charge`, pill: 'Unconfirmed', tone: 'neutral' };
+      }
       if (paymentStatus === 'approved') {
         return {
           subtitle: approvedLabel ? `${payment.amount} · ${approvedLabel}` : `${payment.amount} · Submitting…`,
@@ -104,7 +107,7 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
   const isSavedCardPayment = Boolean(payment && availableCards.length > 0);
   const [selectedCard, setSelectedCard] = useState(payment?.cardName || availableCards[0]?.name || '');
   const [pickerOpen, setPickerOpen] = useState(false);
-  const keepable = !isSavedCardPayment && request.fields.some((f) => f.kind !== 'otp');
+  const keepable = !isSavedCardPayment && canSaveInputToVault(request.fields);
   const [values, setValues] = useState<Record<string, string>>({});
   const [save, setSave] = useState(keepable);
   const [busy, setBusy] = useState(false);

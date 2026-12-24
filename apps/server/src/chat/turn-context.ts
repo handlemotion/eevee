@@ -152,7 +152,7 @@ export function formatActiveTasksContext(
     })
     .join('\n');
 
-  return `Active/paused background work (internal only — never cite raw IDs or sandbox jargon to the user; if a task is PAUSED and the user says they completed the action, call resume_task immediately):\n${taskLines}`;
+  return `Active/paused background work (internal only — never cite raw IDs or sandbox jargon to the user; if a task is PAUSED and the user says they completed the action or answers what it is waiting on, call resume_task immediately and put their answer word for word in message):\n${taskLines}`;
 }
 
 const RECENT_COMPLETED_TASK_WINDOW_MS = 2 * 60 * 60 * 1000;

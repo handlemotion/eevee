@@ -147,6 +147,7 @@ export function buildCloudTaskPrompt(opts: {
   opCreds?: OnePasswordCredentials;
   vaultItems: VaultMetadataItems;
   inputNames?: string[];
+  accountEmail?: string | null;
   resume?: {
     wasPaused?: boolean;
     pauseMessage?: string | null;
@@ -161,7 +162,10 @@ export function buildCloudTaskPrompt(opts: {
     '\n\nEnvironment (Eevee\'s Machine):\n' +
     '- You are running on a persistent Linux machine (`DISPLAY=:99`) with Google Chrome (persistent cookies/profile), `git`, `gh`, `op`, and `cua-driver` exposed as the `computer` MCP server for real browser/GUI interaction.\n' +
     '- Persistent files and cloned repos live in your working directory (`/data/workspace` or `~/eevee-workspace`).\n' +
-    '- The user watches this screen live, and it freezes on its last frame when you finish. Leave Chrome open and in front on the page that shows the outcome, scrolled to it with popups dismissed (do not close the tab/browser), so if the user replies to buy, book, or continue, this exact task can re-wake right on the same page without starting over.';
+    '- The user watches this screen live, and it freezes on its last frame when you finish. Leave Chrome open and in front on the page that shows the outcome, scrolled to it with popups dismissed (do not close the tab/browser), so if the user replies to buy, book, or continue, this exact task can re-wake right on the same page without starting over.' +
+    (opts.accountEmail
+      ? `\n- The user's own email is ${opts.accountEmail}. Use it for receipts and contact fields without asking.`
+      : '');
   const taskProtocolHint =
     '\n\nTask progress & deliverables:\n' +
     '- Start by creating a short 2–6 step checklist using `eevee-todo set \'[{"content":"...","status":"in_progress"},{"content":"...","status":"pending"}]\'`. Update each step with `eevee-todo update <1-based-index> completed` (or `in_progress`) as you work.\n' +
@@ -170,7 +174,7 @@ export function buildCloudTaskPrompt(opts: {
     '- Payments & purchases: NEVER relay a checkout link back to the user asking them to pay themselves when they asked you to buy/book something. Navigate to checkout, verify the exact merchant, line items, and total, then run `eevee-pay request --merchant "<merchant>" --url "<https://...>" --description "<short subtitle>" --items \'[{"label":"...","value":"..."}]\' --amount "<exact total>" [--verb "Pay|Book"] [--card <vault_card_name>] --checkpoint "<where you stopped>"` and stop immediately. Once the user approves the payment card in chat, you will resume right here with a 10-minute single-checkout grant (`{{secret:payment_card_number}}`, `{{secret:payment_card_expiry}}`, `{{secret:payment_card_cvc}}`, `{{secret:payment_card_holder}}`).\n' +
     '  - Idempotency: before clicking Pay/Submit, verify an order confirmation does not already exist on the page so you never double-charge.\n' +
     '  - Bank 3DS / app approval (Nu, BBVA, Visa Secure, Amex SafeKey): if a bank-app push approval modal appears, immediately run `eevee-pay wait-bank --bank "<Bank>" --message "<short prompt, e.g. Approve the $363 MXN charge in your Nu app>" --timeout 300`, keep Chrome open, and poll the page every 4–5 seconds until it redirects to order confirmation (or call `eevee-input request` with kind `otp` if an SMS/app code is required).\n' +
-    '  - Confirmation & revocation: the instant the merchant confirms the order, run `eevee-pay confirm --receipt "<order/confirmation #>" [--amount "<final>"]` (this immediately revokes card secrets and marks the card Paid). If the payment fails or is declined, run `eevee-pay fail --reason "<short reason>"`. If tickets/receipts/QR codes are downloadable, send them straight to chat with `eevee-send --file /path/to/file --title "..."`.\n\n' +
+    '  - Confirmation & revocation: the instant the merchant confirms the order, run `eevee-pay confirm --receipt "<order/confirmation #>" [--amount "<final>"]` (this immediately revokes card secrets and marks the card Paid). If the payment fails or is declined, run `eevee-pay fail --reason "<short reason>"`. Always run one of the two before you finish: until then the user\'s card keeps saying "Paying…". If tickets/receipts/QR codes are downloadable, send them straight to chat with `eevee-send --file /path/to/file --title "..."`.\n\n' +
     interactiveSection;
   const resumeSection = opts.resume
     ? opts.resume.wasPaused
@@ -233,6 +237,7 @@ export async function buildCloudWorkerTaskPayload(
     taskToken,
     availableInputs,
     runtimeState,
+    account,
   ] = await Promise.all([
       getSecret(env, userId, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
       getSecret(env, userId, CODEX_AUTH_SECRET).catch(() => undefined),
@@ -253,6 +258,10 @@ export async function buildCloudWorkerTaskPayload(
       task.id ? mintTaskRuntimeToken(env, userId, task.id).catch(() => null) : Promise.resolve(null),
       task.id ? listAvailableInputNames(env, userId, task.id).catch(() => []) : Promise.resolve([]),
       task.id ? getTaskRuntimeState(env, userId, task.id).catch(() => null) : Promise.resolve(null),
+      env.DB.prepare('select email from "user" where id = ?')
+        .bind(userId)
+        .first<{ email: string | null }>()
+        .catch(() => null),
     ]);
 
   const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
@@ -303,6 +312,7 @@ export async function buildCloudWorkerTaskPayload(
     opCreds,
     vaultItems,
     inputNames,
+    accountEmail: account?.email ?? null,
     ...(runtimeState && runtimeState.resumeCount > 0
       ? {
           resume: {

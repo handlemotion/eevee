@@ -2095,6 +2095,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     return tasks.filter(
       (t) =>
         t.status === 'paused' &&
+        // Eevee already asked for this in a message, and the user answers it in the chat.
+        t.pauseKind !== 'action' &&
         (!t.pauseInputRequestId || !pendingInputIds.has(t.pauseInputRequestId)),
     );
   }, [tasks, inputRequests]);
