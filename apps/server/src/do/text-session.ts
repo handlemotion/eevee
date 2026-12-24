@@ -8,6 +8,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
+import { ensureD1Columns } from '../db-schema.js';
 import type { Env } from '../env.js';
 import { callCloudMcpTool, listConnectedMcpSources } from '../mcp/store.js';
 import { formatOpenLoopsForPulse } from '../memory/chat-consolidation.js';
@@ -349,9 +350,7 @@ export class TextSession extends DurableObject<Env> {
     )
       .run()
       .catch(() => {});
-    await this.env.DB.prepare('alter table chat_messages add column meta_json text')
-      .run()
-      .catch(() => {});
+    await ensureD1Columns(this.env.DB, 'chat_messages', [['meta_json', 'text']]);
   }
 
   private async deliverProactiveWebMessage(

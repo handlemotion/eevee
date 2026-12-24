@@ -12,6 +12,7 @@ import {
   type InputRequestView,
   type McpConnectRequestView,
 } from '@eevee/shared';
+import { ensureD1Columns } from '../db-schema.js';
 import type { Env } from '../env.js';
 import { sendPush } from '../push/apns.js';
 
@@ -44,10 +45,7 @@ async function ensureChatMessagesTable(db: D1Database): Promise<void> {
       )`,
     )
     .run();
-  await db
-    .prepare('alter table chat_messages add column meta_json text')
-    .run()
-    .catch(() => {});
+  await ensureD1Columns(db, 'chat_messages', [['meta_json', 'text']]);
   ensuredChatDbs.add(db);
 }
 

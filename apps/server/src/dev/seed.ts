@@ -1,5 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { FINAL_SCREEN_KEY, type InputField, type McpConnectRequestView, type PaymentApprovalMeta } from '@eevee/shared';
+import { ensureD1Columns } from '../db-schema.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -480,9 +481,11 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
     .first<{ n: number }>();
   if ((existing?.n ?? 0) > 0) return;
 
-  await db.prepare('alter table input_requests add column payment_json text').run().catch(() => {});
-  await db.prepare('alter table task_artifacts add column size_bytes integer').run().catch(() => {});
-  await db.prepare('alter table task_artifacts add column r2_key text').run().catch(() => {});
+  await ensureD1Columns(db, 'input_requests', [['payment_json', 'text']]);
+  await ensureD1Columns(db, 'task_artifacts', [
+    ['size_bytes', 'integer'],
+    ['r2_key', 'text'],
+  ]);
 
   const now = Date.now();
   const seedTask0Id = `${userId.slice(0, 12)}-dev-task-0`;
