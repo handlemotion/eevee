@@ -1782,6 +1782,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     let accumulated = '';
     let earliestCardAt = Infinity;
     let effectiveReplyTo: ReplyTo | undefined = currentReply ?? undefined;
+    let attachedLinks: NonNullable<NonNullable<SyncedChatMessage['meta']>['links']> = [];
     const bridgeStatus = localBridgeRef.current;
     const webHasLocalTv = Boolean(
       bridgeStatus.reachable && bridgeStatus.port !== null && bridgeStatus.tv?.paired,
@@ -1797,6 +1798,16 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         (delta, meta) => {
           if (delta) accumulated += delta;
           if (meta?.replyTo) effectiveReplyTo = meta.replyTo;
+          if (meta?.links?.length) {
+            const seen = new Set(attachedLinks.map((l) => l.url.toLowerCase()));
+            for (const link of meta.links) {
+              const key = link.url.toLowerCase();
+              if (!seen.has(key)) {
+                seen.add(key);
+                attachedLinks = [...attachedLinks, link];
+              }
+            }
+          }
           if (meta?.clientActions?.length && localTvPort !== null) {
             for (const action of meta.clientActions) {
               if (action.type === 'tv_control') {
@@ -1824,7 +1835,12 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           setChatState((prev) => {
             let entries = prev.entries.map((entry) =>
               entry.id === assistantId && entry.kind === 'assistant'
-                ? { ...entry, text: accumulated, ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}) }
+                ? {
+                    ...entry,
+                    text: accumulated,
+                    ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
+                    ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
+                  }
                 : entry,
             );
             if (meta?.mcpRequests?.length) {
@@ -1876,12 +1892,25 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       const replyAt = Number.isFinite(earliestCardAt)
         ? Math.min(rawReplyAt, earliestCardAt - 1)
         : rawReplyAt;
+      const assistantMeta =
+        effectiveReplyTo || attachedLinks.length > 0
+          ? {
+              ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
+              ...(attachedLinks.length > 0 ? { links: attachedLinks } : {}),
+            }
+          : undefined;
       setChatState((prev) => ({
         ...prev,
         streamingEntryId: prev.streamingEntryId === assistantId ? null : prev.streamingEntryId,
         entries: prev.entries.map((entry) =>
           entry.id === assistantId && entry.kind === 'assistant'
-            ? { ...entry, text: accumulated, at: replyAt, streaming: false }
+            ? {
+                ...entry,
+                text: accumulated,
+                at: replyAt,
+                streaming: false,
+                ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
+              }
             : entry,
         ),
       }));
@@ -1894,7 +1923,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         body: JSON.stringify({
           messages: [
             savedAlready ? savedUserMessage : userMessageWithImages,
-            ...(accumulated.trim()
+            ...(accumulated.trim() || attachedLinks.length > 0
               ? [
                   {
                     id: assistantId,
@@ -1902,7 +1931,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                     text: accumulated,
                     source: 'text',
                     at: replyAt,
-                    ...(effectiveReplyTo ? { meta: { replyTo: effectiveReplyTo } } : {}),
+                    ...(assistantMeta ? { meta: assistantMeta } : {}),
                   },
                 ]
               : []),

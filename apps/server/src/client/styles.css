@@ -795,7 +795,7 @@
   padding: 0.75px;
 }
 
-/* Markdown styles inside chat bubbles */
+/* Markdown & readable chat styles inside chat bubbles */
 .eevee-md > :first-child {
   margin-top: 0;
 }
@@ -805,7 +805,10 @@
 .eevee-md p,
 .eevee-md ul,
 .eevee-md ol {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
+}
+.eevee-md .eevee-list-intro {
+  margin-bottom: 6px;
 }
 .eevee-md ul,
 .eevee-md ol {
@@ -818,7 +821,17 @@
   list-style: decimal;
 }
 .eevee-md li {
-  margin: 2px 0;
+  margin: 0;
+}
+.eevee-md li + li {
+  margin-top: 6px;
+}
+.eevee-md li::marker {
+  color: var(--muted);
+}
+.eevee-md .eevee-lead {
+  font-weight: 500;
+  color: var(--ink);
 }
 .eevee-md strong,
 .eevee-md b {

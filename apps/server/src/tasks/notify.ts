@@ -7,15 +7,17 @@
  */
 
 import {
+  parseChatLinks,
   stripChatMarkdown,
   type ChatFileAttachment,
+  type ChatLinkAttachment,
   type InputRequestView,
   type McpConnectRequestView,
 } from '@eevee/shared';
 import type { Env } from '../env.js';
 import { sendPush } from '../push/apns.js';
 
-export type { ChatFileAttachment };
+export type { ChatFileAttachment, ChatLinkAttachment };
 
 export interface ChatImageAttachment {
   id: string;
@@ -84,6 +86,7 @@ export async function postEeveeChatMessage(
     id?: string;
     images?: ChatImageAttachment[];
     files?: ChatFileAttachment[];
+    links?: ChatLinkAttachment[];
     urgency?: 'timely' | 'urgent' | 'critical';
   },
 ): Promise<{ id: string; at: number } | null> {
@@ -94,15 +97,17 @@ export async function postEeveeChatMessage(
   const files = (opts?.files ?? []).filter(
     (file) => Boolean(file?.id) && Boolean(file.title) && Boolean(file.url || (file.taskId && file.artifactId)),
   );
-  if (!cleaned && images.length === 0 && files.length === 0) return null;
+  const links = parseChatLinks(opts?.links);
+  if (!cleaned && images.length === 0 && files.length === 0 && links.length === 0) return null;
   const deterministicId = typeof opts?.id === 'string' && opts.id.trim() ? opts.id.trim() : null;
   const id = deterministicId ?? crypto.randomUUID();
   const at = Date.now();
   const meta =
-    images.length > 0 || files.length > 0
+    images.length > 0 || files.length > 0 || links.length > 0
       ? {
           ...(images.length > 0 ? { images } : {}),
           ...(files.length > 0 ? { files } : {}),
+          ...(links.length > 0 ? { links } : {}),
         }
       : undefined;
   let inserted = true;
@@ -133,7 +138,12 @@ export async function postEeveeChatMessage(
     type: 'chat.upsert',
     messages: [{ id, role: 'assistant', text: cleaned, source: 'text', ...(meta ? { meta } : {}), at }],
   });
-  const pushFallback = files.length > 0 ? `Sent ${files[0]!.title}` : 'Sent you an image';
+  const pushFallback =
+    files.length > 0
+      ? `Sent ${files[0]!.title}`
+      : links.length > 0
+        ? `Sent ${links[0]!.title}`
+        : 'Sent you an image';
   const pushUrgency = opts?.urgency === 'urgent' || opts?.urgency === 'critical' ? 'critical' : 'timely';
   await sendPush(env, userId, { text: cleaned || pushFallback, urgency: pushUrgency });
   return { id, at };

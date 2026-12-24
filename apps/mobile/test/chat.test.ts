@@ -142,3 +142,39 @@ test('replies connect with adjacent lines or quoted previews and count once on t
   assert.deepEqual(rows.map((r) => r.replyParentSide), [null, 'left', 'right', null, 'left']);
   assert.deepEqual(rows.map((r) => r.threadCount), [0, 0, 0, 0, 3]);
 });
+
+test('mixed intro line and bullets parse as separate blocks with scannable lead-in labels', () => {
+  const blocks = parseChatText(
+    'two solid routes:\n- budget (~$25): ESP32-S3 + INMP441 mic\n- better voice (~$55): Seeed ReSpeaker Lite',
+  );
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0]?.kind, 'paragraph');
+  assert.equal(blocks[1]?.kind, 'list');
+  if (blocks[1]?.kind === 'list') {
+    assert.equal(blocks[1].items.length, 2);
+    assert.deepEqual(blocks[1].items[0], [
+      { text: 'budget (~$25):', lead: true },
+      { text: ' ESP32-S3 + INMP441 mic' },
+    ]);
+  }
+});
+
+test('link attachments stream over SSE and hydrate onto synced assistant entries', () => {
+  const link = {
+    id: 'link-1',
+    url: 'https://www.seeedstudio.com/ReSpeaker-Lite-p-5928.html',
+    title: 'ReSpeaker Lite',
+    description: 'Dual mic voice kit',
+    siteName: 'Seeed Studio',
+    imageUrl: 'https://www.seeedstudio.com/og.png',
+  };
+  const sse = `data: ${JSON.stringify({ eeveeMeta: { links: [link, { url: 'javascript:alert(1)', title: 'bad' }] } })}\n`;
+  const parsed = parseChatSse(sse);
+  assert.deepEqual(parsed.event?.links, [link]);
+
+  const entry = toEntry({ id: 'a1', role: 'assistant', text: 'two builds:', at: 1, meta: { links: [link] } });
+  assert.equal(entry.kind, 'assistant');
+  if (entry.kind === 'assistant') {
+    assert.deepEqual(entry.links, [link]);
+  }
+});

@@ -1,7 +1,9 @@
 import {
+  parseChatLinks,
   parseDesktopClientActions,
   parseReplyTo,
   type ChatFileAttachment,
+  type ChatLinkAttachment,
   type DesktopClientAction,
   type DesktopContext,
   type DiscoveredTv,
@@ -18,6 +20,7 @@ import {
 
 export type {
   ChatFileAttachment,
+  ChatLinkAttachment,
   DiscoveredTv,
   InputRequestView,
   McpConnectRequestView,
@@ -279,6 +282,7 @@ export interface SyncedChatMessage {
     mcpRequest?: McpConnectRequestView;
     images?: ChatImageAttachment[];
     files?: ChatFileAttachment[];
+    links?: ChatLinkAttachment[];
     replyTo?: ReplyTo;
   };
   at: number;
@@ -337,6 +341,16 @@ function getDesktopApiBridge(): DesktopApiBridge | undefined {
 
 export function isDesktopApp(): boolean {
   return getDesktopApiBridge()?.apiFetch !== undefined;
+}
+
+/** Opens an external http(s) URL in the system browser on desktop, or a new tab on web. */
+export function openExternalUrl(url: string): void {
+  const desktopBridge = getDesktopApiBridge();
+  if (desktopBridge?.openExternal) {
+    void desktopBridge.openExternal(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 /**
@@ -409,6 +423,7 @@ export function parseGeminiSseChunk(buffer: string): {
   startedTasks: StartedTaskMeta[];
   inputRequests: InputRequestView[];
   mcpRequests: McpConnectRequestView[];
+  links: ChatLinkAttachment[];
   replyTo?: ReplyTo;
   clientActions: DesktopClientAction[];
   remainder: string;
@@ -420,6 +435,7 @@ export function parseGeminiSseChunk(buffer: string): {
   const startedTasks: StartedTaskMeta[] = [];
   const inputRequests: InputRequestView[] = [];
   const mcpRequests: McpConnectRequestView[] = [];
+  const links: ChatLinkAttachment[] = [];
   let replyTo: ReplyTo | undefined;
   const clientActions: DesktopClientAction[] = [];
 
@@ -442,6 +458,7 @@ export function parseGeminiSseChunk(buffer: string): {
           }>;
           inputRequests?: InputRequestView[];
           mcpRequests?: McpConnectRequestView[];
+          links?: unknown;
           replyTo?: unknown;
           clientActions?: unknown;
         };
@@ -484,6 +501,7 @@ export function parseGeminiSseChunk(buffer: string): {
           }
         }
       }
+      links.push(...parseChatLinks(parsed.eeveeMeta?.links));
       const parsedReplyTo = parseReplyTo(parsed.eeveeMeta?.replyTo);
       if (parsedReplyTo) replyTo = parsedReplyTo;
       clientActions.push(...parseDesktopClientActions(parsed.eeveeMeta?.clientActions));
@@ -492,7 +510,7 @@ export function parseGeminiSseChunk(buffer: string): {
     }
   }
 
-  return { textDelta, startedTasks, inputRequests, mcpRequests, ...(replyTo ? { replyTo } : {}), clientActions, remainder };
+  return { textDelta, startedTasks, inputRequests, mcpRequests, links, ...(replyTo ? { replyTo } : {}), clientActions, remainder };
 }
 
 export async function streamWebChat(
@@ -514,6 +532,7 @@ export async function streamWebChat(
       startedTasks: StartedTaskMeta[];
       inputRequests: InputRequestView[];
       mcpRequests: McpConnectRequestView[];
+      links: ChatLinkAttachment[];
       replyTo?: ReplyTo;
       clientActions: DesktopClientAction[];
     },
@@ -560,6 +579,7 @@ export async function streamWebChat(
         parsed.startedTasks.length > 0 ||
         parsed.inputRequests.length > 0 ||
         parsed.mcpRequests.length > 0 ||
+        parsed.links.length > 0 ||
         Boolean(parsed.replyTo) ||
         parsed.clientActions.length > 0;
       if (parsed.textDelta || hasMeta) {
@@ -570,6 +590,7 @@ export async function streamWebChat(
                 startedTasks: parsed.startedTasks,
                 inputRequests: parsed.inputRequests,
                 mcpRequests: parsed.mcpRequests,
+                links: parsed.links,
                 ...(parsed.replyTo ? { replyTo: parsed.replyTo } : {}),
                 clientActions: parsed.clientActions,
               }
@@ -584,6 +605,7 @@ export async function streamWebChat(
         parsed.startedTasks.length > 0 ||
         parsed.inputRequests.length > 0 ||
         parsed.mcpRequests.length > 0 ||
+        parsed.links.length > 0 ||
         Boolean(parsed.replyTo) ||
         parsed.clientActions.length > 0;
       if (parsed.textDelta || hasMeta) {
@@ -594,6 +616,7 @@ export async function streamWebChat(
                 startedTasks: parsed.startedTasks,
                 inputRequests: parsed.inputRequests,
                 mcpRequests: parsed.mcpRequests,
+                links: parsed.links,
                 ...(parsed.replyTo ? { replyTo: parsed.replyTo } : {}),
                 clientActions: parsed.clientActions,
               }

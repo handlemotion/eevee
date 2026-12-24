@@ -5,7 +5,9 @@ import {
   LIVE_INTERACTIONS_API_BASE,
   formatCurrentTimeContext,
   formatDesktopContextHint,
+  parseChatLinks,
   parseDesktopClientActions,
+  type ChatLinkAttachment,
   type DesktopClientAction,
   type DesktopContext,
   parseReplyTo,
@@ -43,6 +45,7 @@ export interface ParsedSseResult {
   textDelta: string;
   searchQueries: string[];
   startedTasks: StartedTaskPayload[];
+  links: ChatLinkAttachment[];
   clientActions: DesktopClientAction[];
   remainder: string;
 }
@@ -59,6 +62,7 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
   let textDelta = '';
   const searchQueries: string[] = [];
   const startedTasks: StartedTaskPayload[] = [];
+  const links: ChatLinkAttachment[] = [];
   const clientActions: DesktopClientAction[] = [];
 
   for (const rawLine of lines) {
@@ -74,6 +78,7 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
       }>;
       groundingMetadata?: { webSearchQueries?: unknown };
       eeveeMeta?: {
+        links?: unknown;
         clientActions?: unknown;
         startedTasks?: Array<{
           taskId?: unknown;
@@ -123,10 +128,11 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
         }
       }
     }
+    links.push(...parseChatLinks(parsed.eeveeMeta?.links));
     clientActions.push(...parseDesktopClientActions(parsed.eeveeMeta?.clientActions));
   }
 
-  return { textDelta, searchQueries, startedTasks, clientActions, remainder };
+  return { textDelta, searchQueries, startedTasks, links, clientActions, remainder };
 }
 
 function mapTaskStatus(raw: string): TaskStatus {
@@ -743,12 +749,14 @@ export class ChatService {
     let accumulatedText = '';
     const seenQueries = new Set<string>();
     const traces: ChatTrace[] = [];
+    let attachedLinks: ChatLinkAttachment[] = [];
 
     const appendDelta = (
       delta: string,
       queries: string[],
       startedTasks?: StartedTaskPayload[],
       clientActions?: DesktopClientAction[],
+      links?: ChatLinkAttachment[],
     ) => {
       if (clientActions && clientActions.length > 0) {
         try {
@@ -761,6 +769,17 @@ export class ChatService {
       if (delta.length > 0) {
         accumulatedText += delta;
         changed = true;
+      }
+      if (Array.isArray(links) && links.length > 0) {
+        const seenUrls = new Set(attachedLinks.map((l) => l.url.toLowerCase()));
+        for (const link of links) {
+          const key = link.url.toLowerCase();
+          if (!seenUrls.has(key)) {
+            seenUrls.add(key);
+            attachedLinks = [...attachedLinks, link];
+            changed = true;
+          }
+        }
       }
       for (const q of queries) {
         if (!seenQueries.has(q)) {
@@ -803,6 +822,7 @@ export class ChatService {
           ? {
               ...entry,
               text: accumulatedText,
+              ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
               ...(traces.length > 0 ? { traces: [...traces] } : {}),
             }
           : entry,
@@ -856,30 +876,40 @@ export class ChatService {
               ...entry,
               text: accumulatedText || entry.text,
               streaming: false,
+              ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
               ...(traces.length > 0 ? { traces: [...traces] } : {}),
             }
           : entry,
       );
 
       // Best-effort async reflection into cross-device memory & synced chat history when signed in.
-      if (cloudSession !== undefined && accumulatedText.trim() !== '') {
+      if (cloudSession !== undefined && (accumulatedText.trim() !== '' || attachedLinks.length > 0)) {
         const backend = this.deps.getBackend();
         const replyAt = Date.now();
-        void backend
-          .ingestSessionMemory({
-            sessionId: 'desktop-chat',
-            deviceId: this.deps.desktopStore.getOrCreateDeviceId(),
-            turns: [
-              { source: 'user', text: trimmed || ATTACHMENT_ONLY_TEXT, at: now },
-              { source: 'model', text: accumulatedText, at: replyAt },
-            ],
-          })
-          .catch(() => undefined);
+        if (accumulatedText.trim() !== '') {
+          void backend
+            .ingestSessionMemory({
+              sessionId: 'desktop-chat',
+              deviceId: this.deps.desktopStore.getOrCreateDeviceId(),
+              turns: [
+                { source: 'user', text: trimmed || ATTACHMENT_ONLY_TEXT, at: now },
+                { source: 'model', text: accumulatedText, at: replyAt },
+              ],
+            })
+            .catch(() => undefined);
+        }
         void backend
           .saveChatMessages(
             [
               { id: userEntry.id, role: 'user', text: trimmed || ATTACHMENT_ONLY_TEXT, source: 'text', at: now },
-              { id: assistantId, role: 'assistant', text: accumulatedText, source: 'text', at: replyAt },
+              {
+                id: assistantId,
+                role: 'assistant',
+                text: accumulatedText,
+                source: 'text',
+                at: replyAt,
+                ...(attachedLinks.length > 0 ? { meta: { links: attachedLinks } } : {}),
+              },
             ],
             deviceId,
           )
@@ -1262,6 +1292,7 @@ function hasSsePayload(parsed: ParsedSseResult): boolean {
     parsed.textDelta.length > 0 ||
     parsed.searchQueries.length > 0 ||
     parsed.startedTasks.length > 0 ||
+    parsed.links.length > 0 ||
     parsed.clientActions.length > 0
   );
 }
@@ -1273,6 +1304,7 @@ export async function readGeminiSseStream(
     queries: string[],
     startedTasks?: StartedTaskPayload[],
     clientActions?: DesktopClientAction[],
+    links?: ChatLinkAttachment[],
   ) => void,
 ): Promise<void> {
   const reader = body.getReader();
@@ -1287,14 +1319,14 @@ export async function readGeminiSseStream(
       const parsed = parseGeminiSseChunk(buffer);
       buffer = parsed.remainder;
       if (hasSsePayload(parsed)) {
-        onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks, parsed.clientActions);
+        onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks, parsed.clientActions, parsed.links);
       }
     }
     buffer += decoder.decode();
     if (buffer.trim()) {
       const parsed = parseGeminiSseChunk(`${buffer}\n`);
       if (hasSsePayload(parsed)) {
-        onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks, parsed.clientActions);
+        onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks, parsed.clientActions, parsed.links);
       }
     }
   } finally {

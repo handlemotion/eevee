@@ -1,3 +1,5 @@
+import { splitChatLinesIntoBlocks, splitListItemLeadIn } from '@eevee/shared';
+
 /**
  * Safe, lightweight markdown renderer for Eevee's chat stream.
  *
@@ -99,6 +101,27 @@ export function renderChatMarkdown(source: string): string {
   const blocks = withoutFences.split(/\n{2,}/);
   const out: string[] = [];
 
+  const pushMarkdownRuns = (lines: string[]) => {
+    for (const run of splitChatLinesIntoBlocks(lines)) {
+      if (run.kind === 'list') {
+        const tag = run.ordered ? 'ol' : 'ul';
+        const items = run.items.map((item) => `<li>${renderInline(item)}</li>`).join('');
+        out.push(`<${tag}>${items}</${tag}>`);
+        continue;
+      }
+      const renderedLines = run.lines.map((line) => {
+        const inlineFence = /^\u0000BLOCK(\d+)\u0000$/.exec(line.trim());
+        if (inlineFence) return codeBlocks[Number(inlineFence[1])] ?? '';
+        return renderInline(line);
+      });
+      if (renderedLines.some((l) => l.startsWith('<div class="md-code-block">'))) {
+        out.push(renderedLines.join(''));
+      } else {
+        out.push(`<p>${renderedLines.join('<br>')}</p>`);
+      }
+    }
+  };
+
   for (const rawBlock of blocks) {
     const block = rawBlock.trim();
     if (!block) continue;
@@ -120,50 +143,11 @@ export function renderChatMarkdown(source: string): string {
       const content = lines[0]!.replace(/^#{1,6}\s+/, '');
       out.push(`<p class="md-heading">${renderInline(content)}</p>`);
       const rest = lines.slice(1).filter((l) => l.trim().length > 0);
-      if (rest.length > 0) {
-        if (rest.every((l) => /^\s*[-*]\s+/.test(l))) {
-          const items = rest
-            .map((l) => `<li>${renderInline(l.replace(/^\s*[-*]\s+/, ''))}</li>`)
-            .join('');
-          out.push(`<ul>${items}</ul>`);
-        } else if (rest.every((l) => /^\s*\d+\.\s+/.test(l))) {
-          const items = rest
-            .map((l) => `<li>${renderInline(l.replace(/^\s*\d+\.\s+/, ''))}</li>`)
-            .join('');
-          out.push(`<ol>${items}</ol>`);
-        } else {
-          out.push(`<p>${rest.map((l) => renderInline(l)).join('<br>')}</p>`);
-        }
-      }
+      if (rest.length > 0) pushMarkdownRuns(rest);
       continue;
     }
 
-    if (lines.every((l) => /^\s*[-*]\s+/.test(l))) {
-      const items = lines
-        .map((l) => `<li>${renderInline(l.replace(/^\s*[-*]\s+/, ''))}</li>`)
-        .join('');
-      out.push(`<ul>${items}</ul>`);
-      continue;
-    }
-
-    if (lines.every((l) => /^\s*\d+\.\s+/.test(l))) {
-      const items = lines
-        .map((l) => `<li>${renderInline(l.replace(/^\s*\d+\.\s+/, ''))}</li>`)
-        .join('');
-      out.push(`<ol>${items}</ol>`);
-      continue;
-    }
-
-    const renderedLines = lines.map((line) => {
-      const inlineFence = /^\u0000BLOCK(\d+)\u0000$/.exec(line.trim());
-      if (inlineFence) return codeBlocks[Number(inlineFence[1])] ?? '';
-      return renderInline(line);
-    });
-    if (renderedLines.some((l) => l.startsWith('<div class="md-code-block">'))) {
-      out.push(renderedLines.join(''));
-    } else {
-      out.push(`<p>${renderedLines.join('<br>')}</p>`);
-    }
+    pushMarkdownRuns(lines);
   }
 
   return out.join('');
@@ -205,13 +189,22 @@ function renderPlainInline(raw: string): string {
   return html;
 }
 
+function renderPlainListItem(rawItem: string): string {
+  const lead = splitListItemLeadIn(rawItem);
+  if (lead) {
+    return `<li><span class="eevee-lead">${renderPlainInline(lead.label)}:</span> ${renderPlainInline(lead.rest)}</li>`;
+  }
+  return `<li>${renderPlainInline(rawItem)}</li>`;
+}
+
 const CHAT_TEXT_CACHE_MAX = 500;
 const chatTextCache = new Map<string, string>();
 
 /**
  * Plain-text chat bubble renderer: supports paragraphs, line breaks, simple
- * bullet/numbered lists, and clickable links, while stripping bold/italic/
- * heading/inline-code markdown styling so chat replies read like real texts.
+ * bullet/numbered lists (including intro line + list on a single newline),
+ * subtle scannable list lead-in labels, and clickable links, while stripping
+ * bold/italic/heading/inline-code markdown styling so chat replies read like real texts.
  */
 export function renderChatText(source: string): string {
   if (!source) return '';
@@ -220,32 +213,27 @@ export function renderChatText(source: string): string {
   if (cached !== undefined) return cached;
 
   const normalized = source.replace(/\r\n/g, '\n');
-  const blocks = normalized.split(/\n{2,}/);
+  const rawBlocks = normalized.split(/\n{2,}/);
+  const parsedBlocks = rawBlocks
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .flatMap((block) =>
+      splitChatLinesIntoBlocks(block.split('\n').map((l) => l.replace(/^[ \t]*#{1,6}[ \t]+/, ''))),
+    );
+
   const out: string[] = [];
-
-  for (const rawBlock of blocks) {
-    const block = rawBlock.trim();
-    if (!block) continue;
-
-    const lines = block.split('\n').map((l) => l.replace(/^[ \t]*#{1,6}[ \t]+/, ''));
-
-    if (lines.every((l) => /^\s*[-*]\s+/.test(l))) {
-      const items = lines
-        .map((l) => `<li>${renderPlainInline(l.replace(/^\s*[-*]\s+/, ''))}</li>`)
-        .join('');
-      out.push(`<ul>${items}</ul>`);
+  for (let i = 0; i < parsedBlocks.length; i += 1) {
+    const block = parsedBlocks[i]!;
+    if (block.kind === 'list') {
+      const tag = block.ordered ? 'ol' : 'ul';
+      const items = block.items.map((item) => renderPlainListItem(item)).join('');
+      out.push(`<${tag}>${items}</${tag}>`);
       continue;
     }
-
-    if (lines.every((l) => /^\s*\d+\.\s+/.test(l))) {
-      const items = lines
-        .map((l) => `<li>${renderPlainInline(l.replace(/^\s*\d+\.\s+/, ''))}</li>`)
-        .join('');
-      out.push(`<ol>${items}</ol>`);
-      continue;
-    }
-
-    out.push(`<p>${lines.map((l) => renderPlainInline(l)).join('<br>')}</p>`);
+    const next = parsedBlocks[i + 1];
+    const isListIntro = next?.kind === 'list';
+    const content = block.lines.map((l) => renderPlainInline(l)).join('<br>');
+    out.push(isListIntro ? `<p class="eevee-list-intro">${content}</p>` : `<p>${content}</p>`);
   }
 
   const html = out.join('');

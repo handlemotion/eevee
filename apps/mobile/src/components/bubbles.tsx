@@ -32,6 +32,7 @@ import { InputRequestCard } from './cards/input-request-card';
 import { McpConnectCard } from './cards/mcp-connect-card';
 import { ChatFile } from './chat-file';
 import { ChatImage } from './chat-image';
+import { ChatLink } from './chat-link';
 import { CallIcon, ReplyFilledIcon } from './icons';
 import { ImageViewer } from './image-viewer';
 import { Txt } from './kit';
@@ -176,7 +177,7 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
       <RichText
         blocks={parseChatText(entry.text)}
         style={{ ...bubbleText, color }}
-        {...(mine ? { linkColor: color } : {})}
+        {...(mine ? { linkColor: color, leadColor: color, markerColor: 'rgba(255,255,255,0.78)' } : {})}
         // Always set: without it the text becomes selectable, which fights with the hold.
         onLongPress={onLongPress ?? noop}
       />
@@ -331,7 +332,8 @@ function UserBubble({ entry }: { entry: UserEntry }) {
 function AssistantBubble({ entry }: { entry: AssistantEntry }) {
   const { colors } = useTheme();
   if (entry.streaming && !entry.text) return <TypingBubble />;
-  if (!entry.text && !entry.error && !entry.images?.length && !entry.files?.length) return null;
+  if (!entry.text && !entry.error && !entry.images?.length && !entry.files?.length && !entry.links?.length) return null;
+  const links = entry.links ?? [];
   return (
     <View style={{ alignItems: 'flex-start', gap: 6 }}>
       {entry.text ? <HoldableBubble entry={entry} /> : null}
@@ -340,6 +342,9 @@ function AssistantBubble({ entry }: { entry: AssistantEntry }) {
       ))}
       {entry.files?.map((file) => (
         <ChatFile key={file.id} file={file} />
+      ))}
+      {links.map((link) => (
+        <ChatLink key={link.id} link={link} featured={links.length === 1} />
       ))}
       {entry.error ? (
         <View style={[bubble, { maxWidth: '86%', backgroundColor: colors.errorBubble }]}>

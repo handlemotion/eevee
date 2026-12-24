@@ -28,6 +28,7 @@ import type { AssistantEntry, ChatEntry, UserEntry } from '@/utils/chat-timeline
 import { TopEdgeBlur } from '../../modules/eevee-blur';
 import { Composer } from '@/screens/chat/composer';
 import { MessageBubble, TypingBubble } from './bubbles';
+import { ChatLink } from './chat-link';
 import { HEADER, HEADER_BUTTON, HeaderButton } from './header';
 import { CrossIcon } from './icons';
 import { Txt } from './kit';
@@ -197,6 +198,13 @@ export function ReplyThreadOverlay({
                     ) : entry.text ? (
                       <View style={{ maxWidth: '86%' }}>
                         <MessageBubble entry={entry} />
+                      </View>
+                    ) : null}
+                    {entry.kind === 'assistant' && entry.links && entry.links.length > 0 ? (
+                      <View style={{ width: '100%', gap: 6, marginTop: entry.text ? 6 : 0 }}>
+                        {entry.links.map((link) => (
+                          <ChatLink key={link.id} link={link} featured={entry.links!.length === 1} />
+                        ))}
                       </View>
                     ) : null}
                   </View>

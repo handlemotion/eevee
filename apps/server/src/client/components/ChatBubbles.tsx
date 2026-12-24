@@ -1,11 +1,14 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
 import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
+import { IconArrowUpRight } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowUpRight';
+import { IconGlobe } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconGlobe';
 import {
   deriveTaskTitle,
   formatClock,
   formatDuration,
   formatFileSize,
   formatMonthDay,
+  linkHostOf,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
   REPLY_THREAD,
@@ -14,6 +17,7 @@ import {
   taskHasScreen,
   taskStatusLine,
   type ChatFileAttachment,
+  type ChatLinkAttachment,
   type ReplyConnectorMode,
   type ReplyTo,
   type TaskArtifactSummary,
@@ -21,7 +25,7 @@ import {
   type TaskUpdateItem,
 } from '@eevee/shared';
 import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
-import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
+import { api, isDesktopApp, openExternalUrl, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { hasLastFrame } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
@@ -31,6 +35,7 @@ import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
 import { StatusDot } from './Primitives.js';
 import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './ReplyConnector.js';
+import { ServiceFavicon } from './SettingsKit.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS } from './SmoothHeight.js';
 import { SmoothResize } from './SmoothResize.js';
 import { StopTaskButton } from './StopTaskButton.js';
@@ -193,6 +198,164 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
         </svg>
       </a>
     </div>
+  );
+}
+
+function isSafeLinkImage(src: string | undefined): src is string {
+  return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
+}
+
+export function AssistantLinkAttachment({
+  link,
+  featured = false,
+}: {
+  link: ChatLinkAttachment;
+  featured?: boolean;
+}) {
+  const [imageFailed, setImageFailed] = useState(false);
+  useEffect(() => {
+    setImageFailed(false);
+  }, [link.imageUrl]);
+
+  const host = linkHostOf(link.url);
+  const siteLabel = link.siteName?.trim() || host;
+  const hasImage = !imageFailed && isSafeLinkImage(link.imageUrl);
+  const showHero = featured && hasImage;
+  const faviconTarget = link.faviconUrl || link.url;
+  const cardWidthClass = `${CHAT_CARD_WIDTH_CLASS} sm:w-[380px]`;
+
+  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (isDesktopApp()) {
+      event.preventDefault();
+      openExternalUrl(link.url);
+    }
+  };
+
+  if (showHero) {
+    return (
+      <a
+        href={link.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={handleClick}
+        data-testid="chat-link-attachment"
+        data-link-layout="hero"
+        className={`group/link ${cardWidthClass} ${CHAT_CARD_SURFACE_CLASS} block overflow-hidden text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
+      >
+        <div className="relative aspect-[1.91/1] max-h-[180px] w-full overflow-hidden border-b border-[var(--row-divider)] bg-[var(--dork-bubble)]">
+          <img
+            src={link.imageUrl}
+            alt={link.title}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            draggable={false}
+            onError={() => setImageFailed(true)}
+            className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover/link:scale-[1.015]"
+          />
+        </div>
+        <div className="flex items-start gap-3 px-4 py-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[1.3] text-[var(--muted)]">
+              <ServiceFavicon
+                url={faviconTarget}
+                size={14}
+                className="rounded-[3px]"
+                fallback={<IconGlobe size={13} aria-hidden="true" className="shrink-0 opacity-75" />}
+              />
+              <span className="truncate">{siteLabel}</span>
+            </span>
+            <span className="line-clamp-2 text-[14px] font-medium leading-[1.35] text-[var(--ink)]">
+              {link.title}
+            </span>
+            {link.description ? (
+              <span className="line-clamp-2 text-[12.5px] leading-[1.4] text-[var(--muted)]">
+                {link.description}
+              </span>
+            ) : null}
+          </div>
+          <span
+            aria-hidden="true"
+            className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--muted)] transition-colors group-hover/link:bg-[var(--row-hover)] group-hover/link:text-[var(--ink)]"
+          >
+            <IconArrowUpRight size={15} />
+          </span>
+        </div>
+      </a>
+    );
+  }
+
+  return (
+    <a
+      href={link.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={handleClick}
+      data-testid="chat-link-attachment"
+      data-link-layout="compact"
+      className={`group/link ${cardWidthClass} ${CHAT_CARD_SURFACE_CLASS} flex items-center gap-3 overflow-hidden px-3.5 py-2.5 text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
+    >
+      {hasImage ? (
+        <span className="relative size-[48px] shrink-0 overflow-hidden rounded-[12px] border border-[var(--card-border)] bg-[var(--dork-bubble)]">
+          <img
+            src={link.imageUrl}
+            alt=""
+            aria-hidden="true"
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            draggable={false}
+            onError={() => setImageFailed(true)}
+            className="h-full w-full object-cover"
+          />
+        </span>
+      ) : (
+        <span
+          aria-hidden="true"
+          className="inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-bg)] text-[var(--muted)]"
+        >
+          <ServiceFavicon
+            url={faviconTarget}
+            size={20}
+            className="rounded-[5px]"
+            fallback={<IconGlobe size={17} aria-hidden="true" />}
+          />
+        </span>
+      )}
+
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span
+          className={`${
+            link.description ? 'truncate' : 'line-clamp-2'
+          } text-[13.5px] font-medium leading-[1.3] text-[var(--ink)]`}
+        >
+          {link.title}
+        </span>
+        {link.description ? (
+          <span className="truncate text-[12px] leading-[1.35] text-[var(--muted)]">
+            {link.description}
+          </span>
+        ) : null}
+        <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[1.3] text-[var(--muted)]">
+          {hasImage ? (
+            <ServiceFavicon
+              url={faviconTarget}
+              size={12}
+              className="rounded-[3px]"
+              fallback={<IconGlobe size={11} aria-hidden="true" className="shrink-0 opacity-75" />}
+            />
+          ) : null}
+          <span className="truncate">{siteLabel}</span>
+        </span>
+      </span>
+
+      <span
+        aria-hidden="true"
+        className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--muted)] transition-colors group-hover/link:bg-[var(--row-hover)] group-hover/link:text-[var(--ink)]"
+      >
+        <IconArrowUpRight size={15} />
+      </span>
+    </a>
   );
 }
 
@@ -935,6 +1098,7 @@ export const AssistantBubble = memo(function AssistantBubble({
 
   const images = entry.meta?.images ?? [];
   const files = entry.meta?.files ?? [];
+  const links = entry.meta?.links ?? [];
   const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
   const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
 
@@ -957,7 +1121,7 @@ export const AssistantBubble = memo(function AssistantBubble({
         </div>
         <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined}>
           {images.length > 0 ? (
-            <div className={`${hasTextBubble || files.length > 0 ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
+            <div className={`${hasTextBubble || files.length > 0 || links.length > 0 ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
               {images.map((img) => (
                 <SyncedImage key={img.id} image={img} />
               ))}
@@ -986,16 +1150,24 @@ export const AssistantBubble = memo(function AssistantBubble({
               </div>
             )
           ) : null}
-
-          {files.length > 0 ? (
-            <div className={`${hasTextBubble ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
-              {files.map((file) => (
-                <AssistantFileAttachment key={file.id} file={file} />
-              ))}
-            </div>
-          ) : null}
         </MessageWithTime>
       </div>
+
+      {files.length > 0 ? (
+        <div className={`${hasTextBubble || images.length > 0 ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
+          {files.map((file) => (
+            <AssistantFileAttachment key={file.id} file={file} />
+          ))}
+        </div>
+      ) : null}
+
+      {links.length > 0 ? (
+        <div className={`${hasTextBubble || images.length > 0 || files.length > 0 ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
+          {links.map((link) => (
+            <AssistantLinkAttachment key={link.id} link={link} featured={links.length === 1} />
+          ))}
+        </div>
+      ) : null}
 
       {threadCount > 0 && onOpenThread ? (
         <ReplyCountLink count={threadCount} side="left" onClick={onOpenThread} />

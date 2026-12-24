@@ -225,16 +225,19 @@ export async function executeSendChatFromVoice(
       const replyText = result.ok
         ? stripChatMarkdown(result.reply ?? '', { preserveLinks: true }).trim()
         : '';
+      const replyLinks = result.ok && Array.isArray(result.links) ? result.links : [];
 
-      if (replyText) {
-        const posted = await postMessage(env, userId, replyText);
+      if (replyText || replyLinks.length > 0) {
+        const posted = await postMessage(env, userId, replyText, {
+          ...(replyLinks.length > 0 ? { links: replyLinks } : {}),
+        });
         return {
           ok: true,
           delivered: true,
           status: 'sent',
           mode: 'chat_eevee',
           ...(posted ? { messageId: posted.id } : {}),
-          preview: replyText.slice(0, 240),
+          preview: (replyText || replyLinks[0]?.title || '').slice(0, 240),
           ...(result.startedTasks.length > 0 ? { startedTasksCount: result.startedTasks.length } : {}),
           ...(result.inputRequests.length > 0 ? { inputRequestsCount: result.inputRequests.length } : {}),
           note: 'Sent through chat Eevee. Confirm briefly in 2-5 words (e.g. "Sent it to chat.").',
