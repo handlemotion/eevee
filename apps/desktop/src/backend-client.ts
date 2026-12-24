@@ -22,6 +22,7 @@ import type { LiveModelId, ThinkingLevel } from './secrets.js';
 
 export interface CloudTaskRecord {
   id: string;
+  title?: string | null;
   sessionId: string;
   description: string;
   status: string;
@@ -525,7 +526,7 @@ export class BackendClient {
     onDelta: (
       delta: string,
       queries: string[],
-      startedTasks?: Array<{ taskId: string; description: string; target: 'cloud' | 'computer'; status: string }>,
+      startedTasks?: Array<{ taskId: string; title?: string; description: string; target: 'cloud' | 'computer'; status: string }>,
       clientActions?: DesktopClientAction[],
     ) => void,
     signal?: AbortSignal,

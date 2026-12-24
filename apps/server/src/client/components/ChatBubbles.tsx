@@ -10,6 +10,7 @@ import {
   MESSAGE_TEXT,
   REPLY_THREAD,
   TASK_PILL,
+  taskHasScreen,
   type ChatFileAttachment,
   type ReplyConnectorMode,
   type ReplyTo,
@@ -513,14 +514,19 @@ export const TaskBubble = memo(function TaskBubble({
   afterCall,
   animate,
   onClick,
+  onOpenTask,
 }: {
   entry: TaskBubbleEntry;
   isRun: boolean;
   afterCall: boolean;
   animate?: boolean;
   onClick: (entry: TaskBubbleEntry) => void;
+  /** Opens the task itself, for tasks with no screen to preview. */
+  onOpenTask: (entry: TaskBubbleEntry) => void;
 }) {
-  const [inlineExpanded, setInlineExpanded] = useState(false);
+  const [expandRequested, setInlineExpanded] = useState(false);
+  const hasScreen = taskHasScreen(entry);
+  const inlineExpanded = expandRequested && hasScreen;
   // Keep the preview card surface & overlay mounted while shrinking back to pill size
   // so shrink is 100% symmetric with grow (never vanishes on frame 1).
   const [keepSurfaceMounted, setKeepSurfaceMounted] = useState(false);
@@ -612,7 +618,8 @@ export const TaskBubble = memo(function TaskBubble({
                 title={inlineExpanded ? undefined : formatClock(entry.createdAt)}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (inlineExpanded) onClick(entry);
+                  if (!hasScreen) onOpenTask(entry);
+                  else if (inlineExpanded) onClick(entry);
                   else handleExpandInline();
                 }}
                 data-testid={`task-pill-${entry.taskId}`}

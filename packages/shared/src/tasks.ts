@@ -143,6 +143,42 @@ export function summaryOfArtifact(content: string, kind: TaskArtifactKind, max =
   return plain.length > max ? `${plain.slice(0, max - 1).trimEnd()}…` : plain;
 }
 
+/** How the model should name a task. Shared by the chat tool, the voice tool and the fallback namer. */
+export const TASK_TITLE_GUIDANCE =
+  'Short name for this work, shown to the user: 2 to 6 words in the user\'s language, starting with an -ing verb in English, sentence case, no final period, e.g. "Hiding macOS accessibility indicators" or "Booking Cinemex Manacar tickets". It is a name, not the instruction: never copy the prompt or write "The user wants...".';
+
+const MAX_TASK_NAME_CHARS = 60;
+
+/** Returns a usable model-written task name, or undefined when it is missing or is really the prompt. */
+export function cleanTaskTitle(title: unknown, description: string): string | undefined {
+  if (typeof title !== 'string') return undefined;
+  const clean = title
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, '')
+    .replace(/[.…]+$/, '')
+    .trim();
+  if (!clean || clean.length > MAX_TASK_NAME_CHARS || /^the user\b/i.test(clean)) return undefined;
+  const prompt = description.replace(/\s+/g, ' ').trim().toLowerCase();
+  // A long name that only repeats how the prompt starts is a cut-off prompt.
+  if (clean.length > 40 && prompt.startsWith(clean.toLowerCase())) return undefined;
+  return clean;
+}
+
+/**
+ * Whether a task has a screen to show: a live stream while Eevee's Machine works, or its last picture after.
+ * Work on the user's own computer is not streamed, so its pill opens the task instead of an empty screen.
+ */
+export function taskHasScreen(task: {
+  status: string;
+  target: 'cloud' | 'computer' | 'boat';
+  artifacts?: ReadonlyArray<{ kind: string }>;
+}): boolean {
+  if (task.target === 'computer') return false;
+  if (['queued', 'provisioning', 'running', 'paused'].includes(task.status)) return true;
+  return task.artifacts?.some((a) => a.kind === 'image') ?? false;
+}
+
 /**
  * Derives a compact, scannable title from a raw task prompt when no explicit title is set.
  */

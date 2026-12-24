@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  cleanTaskTitle,
   deriveTaskTitle,
+  taskHasScreen,
   parseTaskStream,
   summaryOfArtifact,
   TASK_ARTIFACT_MARKER,
   TASK_TITLE_MARKER,
   TASK_TODO_MARKER,
 } from '@eevee/shared';
+import { buildDesktopTaskPrompt } from '../src/tasks/cloud-worker.js';
+import { generateTaskTitle } from '../src/tasks/title.js';
 import { renderChatMarkdown } from '../src/client/lib/chat-markdown.js';
 
 test('parseTaskStream folds eevee-todo, eevee-artifact, tools, and final markdown result', () => {
@@ -187,4 +191,35 @@ test('renderChatMarkdown renders markdown tables safely', () => {
   assert.match(html, /<div class="md-table-wrap"><table>/);
   assert.match(html, /<th>Key<\/th><th>Value<\/th>/);
   assert.match(html, /<td><strong>Signed<\/strong><\/td>/);
+});
+
+test('task names are never the prompt', async () => {
+  const prompt = 'The user wants to hide the macOS 27.3 menu bar accessibility indicator. Find the exact commands.';
+  assert.equal(cleanTaskTitle('"Hiding macOS accessibility indicators."', prompt), 'Hiding macOS accessibility indicators');
+  assert.equal(cleanTaskTitle(undefined, prompt), undefined);
+  assert.equal(cleanTaskTitle('The user wants to hide it', prompt), undefined);
+  assert.equal(cleanTaskTitle(prompt, prompt), undefined);
+  assert.equal(cleanTaskTitle('Book a table', 'Book a table'), 'Book a table');
+  const adapter = (title: unknown) => ({ generateJson: async <T>() => ({ title }) as T });
+  assert.equal(await generateTaskTitle(adapter('Hiding macOS indicators'), prompt), 'Hiding macOS indicators');
+  assert.equal(await generateTaskTitle(adapter(prompt), prompt), undefined);
+});
+
+test('only tasks with a stream or a last picture have a screen', () => {
+  assert.equal(taskHasScreen({ status: 'running', target: 'computer' }), false);
+  assert.equal(taskHasScreen({ status: 'running', target: 'cloud' }), true);
+  assert.equal(taskHasScreen({ status: 'completed', target: 'cloud' }), false);
+  assert.equal(taskHasScreen({ status: 'completed', target: 'cloud', artifacts: [{ kind: 'image' }] }), true);
+});
+
+test('desktop prompts say the work runs on the user computer and carry the follow-up', () => {
+  const prompt = buildDesktopTaskPrompt({
+    description: 'Hide the indicator',
+    computerName: 'MacBook Pro',
+    platform: 'darwin-arm64',
+    resume: { userMessage: 'Try again' },
+  });
+  assert.match(prompt, /user's own computer \(MacBook Pro, darwin-arm64\)/);
+  assert.match(prompt, /User follow-up: Try again/);
+  assert.doesNotMatch(prompt, /Linux/);
 });

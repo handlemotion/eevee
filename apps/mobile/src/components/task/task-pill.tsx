@@ -1,7 +1,7 @@
-import { deriveTaskTitle, TASK_PILL } from '@eevee/shared';
+import { deriveTaskTitle, TASK_PILL, taskHasScreen } from '@eevee/shared';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { interpolate, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import Svg, { Path } from 'react-native-svg';
@@ -54,6 +54,10 @@ export function TaskPill({ task }: { task: CloudTask }) {
       }),
     );
   };
+  const hasScreen = taskHasScreen({ status, target: task.target, artifacts: task.artifacts });
+  useEffect(() => {
+    if (expanded && !hasScreen) resize(false);
+  }, [expanded, hasScreen]);
   const openTask = () => router.push({ pathname: '/settings/tasks/[id]', params: { id: task.id } });
 
   const frame = useAnimatedStyle(() => ({
@@ -131,10 +135,10 @@ export function TaskPill({ task }: { task: CloudTask }) {
         >
           <View style={{ flexShrink: 1 }}>
             <PressableScale
-              onPress={() => (expanded ? openTask() : resize(true))}
+              onPress={() => (expanded || !hasScreen ? openTask() : resize(true))}
               hitSlop={expanded ? 0 : 4}
               accessibilityLabel={title}
-              accessibilityHint={expanded ? 'Opens the task' : 'Shows a preview'}
+              accessibilityHint={expanded || !hasScreen ? 'Opens the task' : 'Shows a preview'}
               style={[row, { overflow: 'hidden', borderRadius: 100, backgroundColor: TASK_PILL.background }]}
             >
               <PillRim />

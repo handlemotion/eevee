@@ -220,6 +220,7 @@ type SeedTask = {
   title: string;
   description: string;
   status: 'running' | 'completed' | 'failed';
+  target?: 'boat' | 'computer';
   result?: string;
   error?: string;
   steps?: Array<{ content: string; status: 'pending' | 'in_progress' | 'completed' }>;
@@ -269,6 +270,20 @@ const TASKS: SeedTask[] = [
       { content: 'Waiting for payment approval to finish checkout', status: 'in_progress' },
     ],
     ago: 3 * MIN + 50_000,
+  },
+  {
+    title: 'Hiding macOS accessibility indicators',
+    description:
+      'The user wants to hide the macOS menu bar accessibility indicator. Find the Terminal `defaults write` commands, run them, and say whether a restart is needed.',
+    status: 'completed',
+    target: 'computer',
+    steps: [
+      { content: 'Find the right defaults commands', status: 'completed' },
+      { content: 'Run them on this Mac', status: 'completed' },
+    ],
+    result: 'Ran both commands on your Mac. Restart to apply them.',
+    ago: 2 * MIN,
+    durationMs: 49_000,
   },
 ];
 
@@ -410,7 +425,7 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
       const taskStmt = db
         .prepare(
           'insert or ignore into tasks (id, user_id, title, description, status, target, runner, result, error, steps_json, duration_ms, created_at, started_at, finished_at, updated_at) ' +
-            "values (?, ?, ?, ?, ?, 'boat', 'claude', ?, ?, ?, ?, ?, ?, ?, ?)",
+            "values (?, ?, ?, ?, ?, ?, 'claude', ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(
           taskId,
@@ -418,6 +433,7 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
           t.title,
           t.description,
           t.status,
+          t.target ?? 'boat',
           t.result ?? '',
           t.error ?? null,
           t.steps ? JSON.stringify(t.steps) : null,

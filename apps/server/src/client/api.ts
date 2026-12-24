@@ -284,6 +284,7 @@ export interface SyncedChatMessage {
 
 export interface StartedTaskMeta {
   taskId: string;
+  title?: string;
   description: string;
   target: 'cloud' | 'computer';
   status: string;
@@ -428,6 +429,7 @@ export function parseGeminiSseChunk(buffer: string): {
         eeveeMeta?: {
           startedTasks?: Array<{
             taskId?: unknown;
+            title?: unknown;
             description?: unknown;
             target?: unknown;
             status?: unknown;
@@ -452,6 +454,7 @@ export function parseGeminiSseChunk(buffer: string): {
           if (typeof t?.taskId === 'string' && t.taskId.trim() && typeof t?.description === 'string') {
             startedTasks.push({
               taskId: t.taskId.trim(),
+              ...(typeof t.title === 'string' && t.title.trim() ? { title: t.title.trim() } : {}),
               description: t.description,
               target: t.target === 'computer' ? 'computer' : 'cloud',
               status: typeof t.status === 'string' ? t.status : 'provisioning',
