@@ -164,6 +164,11 @@ test('ChatService streams chat replies via helium medium (with fallback) and gro
       assert.equal(entries[1].traces?.length, 1);
       assert.equal(entries[1].traces?.[0]?.label, 'Searched: greeting');
     }
+    const streamingAssistants = snapshots
+      .map((s) => s.entries.find((e) => e.kind === 'assistant'))
+      .filter((e): e is Extract<ChatEntry, { kind: 'assistant' }> => e?.kind === 'assistant' && Boolean(e.streaming));
+    assert.ok(streamingAssistants.length > 0);
+    assert.ok(streamingAssistants.every((e) => e.text === ''));
 
     // Voice call lifecycle: turns are grouped inside a single CallChatEntry, not raw text bubbles.
     service.setVoiceState('live', false);

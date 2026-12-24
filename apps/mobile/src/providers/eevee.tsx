@@ -326,7 +326,6 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
             (event) => {
               if (event.text) {
                 reply += event.text;
-                patchReply({ text: reply });
               }
               if (event.replyTo) {
                 effectiveReplyTo = event.replyTo;
@@ -356,7 +355,7 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
           );
           // The reply introduces the cards it created, so it has to sort above them.
           const at = Math.min(Date.now(), firstCardAt - 1);
-          patchReply({ at, streaming: false, ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}) });
+          patchReply({ text: reply, at, streaming: false, ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}) });
           setEntries((prev) => [...prev].sort((a, b) => a.at - b.at));
           // The images only go up again if the first save failed.
           const savedAlready = await userMessageSaved;
