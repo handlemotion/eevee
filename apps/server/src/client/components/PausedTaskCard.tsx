@@ -1,5 +1,5 @@
 /**
- * Inline Paused Task card shown in Chat and TaskDetailView when a task halts waiting on
+ * Inline Paused Task card shown in Chat when a task halts waiting on
  * an external user action (e.g. "I need you to click Yes on Gmail") or user-initiated pause.
  * Clicking Continue wakes the persistent cloud worker and resumes without losing progress.
  */
@@ -18,7 +18,8 @@ export interface PausedTaskCardProps {
   pauseMessage?: string | null;
   onResume: (message?: string) => Promise<void> | void;
   onCancel?: () => Promise<void> | void;
-  onOpenTask?: () => void;
+  /** Opens Eevee's screen, for a task that has one. */
+  onView?: () => void;
 }
 
 export function PausedTaskCard({
@@ -28,7 +29,7 @@ export function PausedTaskCard({
   pauseMessage,
   onResume,
   onCancel,
-  onOpenTask,
+  onView,
 }: PausedTaskCardProps) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -70,8 +71,8 @@ export function PausedTaskCard({
             </div>
             <p className="m-0 text-[12.5px] leading-[1.35] text-[var(--muted)]">{bodyText}</p>
           </div>
-          {onOpenTask ? (
-            <Button type="button" onClick={onOpenTask}>
+          {onView ? (
+            <Button type="button" onClick={onView}>
               View
             </Button>
           ) : null}

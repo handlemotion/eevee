@@ -86,8 +86,6 @@ function Navigator() {
             <Stack.Screen name="settings/general" options={{ title: 'General' }} />
             <Stack.Screen name="settings/voice" options={{ title: 'Voice' }} />
             <Stack.Screen name="settings/models" options={{ title: 'Models' }} />
-            <Stack.Screen name="settings/tasks/index" options={{ title: 'Tasks' }} />
-            <Stack.Screen name="settings/tasks/[id]" options={{ title: 'Task' }} />
             <Stack.Screen name="settings/connections/index" options={{ title: 'Connections' }} />
             <Stack.Screen name="settings/connections/[id]" options={{ title: 'Connection' }} />
             <Stack.Screen name="settings/vault/index" options={{ title: 'Vault' }} />

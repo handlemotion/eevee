@@ -1,6 +1,5 @@
 import { messageCopyText, toReplyTo } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
-import { useRouter } from 'expo-router';
 import { useCallback, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { ActivityIndicator, FlatList, View, type ScrollView, type ScrollViewProps, type TextInput } from 'react-native';
 import { KeyboardChatScrollView, KeyboardController, KeyboardStickyView } from 'react-native-keyboard-controller';
@@ -31,7 +30,6 @@ const GAP = 8;
 export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const router = useRouter();
   const chat = useChat();
   const { user, tasks, inputs, connections } = useAccount();
   const { overview } = useSettings();
@@ -84,11 +82,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
             paused.length > 0 ? (
               <View style={{ gap: 8, paddingTop: 8 }}>
                 {paused.map((task) => (
-                  <PausedTaskCard
-                    key={task.id}
-                    task={task}
-                    onOpen={() => router.push({ pathname: '/settings/tasks/[id]', params: { id: task.id } })}
-                  />
+                  <PausedTaskCard key={task.id} task={task} />
                 ))}
               </View>
             ) : undefined

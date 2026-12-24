@@ -9,7 +9,6 @@ import {
   ComputerIcon,
   ConnectionsIcon,
   GearIcon,
-  TasksIcon,
   VaultIcon,
   VoiceIcon,
 } from '@/components/icons';
@@ -20,7 +19,7 @@ import { useSession } from '@/providers/session';
 import { useSettings } from '@/providers/settings';
 import { useTheme } from '@/theme';
 import { confirmDestructive } from '@/utils/prompt';
-import { isTaskActive, type Tone } from '@/utils/tasks';
+import type { Tone } from '@/utils/tasks';
 
 interface Entry {
   title: string;
@@ -38,14 +37,13 @@ export function SettingsIndex({ visible, onClose }: { visible: boolean; onClose:
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { signOut } = useSession();
-  const { user, tasks, connections } = useAccount();
+  const { user, connections } = useAccount();
   const { overview, refresh } = useSettings();
 
   useEffect(() => {
     if (visible) void refresh();
   }, [visible, refresh]);
 
-  const activeTasks = tasks.filter(isTaskActive).length;
   const connected = connections.filter((c) => c.enabled && c.state === 'connected').length;
   const needsSignIn = connections.some((c) => c.enabled && c.state === 'auth_required');
   const devices = overview?.computers.length ?? 0;
@@ -62,13 +60,6 @@ export function SettingsIndex({ visible, onClose }: { visible: boolean; onClose:
     {
       title: 'Workspace',
       entries: [
-        {
-          title: 'Tasks',
-          subtitle: 'What Eevee is working on',
-          href: '/settings/tasks',
-          Icon: TasksIcon,
-          ...(activeTasks ? { value: `${activeTasks} active` } : {}),
-        },
         {
           title: 'Connections',
           subtitle: 'Apps and services Eevee can use',

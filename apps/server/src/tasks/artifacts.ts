@@ -4,8 +4,10 @@
  */
 
 import {
+  deriveTaskTitle,
   normalizeArtifactKind,
   summaryOfArtifact,
+  type ChatFileAttachment,
   type ParsedTaskArtifactInput,
   type TaskArtifact,
   type TaskArtifactSummary,
@@ -325,6 +327,53 @@ function sanitizeFilename(title: string, mimeType: string): string {
   return cleaned;
 }
 
+/** The chat card for a saved file. */
+export function artifactChatFile(artifact: TaskArtifactSummary): ChatFileAttachment {
+  return {
+    id: artifact.id,
+    title: artifact.title,
+    mimeType:
+      artifact.mimeType ||
+      (artifact.kind === 'table' ? 'text/csv' : artifact.kind === 'doc' ? 'text/markdown' : 'application/octet-stream'),
+    ...(typeof artifact.sizeBytes === 'number' ? { sizeBytes: artifact.sizeBytes } : {}),
+    taskId: artifact.taskId,
+    artifactId: artifact.id,
+  };
+}
+
+/** Saves a task's whole written result as a document, so Eevee can send it instead of a long message. */
+export async function saveTaskReport(env: Env, userId: string, taskId: string): Promise<ChatFileAttachment | null> {
+  const task = await env.DB.prepare('select title, description, result from tasks where id = ? and user_id = ?')
+    .bind(taskId, userId)
+    .first<{ title: string | null; description: string; result: string | null }>();
+  const content = task?.result?.trim();
+  if (!task || !content) return null;
+  const saved = await saveTaskArtifact(env, userId, taskId, {
+    callKey: `full-report-${Date.now()}`,
+    kind: 'doc',
+    title: `${deriveTaskTitle(task.description, task.title)}.md`,
+    summary: 'The full write-up',
+    mimeType: 'text/markdown',
+    content,
+  });
+  return saved ? artifactChatFile(saved) : null;
+}
+
+/** Ids of the files from this task that are already in the chat. */
+export async function listSentArtifactIds(env: Env, userId: string, taskId: string): Promise<Set<string>> {
+  const { results } = await env.DB.prepare(
+    'select meta_json as meta from chat_messages where user_id = ? and instr(meta_json, ?) > 0',
+  )
+    .bind(userId, taskId)
+    .all<{ meta: string }>();
+  const sent = new Set<string>();
+  for (const { meta } of results) {
+    const { images = [], files = [] } = JSON.parse(meta) as Record<'images' | 'files', { artifactId?: string }[] | undefined>;
+    for (const { artifactId } of [...images, ...files]) if (artifactId) sent.add(artifactId);
+  }
+  return sent;
+}
+
 /** Returns raw binary bytes + Content-Type + safe filename for `GET /v1/tasks/:id/artifacts/:artifactId/raw`. */
 export async function getTaskArtifactRaw(
   env: Env,
@@ -365,7 +414,8 @@ export async function getTaskArtifactRaw(
     };
   }
 
-  const mimeType = row.mime_type || (row.kind === 'table' ? 'text/csv; charset=utf-8' : 'text/plain; charset=utf-8');
+  const textMime = row.mime_type || (row.kind === 'table' ? 'text/csv' : 'text/plain');
+  const mimeType = textMime.startsWith('text/') && !/charset=/i.test(textMime) ? `${textMime}; charset=utf-8` : textMime;
   const bytes = new TextEncoder().encode(row.content);
   return {
     bytes,

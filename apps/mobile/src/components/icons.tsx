@@ -3,7 +3,6 @@ export { IconArrowCornerUpLeft as ReplyFilledIcon } from '@central-icons-react-n
 export { IconBrain1 as BrainIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconBrain1';
 export { IconBubble2 as ChatIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconBubble2';
 export { IconCall as CallIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconCall';
-export { IconChecklist as TasksIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconChecklist';
 export { IconCloud as CloudIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconCloud';
 export { IconCreditCard1 as CardIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconCreditCard1';
 export { IconKey2 as KeyIcon } from '@central-icons-react-native/round-filled-radius-2-stroke-2/IconKey2';
@@ -27,10 +26,8 @@ export { IconCrossSmall as CrossIcon } from '@central-icons-react-native/round-o
 export { IconEyeOpen as EyeIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconEyeOpen';
 export { IconEyeSlash as EyeOffIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconEyeSlash';
 export { IconFileText as FileIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconFileText';
-export { IconImages1 as ImageIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconImages1';
 export { IconMagnifyingGlass2 as SearchIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconMagnifyingGlass2';
 export { IconPlay as PlayIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconPlay';
 export { IconPlusMedium as PlusIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconPlusMedium';
 export { IconSquareArrowTopRight as ExternalLinkIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconSquareArrowTopRight';
 export { IconSquareBehindSquare2 as CopyIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconSquareBehindSquare2';
-export { IconTable as TableIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconTable';

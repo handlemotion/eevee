@@ -7,7 +7,7 @@ import { useAccount } from '@/providers/eevee';
 import { ChatCard } from './chat-card';
 
 /** A task waiting on the person, e.g. "click Yes on Gmail". Continuing keeps its progress. */
-export function PausedTaskCard({ task, onOpen }: { task: CloudTask; onOpen?: () => void }) {
+export function PausedTaskCard({ task }: { task: CloudTask }) {
   const { taskAction } = useAccount();
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -29,7 +29,6 @@ export function PausedTaskCard({ task, onOpen }: { task: CloudTask; onOpen?: () 
           ? 'This task is paused. Continue whenever you are ready.'
           : 'Waiting on your confirmation to continue.')
       }
-      trailing={onOpen ? <Button title="View" onPress={onOpen} /> : null}
     >
       <Field
         value={note}

@@ -3,19 +3,16 @@ import {
   deriveTaskTitle,
   type TaskArtifact,
   type TaskArtifactSummary,
-  type TaskStep,
-  type TaskUpdateItem,
 } from '@eevee/shared';
 import { api } from '../api.js';
 import { renderChatMarkdown } from '../lib/chat-markdown.js';
 import { TaskStatusIcon, type TaskBubbleEntry } from './ChatBubbles.js';
+import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
 import { EeveeOrb } from './Orb.js';
+import { StopTaskButton } from './StopTaskButton.js';
+import { TaskSteps } from './TaskSteps.js';
 
 type VncConnectionState = 'connecting' | 'connected' | 'disconnected';
-
-function isTaskActive(status: TaskBubbleEntry['status']): boolean {
-  return status === 'queued' || status === 'provisioning' || status === 'running' || status === 'paused';
-}
 
 function isCloudTarget(target: TaskBubbleEntry['target']): boolean {
   return target === 'cloud' || target === 'boat';
@@ -24,18 +21,17 @@ function isCloudTarget(target: TaskBubbleEntry['target']): boolean {
 export interface TaskPreviewModalProps {
   task: TaskBubbleEntry;
   onClose: () => void;
-  onOpenDetails: (task: TaskBubbleEntry) => void;
+  onStop: (task: TaskBubbleEntry) => Promise<void> | void;
   onOpenExternal?: (url: string) => void;
 }
 
 export function TaskPreviewModal({
   task,
   onClose,
-  onOpenDetails,
+  onStop,
   onOpenExternal,
 }: TaskPreviewModalProps) {
-  const [hydrated, setHydrated] = useState<Partial<TaskBubbleEntry> | null>(null);
-  const [artifacts, setArtifacts] = useState<TaskArtifactSummary[]>([]);
+  const { task: effectiveTask, artifacts } = useTaskProgress(task);
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
   const [frameAlt, setFrameAlt] = useState<string>('');
   const [frameLoading, setFrameLoading] = useState(false);
@@ -43,6 +39,8 @@ export function TaskPreviewModal({
   const [interactive, setInteractive] = useState(false);
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const [stepsHovered, setStepsHovered] = useState(false);
+  /** Opened by a tap, click or key, so it stays without a mouse over it. */
+  const [stepsPinned, setStepsPinned] = useState(false);
   const [pillWidth, setPillWidth] = useState<number | null>(null);
   const [expandedHeight, setExpandedHeight] = useState<number>(34);
 
@@ -50,11 +48,6 @@ export function TaskPreviewModal({
   const rfbRef = useRef<{ viewOnly: boolean; disconnect: () => void } | null>(null);
   const stepMeasureRef = useRef<HTMLSpanElement | null>(null);
   const stepsBodyRef = useRef<HTMLDivElement | null>(null);
-
-  const effectiveTask = useMemo<TaskBubbleEntry>(
-    () => (hydrated ? { ...task, ...hydrated } : task),
-    [task, hydrated],
-  );
 
   const active = isTaskActive(effectiveTask.status);
   const isCloud = isCloudTarget(effectiveTask.target);
@@ -76,61 +69,6 @@ export function TaskPreviewModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
-
-  // Hydrate and poll live task progress (steps, updates, status, result) while open.
-  useEffect(() => {
-    let cancelled = false;
-    let pollTimer: number | null = null;
-
-    const load = async () => {
-      try {
-        const res = await api<{
-          task?: {
-            title?: string | null;
-            status?: TaskBubbleEntry['status'];
-            result?: string | null;
-            error?: string | null;
-            steps?: TaskStep[];
-            updates?: TaskUpdateItem[];
-            artifacts?: TaskArtifactSummary[];
-            pauseMessage?: string | null;
-          };
-        }>(`/v1/tasks/${encodeURIComponent(task.taskId)}`);
-        if (cancelled || !res.task) return;
-        const full = res.task;
-        if (Array.isArray(full.artifacts)) {
-          setArtifacts(full.artifacts);
-        }
-        setHydrated({
-          ...(full.title ? { title: full.title } : {}),
-          ...(full.status ? { status: full.status } : {}),
-          ...(full.result ? { result: full.result } : {}),
-          ...(full.error !== undefined ? { error: full.error ?? undefined } : {}),
-          ...(Array.isArray(full.steps) ? { steps: full.steps } : {}),
-          ...(Array.isArray(full.updates) ? { updates: full.updates } : {}),
-          ...(full.pauseMessage !== undefined ? { pauseMessage: full.pauseMessage } : {}),
-        });
-        const nextStatus = full.status ?? task.status;
-        if (isTaskActive(nextStatus)) {
-          pollTimer = window.setTimeout(() => void load(), 2_500);
-        }
-      } catch {
-        if (!cancelled && isTaskActive(task.status)) {
-          pollTimer = window.setTimeout(() => void load(), 4_000);
-        }
-      }
-    };
-
-    setHydrated(null);
-    setArtifacts([]);
-    setFrameSrc(null);
-    setFrameAlt('');
-    void load();
-    return () => {
-      cancelled = true;
-      if (pollTimer !== null) window.clearTimeout(pollTimer);
-    };
-  }, [task.taskId, task.status]);
 
   // Pick the last (most recent) image artifact so completed/paused tasks show the agent's
   // last captured screen frame instead of a markdown wall of text.
@@ -296,7 +234,7 @@ export function TaskPreviewModal({
 
   const steps = effectiveTask.steps ?? [];
   const canExpand = steps.length > 0;
-  const expanded = stepsHovered && canExpand;
+  const expanded = (stepsHovered || stepsPinned) && canExpand;
   const expandedWidth = useMemo(() => {
     const maxW = typeof window !== 'undefined' ? Math.min(360, Math.floor(window.innerWidth * 0.86)) : 360;
     return Math.max(pillWidth ?? 240, maxW);
@@ -431,7 +369,7 @@ export function TaskPreviewModal({
       </div>
 
       {/* Morphing step pill underneath (expands upward into checklist card on hover) */}
-      <div className="eevee-preview-dialog relative mt-3 flex max-w-[min(78vw,680px)] max-sm:max-w-[92vw] items-center gap-2">
+      <div className="eevee-preview-dialog relative mt-3 flex max-w-[min(78vw,680px)] max-sm:max-w-[92vw] items-center gap-2 max-sm:flex-col max-sm:gap-3">
         {/* Invisible natural-width sizer so collapsed pill width animates cleanly */}
         <span
           ref={stepMeasureRef}
@@ -454,21 +392,16 @@ export function TaskPreviewModal({
             type="button"
             data-testid="task-preview-step-pill"
             aria-expanded={canExpand ? expanded : undefined}
-            onMouseEnter={() => canExpand && setStepsHovered(true)}
-            onMouseLeave={() => setStepsHovered(false)}
-            onFocus={() => canExpand && setStepsHovered(true)}
-            onBlur={() => setStepsHovered(false)}
-            onClick={() => {
-              onClose();
-              onOpenDetails(effectiveTask);
-            }}
-            title={canExpand ? undefined : 'Open task details'}
+            disabled={!canExpand}
+            onPointerEnter={(e) => e.pointerType === 'mouse' && setStepsHovered(true)}
+            onPointerLeave={() => setStepsHovered(false)}
+            onClick={() => setStepsPinned((v) => !v)}
             style={{
               width: expanded ? expandedWidth : (pillWidth ?? undefined),
               height: expanded ? expandedHeight : 34,
               borderRadius: expanded ? 16 : 17,
             }}
-            className="eevee-task-pill absolute bottom-0 left-1/2 z-20 flex -translate-x-1/2 cursor-pointer flex-col justify-end overflow-hidden text-left text-[12.5px] font-medium text-white backdrop-blur-xl transition-[width,height,border-radius,background-color,border-color] duration-250 ease-[cubic-bezier(0.23,1,0.32,1)] border border-white/[0.1] motion-reduce:transition-none"
+            className="eevee-task-pill absolute bottom-0 z-20 flex cursor-pointer max-sm:left-1/2 max-sm:-translate-x-1/2 sm:right-0 flex-col disabled:cursor-default justify-end overflow-hidden text-left text-[12.5px] font-medium text-white backdrop-blur-xl transition-[width,height,border-radius,background-color,border-color] duration-250 ease-[cubic-bezier(0.23,1,0.32,1)] border border-white/[0.1] motion-reduce:transition-none"
           >
             {/* Expanded checklist view (balanced padding & gaps, single counter) */}
             {canExpand ? (
@@ -489,64 +422,7 @@ export function TaskPreviewModal({
                     {steps.filter((s) => s.status === 'completed').length} / {steps.length}
                   </span>
                 </div>
-                <ol className="m-0 flex list-none flex-col gap-2 p-0">
-                  {steps.map((step, idx) => (
-                    <li
-                      key={`${idx}-${step.content}`}
-                      className="flex items-start gap-2.5 text-[13px] leading-[1.35]"
-                    >
-                      {step.status === 'completed' ? (
-                        <svg
-                          aria-hidden="true"
-                          className="mt-[1.5px] size-3.5 shrink-0 text-[#30d158]"
-                          viewBox="0 0 16 16"
-                          fill="none"
-                        >
-                          <circle cx="8" cy="8" r="7" fill="currentColor" />
-                          <path
-                            d="M5.1 8.2L7.1 10.2L11 6.1"
-                            stroke="#ffffff"
-                            strokeWidth="1.65"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      ) : step.status === 'in_progress' ? (
-                        <span
-                          aria-hidden="true"
-                          className="mt-[4.5px] ml-[3px] mr-[3px] size-2 shrink-0 rounded-full bg-[#ff9f0a] shadow-[0_0_6px_rgba(255,159,10,0.7)]"
-                        />
-                      ) : (
-                        <svg
-                          aria-hidden="true"
-                          className="mt-[1.5px] size-3.5 shrink-0 text-white/30"
-                          viewBox="0 0 16 16"
-                          fill="none"
-                        >
-                          <circle
-                            cx="8"
-                            cy="8"
-                            r="5.5"
-                            stroke="currentColor"
-                            strokeWidth="1.4"
-                            strokeDasharray="2.4 2.2"
-                          />
-                        </svg>
-                      )}
-                      <span
-                        className={
-                          step.status === 'in_progress'
-                            ? 'font-medium text-white/95'
-                            : step.status === 'completed'
-                              ? 'text-white/55'
-                              : 'text-white/45'
-                        }
-                      >
-                        {step.content}
-                      </span>
-                    </li>
-                  ))}
-                </ol>
+                <TaskSteps steps={steps} active={active} />
               </div>
             ) : null}
 
@@ -579,19 +455,22 @@ export function TaskPreviewModal({
           </button>
         </div>
 
-        {showLiveVnc && vncState === 'connected' ? (
-          <button
-            type="button"
-            onClick={() => setInteractive((v) => !v)}
-            className={`shrink-0 cursor-pointer rounded-full px-3 py-[7px] text-[12px] leading-none font-medium ring-1 transition-colors ${
-              interactive
-                ? 'bg-[#30d158]/20 text-[#30d158] ring-[#30d158]/35'
-                : 'bg-[#161618]/92 text-white/70 ring-white/[0.08] hover:bg-[#1f1f23] hover:text-white'
-            }`}
-          >
-            {interactive ? 'Interactive' : 'Take control'}
-          </button>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-2 empty:hidden">
+          {showLiveVnc && vncState === 'connected' ? (
+            <button
+              type="button"
+              onClick={() => setInteractive((v) => !v)}
+              className={`shrink-0 cursor-pointer rounded-full px-3 py-[7px] text-[12px] leading-none font-medium ring-1 transition-colors ${
+                interactive
+                  ? 'bg-[#30d158]/20 text-[#30d158] ring-[#30d158]/35'
+                  : 'bg-[#161618]/92 text-white/70 ring-white/[0.08] hover:bg-[#1f1f23] hover:text-white'
+              }`}
+            >
+              {interactive ? 'Interactive' : 'Take control'}
+            </button>
+          ) : null}
+          {active ? <StopTaskButton size={34} onStop={() => onStop(effectiveTask)} /> : null}
+        </div>
       </div>
     </div>
   );
