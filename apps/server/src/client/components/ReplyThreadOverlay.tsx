@@ -5,6 +5,7 @@ import {
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
   SESSION_GAP_MS,
+  type ChatReceipt,
   type ReplyTo,
 } from '@eevee/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
@@ -15,7 +16,9 @@ import { AssistantLinkAttachment, type AssistantBubbleEntry, type UserBubbleEntr
 import { MAX_CHAT_IMAGES, readChatImages } from '../lib/chat-images.js';
 import { ComposerCard } from './ComposerCard.js';
 import { ImageDropZone } from './ImageDropZone.js';
+import { MessageReceipt } from './MessageReceipt.js';
 import { MiniOrb } from './MiniOrb.js';
+import { TypingDots } from './TypingDots.js';
 
 export interface ActiveReplyThread {
   root: ReplyTo;
@@ -43,6 +46,7 @@ const BUBBLE_STYLE = {
 export function ReplyThreadOverlay({
   thread,
   entries,
+  receipt,
   isDesktop = false,
   alignCloseLeft = false,
   onSend,
@@ -51,6 +55,7 @@ export function ReplyThreadOverlay({
 }: {
   thread: ActiveReplyThread;
   entries: Array<UserBubbleEntry | AssistantBubbleEntry>;
+  receipt: ChatReceipt | null;
   isDesktop?: boolean;
   alignCloseLeft?: boolean;
   onSend: (text: string, attachments: ChatAttachment[], replyTo: ReplyTo) => void;
@@ -275,11 +280,7 @@ export function ReplyThreadOverlay({
                       style={BUBBLE_STYLE}
                       className="bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]"
                     >
-                      <div className="flex h-5 items-center gap-[5px] px-0.5" role="status" aria-label="Thinking">
-                        <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)]" />
-                        <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)] [animation-delay:180ms]" />
-                        <span className="eevee-typing-dot h-[7px] w-[7px] rounded-full bg-[var(--muted)] [animation-delay:360ms]" />
-                      </div>
+                      <TypingDots />
                     </div>
                   ) : entry.text ? (
                     <div
@@ -302,6 +303,7 @@ export function ReplyThreadOverlay({
                       )}
                     </div>
                   ) : null}
+                  {receipt?.messageId === entry.id ? <MessageReceipt phase={receipt.phase} /> : null}
                   {entry.kind === 'assistant' && entry.meta?.links && entry.meta.links.length > 0 ? (
                     <div className={`${entry.text ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
                       {entry.meta.links.map((link) => (

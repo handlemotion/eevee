@@ -2,10 +2,13 @@ import {
   LEGACY_VOICE_CALL_GAP_MS,
   parseReplyTo,
   replyConnectorMode,
+  receiptForLatest,
   replyCountByRoot,
   SESSION_GAP_MS,
+  type ChatReceipt,
   type InputRequestView,
   type McpConnectRequestView,
+  type ReceiptPhase,
   type ReplyConnectorMode,
   type ReplyTo,
 } from '@eevee/shared';
@@ -86,6 +89,8 @@ export interface TimelineRow {
   threadRootId: string | null;
   /** Shown on the last reply of a thread so "N Replies" appears once underneath it. */
   threadCount: number;
+  /** Sent or Read, under the user's newest message only. */
+  receipt: ReceiptPhase | null;
 }
 
 export function toEntry(m: SyncedChatMessage): ChatEntry {
@@ -218,7 +223,8 @@ export function buildTimeline(
   return out.sort((a, b) => a.at - b.at);
 }
 
-export function toRows(items: TimelineItem[]): TimelineRow[] {
+export function toRows(items: TimelineItem[], receipt: ChatReceipt | null = null): TimelineRow[] {
+  const shownReceipt = receiptForLatest(items, receipt);
   const side = (item: TimelineItem) => (item.kind === 'call' ? 'call' : item.kind === 'user' ? 'me' : 'eevee');
   const replyOf = (item: TimelineItem): ReplyTo | undefined =>
     item.kind === 'user' || item.kind === 'assistant' ? item.replyTo : undefined;
@@ -265,6 +271,7 @@ export function toRows(items: TimelineItem[]): TimelineRow[] {
       replyParentSide,
       threadRootId: rootId,
       threadCount,
+      receipt: shownReceipt?.messageId === item.id ? shownReceipt.phase : null,
     };
   });
 }

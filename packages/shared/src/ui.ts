@@ -206,5 +206,18 @@ export const REPLY_THREAD = {
   swipeMax: 72,
 } as const;
 
+/** Eevee's typing dots: each hops in turn, left to right, then all rest before the next wave. */
+export const TYPING_DOTS = {
+  size: 8,
+  gap: 4,
+  lift: 6,
+  restOpacity: 0.45,
+  durationMs: 1300,
+  staggerMs: 150,
+} as const;
+
+/** "Sent" and "Read" under the newest message, with their checks. One fades out before the other fades in. */
+export const RECEIPT = { fontSize: 12, height: 16, icon: 16, gap: 3, marginTop: 4, endInset: 6, fadeMs: 120 } as const;
+
 /** The empty composer. Eevee is someone you message, not a prompt box. */
 export const COMPOSER_PLACEHOLDER = 'Message Eevee';

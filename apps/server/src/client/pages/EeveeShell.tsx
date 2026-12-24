@@ -9,14 +9,19 @@ import {
   ATTACHMENT_ONLY_TEXT,
   formatDuration,
   formatSessionDivider,
+  isReplyHidden,
   LEGACY_VOICE_CALL_GAP_MS,
+  receiptForLatest,
   SESSION_GAP_MS,
   messageCopyText,
   replyConnectorMode,
   replyCountByRoot,
   taskHasScreen,
   toReplyTo,
+  trackReceipt,
   withReplyContext,
+  type ChatReceipt,
+  type ReceiptTracker,
   type ConfirmationRequest,
   type ReplyTo,
   type InputRequestView,
@@ -164,6 +169,8 @@ type AnyChatEntry =
 interface DesktopChatSnapshot {
   entries: AnyChatEntry[];
   streamingEntryId: string | null;
+  /** Sent and Read for the newest message. */
+  receipt?: ChatReceipt;
   activeTaskIds: string[];
   voicePhase: 'idle' | 'connecting' | 'live' | 'error';
   voiceMuted: boolean;
@@ -724,6 +731,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const webAbortRef = useRef<AbortController | null>(null);
+  const receiptTrackerRef = useRef<ReceiptTracker | null>(null);
   const localBridgeRef = useRef<LocalBridgeStatus>({ reachable: false, port: null });
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
@@ -773,9 +781,16 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     [bridge, chatState.entries, desktopCloudMeta],
   );
   const conversation = useMemo(
-    () => buildTimelineItems(chatEntries, tasks, inputRequests, hasMoreMessages),
-    [chatEntries, tasks, inputRequests, hasMoreMessages],
+    () =>
+      buildTimelineItems(
+        chatEntries.filter((entry) => !isReplyHidden(entry, chatState.receipt)),
+        tasks,
+        inputRequests,
+        hasMoreMessages,
+      ),
+    [chatEntries, chatState.receipt, tasks, inputRequests, hasMoreMessages],
   );
+  const receipt = receiptForLatest(conversation, chatState.receipt);
 
   const threadMeta = useMemo(() => {
     const msgs = conversation.filter(
@@ -1775,6 +1790,12 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       streamingEntryId: assistantId,
     }));
 
+    receiptTrackerRef.current?.cancel();
+    const tracker = trackReceipt({ messageId: userId, replyId: assistantId }, (next) =>
+      setChatState((prev) => ({ ...prev, receipt: next })),
+    );
+    receiptTrackerRef.current = tracker;
+
     // Persist & broadcast the user prompt immediately so desktop sees it live.
     const userMessageWithImages = {
       ...savedUserMessage,
@@ -1787,7 +1808,10 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         messages: [userMessageWithImages],
       }),
     }).then(
-      () => true,
+      () => {
+        tracker.delivered();
+        return true;
+      },
       () => false,
     );
 
@@ -1897,7 +1921,9 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           }
         },
         controller.signal,
+        tracker.opened,
       );
+      tracker.replied();
 
       const rawReplyAt = Date.now();
       const replyAt = Number.isFinite(earliestCardAt)
@@ -1954,6 +1980,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         }),
       }).catch(() => undefined);
     } catch (err) {
+      tracker.failed();
       const aborted = controller.signal.aborted;
       const errMsg = err instanceof Error ? err.message : String(err);
       setChatState((prev) => ({
@@ -2447,6 +2474,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                 replyLink={replyLink}
                                 replyParentSide={replyParentSide}
                                 threadCount={threadCount}
+                                {...(receipt?.messageId === entry.id ? { receipt: receipt.phase } : {})}
                                 onOpenThread={openExisting}
                                 onReply={startReply}
                                 {...(bridge ? {} : { onHold: holdMessage })}
@@ -2678,6 +2706,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
           entries={conversation.filter(
             (e): e is UserChatEntry | AssistantChatEntry => e.kind === 'user' || e.kind === 'assistant',
           )}
+          receipt={receipt}
           isDesktop={isDesktop}
           alignCloseLeft={isWindowsDesktop}
           onSend={(text, atts, root) => {

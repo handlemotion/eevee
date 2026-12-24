@@ -559,6 +559,8 @@ export async function streamWebChat(
     },
   ) => void,
   signal?: AbortSignal,
+  /** Eevee has the message and started on the answer. */
+  onOpen?: () => void,
 ): Promise<void> {
   const res = await fetch('/v1/chat/stream', {
     method: 'POST',
@@ -586,6 +588,7 @@ export async function streamWebChat(
     throw new Error(msg);
   }
 
+  onOpen?.();
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';

@@ -1,4 +1,4 @@
-import type { ReplyTo } from '@eevee/shared';
+import type { ChatReceipt, ReplyTo } from '@eevee/shared';
 
 export type ChatMode = 'chat' | 'task';
 export type ChatThinkingMode = 'auto' | 'fast' | 'deep';
@@ -97,6 +97,8 @@ export type VoicePhase = 'setup' | 'idle' | 'connecting' | 'live' | 'error';
 export interface ChatStateSnapshot {
   entries: ChatEntry[];
   streamingEntryId: string | null;
+  /** Sent and Read for the newest message. */
+  receipt?: ChatReceipt;
   activeTaskIds: string[];
   voicePhase: VoicePhase;
   voiceMuted: boolean;

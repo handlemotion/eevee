@@ -47,7 +47,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const call = useVoiceCall({ ...(idleTimeoutMs ? { idleTimeoutMs } : {}), onRecord: chat.saveCall });
 
   // The list is inverted: the newest row is first, and "top" padding sits at the bottom of the screen.
-  const rows = toRows(buildTimeline(chat.entries, tasks, inputs, chat.hasMore)).reverse();
+  const rows = toRows(buildTimeline(chat.entries, tasks, inputs, chat.hasMore), chat.receipt).reverse();
   const askedTaskIds = new Set(inputs.filter((r) => r.status === 'pending').map((r) => r.taskId));
   // An 'action' pause is a question Eevee already asked in a message; the user answers it in the chat.
   const paused = tasks.filter(
@@ -254,6 +254,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         <ReplyThreadOverlay
           thread={activeThread}
           entries={chat.entries}
+          receipt={chat.receipt}
           onSend={(text, attachments, root) => {
             chat.send(text, attachments, root);
           }}

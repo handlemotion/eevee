@@ -924,21 +924,21 @@
   border-bottom: none;
 }
 
-/* Streaming typing dots */
-/* Typing dots: a soft, continuous wave (scale + opacity only, no bounce). */
-@keyframes eevee-dot-wave {
+/* Typing dots: each hops in turn (sizes and timing come from TYPING_DOTS). */
+@keyframes eevee-dot-hop {
   0%,
+  50%,
   100% {
-    transform: scale(0.78);
-    opacity: 0.35;
+    transform: translateY(0);
+    opacity: 0.45;
   }
-  50% {
-    transform: scale(1);
-    opacity: 0.9;
+  22% {
+    transform: translateY(var(--dot-lift, -6px));
+    opacity: 0.95;
   }
 }
 .eevee-typing-dot {
-  animation: eevee-dot-wave 1.26s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  animation: eevee-dot-hop 1.3s ease-in-out infinite;
   will-change: transform, opacity;
 }
 

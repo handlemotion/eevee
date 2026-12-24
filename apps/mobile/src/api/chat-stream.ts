@@ -14,6 +14,8 @@ export async function streamChat(
   messages: ModelMessage[],
   onEvent: (event: ChatStreamEvent) => void,
   signal: AbortSignal,
+  /** Eevee has the message and started on the answer. */
+  onOpen: () => void,
 ): Promise<void> {
   const res = await request('/v1/chat/stream', {
     method: 'POST',
@@ -21,6 +23,8 @@ export async function streamChat(
     signal,
   });
   if (!res.body) throw new Error('Eevee did not reply. Try again.');
+
+  onOpen();
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

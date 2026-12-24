@@ -18,6 +18,7 @@ export * from './desktop-context.js';
 export * from './speaker.js';
 export * from './ui.js';
 export * from './chat-time.js';
+export * from './chat-receipt.js';
 export * from './chat-reply.js';
 export * from './chat-links.js';
 export * from './chat-text.js';

@@ -11,6 +11,9 @@ import {
   type DesktopClientAction,
   type DesktopContext,
   parseReplyTo,
+  trackReceipt,
+  type ChatReceipt,
+  type ReceiptTracker,
 } from '@eevee/shared';
 import type { BackendClient, CloudTaskRecord, SyncedChatMessage } from '../backend-client.js';
 import type { ComputerTaskRunner } from '../cua/task-runner.js';
@@ -276,6 +279,8 @@ function cloudTaskToEntry(t: CloudTaskRecord, existingEntryId?: string): TaskCha
 export class ChatService {
   private streamingEntryId: string | null = null;
   private streamAbort: AbortController | null = null;
+  private receipt: ChatReceipt | undefined;
+  private receiptTracker: ReceiptTracker | null = null;
   private activeCallEntryId: string | null = null;
   private readonly taskTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private voicePhase: VoicePhase = 'idle';
@@ -295,6 +300,7 @@ export class ChatService {
     return {
       entries: this.deps.chatStore.list(),
       streamingEntryId: this.streamingEntryId,
+      ...(this.receipt ? { receipt: this.receipt } : {}),
       activeTaskIds: Array.from(this.taskTimers.keys()),
       voicePhase: this.voicePhase,
       voiceMuted: this.voiceMuted,
@@ -738,7 +744,13 @@ export class ChatService {
     };
     this.deps.chatStore.append(assistantEntry);
     this.streamingEntryId = assistantId;
-    this.emit();
+    this.receiptTracker?.cancel();
+    // Reports 'sending' at once, which puts the message on screen.
+    const tracker = trackReceipt({ messageId: userEntry.id, replyId: assistantId }, (next) => {
+      this.receipt = next;
+      if (!this.disposed) this.emit();
+    });
+    this.receiptTracker = tracker;
 
     const cloudSession = this.deps.desktopStore.getCloudSession();
     const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
@@ -759,6 +771,7 @@ export class ChatService {
           ],
           deviceId,
         )
+        .then(tracker.delivered)
         .catch(() => undefined);
     }
     const localKey = this.deps.desktopStore.getApiKey().key;
@@ -865,6 +878,7 @@ export class ChatService {
           appendDelta,
           controller.signal,
           this.deps.fetchImpl,
+          tracker.opened,
         );
       } else if (localKey !== undefined && localKey.trim() !== '') {
         await this.streamDirectGemini(
@@ -876,8 +890,10 @@ export class ChatService {
           appendDelta,
           controller.signal,
           desktopContext,
+          tracker.opened,
         );
       } else {
+        tracker.failed();
         this.deps.chatStore.update(assistantId, (entry) =>
           entry.kind === 'assistant'
             ? {
@@ -890,6 +906,7 @@ export class ChatService {
         return;
       }
 
+      tracker.replied();
       if (!accumulatedText.trim() && attachedLinks.length === 0 && traces.length === 0) {
         this.deps.chatStore.remove(assistantId);
       } else {
@@ -940,6 +957,7 @@ export class ChatService {
           .catch(() => undefined);
       }
     } catch (error) {
+      tracker.failed();
       if (controller.signal.aborted) {
         this.deps.chatStore.update(assistantId, (entry) =>
           entry.kind === 'assistant' ? { ...entry, streaming: false } : entry,
@@ -976,6 +994,7 @@ export class ChatService {
     onDelta: (delta: string, queries: string[]) => void,
     signal: AbortSignal,
     desktopContext?: DesktopContext,
+    onOpen?: () => void,
   ): Promise<void> {
     const fetchImpl = this.deps.fetchImpl ?? fetch;
     const desktopHint = formatDesktopContextHint(
@@ -1034,6 +1053,7 @@ export class ChatService {
       throw new Error(errBody.slice(0, 300) || `Gemini request failed (${response.status})`);
     }
 
+    onOpen?.();
     await readGeminiSseStream(response.body, onDelta);
   }
 

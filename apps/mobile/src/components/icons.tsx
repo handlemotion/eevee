@@ -25,6 +25,7 @@ export { IconCheckmark2Small as CheckIcon } from '@central-icons-react-native/ro
 export { IconChevronGrabberVertical as ChevronGrabberIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconChevronGrabberVertical';
 export { IconChevronRightSmall as ChevronRightIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconChevronRightSmall';
 export { IconCrossSmall as CrossIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconCrossSmall';
+export { IconDoubleCheckmark2Small as DoubleCheckIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconDoubleCheckmark2Small';
 export { IconEyeOpen as EyeIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconEyeOpen';
 export { IconEyeSlash as EyeOffIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconEyeSlash';
 export { IconFileText as FileIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconFileText';
