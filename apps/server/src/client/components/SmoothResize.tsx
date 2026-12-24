@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 
-/** Canonical width shared by all inline chat cards (narrower than full-width message bubbles). */
-export const CHAT_CARD_WIDTH_CLASS = 'w-full max-w-[380px]';
+/** Canonical width shared by all inline chat cards: the chat's full width on phones, 380px on larger screens. */
+export const CHAT_CARD_WIDTH_CLASS = 'w-full max-w-[440px] sm:max-w-[380px]';
 
 /** Canonical surface shared by all inline chat cards (matches the canvas fill and bubble radius). */
 export const CHAT_CARD_SURFACE_CLASS =

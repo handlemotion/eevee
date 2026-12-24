@@ -10,7 +10,13 @@
 
 import { useId, useState } from 'react';
 import { Select } from '@base-ui/react/select';
-import { resolvePaymentStatus, type InputField, type InputRequestView } from '@eevee/shared';
+import {
+  canSaveInputToVault,
+  isPaymentUnconfirmed,
+  resolvePaymentStatus,
+  type InputField,
+  type InputRequestView,
+} from '@eevee/shared';
 import { api } from '../api.js';
 import {
   CheckIcon,
@@ -72,11 +78,12 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
   );
   const [values, setValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
-  const keepable = !isSavedCardPayment && request.fields.some((f) => f.kind !== 'otp');
+  const keepable = !isSavedCardPayment && canSaveInputToVault(request.fields);
   const [saveToVault, setSaveToVault] = useState(keepable);
 
   const isPending = request.status === 'pending';
   const paymentStatus = payment ? resolvePaymentStatus(request.status, payment) : null;
+  const isUnconfirmed = request.status === 'provided' && isPaymentUnconfirmed(payment);
   const canRetryPayment = Boolean(
     payment && isSavedCardPayment && request.status === 'provided' && paymentStatus === 'failed',
   );
@@ -169,7 +176,9 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
         ? `${payment.amount} · Dismissed`
         : request.status === 'expired'
           ? `${payment.amount} · Expired`
-          : paymentStatus === 'approved'
+          : isUnconfirmed
+            ? `${payment.amount} · Could not confirm the charge`
+            : paymentStatus === 'approved'
             ? approvedCardLabel
               ? `${payment.amount} · ${approvedCardLabel}`
               : `${payment.amount} · Submitting…`
@@ -196,7 +205,9 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
       : request.status === 'expired'
         ? 'Expired'
         : request.status === 'provided'
-          ? paymentStatus === 'approved'
+          ? isUnconfirmed
+            ? 'Unconfirmed'
+            : paymentStatus === 'approved'
             ? 'Paying…'
             : paymentStatus === 'awaiting_bank'
               ? payment.bankName
@@ -226,7 +237,7 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
       ? `Retry ${payment.amount}`
       : `${payment.ctaVerb?.trim() || 'Pay'} ${payment.amount}`;
     const isConfirmedPaid = request.status === 'provided' && paymentStatus === 'paid';
-    const isAwaitingBank = request.status === 'provided' && paymentStatus === 'awaiting_bank';
+    const isAwaitingBank = request.status === 'provided' && paymentStatus === 'awaiting_bank' && !isUnconfirmed;
     const isPaymentFailed = request.status === 'provided' && paymentStatus === 'failed';
 
     return (

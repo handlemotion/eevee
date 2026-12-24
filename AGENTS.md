@@ -7,7 +7,11 @@
 - Proactivity is a **core built-in behavior**, not a configurable settings panel: do not add Settings toggles/knobs for it, and do not block valuable messages with quiet-hours gates or artificial daily caps.
 - Scheduled check-ins and watches are **hidden internal plumbing** managed by Eevee through its tools—never expose them as a separate UI list or dashboard.
 - Phones (the iPhone app and phone browsers) never show the time beside a bubble. Holding a message lifts it and opens a menu with its date and time, Reply and Copy.
-- Inline chat cards (MCP connect, secure inputs, payment approvals, paused tasks, confirmations) stay narrower than full-width message bubbles (`max-w-[380px]` on web/desktop, `82%` / `maxWidth: 380` on iPhone).
+- Inline chat cards (MCP connect, secure inputs, payment approvals, paused tasks, confirmations, files) fill the chat's width on phones (up to `CHAT_CARD_PHONE_MAX_WIDTH`) and are `380px` wide at most on larger screens.
+- A card is the whole message: Eevee never posts a bubble that repeats what a secure input or payment card says (the phone gets a push instead).
+- Secure cards are only for secrets (passwords, card numbers, keys, one-time codes). Emails, phone numbers, addresses and CAPTCHA letters are asked for in a normal chat message (`plainChatInputReason` in `packages/shared/src/inputs.ts` rejects them), and only real secrets offer Save to Vault.
+- A question Eevee asks mid-task is one plain message, answered in the chat: no paused-task card under it.
+- Eevee tries a CAPTCHA herself first. If she cannot read it, its picture goes in the chat; never send the user to the task's screen for it.
 - Eevee is a person you message, not a prompt box: the composer has no Stop button while a reply is on its way, only Send.
 - Dropping images anywhere in the web or desktop window attaches them to the composer on screen (`ImageDropZone`).
 - A reply quotes the message it answers inside its own bubble. The quote is stored in `meta.replyTo` and reaches the model through `withReplyContext` (`packages/shared/src/chat-reply.ts`).

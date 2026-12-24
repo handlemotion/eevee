@@ -86,6 +86,9 @@ export const MESSAGE_TEXT = {
 
 export const MESSAGE_BUBBLE = { paddingX: 16, paddingY: 14, borderRadius: 24 } as const;
 
+/** Cards fill the chat's width on phones, up to this. Desktop caps them at 380 (`CHAT_CARD_WIDTH_CLASS`). */
+export const CHAT_CARD_PHONE_MAX_WIDTH = 440;
+
 /** Space above a message: tight after one from the same sender, wider when the speaker changes. */
 export const MESSAGE_GAP = { sameSender: 8, newSender: 20 } as const;
 

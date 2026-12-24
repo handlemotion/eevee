@@ -29,6 +29,7 @@ import { CODEX_AUTH_SECRET } from '../openai/codex-sign-in.js';
 import { resolveProactiveModelAdapter } from '../proactive/model.js';
 import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
+import { sendPush } from '../push/apns.js';
 import { encodeBytesToBase64 } from '../tasks/artifacts.js';
 import {
   CLOUD_WORKER_CAPABILITY,
@@ -522,11 +523,9 @@ export class TaskCoordinator extends DurableObject<Env> {
 
     const shouldNotify = input.notify === true || (input.notify !== false && pauseKind !== 'user');
     if (shouldNotify) {
-      const chatText =
-        pauseKind === 'input'
-          ? `${pauseMessage} Fill in the secure card below and I'll pick up right where I left off.`
-          : `${pauseMessage} Let me know once you've done that (or hit Continue) and I'll keep going.`;
-      await postEeveeChatMessage(this.env, input.userId, chatText);
+      // A card already says what it needs, so it gets a phone notification and no message repeating it.
+      if (input.inputRequestId) await sendPush(this.env, input.userId, { text: pauseMessage, urgency: 'timely' });
+      else await postEeveeChatMessage(this.env, input.userId, pauseMessage);
     }
 
     return {

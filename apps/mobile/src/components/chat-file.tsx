@@ -1,4 +1,4 @@
-import { formatFileSize, MESSAGE_BUBBLE, type ChatFileAttachment } from '@eevee/shared';
+import { CHAT_CARD_PHONE_MAX_WIDTH, formatFileSize, MESSAGE_BUBBLE, type ChatFileAttachment } from '@eevee/shared';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { useState } from 'react';
@@ -68,8 +68,8 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
       accessibilityRole="button"
       accessibilityLabel={`Open ${file.title}`}
       style={{
-        width: '82%',
-        maxWidth: 380,
+        width: '100%',
+        maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
         borderRadius: MESSAGE_BUBBLE.borderRadius,
         borderCurve: 'continuous',
         borderWidth: 1,

@@ -15,7 +15,13 @@ import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptTextCompletion } from '../openai/responses-chat.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
-import { postEeveeChatMessage, type ChatFileAttachment, type ChatImageAttachment } from './notify.js';
+import {
+  confirmTaskPayment,
+  failTaskPayment,
+  getUnsettledPayment,
+  markPaymentUnconfirmed,
+} from '../inputs/store.js';
+import { broadcastInputRequestUpdated, postEeveeChatMessage, type ChatFileAttachment, type ChatImageAttachment } from './notify.js';
 
 const SYNTHESIS_TIMEOUT_MS = 8_000;
 /** Room for the model's thinking, which counts against the limit too. The prompt keeps the message itself short. */
@@ -72,6 +78,36 @@ export function parseAttachmentChoice(raw: string): { text: string; picks: numbe
     picks: [...line[1]!.matchAll(/\d+/g)].map((m) => Number(m[0])),
     report: /\breport\b/i.test(line[1]!),
   };
+}
+
+export type PaymentOutcome = 'paid' | 'failed' | 'unknown';
+
+/** Reads and removes the `PAYMENT:` line, which says how an approved charge ended. */
+export function parsePaymentOutcome(raw: string): { text: string; outcome: PaymentOutcome } {
+  const line = /^[ \t]*PAYMENT:[ \t]*(\w*).*$/im.exec(raw);
+  if (!line) return { text: raw, outcome: 'unknown' };
+  const word = line[1]!.toLowerCase();
+  return {
+    text: raw.replace(line[0], '').trim(),
+    outcome: word === 'paid' || word === 'failed' ? word : 'unknown',
+  };
+}
+
+/** Moves the payment card off "Paying…" when the work ended without reporting how the charge went. */
+async function settlePayment(
+  env: Env,
+  userId: string,
+  taskId: string,
+  requestId: string,
+  outcome: PaymentOutcome,
+): Promise<void> {
+  const request =
+    outcome === 'paid'
+      ? (await confirmTaskPayment(env, userId, taskId, { requestId })).request
+      : outcome === 'failed'
+        ? (await failTaskPayment(env, userId, taskId, { requestId, reason: 'Did not go through' })).request
+        : await markPaymentUnconfirmed(env, userId, taskId, requestId);
+  if (request) await broadcastInputRequestUpdated(env, userId, request);
 }
 
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled']);
@@ -167,6 +203,7 @@ function buildCompletionPrompts(input: {
   images: ChatImageAttachment[];
   files: ChatFileAttachment[];
   canSendReport: boolean;
+  payment: { merchant: string; amount: string } | null;
 }): { systemInstruction: string; userPrompt: string } {
   const historyBlock = input.recentHistory
     .slice(-8)
@@ -190,20 +227,26 @@ function buildCompletionPrompts(input: {
     'Match the user\'s language and vibe from the recent conversation (e.g. casual lowercase English or Spanish).',
     'STRICT RULES:',
     hasImages
-      ? '- ULTRA-SHORT WITH SCREENSHOT: When you send a screenshot it carries the visual details. Write only 1 to 2 short lines (roughly 15 to 30 words): give the headline answer + key price, and if it is buyable/bookable (tickets, flights, reservations, items), ask directly if they want you to grab/book it for them. Do NOT transcribe or list every row, seat, or item already visible in the screenshot, and do NOT dump a checkout link telling them to buy it themselves.'
-      : '- KEEP IT SHORT: 1 to 3 quick lines max (roughly 20 to 50 words). Lead with the bottom line, give only the top 1 to 2 specifics the user actually needs, and if it is buyable/bookable (tickets, flights, reservations, items), end by asking if they want you to grab/book it for them instead of relaying a checkout link for them to do it themselves.',
+      ? '- ULTRA-SHORT WITH SCREENSHOT: When you send a screenshot it carries the visual details. Write only 1 to 2 short lines (at most 25 words): give the headline answer + key price, and if it is buyable/bookable (tickets, flights, reservations, items), ask directly if they want you to grab/book it for them. Do NOT transcribe or list every row, seat, or item already visible in the screenshot, and do NOT dump a checkout link telling them to buy it themselves.'
+      : '- KEEP IT SHORT: 1 to 2 quick lines, at most 30 words. Lead with the bottom line, give only the top 1 to 2 specifics the user actually needs, and if it is buyable/bookable (tickets, flights, reservations, items), end by asking if they want you to grab/book it for them instead of relaying a checkout link for them to do it themselves.',
     '- HARD BAN on em-dashes: NEVER use "—". Use commas, periods, or line breaks instead.',
     '- NEVER mention "task", "background task", "done:", "sandbox", "cloud machine", "agent", exit codes, or narrate what you clicked/opened.',
     '- Plain text only: NO markdown headings, bold, italics, inline code, code fences, or raw markdown pipe tables (turn any table rows into brief plain lines). Keep URLs clean and clickable.',
+    '- No side notes: leave out receipt, folio and authorization numbers, processing-time caveats, and anything a card, file or earlier message already shows. Example: "paid, $134 for the overdue water bill. want me to pay the current one too ($131)?"',
     '- Give the real concrete answer (times, best pick, price, link, etc.), never just "it finished".',
     '- If the work failed or returned nothing useful, explain in 1 short casual line without exposing technical errors and offer to retry.',
     ...(available.length > 0
       ? [
           '- ATTACHMENTS: you decide what is worth sending. Your FIRST line must be exactly "SEND: " followed by the numbers from the available list separated by commas, or "SEND: none". It is removed before the user sees the message. The text goes on the next line.',
-          '- Send what the user asked for or will need: tickets, receipts, confirmations, a requested document, the one screenshot that shows the answer. Skip working files, near-duplicates, and login, loading or blank screens. Never say you attached something you did not list.',
+          '- Send what the user asked for or will need: tickets, receipts, confirmations, a requested document, the one screenshot that shows the answer. Skip working files, near-duplicates, notes that only repeat what your text says, and login, loading or blank screens. Never say you attached something you did not list.',
           ...(input.canSendReport
             ? ['- Add "report" to the SEND line (e.g. "SEND: 1, report") only when the user wants the depth, like research, a comparison or a plan, and a short text would lose it.']
             : []),
+        ]
+      : []),
+    ...(input.payment
+      ? [
+          `- PAYMENT: the user approved ${input.payment.amount} at ${input.payment.merchant}. Put one more line of its own right before the text: "PAYMENT: paid" only if the outcome says the merchant or bank confirmed that charge, "PAYMENT: failed" only if it says the charge was declined or never made, otherwise "PAYMENT: unknown". It is removed before the user sees the message.`,
         ]
       : []),
   ].join('\n');
@@ -285,6 +328,9 @@ export async function reportTaskCompletionToChat(
     return { posted: false, skippedReason: 'already_terminal' };
   }
 
+  const payment = await getUnsettledPayment(input.env, input.userId, input.taskId).catch(() => null);
+  let paymentOutcome: PaymentOutcome = 'unknown';
+
   const postMessage = input.postMessageImpl ?? postEeveeChatMessage;
   const doFetch = input.fetchImpl ?? globalThis.fetch;
   const fallback = formatTaskCompletionFallback({
@@ -318,9 +364,13 @@ export async function reportTaskCompletionToChat(
   let choice: { picks: number[] | null; report: boolean } = { picks: null, report: false };
   /** The text to send, once Eevee's pick of attachments is taken out of it. */
   const readReply = (raw: string) => {
-    const { text, ...picked } = parseAttachmentChoice(raw);
+    const paid = parsePaymentOutcome(raw);
+    const { text, ...picked } = parseAttachmentChoice(paid.text);
     const cleaned = stripChatMarkdown(flattenMarkdownTables(text), { preserveLinks: true }).trim();
-    if (cleaned) choice = picked;
+    if (cleaned) {
+      choice = picked;
+      paymentOutcome = paid.outcome;
+    }
     return cleaned;
   };
 
@@ -335,6 +385,7 @@ export async function reportTaskCompletionToChat(
     images,
     files,
     canSendReport: Boolean(input.saveReport),
+    payment,
   });
 
   let reply = '';
@@ -401,6 +452,10 @@ export async function reportTaskCompletionToChat(
   if (!reply) {
     reply = fallback;
     mode = 'fallback';
+  }
+
+  if (payment) {
+    await settlePayment(input.env, input.userId, input.taskId, payment.requestId, paymentOutcome).catch(() => {});
   }
 
   if (!reply.trim()) {

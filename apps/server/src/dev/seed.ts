@@ -179,7 +179,7 @@ const MESSAGES: SeedMessage[] = [
   },
   {
     role: 'assistant',
-    text: "ready to pay $363 MXN at Cinemex Manacar (3 adult tickets, 9:45 PM Sala 3, seats F5-F7). approve below and i'll finish checkout.",
+    text: 'on it, grabbing those seats.',
     ago: 3 * MIN,
   },
 ];
