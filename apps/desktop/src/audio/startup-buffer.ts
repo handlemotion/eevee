@@ -1,9 +1,9 @@
 import { createSilentAudioContext } from './mic.js';
 
 /**
- * Pre-connect speech capture buffer for instant wake-word responsiveness.
+ * Pre-connect speech capture buffer for instant call-start responsiveness.
  *
- * When the user says "Hey Granola" (or triggers push-to-talk), minting an
+ * When the user starts a voice call, minting an
  * ephemeral token and negotiating the WebRTC handshake takes ~1-3 seconds.
  * This module captures any speech spoken during that startup window inside
  * an AudioWorklet and streams it seamlessly into the WebRTC RTP audio track

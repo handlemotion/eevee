@@ -66,8 +66,6 @@ export interface CloudAudioOutputOption {
 }
 
 export interface CloudDeviceSettings {
-  wakeWordEnabled: boolean;
-  wakeSensitivity: number;
   soundEffects: boolean;
   audioOutputId?: string;
   audioOutputLabel?: string;

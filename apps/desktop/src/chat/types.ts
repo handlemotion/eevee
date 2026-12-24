@@ -92,7 +92,7 @@ export type ChatEntry =
   | CallChatEntry
   | DividerChatEntry;
 
-export type VoicePhase = 'setup' | 'idle' | 'listening' | 'connecting' | 'live' | 'error';
+export type VoicePhase = 'setup' | 'idle' | 'connecting' | 'live' | 'error';
 
 export interface ChatStateSnapshot {
   entries: ChatEntry[];
