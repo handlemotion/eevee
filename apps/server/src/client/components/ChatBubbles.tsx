@@ -3,6 +3,7 @@ import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radiu
 import { IconArrowInbox } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowInbox';
 import { IconGlobe } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconGlobe';
 import {
+  albumLayout,
   ARCHIVE_ART,
   CHAT_IMAGE_MAX_HEIGHT,
   deriveTaskTitle,
@@ -10,7 +11,9 @@ import {
   formatClock,
   formatDuration,
   formatMonthDay,
+  IMAGE_ALBUM,
   isMarkdownFile,
+  LINK_GROUP,
   linkHostOf,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
@@ -34,7 +37,7 @@ import { api, isDesktopApp, openExternalUrl, type ChatAttachment, type ChatImage
 import { renderChatText } from '../lib/chat-markdown.js';
 import { hasLastFrame } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
-import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
+import { ImageLightbox, ImageTrigger } from './ImageLightbox.js';
 import { MiddleTruncate } from './MiddleTruncate.js';
 import { MarkdownFileCard } from './MarkdownFileCard.js';
 import { useHold } from './MessageMenu.js';
@@ -64,83 +67,117 @@ const CHAT_IMAGE_FRAME_CLASS =
 const CHAT_IMAGE_CLASS = 'block w-full object-cover object-top';
 const CHAT_IMAGE_STYLE = { maxHeight: CHAT_IMAGE_MAX_HEIGHT };
 
-/** Images a person sent: one is card-wide, several share that width in two columns. */
-function sentImagesClass(count: number, hasText: boolean): string {
-  return `${CHAT_CARD_WIDTH_CLASS} grid items-start gap-2 ${count > 1 ? 'grid-cols-2' : ''} ${hasText ? 'mb-2' : ''}`;
+function syncedImageKey(image: ChatImageAttachment): string | null {
+  if (image.attachmentId) return `/v1/chat/attachments/${encodeURIComponent(image.attachmentId)}`;
+  if (image.taskId && image.artifactId) {
+    return `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`;
+  }
+  return null;
 }
 
-function SyncedImage({ image }: { image: ChatImageAttachment }) {
-  const cacheKey = image.attachmentId
-    ? `/v1/chat/attachments/${encodeURIComponent(image.attachmentId)}`
-    : image.taskId && image.artifactId
-      ? `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`
-      : null;
-  const initialSrc = isSafeImageSrc(image.url)
-    ? image.url
-    : cacheKey
-      ? (artifactImageCache.get(cacheKey) ?? null)
-      : null;
-  const [src, setSrc] = useState<string | null>(initialSrc);
-  const [failed, setFailed] = useState(false);
+function knownImageSrc(image: ChatImageAttachment): string | null {
+  if (isSafeImageSrc(image.url)) return image.url;
+  const key = syncedImageKey(image);
+  return key ? (artifactImageCache.get(key) ?? null) : null;
+}
+
+/** Each image with its source: null while it loads. Images that fail to load are left out. */
+function useSyncedImages(images: ChatImageAttachment[]): { image: ChatImageAttachment; src: string | null }[] {
+  const [loaded, setLoaded] = useState<Record<string, string | false>>({});
 
   useEffect(() => {
-    if (src || failed || !cacheKey) return;
     let cancelled = false;
-    api<{ content?: string; artifact?: { content?: string } }>(cacheKey)
-      .then((res) => {
-        const content = res.content ?? res.artifact?.content;
-        if (cancelled) return;
-        if (!isSafeImageSrc(content)) {
-          setFailed(true);
-          return;
-        }
-        artifactImageCache.set(cacheKey, content);
-        setSrc(content);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
+    for (const image of images) {
+      const key = syncedImageKey(image);
+      if (!key || knownImageSrc(image)) continue;
+      api<{ content?: string; artifact?: { content?: string } }>(key)
+        .then((res) => {
+          const content = res.content ?? res.artifact?.content;
+          const src = isSafeImageSrc(content) ? content : false;
+          if (src) artifactImageCache.set(key, src);
+          if (!cancelled) setLoaded((prev) => ({ ...prev, [image.id]: src }));
+        })
+        .catch(() => {
+          if (!cancelled) setLoaded((prev) => ({ ...prev, [image.id]: false }));
+        });
+    }
     return () => {
       cancelled = true;
     };
-  }, [src, failed, cacheKey]);
+  }, [images]);
 
-  const lightboxImages = useMemo<LightboxImage[]>(
-    () => (src ? [{ id: image.id, src, alt: image.title || 'Attachment' }] : []),
-    [image.id, image.title, src],
-  );
+  return images
+    .filter((image) => loaded[image.id] !== false)
+    .map((image) => ({ image, src: knownImageSrc(image) ?? (loaded[image.id] || null) }));
+}
 
-  if (failed) return null;
+/** Images stored on the server. One shows whole; several group into an album that opens as one gallery. */
+function SyncedImages({ images }: { images: ChatImageAttachment[] }) {
+  const items = useSyncedImages(images);
+  const ready = items.flatMap(({ image, src }) => (src ? [{ id: image.id, src, alt: image.title || 'Attachment' }] : []));
+  if (items.length === 0) return null;
 
-  if (!src) {
+  const { tiles, hidden, columns, width } = albumLayout(items.length);
+  const album = items.length > 1;
+  const shown = items.slice(0, tiles).map(({ image, src }, i) => {
+    const more = i === tiles - 1 ? hidden : 0;
+    const shape = album ? 'relative aspect-square w-full' : 'w-full';
+    if (!src) {
+      return (
+        <div
+          key={image.id}
+          aria-label={image.title || 'Loading image'}
+          className={`${shape} animate-pulse rounded-[24px] bg-[var(--dork-bubble)] ${album ? '' : 'aspect-[16/10]'}`}
+        />
+      );
+    }
     return (
-      <div
-        aria-label={image.title || 'Loading image'}
-        className="aspect-[16/10] w-full animate-pulse rounded-[24px] bg-[var(--dork-bubble)]"
-      />
-    );
-  }
-
-  return (
-    <ImageLightbox images={lightboxImages} label={image.title || 'Image'}>
       <ImageTrigger
-        index={0}
-        aria-label={`Open ${image.title || 'image'}`}
-        className={CHAT_IMAGE_FRAME_CLASS}
+        key={image.id}
+        index={ready.findIndex((r) => r.id === image.id)}
+        aria-label={`Open ${image.title || 'image'}${more ? ` and ${more} more` : ''}`}
+        className={`${CHAT_IMAGE_FRAME_CLASS} ${album ? shape : ''}`}
       >
         {({ imageRef }) => (
-          <img
-            ref={imageRef}
-            src={src}
-            alt={image.title || 'Attachment'}
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-            className={CHAT_IMAGE_CLASS}
-            style={CHAT_IMAGE_STYLE}
-          />
+          <>
+            <img
+              ref={imageRef}
+              src={src}
+              alt={image.title || 'Attachment'}
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+              className={album ? 'absolute inset-0 size-full object-cover object-top' : CHAT_IMAGE_CLASS}
+              style={album ? undefined : CHAT_IMAGE_STYLE}
+            />
+            {more ? (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 flex items-center justify-center font-medium text-white tabular-nums"
+                style={{ background: IMAGE_ALBUM.moreOverlay, fontSize: IMAGE_ALBUM.moreFontSize }}
+              >
+                +{more}
+              </span>
+            ) : null}
+          </>
         )}
       </ImageTrigger>
+    );
+  });
+
+  return (
+    <ImageLightbox images={ready} label={album ? 'Images' : items[0]!.image.title || 'Image'}>
+      {album ? (
+        <div
+          data-testid="chat-image-album"
+          className="grid max-w-full"
+          style={{ width, gap: IMAGE_ALBUM.gap, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+        >
+          {shown}
+        </div>
+      ) : (
+        shown
+      )}
     </ImageLightbox>
   );
 }
@@ -254,8 +291,9 @@ function isSafeLinkImage(src: string | undefined): src is string {
  *   (keeping transparent light-mode OG art legible in dark mode), followed by title and domain.
  * - Without an OG image (or if the image fails to load): clean single-row card with a circular
  *   favicon/globe badge, truncated title, and site · domain subtitle.
+ * - `grouped`: a row inside the card that several links share, with the OG image as a small square.
  */
-export function AssistantLinkAttachment({ link }: { link: ChatLinkAttachment }) {
+function AssistantLinkAttachment({ link, grouped = false }: { link: ChatLinkAttachment; grouped?: boolean }) {
   const [imageFailed, setImageFailed] = useState(false);
   const [faviconFailed, setFaviconFailed] = useState(false);
 
@@ -281,7 +319,7 @@ export function AssistantLinkAttachment({ link }: { link: ChatLinkAttachment }) 
     }
   };
 
-  if (!picture) {
+  if (!picture || grouped) {
     return (
       <a
         href={link.url}
@@ -289,33 +327,49 @@ export function AssistantLinkAttachment({ link }: { link: ChatLinkAttachment }) 
         rel="noopener noreferrer"
         onClick={handleClick}
         data-testid="chat-link-attachment"
-        data-link-layout="row"
-        className={`group/link ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex min-w-0 items-center gap-3 overflow-hidden px-3.5 py-3 text-left text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
+        data-link-layout={grouped ? 'grouped' : 'row'}
+        style={grouped ? { gap: LINK_GROUP.gap, padding: `${LINK_GROUP.paddingY}px ${LINK_GROUP.paddingX}px` } : undefined}
+        className={`group/link ${grouped ? '' : `${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} gap-3 px-3.5 py-3`} flex min-w-0 items-center overflow-hidden text-left text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
       >
-        <span
-          aria-hidden="true"
-          className="inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--btn-bg)] text-[var(--muted)]"
-        >
-          {explicitFavicon ? (
-            <img
-              src={explicitFavicon}
-              width={20}
-              height={20}
-              alt=""
-              draggable={false}
-              referrerPolicy="no-referrer"
-              onError={() => setFaviconFailed(true)}
-              className="block size-5 rounded-[4px] object-contain"
-            />
-          ) : (
-            <ServiceFavicon
-              url={link.url}
-              size={20}
-              className="rounded-[4px]"
-              fallback={<IconGlobe size={17} aria-hidden="true" />}
-            />
-          )}
-        </span>
+        {picture ? (
+          <img
+            src={picture}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            draggable={false}
+            onError={() => setImageFailed(true)}
+            className="block shrink-0 bg-white object-cover outline outline-1 -outline-offset-1 outline-[var(--card-border)]"
+            style={{ width: LINK_GROUP.slot, height: LINK_GROUP.slot, borderRadius: LINK_GROUP.pictureRadius }}
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            style={grouped ? { margin: (LINK_GROUP.slot - LINK_GROUP.badge) / 2 } : undefined}
+            className="inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--btn-bg)] text-[var(--muted)]"
+          >
+            {explicitFavicon ? (
+              <img
+                src={explicitFavicon}
+                width={20}
+                height={20}
+                alt=""
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onError={() => setFaviconFailed(true)}
+                className="block size-5 rounded-[4px] object-contain"
+              />
+            ) : (
+              <ServiceFavicon
+                url={link.url}
+                size={20}
+                className="rounded-[4px]"
+                fallback={<IconGlobe size={17} aria-hidden="true" />}
+              />
+            )}
+          </span>
+        )}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-[14px] font-medium leading-[1.35] text-[var(--ink)]">
             {link.title}
@@ -366,6 +420,30 @@ export function AssistantLinkAttachment({ link }: { link: ChatLinkAttachment }) 
         </span>
       </span>
     </a>
+  );
+}
+
+/** One link keeps its big preview; several share one card, a row each. */
+export function AssistantLinks({ links }: { links: ChatLinkAttachment[] }) {
+  if (links.length === 1) return <AssistantLinkAttachment link={links[0]!} />;
+  return (
+    <div
+      data-testid="chat-link-group"
+      className={`${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} overflow-hidden`}
+    >
+      {links.map((link, i) => (
+        <div key={link.id} className="relative">
+          {i > 0 ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 right-0 z-10 h-px bg-[var(--row-divider)]"
+              style={{ left: LINK_GROUP.paddingX + LINK_GROUP.slot + LINK_GROUP.gap }}
+            />
+          ) : null}
+          <AssistantLinkAttachment link={link} grouped />
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -976,17 +1054,14 @@ export const UserBubble = memo(function UserBubble({
 }) {
   const hold = useHold(onHold && ((bubble) => onHold(entry, bubble)));
   const { handlers, iconRef } = useSwipeReply(onReply, hold);
-  const userLightboxImages = useMemo<LightboxImage[]>(
+  const images = useMemo<ChatImageAttachment[]>(
     () =>
-      (entry.attachments ?? []).map((att) => ({
-        id: att.id,
-        src: `data:${att.mimeType};base64,${att.dataBase64}`,
-        alt: att.name || 'Attachment',
-      })),
-    [entry.attachments],
+      entry.attachments?.length
+        ? entry.attachments.map((a) => ({ id: a.id, title: a.name, url: `data:${a.mimeType};base64,${a.dataBase64}` }))
+        : (entry.images ?? []),
+    [entry.attachments, entry.images],
   );
-  const syncedImages = entry.attachments?.length ? [] : (entry.images ?? []);
-  const withAttachments = syncedImages.length > 0 || Boolean(entry.attachments?.length);
+  const withAttachments = images.length > 0;
   const text = sentMessageText(entry.text, withAttachments);
   const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
   return (
@@ -1007,39 +1082,9 @@ export const UserBubble = memo(function UserBubble({
           <IconArrowCornerUpLeft size={15} />
         </div>
         <MessageWithTime side="right" at={entry.at} onReply={onReply} withAttachments={withAttachments}>
-          {entry.attachments && entry.attachments.length > 0 ? (
-            <ImageLightbox images={userLightboxImages} label="Sent images">
-              <div className={sentImagesClass(entry.attachments.length, Boolean(text))}>
-                {entry.attachments.map((att, index) => (
-                  <ImageTrigger
-                    key={att.id}
-                    index={index}
-                    aria-label={`Open ${att.name}`}
-                    className={CHAT_IMAGE_FRAME_CLASS}
-                  >
-                    {({ imageRef }) => (
-                      <img
-                        ref={imageRef}
-                        src={`data:${att.mimeType};base64,${att.dataBase64}`}
-                        alt={att.name}
-                        loading="lazy"
-                        decoding="async"
-                        draggable={false}
-                        className={CHAT_IMAGE_CLASS}
-                        style={CHAT_IMAGE_STYLE}
-                      />
-                    )}
-                  </ImageTrigger>
-                ))}
-              </div>
-            </ImageLightbox>
-          ) : null}
-
-          {syncedImages.length > 0 ? (
-            <div className={sentImagesClass(syncedImages.length, Boolean(text))}>
-              {syncedImages.map((img) => (
-                <SyncedImage key={img.id} image={img} />
-              ))}
+          {images.length > 0 ? (
+            <div className={`${CHAT_CARD_WIDTH_CLASS} flex flex-col items-end ${text ? 'mb-2' : ''}`}>
+              <SyncedImages images={images} />
             </div>
           ) : null}
 
@@ -1143,10 +1188,8 @@ export const AssistantBubble = memo(function AssistantBubble({
         </div>
         <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined} withAttachments={withAttachments}>
           {images.length > 0 ? (
-            <div className={`${hasTextBubble || files.length > 0 || links.length > 0 ? 'mb-2 ' : ''}${CHAT_CARD_WIDTH_CLASS} flex flex-col gap-2`}>
-              {images.map((img) => (
-                <SyncedImage key={img.id} image={img} />
-              ))}
+            <div className={`${hasTextBubble || files.length > 0 || links.length > 0 ? 'mb-2 ' : ''}${CHAT_CARD_WIDTH_CLASS}`}>
+              <SyncedImages images={images} />
             </div>
           ) : null}
 
@@ -1184,10 +1227,8 @@ export const AssistantBubble = memo(function AssistantBubble({
       ) : null}
 
       {links.length > 0 ? (
-        <div className={`${hasTextBubble || images.length > 0 || files.length > 0 ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
-          {links.map((link) => (
-            <AssistantLinkAttachment key={link.id} link={link} />
-          ))}
+        <div className={`${hasTextBubble || images.length > 0 || files.length > 0 ? 'mt-2 ' : ''}w-full`}>
+          <AssistantLinks links={links} />
         </div>
       ) : null}
 

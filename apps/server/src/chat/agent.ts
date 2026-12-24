@@ -574,12 +574,12 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'send_task_attachment',
       description:
-        'Send a saved PDF, ticket, receipt, QR image, or file artifact from a past task directly into chat as an attachment card or inline image, or its full written result as a document. The user has no other way to see these files, so send one whenever it helps. Call list_tasks first if you need to find the taskId or artifactId.',
+        'Send a saved PDF, ticket, receipt, QR image, or file artifact from a past task directly into chat as an attachment card or inline image, or its full written result as a document. The user has no other way to see tickets, receipts and images, so send one whenever it helps. Send the written result or a Markdown file only when the user asks for a document: otherwise answer from it in your message. Call list_tasks first if you need to find the taskId or artifactId.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
           taskId: { type: 'string', description: 'Task ID from list_tasks.' },
-          artifactId: { type: 'string', description: 'Optional specific artifact ID to send, or "report" for the full written result. If omitted, matches by titleQuery or sends the latest PDF/file/image artifact.' },
+          artifactId: { type: 'string', description: 'Optional specific artifact ID to send, or "report" for the full written result, only when the user asks for a document. If omitted, matches by titleQuery or sends the latest PDF/file/image artifact.' },
           titleQuery: { type: 'string', description: 'Optional keyword to match the artifact title (e.g. "ticket", "pdf", "receipt", "qr").' },
           caption: { type: 'string', description: 'Optional short caption to include with the attachment.' },
         },

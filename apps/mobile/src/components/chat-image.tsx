@@ -1,42 +1,18 @@
-import { CHAT_CARD_PHONE_MAX_WIDTH, CHAT_IMAGE_MAX_HEIGHT, MESSAGE_BUBBLE } from '@eevee/shared';
+import { albumLayout, CHAT_CARD_PHONE_MAX_WIDTH, CHAT_IMAGE_MAX_HEIGHT, IMAGE_ALBUM, MESSAGE_BUBBLE } from '@eevee/shared';
 import { Image } from 'expo-image';
-import { Children, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { useRef, useState, type ComponentRef } from 'react';
 import { Pressable, View } from 'react-native';
 import type { ChatImageAttachment } from '@/api/types';
-import { useStoredImage } from '@/hooks/use-artifact-image';
+import { useStoredImage, useStoredImages } from '@/hooks/use-artifact-image';
 import { useTheme } from '@/theme';
 import { ImageViewer, type Rect } from './image-viewer';
+import { Txt } from './kit';
 
 /** Taller images are cut at the bottom. */
 const MIN_RATIO = CHAT_CARD_PHONE_MAX_WIDTH / CHAT_IMAGE_MAX_HEIGHT;
 
-/** Images in one message, as wide as the chat's cards. `columns` puts several side by side in that width. */
-export function ChatImages({ columns = false, children }: { columns?: boolean; children: ReactNode }) {
-  const items = Children.toArray(children);
-  const width = columns && items.length > 1 ? '48.8%' : '100%';
-  return (
-    <View
-      style={{
-        width: '100%',
-        maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        alignItems: 'flex-start',
-        justifyContent: 'space-between',
-        rowGap: 8,
-      }}
-    >
-      {items.map((item, i) => (
-        <View key={i} style={{ width }}>
-          {item}
-        </View>
-      ))}
-    </View>
-  );
-}
-
 /** A picture in the chat's card shape. It fills the width it is given. */
-export function ChatImageFrame({
+function ChatImageFrame({
   src,
   label,
   onPress,
@@ -83,18 +59,24 @@ export function ChatImageFrame({
   );
 }
 
+function directUrl(image: ChatImageAttachment): string | null {
+  return image.url && /^(https:|data:image\/)/i.test(image.url) ? image.url : null;
+}
+
+/** The API path of an image that carries no address of its own. */
+function storedImageKey(image: ChatImageAttachment): string | null {
+  if (directUrl(image)) return null;
+  if (image.attachmentId) return `/v1/chat/attachments/${encodeURIComponent(image.attachmentId)}`;
+  if (image.taskId && image.artifactId) {
+    return `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`;
+  }
+  return null;
+}
+
 /** A picture stored on the server: one Eevee sent, or one the person sent from another device. Morphs open into Dorks's full-screen ImageViewer. */
-export function ChatImage({ image }: { image: ChatImageAttachment }) {
-  const url = image.url && /^(https:|data:image\/)/i.test(image.url) ? image.url : null;
-  const artifact = useStoredImage(
-    url
-      ? null
-      : image.attachmentId
-        ? `/v1/chat/attachments/${encodeURIComponent(image.attachmentId)}`
-        : image.taskId && image.artifactId
-          ? `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`
-          : null,
-  );
+function ChatImage({ image }: { image: ChatImageAttachment }) {
+  const url = directUrl(image);
+  const artifact = useStoredImage(storedImageKey(image));
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [open, setOpen] = useState(false);
   const [origin, setOrigin] = useState<Rect | undefined>(undefined);
@@ -127,6 +109,136 @@ export function ChatImage({ image }: { image: ChatImageAttachment }) {
           onClosed={() => {
             setHidden(false);
             setOpen(false);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** The pictures in one message. One shows whole; several are a group of tiles that opens as one gallery. */
+export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
+  const { colors } = useTheme();
+  const stored = useStoredImages(images.flatMap((image) => storedImageKey(image) ?? []));
+  const [sizes, setSizes] = useState<Record<string, { width: number; height: number }>>({});
+  const [viewer, setViewer] = useState<{ id: string; origin?: Rect } | null>(null);
+  const [hiddenId, setHiddenId] = useState<string | null>(null);
+  const tileRefs = useRef<Record<string, ComponentRef<typeof View> | null>>({});
+
+  const items = images.flatMap((image) => {
+    const key = storedImageKey(image);
+    const src = directUrl(image) ?? (key ? stored[key] : false);
+    return src === false ? [] : [{ image, src: src ?? null }];
+  });
+  if (items.length === 0) return null;
+  if (items.length === 1) {
+    return (
+      <View style={{ width: '100%', maxWidth: CHAT_CARD_PHONE_MAX_WIDTH }}>
+        <ChatImage image={items[0]!.image} />
+      </View>
+    );
+  }
+
+  const { tiles, hidden, columns, width: albumWidth } = albumLayout(items.length);
+  const shown = items.slice(0, tiles);
+  const rows = [shown.slice(0, columns), shown.slice(columns)].filter((row) => row.length > 0);
+  const ready = items.flatMap(({ image, src }) => (src ? [{ image, src }] : []));
+
+  const openViewer = (id: string) => {
+    tileRefs.current[id]?.measureInWindow((x, y, width, height) => {
+      setViewer({ id, origin: width > 0 && height > 0 ? { x, y, width, height } : undefined });
+    });
+  };
+  const opened = viewer ? ready.find(({ image }) => image.id === viewer.id) : undefined;
+
+  return (
+    <>
+      <View
+        style={{
+          width: albumWidth,
+          maxWidth: '100%',
+          gap: IMAGE_ALBUM.gap,
+        }}
+      >
+        {rows.map((row) => (
+          <View key={row[0]!.image.id} style={{ flexDirection: 'row', gap: IMAGE_ALBUM.gap }}>
+            {row.map(({ image, src }) => {
+              const more = image.id === shown[tiles - 1]!.image.id ? hidden : 0;
+              return (
+                <View
+                  key={image.id}
+                  ref={(node) => {
+                    tileRefs.current[image.id] = node;
+                  }}
+                  collapsable={false}
+                  style={{
+                    flex: 1,
+                    aspectRatio: 1,
+                    overflow: 'hidden',
+                    borderRadius: MESSAGE_BUBBLE.borderRadius,
+                    borderCurve: 'continuous',
+                    borderWidth: 1,
+                    borderColor: colors.cardBorder,
+                    backgroundColor: colors.eeveeBubble,
+                    opacity: hiddenId === image.id ? 0 : 1,
+                  }}
+                >
+                  <Pressable
+                    disabled={!src}
+                    onPress={() => openViewer(image.id)}
+                    accessibilityRole="imagebutton"
+                    accessibilityLabel={`${image.title || 'Image'}${more ? ` and ${more} more` : ''}`}
+                    style={{ flex: 1 }}
+                  >
+                    {src ? (
+                      <Image
+                        source={src}
+                        contentFit="cover"
+                        contentPosition="top"
+                        style={{ flex: 1 }}
+                        onLoad={({ source }) => {
+                          if (!source.width || !source.height) return;
+                          const size = { width: source.width, height: source.height };
+                          setSizes((prev) => ({ ...prev, [image.id]: size }));
+                        }}
+                      />
+                    ) : null}
+                    {more ? (
+                      <View
+                        pointerEvents="none"
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          right: 0,
+                          bottom: 0,
+                          left: 0,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          backgroundColor: IMAGE_ALBUM.moreOverlay,
+                        }}
+                      >
+                        <Txt size={IMAGE_ALBUM.moreFontSize} weight="medium" style={{ color: '#ffffff' }}>
+                          +{more}
+                        </Txt>
+                      </View>
+                    ) : null}
+                  </Pressable>
+                </View>
+              );
+            })}
+          </View>
+        ))}
+      </View>
+      {viewer && opened ? (
+        <ImageViewer
+          images={ready.map(({ image, src }) => ({ source: { uri: src }, alt: image.title || 'Image', ...sizes[image.id] }))}
+          index={ready.indexOf(opened)}
+          origin={viewer.origin}
+          preview={{ uri: opened.src }}
+          onShown={() => setHiddenId(viewer.id)}
+          onClosed={() => {
+            setHiddenId(null);
+            setViewer(null);
           }}
         />
       ) : null}

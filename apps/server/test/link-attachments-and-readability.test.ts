@@ -135,6 +135,21 @@ test('resolveChatLinkAttachments follows safe redirects, blocks private redirect
   assert.equal(links[1]!.siteName, 'amazon.com.mx');
 });
 
+test('a shop that redirects our fetch to its login keeps the product link', async () => {
+  const product = 'https://www.aliexpress.com/item/1005.html';
+  const mockFetch: typeof fetch = async (input) =>
+    String(input) === product
+      ? new Response(null, { status: 302, headers: { location: 'https://login.aliexpress.com/?return_url=x' } })
+      : new Response('<html><head><title>Login</title></head></html>', { headers: { 'content-type': 'text/html' } });
+  const [link] = await resolveChatLinkAttachments([{ url: product, title: 'AliExpress (Seeed store)' }], {
+    fetchImpl: mockFetch,
+    bypassCache: true,
+  });
+  assert.equal(link!.url, product);
+  assert.equal(link!.title, 'AliExpress (Seeed store)');
+  assert.equal(link!.siteName, 'aliexpress.com');
+});
+
 test('runEdgeWebSearch returns grounding source URLs alongside the summary', async () => {
   const mockFetch: typeof fetch = async () =>
     Response.json({

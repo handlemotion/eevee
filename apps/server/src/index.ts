@@ -44,7 +44,6 @@ import {
   listSentArtifactIds,
   listTaskArtifacts,
   saveTaskArtifact,
-  saveTaskReport,
   saveFinalScreen,
   upsertTaskArtifacts,
 } from './tasks/artifacts.js';
@@ -2578,7 +2577,6 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
         ...unsent.filter(isFile),
         ...unsent.filter((a) => a.kind !== 'image' && !isFile(a)),
       ].map(artifactChatFile);
-      const longResult = status === 'completed' && parsed.result.trim().length > 700;
       const notifyRes = await reportTaskCompletionToChat({
         env: c.env,
         userId: user.id,
@@ -2593,7 +2591,6 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
         resumeCount: currentRuntime?.resumeCount ?? 0,
         ...(images.length > 0 ? { images } : {}),
         ...(files.length > 0 ? { files } : {}),
-        ...(longResult ? { saveReport: () => saveTaskReport(c.env, user.id, taskId) } : {}),
       });
       completionNotified = notifyRes.posted;
     } catch {

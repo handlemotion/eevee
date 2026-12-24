@@ -364,7 +364,7 @@ export function artifactChatFile(artifact: TaskArtifactSummary): ChatFileAttachm
   };
 }
 
-/** Saves a task's whole written result as a document, so Eevee can send it instead of a long message. */
+/** Saves a task's whole written result as a document, for when the user asks for one. */
 export async function saveTaskReport(env: Env, userId: string, taskId: string): Promise<ChatFileAttachment | null> {
   const task = await env.DB.prepare('select title, description, result from tasks where id = ? and user_id = ?')
     .bind(taskId, userId)
