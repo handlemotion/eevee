@@ -96,6 +96,8 @@ import {
   startAntigravitySignIn,
 } from './antigravity/sign-in.js';
 import {
+  buildClaudeMcpConfigJson,
+  CLAUDE_CODE_TOKEN_SECRET,
   ClaudeAuthError,
   connectClaudeToken,
   disconnectClaude,
@@ -2125,12 +2127,32 @@ app.get('/v1/computers/:id/poll', async (c) => {
     });
   }
 
-  const taskMcp = await buildTaskMcpConfig(c.env, user.id).catch(() => ({
-    config: { mcpServers: {} },
-    serverNames: [],
-  }));
+  const [taskMcp, claudeToken, runtimeState] = await Promise.all([
+    buildTaskMcpConfig(c.env, user.id).catch(() => ({
+      config: { mcpServers: {} },
+      serverNames: [] as string[],
+    })),
+    getSecret(c.env, user.id, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
+    getTaskRuntimeState(c.env, user.id, candidate.id).catch(() => null),
+  ]);
 
-  return c.json({ task: candidate, mcpConfig: taskMcp.config });
+  const desktopEnv: Record<string, string> = {};
+  if (claudeToken) {
+    desktopEnv.CLAUDE_CODE_OAUTH_TOKEN = claudeToken;
+  }
+
+  const resumeSessionId =
+    runtimeState && runtimeState.resumeCount > 0 && runtimeState.runnerSessionId?.trim()
+      ? runtimeState.runnerSessionId.trim()
+      : undefined;
+
+  return c.json({
+    task: candidate,
+    mcpConfig: taskMcp.config,
+    claudeMcpConfigJson: buildClaudeMcpConfigJson(taskMcp.config),
+    ...(Object.keys(desktopEnv).length > 0 ? { env: desktopEnv } : {}),
+    ...(resumeSessionId ? { resumeSessionId } : {}),
+  });
 });
 
 app.post('/v1/computers/:id/tasks/:taskId/progress', async (c) => {
