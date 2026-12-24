@@ -60,7 +60,12 @@ import { TypingDots } from './TypingDots.js';
 const artifactImageCache = new Map<string, string>();
 
 function isSafeImageSrc(src: string | undefined): src is string {
-  return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
+  return Boolean(
+    src &&
+      (src.startsWith('data:image/') ||
+        /^https?:\/\//i.test(src) ||
+        /^\/v1\/chat\/attachments\/[^/]+\/raw$/.test(src)),
+  );
 }
 
 /** An image fills its frame, which is as wide as a chat card, and shows its top when it is too tall. */
@@ -79,12 +84,19 @@ function syncedImageKey(image: ChatImageAttachment): string | null {
 
 function knownImageSrc(image: ChatImageAttachment): string | null {
   if (isSafeImageSrc(image.url)) return image.url;
+  // Web sends session cookies automatically on <img> requests, so stream straight from R2 without base64 JSON.
+  if (image.attachmentId && !isDesktopApp()) {
+    return `/v1/chat/attachments/${encodeURIComponent(image.attachmentId)}/raw`;
+  }
   const key = syncedImageKey(image);
   return key ? (artifactImageCache.get(key) ?? null) : null;
 }
 
 /** Each image with its source: null while it loads. Images that fail to load are left out. */
-function useSyncedImages(images: ChatImageAttachment[]): { image: ChatImageAttachment; src: string | null }[] {
+function useSyncedImages(images: ChatImageAttachment[]): {
+  items: { image: ChatImageAttachment; src: string | null }[];
+  markFailed: (id: string) => void;
+} {
   const [loaded, setLoaded] = useState<Record<string, string | false>>({});
 
   useEffect(() => {
@@ -108,14 +120,20 @@ function useSyncedImages(images: ChatImageAttachment[]): { image: ChatImageAttac
     };
   }, [images]);
 
-  return images
+  const markFailed = (id: string) => {
+    setLoaded((prev) => (prev[id] === false ? prev : { ...prev, [id]: false }));
+  };
+
+  const items = images
     .filter((image) => loaded[image.id] !== false)
     .map((image) => ({ image, src: knownImageSrc(image) ?? (loaded[image.id] || null) }));
+
+  return { items, markFailed };
 }
 
 /** Images stored on the server. One shows whole; several group into an album that opens as one gallery. */
 function SyncedImages({ images }: { images: ChatImageAttachment[] }) {
-  const items = useSyncedImages(images);
+  const { items, markFailed } = useSyncedImages(images);
   const ready = items.flatMap(({ image, src }) => (src ? [{ id: image.id, src, alt: image.title || 'Attachment' }] : []));
   if (items.length === 0) return null;
 
@@ -149,6 +167,7 @@ function SyncedImages({ images }: { images: ChatImageAttachment[] }) {
               loading="lazy"
               decoding="async"
               draggable={false}
+              onError={() => markFailed(image.id)}
               className={album ? 'absolute inset-0 size-full object-cover object-top' : CHAT_IMAGE_CLASS}
               style={album ? undefined : CHAT_IMAGE_STYLE}
             />

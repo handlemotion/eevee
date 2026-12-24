@@ -248,6 +248,58 @@ export class BackendClient {
     return this.request(`/v1/chat/messages?limit=${encodeURIComponent(String(limit))}`);
   }
 
+  async uploadChatAttachment(input: {
+    id?: string;
+    messageId?: string;
+    name?: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  }): Promise<{
+    attachment: {
+      id: string;
+      title: string;
+      mimeType: string;
+      attachmentId: string;
+      sizeBytes?: number;
+    };
+  }> {
+    const token = this.getBearerToken?.();
+    const params = new URLSearchParams();
+    if (input.id) params.set('id', input.id);
+    if (input.messageId) params.set('messageId', input.messageId);
+    if (input.name) params.set('name', input.name);
+    const path = `/v1/chat/attachments?${params.toString()}`;
+    const response = await fetch(`${this.baseUrl.replace(/\/+$/, '')}${path}`, {
+      method: 'POST',
+      headers: {
+        'content-type': input.mimeType || 'image/jpeg',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: input.bytes.buffer.slice(
+        input.bytes.byteOffset,
+        input.bytes.byteOffset + input.bytes.byteLength,
+      ) as ArrayBuffer,
+    });
+    const text = await response.text();
+    const body: unknown = text.trim() === '' ? {} : JSON.parse(text);
+    if (!response.ok) {
+      const message =
+        typeof body === 'object' && body !== null && 'message' in body
+          ? String((body as { message: unknown }).message)
+          : text.slice(0, 300);
+      throw new BackendHttpError(response.status, path, message);
+    }
+    return body as {
+      attachment: {
+        id: string;
+        title: string;
+        mimeType: string;
+        attachmentId: string;
+        sizeBytes?: number;
+      };
+    };
+  }
+
   saveChatMessages(
     messages: Array<{
       id: string;

@@ -1,33 +1,38 @@
 import { albumLayout, CHAT_CARD_PHONE_MAX_WIDTH, CHAT_IMAGE_MAX_HEIGHT, IMAGE_ALBUM, MESSAGE_BUBBLE } from '@eevee/shared';
-import { Image } from 'expo-image';
+import { Image, type ImageSource } from 'expo-image';
 import { useRef, useState, type ComponentRef } from 'react';
 import { Pressable, View } from 'react-native';
+import { API_URL, authHeaders } from '@/api/client';
 import type { ChatImageAttachment } from '@/api/types';
 import { useStoredImage, useStoredImages } from '@/hooks/use-artifact-image';
 import { useTheme } from '@/theme';
 import { ImageViewer, type Rect } from './image-viewer';
 import { Txt } from './kit';
 
+type DirectImageSource = ImageSource & { uri: string };
+
 /** Taller images are cut at the bottom. */
 const MIN_RATIO = CHAT_CARD_PHONE_MAX_WIDTH / CHAT_IMAGE_MAX_HEIGHT;
 
 /** A picture in the chat's card shape. It fills the width it is given. */
 function ChatImageFrame({
-  src,
+  source,
   label,
   onPress,
   onSize,
+  onError,
 }: {
-  src: string | null;
+  source: DirectImageSource | null;
   label: string;
   onPress: () => void;
   onSize?: (size: { width: number; height: number }) => void;
+  onError?: () => void;
 }) {
   const { colors } = useTheme();
   const [ratio, setRatio] = useState(16 / 10);
   return (
     <Pressable
-      disabled={!src}
+      disabled={!source}
       onPress={onPress}
       accessibilityRole="imagebutton"
       accessibilityLabel={label}
@@ -42,52 +47,63 @@ function ChatImageFrame({
         backgroundColor: colors.eeveeBubble,
       }}
     >
-      {src ? (
+      {source ? (
         <Image
-          source={src}
+          source={source}
           contentFit="cover"
           contentPosition="top"
           style={{ flex: 1 }}
-          onLoad={({ source }) => {
-            if (!source.width || !source.height) return;
-            setRatio(source.width / source.height);
-            onSize?.({ width: source.width, height: source.height });
+          onLoad={({ source: loaded }) => {
+            if (!loaded.width || !loaded.height) return;
+            setRatio(loaded.width / loaded.height);
+            onSize?.({ width: loaded.width, height: loaded.height });
           }}
+          onError={onError}
         />
       ) : null}
     </Pressable>
   );
 }
 
-function directUrl(image: ChatImageAttachment): string | null {
-  return image.url && /^(https:|data:image\/)/i.test(image.url) ? image.url : null;
+/** Direct source for URLs, inline data URIs, and bucket-backed chat attachments streamed with bearer auth. */
+function directSource(image: ChatImageAttachment): DirectImageSource | null {
+  if (image.url && /^(https:|data:image\/)/i.test(image.url)) {
+    return { uri: image.url };
+  }
+  if (image.attachmentId) {
+    return {
+      uri: `${API_URL}/v1/chat/attachments/${encodeURIComponent(image.attachmentId)}/raw`,
+      headers: authHeaders(),
+    };
+  }
+  return null;
 }
 
-/** The API path of an image that carries no address of its own. */
+/** The API path of a task artifact image that is fetched through the JSON endpoint. */
 function storedImageKey(image: ChatImageAttachment): string | null {
-  if (directUrl(image)) return null;
-  if (image.attachmentId) return `/v1/chat/attachments/${encodeURIComponent(image.attachmentId)}`;
+  if (directSource(image)) return null;
   if (image.taskId && image.artifactId) {
     return `/v1/tasks/${encodeURIComponent(image.taskId)}/artifacts/${encodeURIComponent(image.artifactId)}`;
   }
   return null;
 }
 
-/** A picture stored on the server: one Eevee sent, or one the person sent from another device. Morphs open into Dorks's full-screen ImageViewer. */
+/** A picture stored on the server: one Eevee sent, or one the person sent from any device. Morphs open into Dorks's full-screen ImageViewer. */
 function ChatImage({ image }: { image: ChatImageAttachment }) {
-  const url = directUrl(image);
+  const direct = directSource(image);
   const artifact = useStoredImage(storedImageKey(image));
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [open, setOpen] = useState(false);
   const [origin, setOrigin] = useState<Rect | undefined>(undefined);
   const [hidden, setHidden] = useState(false);
+  const [failed, setFailed] = useState(false);
   const thumbRef = useRef<ComponentRef<typeof View>>(null);
-  const src = url ?? artifact.src;
+  const source: DirectImageSource | null = direct ?? (artifact.src ? { uri: artifact.src } : null);
 
-  if (!src && artifact.failed) return null;
+  if (failed || (!source && artifact.failed)) return null;
 
   const openViewer = () => {
-    if (!src) return;
+    if (!source) return;
     thumbRef.current?.measureInWindow((x, y, w, h) => {
       setOrigin(w > 0 && h > 0 ? { x, y, width: w, height: h } : undefined);
       setOpen(true);
@@ -97,14 +113,20 @@ function ChatImage({ image }: { image: ChatImageAttachment }) {
   return (
     <>
       <View ref={thumbRef} collapsable={false} style={{ opacity: hidden ? 0 : 1 }}>
-        <ChatImageFrame src={src} label={image.title || 'Image'} onPress={openViewer} onSize={setSize} />
+        <ChatImageFrame
+          source={source}
+          label={image.title || 'Image'}
+          onPress={openViewer}
+          onSize={setSize}
+          onError={() => setFailed(true)}
+        />
       </View>
-      {src && open ? (
+      {source && open ? (
         <ImageViewer
-          images={[{ source: { uri: src }, alt: image.title || 'Image', ...(size ? size : {}) }]}
+          images={[{ source, alt: image.title || 'Image', ...(size ? size : {}) }]}
           index={0}
           origin={origin}
-          preview={{ uri: src }}
+          preview={source}
           onShown={() => setHidden(true)}
           onClosed={() => {
             setHidden(false);
@@ -121,14 +143,18 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
   const { colors } = useTheme();
   const stored = useStoredImages(images.flatMap((image) => storedImageKey(image) ?? []));
   const [sizes, setSizes] = useState<Record<string, { width: number; height: number }>>({});
+  const [failedIds, setFailedIds] = useState<Record<string, true>>({});
   const [viewer, setViewer] = useState<{ id: string; origin?: Rect } | null>(null);
   const [hiddenId, setHiddenId] = useState<string | null>(null);
   const tileRefs = useRef<Record<string, ComponentRef<typeof View> | null>>({});
 
   const items = images.flatMap((image) => {
+    if (failedIds[image.id]) return [];
+    const direct = directSource(image);
+    if (direct) return [{ image, source: direct }];
     const key = storedImageKey(image);
-    const src = directUrl(image) ?? (key ? stored[key] : false);
-    return src === false ? [] : [{ image, src: src ?? null }];
+    const src = key ? stored[key] : false;
+    return src === false ? [] : [{ image, source: src ? ({ uri: src } as DirectImageSource) : null }];
   });
   if (items.length === 0) return null;
   if (items.length === 1) {
@@ -142,7 +168,7 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
   const { tiles, hidden, columns, width: albumWidth } = albumLayout(items.length);
   const shown = items.slice(0, tiles);
   const rows = [shown.slice(0, columns), shown.slice(columns)].filter((row) => row.length > 0);
-  const ready = items.flatMap(({ image, src }) => (src ? [{ image, src }] : []));
+  const ready = items.flatMap(({ image, source }) => (source ? [{ image, source }] : []));
 
   const openViewer = (id: string) => {
     tileRefs.current[id]?.measureInWindow((x, y, width, height) => {
@@ -162,7 +188,7 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
       >
         {rows.map((row) => (
           <View key={row[0]!.image.id} style={{ flexDirection: 'row', gap: IMAGE_ALBUM.gap }}>
-            {row.map(({ image, src }) => {
+            {row.map(({ image, source }) => {
               const more = image.id === shown[tiles - 1]!.image.id ? hidden : 0;
               return (
                 <View
@@ -184,23 +210,24 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
                   }}
                 >
                   <Pressable
-                    disabled={!src}
+                    disabled={!source}
                     onPress={() => openViewer(image.id)}
                     accessibilityRole="imagebutton"
                     accessibilityLabel={`${image.title || 'Image'}${more ? ` and ${more} more` : ''}`}
                     style={{ flex: 1 }}
                   >
-                    {src ? (
+                    {source ? (
                       <Image
-                        source={src}
+                        source={source}
                         contentFit="cover"
                         contentPosition="top"
                         style={{ flex: 1 }}
-                        onLoad={({ source }) => {
-                          if (!source.width || !source.height) return;
-                          const size = { width: source.width, height: source.height };
+                        onLoad={({ source: loaded }) => {
+                          if (!loaded.width || !loaded.height) return;
+                          const size = { width: loaded.width, height: loaded.height };
                           setSizes((prev) => ({ ...prev, [image.id]: size }));
                         }}
+                        onError={() => setFailedIds((prev) => (prev[image.id] ? prev : { ...prev, [image.id]: true }))}
                       />
                     ) : null}
                     {more ? (
@@ -231,10 +258,10 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
       </View>
       {viewer && opened ? (
         <ImageViewer
-          images={ready.map(({ image, src }) => ({ source: { uri: src }, alt: image.title || 'Image', ...sizes[image.id] }))}
+          images={ready.map(({ image, source }) => ({ source, alt: image.title || 'Image', ...sizes[image.id] }))}
           index={ready.indexOf(opened)}
           origin={viewer.origin}
-          preview={{ uri: opened.src }}
+          preview={opened.source}
           onShown={() => setHiddenId(viewer.id)}
           onClosed={() => {
             setHiddenId(null);

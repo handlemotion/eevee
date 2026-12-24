@@ -1,5 +1,6 @@
 import { ensureD1Columns } from './db-schema.js';
 import {
+  ATTACHMENT_ONLY_TEXT,
   LIVE_INTERACTIONS_API_BASE,
   SEND_CHAT_MESSAGE_TOOL_NAME,
   SPEAKER_EMBEDDING_MODEL_ID,
@@ -142,7 +143,19 @@ import { registerPushDevice, removePushDevice } from './push/apns.js';
 import { executePlacesTool } from './reflex/places.js';
 import { executeServerTimerTool } from './reflex/timers.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
-import { deleteChatImages, getChatImage, saveChatImages, withStoredChatImages, type StoredChatImage } from './chat/attachments.js';
+import {
+  MAX_CHAT_IMAGE_BYTES,
+  decodeBase64ToBytes,
+  deleteChatImages,
+  getChatImage,
+  getChatImageRaw,
+  isValidChatImageMimeType,
+  resolveUploadedChatImages,
+  saveChatImageBytes,
+  saveChatImages,
+  withStoredChatImages,
+  type StoredChatImage,
+} from './chat/attachments.js';
 import { type Env } from './env.js';
 import { faviconResponse } from './favicon.js';
 import {
@@ -3489,6 +3502,7 @@ app.post('/v1/chat/stream', async (c) => {
       role: 'user' | 'model';
       text: string;
       replyTo?: ReplyTo;
+      attachmentIds?: string[];
       attachments?: Array<{ mimeType: string; dataBase64: string }>;
     }>;
     mode?: 'auto' | 'fast' | 'deep';
@@ -3562,7 +3576,7 @@ app.post('/v1/chat/stream', async (c) => {
           ...(apiKey ? { apiKey } : {}),
           ...(useChatGpt && chatgptAccessToken ? { chatgptAccessToken } : {}),
           ...(accountSettings.chatgptModel ? { chatgptModel: accountSettings.chatgptModel } : {}),
-          messages: await withStoredChatImages(c.env.DB, user.id, rawMessages).catch(() => rawMessages),
+          messages: await withStoredChatImages(c.env, user.id, rawMessages).catch(() => rawMessages),
           mode,
           location: resolvedLocation,
           ...(typeof body.systemInstruction === 'string' ? { systemInstruction: body.systemInstruction } : {}),
@@ -3880,7 +3894,7 @@ app.post('/v1/chat/messages', async (c) => {
       text?: string;
       source?: string;
       error?: string | null;
-      meta?: { replyTo?: unknown; links?: unknown };
+      meta?: { replyTo?: unknown; links?: unknown; images?: unknown };
       attachments?: unknown;
       at?: number;
     }>;
@@ -3888,7 +3902,7 @@ app.post('/v1/chat/messages', async (c) => {
 
   const items = Array.isArray(body.messages) ? body.messages.slice(0, 50) : [];
   if (items.length === 0) {
-    return c.json({ ok: true, count: 0 });
+    return c.json({ ok: true, count: 0, messages: [] });
   }
 
   const now = Date.now();
@@ -3906,16 +3920,20 @@ app.post('/v1/chat/messages', async (c) => {
     await Promise.all(items.map(async (item, idx) => {
       const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 128) : crypto.randomUUID();
       const role = item.role === 'assistant' ? 'assistant' : item.role === 'call' ? 'call' : 'user';
-      const text = typeof item.text === 'string' ? item.text.slice(0, 64_000) : '';
+      const rawText = typeof item.text === 'string' ? item.text.slice(0, 64_000) : '';
       const source = normalizeChatSource(item.source, role);
       const error = typeof item.error === 'string' && item.error.trim() ? item.error.trim().slice(0, 2000) : null;
       const createdAt = typeof item.at === 'number' && Number.isFinite(item.at) ? Math.trunc(item.at) : now + idx;
       // Everything else in meta is written by the server itself.
       const replyTo = role === 'user' || role === 'assistant' ? parseReplyTo(item.meta?.replyTo) : undefined;
       const links = role === 'assistant' ? parseChatLinks(item.meta?.links) : [];
-      if (!text && !error && links.length === 0) return null;
-      const images: StoredChatImage[] =
-        role === 'user' ? await saveChatImages(c.env.DB, user.id, id, item.attachments) : [];
+      const linkedImages: StoredChatImage[] =
+        role === 'user' ? await resolveUploadedChatImages(c.env.DB, user.id, id, item.meta?.images) : [];
+      const inlineImages: StoredChatImage[] =
+        role === 'user' && linkedImages.length === 0 ? await saveChatImages(c.env, user.id, id, item.attachments) : [];
+      const images: StoredChatImage[] = linkedImages.length > 0 ? linkedImages : inlineImages;
+      const text = rawText || (role === 'user' && images.length > 0 ? ATTACHMENT_ONLY_TEXT : '');
+      if (!text && !error && links.length === 0 && images.length === 0) return null;
       const meta =
         replyTo || images.length > 0 || links.length > 0
           ? {
@@ -3971,22 +3989,115 @@ app.post('/v1/chat/messages', async (c) => {
       c.req.header('x-eevee-device-id') ?? undefined,
     );
   }
-  return c.json({ ok: true, count: stmts.length });
+  return c.json({ ok: true, count: stmts.length, messages: savedMessages });
+});
+
+app.post('/v1/chat/attachments', async (c) => {
+  const user = c.get('user');
+  const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+
+  let id: string | undefined;
+  let messageId: string | undefined;
+  let name: string | undefined;
+  let mimeType = '';
+  let bytes: Uint8Array | null = null;
+
+  if (contentType.startsWith('image/')) {
+    mimeType = contentType.split(';')[0]!.trim();
+    id = c.req.query('id') ?? undefined;
+    messageId = c.req.query('messageId') ?? undefined;
+    name = c.req.query('name') ?? undefined;
+    const raw = await c.req.arrayBuffer();
+    if (raw.byteLength > MAX_CHAT_IMAGE_BYTES) {
+      return c.json({ error: 'payload_too_large', message: 'Image exceeds 10 MB limit.' }, 413);
+    }
+    bytes = new Uint8Array(raw);
+  } else {
+    const body = await readBody<{
+      id?: string;
+      messageId?: string;
+      name?: string;
+      mimeType?: string;
+      dataBase64?: string;
+    }>(c);
+    id = typeof body.id === 'string' ? body.id : undefined;
+    messageId = typeof body.messageId === 'string' ? body.messageId : undefined;
+    name = typeof body.name === 'string' ? body.name : undefined;
+    mimeType = typeof body.mimeType === 'string' ? body.mimeType : '';
+    if (typeof body.dataBase64 === 'string') {
+      bytes = decodeBase64ToBytes(body.dataBase64);
+    }
+  }
+
+  if (!isValidChatImageMimeType(mimeType)) {
+    return c.json({ error: 'invalid_request', message: 'Only PNG, JPEG, WebP, GIF, HEIC, or AVIF images are supported.' }, 400);
+  }
+  if (!bytes || bytes.byteLength === 0) {
+    return c.json({ error: 'invalid_request', message: 'Image body is required.' }, 400);
+  }
+  if (bytes.byteLength > MAX_CHAT_IMAGE_BYTES) {
+    return c.json({ error: 'payload_too_large', message: 'Image exceeds 10 MB limit.' }, 413);
+  }
+
+  const saved = await saveChatImageBytes(c.env, user.id, {
+    ...(id ? { id } : {}),
+    ...(messageId ? { messageId } : {}),
+    ...(name ? { name } : {}),
+    mimeType,
+    bytes,
+  });
+  if (!saved) {
+    return c.json({ error: 'invalid_request', message: 'Could not save image attachment.' }, 400);
+  }
+  return c.json({ attachment: saved }, 201);
+});
+
+app.get('/v1/chat/attachments/:id/raw', async (c) => {
+  const user = c.get('user');
+  const raw = await getChatImageRaw(c.env, user.id, c.req.param('id'));
+  if (!raw) return c.json({ error: 'not_found' }, 404);
+  const ifNoneMatch = c.req.header('if-none-match');
+  if (raw.etag && ifNoneMatch && ifNoneMatch === raw.etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        etag: raw.etag,
+        'cache-control': 'private, max-age=31536000, immutable',
+      },
+    });
+  }
+  const headers: Record<string, string> = {
+    'content-type': raw.mimeType,
+    'content-disposition': 'inline',
+    'cache-control': 'private, max-age=31536000, immutable',
+    'x-content-type-options': 'nosniff',
+  };
+  if (raw.sizeBytes > 0) headers['content-length'] = String(raw.sizeBytes);
+  if (raw.etag) headers.etag = raw.etag;
+  const body: BodyInit =
+    raw.body instanceof Uint8Array
+      ? (raw.body.buffer.slice(raw.body.byteOffset, raw.body.byteOffset + raw.body.byteLength) as ArrayBuffer)
+      : raw.body;
+  return new Response(body, { status: 200, headers });
 });
 
 app.get('/v1/chat/attachments/:id', async (c) => {
   const user = c.get('user');
-  const image = await getChatImage(c.env.DB, user.id, c.req.param('id'));
+  const image = await getChatImage(c.env, user.id, c.req.param('id'));
   if (!image) return c.json({ error: 'not_found' }, 404);
-  c.header('cache-control', 'private, max-age=86400');
-  return c.json({ content: `data:${image.mimeType};base64,${image.dataBase64}` });
+  c.header('cache-control', 'private, max-age=31536000, immutable');
+  return c.json({
+    content: `data:${image.mimeType};base64,${image.dataBase64}`,
+    mimeType: image.mimeType,
+    ...(typeof image.sizeBytes === 'number' ? { sizeBytes: image.sizeBytes } : {}),
+  });
 });
 
 app.delete('/v1/chat/messages', async (c) => {
   const user = c.get('user');
   await ensureChatMessagesTable(c.env.DB);
   await c.env.DB.prepare('delete from chat_messages where user_id = ?').bind(user.id).run();
-  await deleteChatImages(c.env.DB, user.id);
+  await deleteChatImages(c.env, user.id);
   broadcastChatEvent(c, user.id, { type: 'chat.clear' }, c.req.header('x-eevee-device-id') ?? undefined);
   return c.json({ ok: true });
 });
@@ -3997,7 +4108,7 @@ app.delete('/v1/chat/messages/:id', async (c) => {
   if (!id) return c.json({ error: 'invalid_request' }, 400);
   await ensureChatMessagesTable(c.env.DB);
   await c.env.DB.prepare('delete from chat_messages where user_id = ? and id = ?').bind(user.id, id).run();
-  await deleteChatImages(c.env.DB, user.id, id);
+  await deleteChatImages(c.env, user.id, id);
   broadcastChatEvent(c, user.id, { type: 'chat.delete', id }, c.req.header('x-eevee-device-id') ?? undefined);
   return c.json({ ok: true });
 });

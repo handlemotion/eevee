@@ -534,6 +534,42 @@ export function parseGeminiSseChunk(buffer: string): {
   };
 }
 
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64.replace(/\s+/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/** Uploads one chat image directly to the server bucket and returns its attachment metadata. */
+export async function uploadChatAttachment(
+  attachment: ChatAttachment,
+  messageId?: string,
+): Promise<ChatImageAttachment> {
+  const params = new URLSearchParams();
+  if (attachment.name) params.set('name', attachment.name);
+  if (messageId) params.set('messageId', messageId);
+  const path = `/v1/chat/attachments?${params.toString()}`;
+  const bytes = decodeBase64ToBytes(attachment.dataBase64);
+  const res = await fetch(path, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'content-type': attachment.mimeType || 'image/jpeg' },
+    body: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    attachment?: ChatImageAttachment;
+    message?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.attachment?.attachmentId) {
+    throw new Error(data.message || data.error || `Upload failed (${res.status})`);
+  }
+  return data.attachment;
+}
+
 export async function streamWebChat(
   input: {
     messages: Array<{
@@ -541,6 +577,7 @@ export async function streamWebChat(
       role: 'user' | 'model';
       text: string;
       replyTo?: ReplyTo;
+      attachmentIds?: string[];
       attachments?: Array<{ mimeType: string; dataBase64: string }>;
     }>;
     mode?: 'auto' | 'fast' | 'deep';

@@ -170,18 +170,29 @@ export class ChatStore {
     const messages: ChatStreamMessage[] = [];
     for (const entry of slice) {
       if (entry.kind === 'user') {
-        if (!entry.text.trim() && (!entry.attachments || entry.attachments.length === 0)) continue;
+        const storedIds = Array.isArray(entry.images)
+          ? entry.images.flatMap((img) => {
+              const id = (img as { attachmentId?: unknown } | null)?.attachmentId;
+              return typeof id === 'string' && id ? [id] : [];
+            })
+          : [];
+        if (!entry.text.trim() && (!entry.attachments || entry.attachments.length === 0) && storedIds.length === 0) {
+          continue;
+        }
         messages.push({
+          id: entry.id,
           role: 'user',
           text: withReplyContext(entry.text, entry.replyTo),
-          ...(entry.attachments && entry.attachments.length > 0
-            ? {
-                attachments: entry.attachments.map((att) => ({
-                  mimeType: att.mimeType,
-                  dataBase64: att.dataBase64,
-                })),
-              }
-            : {}),
+          ...(storedIds.length > 0
+            ? { attachmentIds: storedIds }
+            : entry.attachments && entry.attachments.length > 0
+              ? {
+                  attachments: entry.attachments.map((att) => ({
+                    mimeType: att.mimeType,
+                    dataBase64: att.dataBase64,
+                  })),
+                }
+              : {}),
         });
       } else if (entry.kind === 'assistant' && !entry.streaming && !entry.error && entry.text.trim()) {
         messages.push({

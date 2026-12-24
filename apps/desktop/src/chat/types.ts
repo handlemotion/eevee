@@ -115,7 +115,9 @@ export interface ComposerDraftTransfer {
 }
 
 export interface ChatStreamMessage {
+  id?: string;
   role: 'user' | 'model';
   text: string;
+  attachmentIds?: string[];
   attachments?: Array<{ mimeType: string; dataBase64: string }>;
 }

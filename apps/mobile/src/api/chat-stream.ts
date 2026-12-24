@@ -7,6 +7,7 @@ export interface ModelMessage {
   role: 'user' | 'model';
   text: string;
   replyTo?: ReplyTo;
+  attachmentIds?: string[];
   attachments?: { mimeType: string; dataBase64: string }[];
 }
 
