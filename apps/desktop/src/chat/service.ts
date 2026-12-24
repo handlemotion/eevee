@@ -486,16 +486,32 @@ export class ChatService {
           role: 'user' | 'assistant' | 'call';
           text: string;
           source: 'text' | 'voice';
+          meta?: Record<string, unknown>;
+          attachments?: Array<{ name: string; mimeType: string; dataBase64: string }>;
           at: number;
         }> = [];
         for (const entry of this.deps.chatStore.list()) {
           if (remoteIds.has(entry.id)) continue;
-          if (entry.kind === 'user' && entry.text.trim()) {
+          if (entry.kind === 'user' && (entry.text.trim() || (entry.attachments?.length ?? 0) > 0)) {
+            const uploaded =
+              entry.attachments && entry.attachments.length > 0
+                ? await this.uploadAttachmentsToCloud(backend, entry.id, entry.attachments)
+                : null;
+            if (uploaded && uploaded.length > 0) {
+              this.deps.chatStore.update(entry.id, (cur) =>
+                cur.kind === 'user' ? { ...cur, images: uploaded } : cur,
+              );
+            }
             toPush.push({
               id: entry.id,
               role: 'user',
-              text: entry.text,
+              text: entry.text.trim() || ATTACHMENT_ONLY_TEXT,
               source: entry.source ?? 'text',
+              ...(uploaded && uploaded.length > 0
+                ? { meta: { images: uploaded } }
+                : entry.attachments && entry.attachments.length > 0
+                  ? { attachments: entry.attachments }
+                  : {}),
               at: entry.at,
             });
           } else if (entry.kind === 'assistant' && !entry.streaming && !entry.error && entry.text.trim()) {
@@ -703,6 +719,31 @@ export class ChatService {
     }
   }
 
+  private async uploadAttachmentsToCloud(
+    backend: BackendClient,
+    messageId: string,
+    attachments: ChatAttachment[],
+  ): Promise<Array<{ id: string; title: string; mimeType: string; attachmentId: string; sizeBytes?: number }> | null> {
+    if (attachments.length === 0 || typeof backend.uploadChatAttachment !== 'function') return null;
+    try {
+      const results = await Promise.all(
+        attachments.map(async (att) => {
+          const bytes = new Uint8Array(Buffer.from(att.dataBase64, 'base64'));
+          const res = await backend.uploadChatAttachment({
+            messageId,
+            name: att.name,
+            mimeType: att.mimeType,
+            bytes,
+          });
+          return res.attachment;
+        }),
+      );
+      return results.every((r) => Boolean(r?.attachmentId)) ? results : null;
+    } catch {
+      return null;
+    }
+  }
+
   async sendChatMessage(input: {
     text: string;
     thinking: ChatThinkingMode;
@@ -731,8 +772,6 @@ export class ChatService {
     };
     this.deps.chatStore.append(userEntry);
 
-    const contextMessages = this.deps.chatStore.getRecentContextTurns(20);
-
     const assistantId = randomUUID();
     const assistantEntry: AssistantChatEntry = {
       id: assistantId,
@@ -754,25 +793,43 @@ export class ChatService {
 
     const cloudSession = this.deps.desktopStore.getCloudSession();
     const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
+    const backend = this.deps.getBackend();
+    const uploadedImages =
+      cloudSession !== undefined && attachments.length > 0
+        ? await this.uploadAttachmentsToCloud(backend, userEntry.id, attachments)
+        : null;
+    if (uploadedImages && uploadedImages.length > 0) {
+      this.deps.chatStore.update(userEntry.id, (entry) =>
+        entry.kind === 'user' ? { ...entry, images: uploadedImages } : entry,
+      );
+      this.emit();
+    }
+
+    const contextMessages = this.deps.chatStore.getRecentContextTurns(20);
+    const savedUserBase = {
+      id: userEntry.id,
+      role: 'user' as const,
+      text: trimmed || ATTACHMENT_ONLY_TEXT,
+      source: 'text' as const,
+      at: now,
+    };
+    const userMessageWithImages =
+      uploadedImages && uploadedImages.length > 0
+        ? { ...savedUserBase, meta: { images: uploadedImages } }
+        : { ...savedUserBase, ...(attachments.length > 0 ? { attachments } : {}) };
+
+    let userMessageSaved: Promise<boolean> = Promise.resolve(false);
     if (cloudSession !== undefined) {
-      // Push the user prompt immediately so web and other devices see it live.
-      void this.deps
-        .getBackend()
-        .saveChatMessages(
-          [
-            {
-              id: userEntry.id,
-              role: 'user',
-              text: trimmed || ATTACHMENT_ONLY_TEXT,
-              source: 'text',
-              at: now,
-              ...(attachments.length > 0 ? { attachments } : {}),
-            },
-          ],
-          deviceId,
-        )
-        .then(tracker.delivered)
-        .catch(() => undefined);
+      // Push the user prompt immediately so web and iPhone see it live.
+      userMessageSaved = backend
+        .saveChatMessages([userMessageWithImages], deviceId)
+        .then(
+          () => {
+            tracker.delivered();
+            return true;
+          },
+          () => false,
+        );
     }
     const localKey = this.deps.desktopStore.getApiKey().key;
     const settings = this.deps.desktopStore.getSettings();
@@ -939,10 +996,11 @@ export class ChatService {
             })
             .catch(() => undefined);
         }
+        const savedAlready = await userMessageSaved;
         void backend
           .saveChatMessages(
             [
-              { id: userEntry.id, role: 'user', text: trimmed || ATTACHMENT_ONLY_TEXT, source: 'text', at: now },
+              savedAlready ? savedUserBase : userMessageWithImages,
               {
                 id: assistantId,
                 role: 'assistant',
@@ -1099,6 +1157,41 @@ export class ChatService {
     const runner = this.deps.getComputerTaskRunner?.();
 
     if (cloudSignedIn) {
+      const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
+      const taskAttachments = input.attachments ?? [];
+      if (typeof backend.saveChatMessages === 'function') {
+        void (async () => {
+          const uploaded =
+            taskAttachments.length > 0
+              ? await this.uploadAttachmentsToCloud(backend, userEntry.id, taskAttachments)
+              : null;
+          if (uploaded && uploaded.length > 0) {
+            this.deps.chatStore.update(userEntry.id, (entry) =>
+              entry.kind === 'user' ? { ...entry, images: uploaded } : entry,
+            );
+            this.emit();
+          }
+          await backend
+            .saveChatMessages(
+              [
+                {
+                  id: userEntry.id,
+                  role: 'user',
+                  text: description,
+                  source: 'text',
+                  at: now,
+                  ...(uploaded && uploaded.length > 0
+                    ? { meta: { images: uploaded } }
+                    : taskAttachments.length > 0
+                      ? { attachments: taskAttachments }
+                      : {}),
+                },
+              ],
+              deviceId,
+            )
+            .catch(() => undefined);
+        })();
+      }
       try {
         const created = await backend.createTask({
           description,

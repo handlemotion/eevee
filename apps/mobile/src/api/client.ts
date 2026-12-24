@@ -72,6 +72,56 @@ export async function api<T = unknown>(path: string, init?: ApiInit): Promise<T>
   return (await res.json().catch(() => ({}))) as T;
 }
 
+function decodeBase64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(b64.replace(/\s+/g, ''));
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Uploads one chat image directly to the server bucket and returns its attachment reference. */
+export async function uploadChatAttachment(
+  attachment: { name?: string; mimeType: string; dataBase64: string },
+  messageId?: string,
+): Promise<{ id: string; title: string; mimeType: string; attachmentId: string; sizeBytes?: number }> {
+  const sentToken = token;
+  const params = new URLSearchParams();
+  if (attachment.name) params.set('name', attachment.name);
+  if (messageId) params.set('messageId', messageId);
+  const bytes = decodeBase64ToBytes(attachment.dataBase64);
+  const res = await fetch(`${API_URL}/v1/chat/attachments?${params.toString()}`, {
+    method: 'POST',
+    credentials: 'omit',
+    headers: {
+      'content-type': attachment.mimeType || 'image/jpeg',
+      origin: API_URL,
+      ...authHeaders(),
+    },
+    body: bytes.buffer,
+  });
+  const text = await res.text().catch(() => '');
+  let data: {
+    attachment?: { id: string; title: string; mimeType: string; attachmentId: string; sizeBytes?: number };
+    message?: unknown;
+    error?: unknown;
+    code?: unknown;
+  } = {};
+  try {
+    data = JSON.parse(text) as typeof data;
+  } catch {
+    // Non-JSON error body.
+  }
+  if (!res.ok || !data.attachment?.attachmentId) {
+    if (res.status === 401 && sentToken && sentToken === token) onUnauthorized?.();
+    const message =
+      (typeof data.message === 'string' && data.message) ||
+      (typeof data.error === 'string' && data.error) ||
+      `Upload failed (${res.status})`;
+    throw new ApiError(message, res.status, typeof data.code === 'string' ? data.code : undefined);
+  }
+  return data.attachment;
+}
+
 export function errorMessage(err: unknown, fallback = 'Something went wrong. Try again.'): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }

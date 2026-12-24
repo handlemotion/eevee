@@ -10,7 +10,7 @@ import {
 import * as Crypto from 'expo-crypto';
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
-import { api, API_URL, authHeaders, errorMessage } from '@/api/client';
+import { api, API_URL, authHeaders, errorMessage, uploadChatAttachment } from '@/api/client';
 import { streamChat, type ModelMessage } from '@/api/chat-stream';
 import type {
   Bootstrap,
@@ -276,34 +276,29 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
         files?.length
           ? { attachments: files.map(({ mimeType, dataBase64 }) => ({ mimeType, dataBase64 })) }
           : {};
-      const history: ModelMessage[] = entries
+      const historyBase: ModelMessage[] = entries
         .filter(
           (e) => e.kind === 'user' || (e.kind === 'assistant' && !e.error && !e.streaming && e.text.trim() !== ''),
         )
         .slice(-CONTEXT_MESSAGES)
-        .map((e) =>
-          e.kind === 'user'
-            ? {
-                id: e.id,
-                role: 'user',
-                text: withReplyContext(e.text, e.replyTo),
-                ...(e.replyTo ? { replyTo: e.replyTo } : {}),
-                ...forModel(e.attachments),
-              }
-            : {
-                id: e.id,
-                role: 'model',
-                text: e.kind === 'assistant' ? e.text : '',
-                ...(e.kind === 'assistant' && e.replyTo ? { replyTo: e.replyTo } : {}),
-              },
-        );
-      history.push({
-        id: userId,
-        role: 'user',
-        text: withReplyContext(prompt, replyTo),
-        ...(replyTo ? { replyTo } : {}),
-        ...forModel(attachments),
-      });
+        .map((e) => {
+          if (e.kind !== 'user') {
+            return {
+              id: e.id,
+              role: 'model',
+              text: e.kind === 'assistant' ? e.text : '',
+              ...(e.kind === 'assistant' && e.replyTo ? { replyTo: e.replyTo } : {}),
+            };
+          }
+          const storedIds = (e.images ?? []).flatMap((img) => (img.attachmentId ? [img.attachmentId] : []));
+          return {
+            id: e.id,
+            role: 'user',
+            text: withReplyContext(e.text, e.replyTo),
+            ...(e.replyTo ? { replyTo: e.replyTo } : {}),
+            ...(storedIds.length > 0 ? { attachmentIds: storedIds } : forModel(e.attachments)),
+          };
+        });
 
       setEntries((prev) => [
         ...prev,
@@ -323,15 +318,6 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
         at: now,
         ...(replyTo ? { meta: { replyTo } } : {}),
       };
-      // Saved right away so the other devices show it while Eevee is still answering.
-      const userMessageWithImages = { ...userMessage, ...(attachments.length ? { attachments } : {}) };
-      const userMessageSaved = saveMessages([userMessageWithImages]).then(
-        () => {
-          tracker.delivered();
-          return true;
-        },
-        () => false,
-      );
 
       const patchReply = (patch: {
         text?: string;
@@ -349,6 +335,49 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
         // Eevee decides whether her answer quotes a message, so it starts without one.
         let effectiveReplyTo: ReplyTo | undefined;
         let attachedLinks: ChatLinkAttachment[] = [];
+
+        // Upload images to the R2 bucket first so /v1/chat/messages and /v1/chat/stream stay tiny;
+        // if an upload fails, fall back to inline base64 (server still writes to R2).
+        const uploadedImages =
+          attachments.length > 0
+            ? await Promise.all(attachments.map((att) => uploadChatAttachment(att, userId))).catch(() => null)
+            : [];
+        if (uploadedImages && uploadedImages.length > 0) {
+          setEntries((prev) =>
+            prev.map((e) => (e.id === userId && e.kind === 'user' ? { ...e, images: uploadedImages } : e)),
+          );
+        }
+        const uploadedIds = (uploadedImages ?? []).flatMap((img) => (img.attachmentId ? [img.attachmentId] : []));
+        const history: ModelMessage[] = [
+          ...historyBase,
+          {
+            id: userId,
+            role: 'user',
+            text: withReplyContext(prompt, replyTo),
+            ...(replyTo ? { replyTo } : {}),
+            ...(uploadedIds.length > 0 ? { attachmentIds: uploadedIds } : forModel(attachments)),
+          },
+        ];
+
+        // Saved right away so web and desktop show it while Eevee is still answering.
+        const userMessageWithImages =
+          uploadedImages && uploadedImages.length > 0
+            ? {
+                ...userMessage,
+                meta: {
+                  ...(replyTo ? { replyTo } : {}),
+                  images: uploadedImages,
+                },
+              }
+            : { ...userMessage, ...(attachments.length ? { attachments } : {}) };
+        const userMessageSaved = saveMessages([userMessageWithImages]).then(
+          () => {
+            tracker.delivered();
+            return true;
+          },
+          () => false,
+        );
+
         try {
           await streamChat(
             history,

@@ -77,7 +77,7 @@ test('ChatStore persists entries, caps at 500, isolates context after divider, a
 
     const context = reloaded.getRecentContextTurns(20);
     assert.equal(context.length, 1);
-    assert.deepEqual(context[0], { role: 'user', text: 'New question' });
+    assert.deepEqual(context[0], { id: 'u2', role: 'user', text: 'New question' });
 
     // Verify 500-entry cap
     for (let i = 0; i < 510; i++) {
@@ -483,6 +483,103 @@ test('ChatService.syncFromCloud merges cloud tasks without duplicating local tas
     assert.ok(afterPoll && afterPoll.kind === 'task');
     assert.equal(afterPoll.status, 'completed');
     assert.equal(afterPoll.output, 'Found 3 emails');
+
+    service.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ChatService uploads desktop attachments to the server bucket, saves meta.images, and streams attachmentIds', async () => {
+  const dir = makeTempDir();
+  try {
+    const chatStore = new ChatStore(dir);
+    const desktopStore = new DesktopStore({
+      userDataDir: dir,
+      cipher: makeCipher(),
+      defaults: loadDesktopConfig(),
+      env: {},
+    });
+    desktopStore.saveCloudSession({
+      token: 'tok-123',
+      user: { id: 'u-1', email: 'rodrigo@handlemotion.com', name: 'Rodrigo' },
+    });
+
+    const uploaded: Array<{ messageId?: string; name?: string; mimeType: string; size: number }> = [];
+    const savedBatches: Array<Array<Record<string, unknown>>> = [];
+    let streamMessages: unknown[] = [];
+
+    const mockBackend = {
+      uploadChatAttachment: async (input: { messageId?: string; name?: string; mimeType: string; bytes: Uint8Array }) => {
+        uploaded.push({
+          messageId: input.messageId,
+          name: input.name,
+          mimeType: input.mimeType,
+          size: input.bytes.byteLength,
+        });
+        return {
+          attachment: {
+            id: 'att-r2-1',
+            title: input.name ?? 'Image',
+            mimeType: input.mimeType,
+            attachmentId: 'att-r2-1',
+            sizeBytes: input.bytes.byteLength,
+          },
+        };
+      },
+      saveChatMessages: async (messages: Array<Record<string, unknown>>) => {
+        savedBatches.push(messages);
+        if (savedBatches.length === 1) throw new Error('transient network error');
+        return { ok: true, count: messages.length };
+      },
+      ingestSessionMemory: async () => ({ accepted: true }),
+      streamChat: async (
+        input: { messages: unknown[] },
+        onDelta: (delta: string, queries: string[]) => void,
+        _signal?: AbortSignal,
+        _fetchImpl?: typeof fetch,
+        onOpen?: () => void,
+      ) => {
+        streamMessages = input.messages;
+        onOpen?.();
+        onDelta('Nice photo!', []);
+      },
+    } as unknown as BackendClient;
+
+    const service = new ChatService({
+      chatStore,
+      desktopStore,
+      getBackend: () => mockBackend,
+      onStateChange: () => undefined,
+    });
+
+    await service.sendChatMessage({
+      text: '',
+      thinking: 'auto',
+      attachments: [
+        {
+          id: 'local-1',
+          name: 'desk.png',
+          mimeType: 'image/png',
+          dataBase64: Buffer.from([137, 80, 78, 71]).toString('base64'),
+          kind: 'image',
+        },
+      ],
+    });
+
+    assert.equal(uploaded.length, 1);
+    assert.equal(uploaded[0]!.mimeType, 'image/png');
+    assert.equal(uploaded[0]!.size, 4);
+
+    // Stream received attachmentIds instead of re-sending base64 bytes.
+    const lastTurn = streamMessages.at(-1) as { attachmentIds?: string[]; attachments?: unknown[] };
+    assert.deepEqual(lastTurn.attachmentIds, ['att-r2-1']);
+    assert.equal(lastTurn.attachments, undefined);
+
+    // Because the first saveChatMessages threw, the post-reply save retried with meta.images intact.
+    assert.equal(savedBatches.length, 2);
+    const retriedUserMsg = savedBatches[1]![0] as { meta?: { images?: Array<{ attachmentId: string }> } };
+    assert.equal(retriedUserMsg.meta?.images?.[0]?.attachmentId, 'att-r2-1');
 
     service.dispose();
   } finally {

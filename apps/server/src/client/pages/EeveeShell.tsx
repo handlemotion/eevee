@@ -35,6 +35,7 @@ import {
 import {
   api,
   streamWebChat,
+  uploadChatAttachment,
   type BootstrapPayload,
   type ChatAttachment,
   type ChatImageAttachment,
@@ -1744,42 +1745,34 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       streaming: true,
     };
 
-    const historyForModel = [
-      ...conversation
-        .filter(
-          (e): e is UserChatEntry | AssistantChatEntry =>
-            e.kind === 'user' || (e.kind === 'assistant' && !e.error && !e.streaming && Boolean(e.text.trim())),
-        )
-        .slice(-19)
-        .map((e) => ({
+    const historyBase = conversation
+      .filter(
+        (e): e is UserChatEntry | AssistantChatEntry =>
+          e.kind === 'user' || (e.kind === 'assistant' && !e.error && !e.streaming && Boolean(e.text.trim())),
+      )
+      .slice(-19)
+      .map((e) => {
+        const storedIds =
+          e.kind === 'user'
+            ? (e.images ?? []).flatMap((img) => (img.attachmentId ? [img.attachmentId] : []))
+            : [];
+        return {
           id: e.id,
           role: (e.kind === 'assistant' ? 'model' : 'user') as 'user' | 'model',
           text: e.kind === 'user' ? withReplyContext(e.text, e.replyTo) : e.text,
           ...(e.replyTo ? { replyTo: e.replyTo } : {}),
-          ...(e.kind === 'user' && e.attachments?.length
-            ? {
-                attachments: e.attachments.map((att) => ({
-                  mimeType: att.mimeType,
-                  dataBase64: att.dataBase64,
-                })),
-              }
-            : {}),
-        })),
-      {
-        id: userId,
-        role: 'user' as const,
-        text: withReplyContext(text, currentReply ?? undefined),
-        ...(currentReply ? { replyTo: currentReply } : {}),
-        ...(currentAttachments.length > 0
-          ? {
-              attachments: currentAttachments.map((att) => ({
-                mimeType: att.mimeType,
-                dataBase64: att.dataBase64,
-              })),
-            }
-          : {}),
-      },
-    ];
+          ...(storedIds.length > 0
+            ? { attachmentIds: storedIds }
+            : e.kind === 'user' && e.attachments?.length
+              ? {
+                  attachments: e.attachments.map((att) => ({
+                    mimeType: att.mimeType,
+                    dataBase64: att.dataBase64,
+                  })),
+                }
+              : {}),
+        };
+      });
 
     animatedEntryIdsRef.current.add(userId);
     animatedEntryIdsRef.current.add(assistantId);
@@ -1795,11 +1788,58 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     );
     receiptTrackerRef.current = tracker;
 
-    // Persist & broadcast the user prompt immediately so desktop sees it live.
-    const userMessageWithImages = {
-      ...savedUserMessage,
-      ...(currentAttachments.length > 0 ? { attachments: currentAttachments } : {}),
-    };
+    // Upload images to the R2 bucket first so /v1/chat/messages and /v1/chat/stream stay tiny;
+    // if an upload fails, fall back to sending inline base64 (server still writes to R2).
+    const uploadedImages: ChatImageAttachment[] | null =
+      currentAttachments.length > 0
+        ? await Promise.all(currentAttachments.map((att) => uploadChatAttachment(att, userId))).catch(() => null)
+        : [];
+    if (uploadedImages && uploadedImages.length > 0) {
+      setChatState((prev) => ({
+        ...prev,
+        entries: prev.entries.map((entry) =>
+          entry.id === userId && entry.kind === 'user' ? { ...entry, images: uploadedImages } : entry,
+        ),
+      }));
+    }
+
+    const uploadedAttachmentIds = (uploadedImages ?? []).flatMap((img) =>
+      img.attachmentId ? [img.attachmentId] : [],
+    );
+    const historyForModel = [
+      ...historyBase,
+      {
+        id: userId,
+        role: 'user' as const,
+        text: withReplyContext(text, currentReply ?? undefined),
+        ...(currentReply ? { replyTo: currentReply } : {}),
+        ...(uploadedAttachmentIds.length > 0
+          ? { attachmentIds: uploadedAttachmentIds }
+          : currentAttachments.length > 0
+            ? {
+                attachments: currentAttachments.map((att) => ({
+                  mimeType: att.mimeType,
+                  dataBase64: att.dataBase64,
+                })),
+              }
+            : {}),
+      },
+    ];
+
+    // Persist & broadcast the user prompt immediately so desktop & phone see it live.
+    const userMessageWithImages =
+      uploadedImages && uploadedImages.length > 0
+        ? {
+            ...savedUserMessage,
+            meta: {
+              ...(currentReply ? { replyTo: currentReply } : {}),
+              images: uploadedImages,
+            },
+          }
+        : {
+            ...savedUserMessage,
+            ...(currentAttachments.length > 0 ? { attachments: currentAttachments } : {}),
+          };
     const userMessageSaved = api('/v1/chat/messages', {
       method: 'POST',
       headers: { 'x-eevee-device-id': webDeviceIdRef.current },

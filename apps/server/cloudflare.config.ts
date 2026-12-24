@@ -32,6 +32,9 @@ export default defineConfig({
         id: '522c3559-2ac1-46de-9f40-374b2114e9ea',
         name: 'granola',
       }),
+      ARTIFACTS: bindings.r2({
+        name: 'eevee-artifacts',
+      }),
       EMAIL: bindings.sendEmail(),
       TASKS: bindings.durableObject({
         worker: WORKER_NAME,
