@@ -4,8 +4,8 @@ import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Lightweight static server for previewing the Granola macOS menu-bar popover
- * renderer across all states (?preview=setup|listening|live|settings&theme=dark|light).
+ * Lightweight static server for previewing the Eevee desktop voice
+ * renderer across all states (?preview=setup|idle|live|settings&theme=dark|light).
  */
 
 const here = dirname(fileURLToPath(import.meta.url));

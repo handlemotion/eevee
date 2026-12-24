@@ -1,11 +1,13 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
 import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
 import {
+  CHAT_IMAGE_MAX_HEIGHT,
   deriveTaskTitle,
   formatClock,
   formatDuration,
   describeChatFile,
   formatMonthDay,
+  isMarkdownFile,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
   REPLY_THREAD,
@@ -28,6 +30,7 @@ import { hasLastFrame } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
 import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
 import { MiddleTruncate } from './MiddleTruncate.js';
+import { MarkdownFileCard } from './MarkdownFileCard.js';
 import { useHold } from './MessageMenu.js';
 import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
@@ -44,6 +47,17 @@ const artifactImageCache = new Map<string, string>();
 
 function isSafeImageSrc(src: string | undefined): src is string {
   return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
+}
+
+/** An image fills its frame, which is as wide as a chat card, and shows its top when it is too tall. */
+const CHAT_IMAGE_FRAME_CLASS =
+  'block w-full cursor-zoom-in overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--dork-bubble)] p-0 text-left transition-opacity hover:opacity-95';
+const CHAT_IMAGE_CLASS = 'block w-full object-cover object-top';
+const CHAT_IMAGE_STYLE = { maxHeight: CHAT_IMAGE_MAX_HEIGHT };
+
+/** Images a person sent: one is card-wide, several share that width in two columns. */
+function sentImagesClass(count: number, hasText: boolean): string {
+  return `${CHAT_CARD_WIDTH_CLASS} grid items-start gap-2 ${count > 1 ? 'grid-cols-2' : ''} ${hasText ? 'mb-2' : ''}`;
 }
 
 function SyncedImage({ image }: { image: ChatImageAttachment }) {
@@ -93,7 +107,7 @@ function SyncedImage({ image }: { image: ChatImageAttachment }) {
     return (
       <div
         aria-label={image.title || 'Loading image'}
-        className="h-[140px] w-[220px] animate-pulse rounded-[16px] bg-[var(--dork-bubble)]"
+        className="aspect-[16/10] w-full animate-pulse rounded-[24px] bg-[var(--dork-bubble)]"
       />
     );
   }
@@ -103,7 +117,7 @@ function SyncedImage({ image }: { image: ChatImageAttachment }) {
       <ImageTrigger
         index={0}
         aria-label={`Open ${image.title || 'image'}`}
-        className="block cursor-zoom-in overflow-hidden rounded-[16px] border border-[var(--card-border)] bg-[var(--dork-bubble)] p-0 text-left transition-opacity hover:opacity-95"
+        className={CHAT_IMAGE_FRAME_CLASS}
       >
         {({ imageRef }) => (
           <img
@@ -113,7 +127,8 @@ function SyncedImage({ image }: { image: ChatImageAttachment }) {
             loading="lazy"
             decoding="async"
             draggable={false}
-            className="block max-h-[260px] max-w-[300px] object-contain sm:max-w-[360px]"
+            className={CHAT_IMAGE_CLASS}
+            style={CHAT_IMAGE_STYLE}
           />
         )}
       </ImageTrigger>
@@ -150,7 +165,23 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
       : `/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}/raw`;
   const downloadUrl = rawUrl.includes('?') ? `${rawUrl}&download=1` : `${rawUrl}?download=1`;
 
-  return (
+  const download = (
+    <a
+      href={downloadUrl}
+      download={file.title}
+      aria-label={`Download ${file.title}`}
+      title={`Download ${file.title}`}
+      className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--btn-bg)] text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--ink)]"
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M12 3v12" />
+        <path d="m7 10 5 5 5-5" />
+        <path d="M5 20h14" />
+      </svg>
+    </a>
+  );
+
+  const card = (
     <a
       data-testid="chat-file-attachment"
       href={downloadUrl}
@@ -178,6 +209,8 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
       </span>
     </a>
   );
+
+  return isMarkdownFile(file) ? <MarkdownFileCard file={file} href={rawUrl} download={download} fallback={card} /> : card;
 }
 
 export interface UserBubbleEntry {
@@ -571,7 +604,10 @@ export const TaskBubble = memo(function TaskBubble({
 /** Message rows clip their paint (content-visibility), so they widen into the side gutters to fit the hover time. */
 const MESSAGE_ROW_CLASS = 'chat-row md:-mx-24 md:px-24';
 
-const MESSAGE_BUBBLE_CLASS = 'max-w-full break-words';
+/** Text bubbles stop short of the far side. Attachments do not: like every card, they get the chat's full width. */
+const MESSAGE_MAX_WIDTH_CLASS = 'max-w-[86%] sm:max-w-[80%]';
+const messageBubbleClass = (withAttachments: boolean) =>
+  `${withAttachments ? MESSAGE_MAX_WIDTH_CLASS : 'max-w-full'} break-words`;
 const MESSAGE_BUBBLE_STYLE = {
   padding: `${MESSAGE_BUBBLE.paddingY}px ${MESSAGE_BUBBLE.paddingX}px`,
   borderRadius: MESSAGE_BUBBLE.borderRadius,
@@ -674,19 +710,18 @@ function MessageWithTime({
   side,
   at,
   onReply,
-  fullWidth = false,
+  withAttachments,
   children,
 }: {
   side: 'left' | 'right';
-  /** For rows holding a card, which sizes itself to the chat instead of to its text. */
-  fullWidth?: boolean;
   at: number;
+  withAttachments: boolean;
   onReply?: () => void;
   children: ReactNode;
 }) {
   return (
     <div
-      className={`group/message relative flex flex-col ${fullWidth ? 'w-full' : 'max-w-[86%] sm:max-w-[80%]'} ${
+      className={`group/message relative flex flex-col ${withAttachments ? 'w-full' : MESSAGE_MAX_WIDTH_CLASS} ${
         side === 'left' ? 'items-start' : 'items-end'
       }`}
     >
@@ -792,7 +827,8 @@ export const UserBubble = memo(function UserBubble({
     [entry.attachments],
   );
   const syncedImages = entry.attachments?.length ? [] : (entry.images ?? []);
-  const text = sentMessageText(entry.text, syncedImages.length > 0 || Boolean(entry.attachments?.length));
+  const withAttachments = syncedImages.length > 0 || Boolean(entry.attachments?.length);
+  const text = sentMessageText(entry.text, withAttachments);
   const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
   return (
     <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-end ${topClass}`}>
@@ -811,16 +847,16 @@ export const UserBubble = memo(function UserBubble({
         >
           <IconArrowCornerUpLeft size={15} />
         </div>
-        <MessageWithTime side="right" at={entry.at} onReply={onReply}>
+        <MessageWithTime side="right" at={entry.at} onReply={onReply} withAttachments={withAttachments}>
           {entry.attachments && entry.attachments.length > 0 ? (
             <ImageLightbox images={userLightboxImages} label="Sent images">
-              <div className={`${text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
+              <div className={sentImagesClass(entry.attachments.length, Boolean(text))}>
                 {entry.attachments.map((att, index) => (
                   <ImageTrigger
                     key={att.id}
                     index={index}
                     aria-label={`Open ${att.name}`}
-                    className="block cursor-zoom-in overflow-hidden rounded-[16px] border-0 bg-transparent p-0 transition-opacity hover:opacity-95"
+                    className={CHAT_IMAGE_FRAME_CLASS}
                   >
                     {({ imageRef }) => (
                       <img
@@ -830,7 +866,8 @@ export const UserBubble = memo(function UserBubble({
                         loading="lazy"
                         decoding="async"
                         draggable={false}
-                        className="block max-h-[180px] max-w-[260px] rounded-[16px] object-cover"
+                        className={CHAT_IMAGE_CLASS}
+                        style={CHAT_IMAGE_STYLE}
                       />
                     )}
                   </ImageTrigger>
@@ -840,7 +877,7 @@ export const UserBubble = memo(function UserBubble({
           ) : null}
 
           {syncedImages.length > 0 ? (
-            <div className={`${text ? 'mb-2 ' : ''}flex flex-wrap justify-end gap-2`}>
+            <div className={sentImagesClass(syncedImages.length, Boolean(text))}>
               {syncedImages.map((img) => (
                 <SyncedImage key={img.id} image={img} />
               ))}
@@ -853,7 +890,7 @@ export const UserBubble = memo(function UserBubble({
               data-msg-id={entry.id}
               {...handlers}
               style={MESSAGE_BUBBLE_STYLE}
-              className={`${MESSAGE_BUBBLE_CLASS} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
+              className={`${messageBubbleClass(withAttachments)} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
             >
               {text}
             </div>
@@ -898,11 +935,14 @@ export const AssistantBubble = memo(function AssistantBubble({
   const hold = useHold(canHold ? (bubble) => onHold?.(entry, bubble) : undefined);
   const { handlers, iconRef } = useSwipeReply(canInteract ? onReply : undefined, hold);
   const html = useMemo(() => (entry.text ? renderChatText(entry.text) : ''), [entry.text]);
-  const bubbleClass = `${MESSAGE_BUBBLE_CLASS} ${
+  const images = entry.meta?.images ?? [];
+  const files = entry.meta?.files ?? [];
+  const withAttachments = images.length > 0 || files.length > 0;
+  const bubbleClass = `${messageBubbleClass(withAttachments)} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
       : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
-  } ${entry.meta?.files?.length ? 'max-w-[86%] sm:max-w-[80%]' : ''}`;
+  }`;
 
   const body = entry.error ? (
     entry.error
@@ -920,8 +960,6 @@ export const AssistantBubble = memo(function AssistantBubble({
     />
   );
 
-  const images = entry.meta?.images ?? [];
-  const files = entry.meta?.files ?? [];
   const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
   const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
 
@@ -942,14 +980,9 @@ export const AssistantBubble = memo(function AssistantBubble({
         >
           <IconArrowCornerUpLeft size={15} />
         </div>
-        <MessageWithTime
-          side="left"
-          at={entry.at}
-          onReply={canInteract ? onReply : undefined}
-          fullWidth={files.length > 0}
-        >
+        <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined} withAttachments={withAttachments}>
           {images.length > 0 ? (
-            <div className={`${hasTextBubble || files.length > 0 ? 'mb-2 ' : ''}flex flex-wrap items-start gap-2`}>
+            <div className={`${hasTextBubble || files.length > 0 ? 'mb-2 ' : ''}${CHAT_CARD_WIDTH_CLASS} flex flex-col gap-2`}>
               {images.map((img) => (
                 <SyncedImage key={img.id} image={img} />
               ))}

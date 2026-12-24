@@ -599,11 +599,6 @@ select:focus-visible {
   transition: height 90ms var(--ease-out), background-color 200ms var(--ease-out), opacity 200ms var(--ease-out);
 }
 
-.stage-card[data-phase='listening'] .vbar {
-  background: var(--ink-12);
-  opacity: 0.72;
-}
-
 .stage-card[data-phase='connecting'] .vbar {
   background: var(--amber-9);
   animation: granola-pulse 900ms var(--ease-out) infinite alternate;

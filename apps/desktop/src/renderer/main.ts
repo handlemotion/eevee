@@ -6,11 +6,10 @@ import {
   playWakeChime,
   preloadListeningChimes,
 } from '../audio/chimes.js';
-import { openMicrophone, selectPreferredMicDeviceId, type MicStream } from '../audio/mic.js';
+import { openMicrophone, type MicStream } from '../audio/mic.js';
 import { RemoteAudioMonitor } from '../audio/remote-level.js';
 import { createStartupAudioBuffer, type StartupAudioBuffer } from '../audio/startup-buffer.js';
-import { WakeWordBridge, shouldReopenWakeMic } from '../audio/wakeword.js';
-import type { DesktopBootstrap, GranolaBridge, SettingsTab, WakeWordEngineState } from '../bridge.js';
+import type { DesktopBootstrap, GranolaBridge, SettingsTab } from '../bridge.js';
 import type { McpAuthMode, McpServerStatus, McpTransportType } from '../mcp/types.js';
 import type { ApiKeyStatus, UserSettings } from '../secrets.js';
 import type { UpdateStatus } from '../updater.js';
@@ -19,15 +18,14 @@ import { LiveSession } from '../session/live-session.js';
 import type { CaptionRow } from '../session/rolling-captions.js';
 
 /**
- * Granola menu-bar popover renderer.
+ * Eevee hidden voice renderer.
  *
- * Runs inside the frameless popover BrowserWindow (always alive in the
- * background even when hidden) so microphone capture, local "Hey Granola"
- * wake-word streaming, and active WebRTC duplex sessions stay uninterrupted.
+ * Runs inside the hidden BrowserWindow (always alive in the background) so
+ * active WebRTC duplex voice calls stay uninterrupted when other windows close.
  */
 
 type ViewMode = 'setup' | 'main' | 'settings';
-type AppPhase = 'setup' | 'idle' | 'listening' | 'connecting' | 'live' | 'error';
+type AppPhase = 'setup' | 'idle' | 'connecting' | 'live' | 'error';
 
 const AISTUDIO_API_KEY_URL = 'https://aistudio.google.com/apikey';
 
@@ -53,8 +51,6 @@ const dom = {
   setupError: el<HTMLDivElement>('setup-error'),
   btnSetupSave: el<HTMLButtonElement>('btn-setup-save'),
   btnOpenAiStudio: el<HTMLButtonElement>('btn-open-aistudio'),
-  setupWakeMeta: el<HTMLDivElement>('setup-wake-meta'),
-  setupWakeBadge: el<HTMLSpanElement>('setup-wake-badge'),
 
   viewMain: el<HTMLElement>('view-main'),
   stageCard: el<HTMLElement>('stage-card'),
@@ -66,10 +62,6 @@ const dom = {
   mainError: el<HTMLDivElement>('main-error'),
   btnMute: el<HTMLButtonElement>('btn-mute'),
   btnTalk: el<HTMLButtonElement>('btn-talk'),
-  wakePhraseLabel: el<HTMLSpanElement>('wake-phrase-label'),
-  wakeStatusText: el<HTMLDivElement>('wake-status-text'),
-  btnDownloadWake: el<HTMLButtonElement>('btn-download-wake'),
-  toggleWake: el<HTMLInputElement>('toggle-wake'),
   btnToggleActivity: el<HTMLButtonElement>('btn-toggle-activity'),
   activityDrawer: el<HTMLDivElement>('activity-drawer'),
   modelMeta: el<HTMLSpanElement>('model-meta'),
@@ -95,13 +87,10 @@ const dom = {
   selectModel: el<HTMLSelectElement>('select-model'),
   selectVoice: el<HTMLSelectElement>('select-voice'),
   segThinking: el<HTMLDivElement>('seg-thinking'),
-  toggleWakeSettings: el<HTMLInputElement>('toggle-wake-settings'),
-  segSensitivity: el<HTMLDivElement>('seg-sensitivity'),
   selectIdle: el<HTMLSelectElement>('select-idle'),
   toggleChimes: el<HTMLInputElement>('toggle-chimes'),
   toggleLogin: el<HTMLInputElement>('toggle-login'),
   rowLoginItem: el<HTMLDivElement>('row-login-item'),
-  btnTestWake: el<HTMLButtonElement>('btn-test-wake'),
   mcpSummaryPill: el<HTMLSpanElement>('mcp-summary-pill'),
   btnMcpAdd: el<HTMLButtonElement>('btn-mcp-add'),
   mcpForm: el<HTMLFormElement>('mcp-form'),
@@ -199,7 +188,7 @@ function renderVisualizer(level: number, phase: AppPhase, muted: boolean): void 
     for (const bar of bars) bar.style.height = '6px';
     return;
   }
-  const active = phase === 'live' || phase === 'listening' || phase === 'connecting';
+  const active = phase === 'live' || phase === 'connecting';
   const base = phase === 'live' ? 12 : phase === 'connecting' ? 10 : 9;
   const maxAdd = phase === 'live' ? 34 : phase === 'connecting' ? 28 : 20;
   const clamped = active ? Math.max(0, Math.min(1, level)) : 0;
@@ -251,9 +240,6 @@ function createPreviewBridge(mode: string): GranolaBridge {
     model: 'gemini-live-duplex-1',
     voice: 'Fola',
     thinkingLevel: 'low',
-    wakeWordEnabled: true,
-    wakePhrase: 'Hey Eevee',
-    wakeSensitivity: 0.55,
     idleTimeoutMs: 25_000,
     soundEffects: true,
     openAtLogin: true,
@@ -320,7 +306,6 @@ function createPreviewBridge(mode: string): GranolaBridge {
     bootstrap: async () => ({
       settings,
       apiKey,
-      wakeWord: { status: 'ready', phrase: settings.wakePhrase },
       mcpServers,
       platform: 'darwin',
       shortcutLabel: '⌘⇧G',
@@ -415,10 +400,6 @@ function createPreviewBridge(mode: string): GranolaBridge {
       url: url ?? settings.backendUrl,
       error: 'Preview mode (no local backend running).',
     }),
-    sendWakeAudio: () => undefined,
-    resetWakeStream: () => undefined,
-    setWakePaused: () => undefined,
-    ensureWakeModel: async () => ({ status: 'ready', phrase: settings.wakePhrase }),
     sendCallAudio: () => undefined,
     setCallSessionActive: () => undefined,
     setModelSpeaking: () => undefined,
@@ -453,7 +434,6 @@ function createPreviewBridge(mode: string): GranolaBridge {
       label: '',
       error: 'Preview mode',
     }),
-    triggerTestWake: () => undefined,
     reportState: () => undefined,
     reportVoiceError: () => undefined,
     reportLog: () => undefined,
@@ -463,8 +443,6 @@ function createPreviewBridge(mode: string): GranolaBridge {
     readClipboardText: async () => 'AIzaSyDemoPreviewKey928374',
     hideWindow: () => undefined,
     quit: () => undefined,
-    onWakeDetected: () => () => undefined,
-    onWakeStatus: () => () => undefined,
     onToggleTalk: () => () => undefined,
     onEndCall: () => () => undefined,
     onToggleMute: () => () => undefined,
@@ -523,12 +501,11 @@ async function boot(): Promise<void> {
     document.body.classList.add('preview-mode');
   }
 
-  const bridge: GranolaBridge = window.granola ?? createPreviewBridge(previewMode ?? 'listening');
+  const bridge: GranolaBridge = window.granola ?? createPreviewBridge(previewMode ?? 'idle');
   const initial: DesktopBootstrap = await bridge.bootstrap();
 
   let settings: UserSettings = initial.settings;
   let apiKey: ApiKeyStatus = initial.apiKey;
-  let wakeState: WakeWordEngineState = initial.wakeWord;
   let mcpServers: McpServerStatus[] = initial.mcpServers ?? [];
   let activeSettingsTab: SettingsTab = 'general';
   let editingMcpId: string | undefined;
@@ -536,19 +513,13 @@ async function boot(): Promise<void> {
   const expandedMcpIds = new Set<string>(mcpServers.length === 1 ? [mcpServers[0]!.config.id] : []);
   let pendingDeleteMcpId: string | undefined;
   let currentView: ViewMode = apiKey.configured ? 'main' : 'setup';
-  let phase: AppPhase = apiKey.configured ? 'listening' : 'setup';
+  let phase: AppPhase = apiKey.configured ? 'idle' : 'setup';
   let muted = false;
   let liveStartedAt = 0;
   let liveTimer: number | undefined;
   let mic: MicStream | undefined;
-  let micMode: 'wake' | 'call' | undefined;
   let micOpenInFlight: Promise<MicStream | undefined> | undefined;
   let unsubscribeMicEnded: (() => void) | undefined;
-  let wakeMicStartedAt = 0;
-  let lastMicRecoveryAt = 0;
-  let deviceChangeTimer: number | undefined;
-  let wakeMicHealthTimer: number | undefined;
-  let wakeBridge: WakeWordBridge | undefined;
   let session: LiveSession | undefined;
   let startupBuffer: StartupAudioBuffer | undefined;
   let capturedPreConnectSpeech = false;
@@ -570,7 +541,6 @@ async function boot(): Promise<void> {
       pendingSpeakerHint = undefined;
       void session.sendContext(hint);
     } else if (session !== undefined || startingSession) {
-      // Queue pre-connect wake-word speaker hint so it flushes the instant WebRTC connects!
       pendingSpeakerHint = hint;
     }
   });
@@ -675,54 +645,8 @@ async function boot(): Promise<void> {
       dom.statusPillText.textContent = 'Error';
       return;
     }
-    if (settings.wakeWordEnabled && wakeState.status === 'ready') {
-      pill.classList.add('pill-green');
-      dom.statusPillText.textContent = 'Listening';
-      return;
-    }
     pill.classList.add('pill-neutral');
     dom.statusPillText.textContent = 'Ready';
-  }
-
-  function updateWakeUi(): void {
-    dom.wakePhraseLabel.textContent = settings.wakePhrase;
-    dom.toggleWake.checked = settings.wakeWordEnabled;
-    dom.toggleWakeSettings.checked = settings.wakeWordEnabled;
-
-    if (wakeState.status === 'ready') {
-      dom.wakeStatusText.textContent = settings.wakeWordEnabled
-        ? 'Offline · Listening locally (~1% CPU)'
-        : 'Paused · Use button or shortcut to talk';
-      dom.setupWakeMeta.textContent = `Offline sherpa-onnx KWS ready for “${wakeState.phrase}”`;
-      dom.setupWakeBadge.className = 'pill pill-green';
-      dom.setupWakeBadge.textContent = 'Ready';
-      dom.btnDownloadWake.classList.add('hidden');
-    } else if (wakeState.status === 'downloading') {
-      const pct = wakeState.percent !== null ? `${wakeState.percent}%` : '…';
-      dom.wakeStatusText.textContent = wakeState.detail ?? `Downloading model (${pct})…`;
-      dom.setupWakeMeta.textContent = dom.wakeStatusText.textContent;
-      dom.setupWakeBadge.className = 'pill pill-amber';
-      dom.setupWakeBadge.textContent = pct;
-      dom.btnDownloadWake.classList.add('hidden');
-    } else if (wakeState.status === 'paused') {
-      dom.wakeStatusText.textContent = 'Paused · Toggle on for hands-free wake';
-      dom.setupWakeMeta.textContent = 'Offline wake-word model installed (paused)';
-      dom.setupWakeBadge.className = 'pill pill-neutral';
-      dom.setupWakeBadge.textContent = 'Paused';
-      dom.btnDownloadWake.classList.add('hidden');
-    } else if (wakeState.status === 'loading') {
-      dom.wakeStatusText.textContent = wakeState.detail ?? 'Loading offline model…';
-      dom.setupWakeMeta.textContent = dom.wakeStatusText.textContent;
-      dom.setupWakeBadge.className = 'pill pill-neutral';
-      dom.setupWakeBadge.textContent = 'Loading';
-      dom.btnDownloadWake.classList.add('hidden');
-    } else {
-      dom.wakeStatusText.textContent = wakeState.detail || 'Wake model unavailable';
-      dom.setupWakeMeta.textContent = dom.wakeStatusText.textContent;
-      dom.setupWakeBadge.className = 'pill pill-amber';
-      dom.setupWakeBadge.textContent = 'Offline';
-      dom.btnDownloadWake.classList.remove('hidden');
-    }
   }
 
   function updateSettingsUi(): void {
@@ -753,15 +677,11 @@ async function boot(): Promise<void> {
     dom.selectModel.value = settings.model;
     dom.selectVoice.value = settings.voice;
     dom.selectIdle.value = String(settings.idleTimeoutMs);
-    dom.toggleWakeSettings.checked = settings.wakeWordEnabled;
     dom.toggleChimes.checked = settings.soundEffects;
     dom.toggleLogin.checked = settings.openAtLogin;
     dom.inputBackendUrl.value = settings.backendUrl;
 
     setSegmentedValue(dom.segThinking, settings.thinkingLevel);
-    const closestSens =
-      settings.wakeSensitivity <= 0.45 ? '0.35' : settings.wakeSensitivity >= 0.65 ? '0.75' : '0.55';
-    setSegmentedValue(dom.segSensitivity, closestSens);
 
     const shortModel = settings.model === 'gemini-live-duplex-1' ? 'duplex-1' : 'live-1';
     dom.modelMeta.textContent = `${shortModel} · ${settings.voice}`;
@@ -1211,11 +1131,8 @@ async function boot(): Promise<void> {
       dom.btnTalk.textContent = 'Try again';
       dom.btnTalk.disabled = false;
     } else {
-      const wakeReady = settings.wakeWordEnabled && wakeState.status === 'ready';
-      dom.stageTitle.textContent = wakeReady ? `Say “${settings.wakePhrase}”` : 'Ready to talk';
-      dom.stageSubtitle.textContent = wakeReady
-        ? `Local wake word active · ${initial.shortcutLabel} to talk`
-        : `Press ${initial.shortcutLabel} or click below to start`;
+      dom.stageTitle.textContent = 'Ready to talk';
+      dom.stageSubtitle.textContent = `Press ${initial.shortcutLabel} or click below to start`;
       dom.captionsBox.classList.add('hidden');
       dom.btnMute.classList.add('hidden');
       dom.btnTalk.className = 'btn btn-primary btn-grow';
@@ -1276,41 +1193,31 @@ async function boot(): Promise<void> {
     syncMicLevelMeter();
   });
 
-  async function ensureMicrophone(mode: 'wake' | 'call' = 'wake'): Promise<MicStream | undefined> {
-    if (mic !== undefined && mic.isAlive() && micMode === mode) return mic;
+  async function ensureMicrophone(): Promise<MicStream | undefined> {
+    if (mic !== undefined && mic.isAlive()) return mic;
     if (micOpenInFlight !== undefined) {
       await micOpenInFlight;
-      if (mic !== undefined && mic.isAlive() && micMode === mode) return mic;
+      if (mic !== undefined && mic.isAlive()) return mic;
     }
     if (mic !== undefined) {
-      wakeBridge?.pauseStreaming();
       releaseMicrophone();
     }
 
     micOpenInFlight = (async (): Promise<MicStream | undefined> => {
       try {
-        // Keep idle wake-word capture free of WebRTC AEC/NS/AGC so macOS does
-        // not activate VoiceProcessingIO (which touches the default output
-        // device and steals AirPods from iPhone) and does not mangle quiet or
-        // accented wake-word speech. Enable full WebRTC AEC only during live calls.
-        const isCall = mode === 'call';
         const opened = await openMicrophone({
-          echoCancellation: isCall,
-          noiseSuppression: isCall,
-          autoGainControl: isCall,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
           preferBuiltInOverBluetooth: true,
         });
         mic = opened;
-        micMode = mode;
         unsubscribeMicEnded?.();
         unsubscribeMicEnded = opened.onEnded(() => {
-          addLog('Microphone track ended — recovering default audio input…');
-          void recoverWakeMicrophone('track_ended');
+          addLog('Microphone track ended.');
         });
         syncMicLevelMeter();
-        addLog(
-          `Microphone ready (${opened.inputLabel || 'default input'}, ${isCall ? 'WebRTC AEC enabled' : 'raw wake capture'}).`,
-        );
+        addLog(`Microphone ready (${opened.inputLabel || 'default input'}, WebRTC AEC enabled).`);
         return opened;
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
@@ -1320,8 +1227,7 @@ async function boot(): Promise<void> {
             ? 'Settings → Privacy & security → Microphone'
             : 'System Settings → Privacy & Security → Microphone';
         const micMessage = `Could not open the microphone: ${msg}. Check that Eevee is allowed in ${settingsPath}.`;
-        if (mode === 'call') showCallError(micMessage);
-        else showMainError(micMessage);
+        showCallError(micMessage);
         updateStageUi();
         addLog(`Microphone error: ${msg}`);
         return undefined;
@@ -1340,104 +1246,7 @@ async function boot(): Promise<void> {
     unsubscribeMicLevel = undefined;
     mic?.stop();
     mic = undefined;
-    micMode = undefined;
-    wakeMicStartedAt = 0;
     renderVisualizer(0, phase, false);
-  }
-
-  async function getDefaultAudioInputInfo(): Promise<{ label?: string; groupId?: string }> {
-    if (!navigator.mediaDevices?.enumerateDevices) return {};
-    try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const preferredId = selectPreferredMicDeviceId(devices);
-      const target =
-        (preferredId !== undefined
-          ? devices.find((d) => d.kind === 'audioinput' && d.deviceId === preferredId)
-          : undefined) ?? devices.find((d) => d.kind === 'audioinput' && d.deviceId === 'default');
-      if (!target) return {};
-      return {
-        ...(target.label ? { label: target.label } : {}),
-        ...(target.groupId ? { groupId: target.groupId } : {}),
-      };
-    } catch {
-      return {};
-    }
-  }
-
-  async function recoverWakeMicrophone(reason: string): Promise<void> {
-    if (isPreview) return;
-    if (!apiKey.configured || !settings.wakeWordEnabled || session !== undefined || startingSession) return;
-    const now = Date.now();
-    // Cooldown prevents thrashing during Bluetooth HFP/A2DP profile switches.
-    if (now - lastMicRecoveryAt < 2_500) return;
-
-    if (mic !== undefined) {
-      const defaultInput = await getDefaultAudioInputInfo();
-      const check = shouldReopenWakeMic({
-        isAlive: mic.isAlive(),
-        lastPcmAt: mic.lastPcmAt(),
-        startedAt: wakeMicStartedAt,
-        now,
-        openedLabel: mic.inputLabel,
-        openedGroupId: mic.inputGroupId,
-        defaultDeviceLabel: defaultInput.label,
-        defaultDeviceGroupId: defaultInput.groupId,
-      });
-      if (check === null && reason !== 'track_ended') return;
-      addLog(`Reopening wake-word microphone (${check ?? reason})…`);
-    }
-
-    lastMicRecoveryAt = now;
-    wakeBridge?.pauseStreaming();
-    releaseMicrophone();
-    await syncWakeWordStreaming();
-  }
-
-  function syncWakeMicHealthWatchdog(): void {
-    const shouldWatch =
-      !isPreview && apiKey.configured && settings.wakeWordEnabled && session === undefined && !startingSession;
-    if (shouldWatch && wakeMicHealthTimer === undefined) {
-      wakeMicHealthTimer = window.setInterval(() => {
-        void recoverWakeMicrophone('health_check');
-      }, 8_000);
-    } else if (!shouldWatch && wakeMicHealthTimer !== undefined) {
-      window.clearInterval(wakeMicHealthTimer);
-      wakeMicHealthTimer = undefined;
-    }
-  }
-
-  async function syncWakeWordStreaming(): Promise<void> {
-    if (isPreview) return;
-    if (!apiKey.configured || !settings.wakeWordEnabled || session !== undefined) {
-      wakeBridge?.pauseStreaming();
-      syncWakeMicHealthWatchdog();
-      // Release the mic when wake word is disabled and no call is active so
-      // macOS clears the orange microphone indicator.
-      if ((!apiKey.configured || !settings.wakeWordEnabled) && session === undefined && !startingSession) {
-        releaseMicrophone();
-      }
-      return;
-    }
-    const opened = await ensureMicrophone('wake');
-    if (opened === undefined) return;
-    if (wakeBridge === undefined) {
-      wakeBridge = new WakeWordBridge({
-        bridge,
-        onDetected: (keyword) => {
-          addLog(`Wake word detected: "${keyword}"`);
-          void startLiveSession('wake word');
-        },
-        onStatus: (next) => {
-          wakeState = next;
-          updateWakeUi();
-          updateStageUi();
-        },
-      });
-      wakeBridge.attach();
-    }
-    wakeMicStartedAt = Date.now();
-    wakeBridge.startStreaming(opened);
-    syncWakeMicHealthWatchdog();
   }
 
   function stopLiveTimer(): void {
@@ -1459,14 +1268,11 @@ async function boot(): Promise<void> {
     showMainError(null);
     if (currentView !== 'main') setView('main');
 
-    const opened = await ensureMicrophone('call');
+    const opened = await ensureMicrophone();
     if (opened === undefined) {
       startingSession = false;
       return;
     }
-
-    // Pause wake-word spotting immediately so Granola's own voice never triggers it.
-    wakeBridge?.pauseStreaming();
 
     // Start parallel local speaker recognition off the 16 kHz PCM tap (0 ms WebRTC impact).
     latestSpeakerState = undefined;
@@ -1476,7 +1282,7 @@ async function boot(): Promise<void> {
       window.clearTimeout(modelAudioQuietTimer);
       modelAudioQuietTimer = undefined;
     }
-    bridge.setCallSessionActive(true, { trigger });
+    bridge.setCallSessionActive(true);
     unsubscribeCallSpeakerPcm?.();
     unsubscribeCallSpeakerPcm = opened.onPcm16k((samples) => {
       if (!muted && session !== undefined) {
@@ -1652,11 +1458,10 @@ async function boot(): Promise<void> {
                 turns: sessionTurns.slice(),
               });
             }
-            phase = settings.wakeWordEnabled && wakeState.status === 'ready' ? 'listening' : 'idle';
-            renderVisualizer(0, phase, false);
+            phase = 'idle';
+            releaseMicrophone();
             updateStageUi();
             addLog(`Session ended (${detail ?? 'closed'}).`);
-            void syncWakeWordStreaming();
           }
         },
         onCaptions: (rows) => {
@@ -1728,16 +1533,6 @@ async function boot(): Promise<void> {
 
   dom.tabGeneral.addEventListener('click', () => setSettingsTab('general'));
   dom.tabConnections.addEventListener('click', () => setSettingsTab('connections'));
-
-  dom.toggleWakeSettings.addEventListener('change', async () => {
-    settings = await bridge.updateSettings({ wakeWordEnabled: dom.toggleWakeSettings.checked });
-    if (session === undefined) {
-      phase = settings.wakeWordEnabled && wakeState.status === 'ready' ? 'listening' : 'idle';
-    }
-    updateWakeUi();
-    updateStageUi();
-    void syncWakeWordStreaming();
-  });
 
   dom.btnMcpAdd.addEventListener('click', () => openMcpForm());
   dom.btnMcpCancel.addEventListener('click', () => closeMcpForm());
@@ -1903,13 +1698,11 @@ async function boot(): Promise<void> {
       }
       apiKey = result.status;
       dom.setupApiKey.value = '';
-      phase = settings.wakeWordEnabled && wakeState.status === 'ready' ? 'listening' : 'idle';
+      phase = 'idle';
       updateSettingsUi();
-      updateWakeUi();
       updateStageUi();
       setView('main');
       addLog('Gemini API key verified and stored securely.');
-      void syncWakeWordStreaming();
     } finally {
       dom.btnSetupSave.disabled = false;
       dom.btnSetupSave.textContent = 'Save & Verify Key';
@@ -1919,15 +1712,15 @@ async function boot(): Promise<void> {
   dom.btnTalk.addEventListener('click', () => {
     if (isPreview) {
       if (phase === 'live') {
-        phase = 'listening';
+        phase = 'idle';
         muted = false;
-        renderVisualizer(0.15, phase, false);
+        renderVisualizer(0, phase, false);
         updateStageUi();
       } else {
         phase = 'live';
         liveStartedAt = Date.now() - 14_000;
         renderCaptions([
-          { id: 1, source: 'user', text: 'Hey Granola, what is the weather in Tokyo right now?' },
+          { id: 1, source: 'user', text: 'What is the weather in Tokyo right now?' },
           { id: 2, source: 'model', text: 'It is 11 degrees and clear tonight in Tokyo.' },
         ]);
         renderVisualizer(0.68, phase, false);
@@ -1951,28 +1744,6 @@ async function boot(): Promise<void> {
       return;
     }
     toggleMute();
-  });
-
-  dom.toggleWake.addEventListener('change', async () => {
-    settings = await bridge.updateSettings({ wakeWordEnabled: dom.toggleWake.checked });
-    if (session === undefined) {
-      phase = settings.wakeWordEnabled && wakeState.status === 'ready' ? 'listening' : 'idle';
-    }
-    updateWakeUi();
-    updateStageUi();
-    void syncWakeWordStreaming();
-  });
-
-  dom.btnDownloadWake.addEventListener('click', async () => {
-    dom.btnDownloadWake.disabled = true;
-    try {
-      wakeState = await bridge.ensureWakeModel();
-      updateWakeUi();
-      updateStageUi();
-      void syncWakeWordStreaming();
-    } finally {
-      dom.btnDownloadWake.disabled = false;
-    }
   });
 
   dom.btnToggleActivity.addEventListener('click', () => {
@@ -2036,7 +1807,7 @@ async function boot(): Promise<void> {
     updateSettingsUi();
     if (!apiKey.configured) {
       phase = 'setup';
-      wakeBridge?.pauseStreaming();
+      releaseMicrophone();
       updateStageUi();
       setView('setup');
       addLog('Removed Gemini API key from Keychain.');
@@ -2076,37 +1847,9 @@ async function boot(): Promise<void> {
     }
   });
 
-  dom.segSensitivity.addEventListener('click', async (event) => {
-    const target = (event.target as HTMLElement).closest<HTMLButtonElement>('.seg-btn');
-    const num = Number(target?.dataset.value);
-    if (Number.isFinite(num)) {
-      settings = await bridge.updateSettings({ wakeSensitivity: num });
-      updateSettingsUi();
-    }
-  });
-
-  dom.btnTestWake.addEventListener('click', () => {
-    if (isPreview) {
-      setView('main');
-      dom.btnTalk.click();
-    } else {
-      bridge.hideWindow();
-      bridge.triggerTestWake();
-    }
-  });
-
   dom.btnQuit.addEventListener('click', () => bridge.quit());
 
   // Main-process IPC subscriptions
-  bridge.onWakeStatus((next) => {
-    wakeState = next;
-    updateWakeUi();
-    if (session === undefined && apiKey.configured && phase !== 'error') {
-      phase = settings.wakeWordEnabled && next.status === 'ready' ? 'listening' : 'idle';
-      updateStageUi();
-    }
-  });
-
   bridge.onToggleTalk(() => {
     if (session !== undefined) {
       void stopLiveSession();
@@ -2136,19 +1879,13 @@ async function boot(): Promise<void> {
   bridge.onApiKeyChanged((nextKey) => {
     apiKey = nextKey;
     if (session === undefined) {
-      phase = apiKey.configured
-        ? settings.wakeWordEnabled && wakeState.status === 'ready'
-          ? 'listening'
-          : 'idle'
-        : 'setup';
+      phase = apiKey.configured ? 'idle' : 'setup';
+      if (!apiKey.configured) {
+        releaseMicrophone();
+      }
     }
     updateSettingsUi();
     updateStageUi();
-    if (apiKey.configured) {
-      void syncWakeWordStreaming();
-    } else {
-      wakeBridge?.pauseStreaming();
-    }
   });
 
   bridge.onMcpChanged((servers) => {
@@ -2197,13 +1934,11 @@ async function boot(): Promise<void> {
     settings = updated;
     watchdog?.setTimeoutMs(settings.idleTimeoutMs);
     if (session === undefined && apiKey.configured && phase !== 'error') {
-      phase = settings.wakeWordEnabled && wakeState.status === 'ready' ? 'listening' : 'idle';
+      phase = 'idle';
     }
     void applyAudioOutputSink(settings.audioOutputId);
     updateSettingsUi();
-    updateWakeUi();
     updateStageUi();
-    void syncWakeWordStreaming();
   });
 
   bridge.onConfirmation((request) => {
@@ -2228,12 +1963,9 @@ async function boot(): Promise<void> {
   });
 
   window.addEventListener('beforeunload', () => {
-    if (deviceChangeTimer !== undefined) window.clearTimeout(deviceChangeTimer);
-    if (wakeMicHealthTimer !== undefined) window.clearInterval(wakeMicHealthTimer);
     unsubscribeMicEnded?.();
     unsubscribeMicLevel?.();
     remoteAudioMonitor?.stop();
-    wakeBridge?.dispose();
     startupBuffer?.dispose();
     void session?.complete('user_request');
     mic?.stop();
@@ -2241,12 +1973,10 @@ async function boot(): Promise<void> {
 
   // Initial render
   updateSettingsUi();
-  updateWakeUi();
   renderMcpServers();
 
   if (isPreview) {
-    addLog('Offline sherpa-onnx KWS ready ("Hey Eevee" / "Oye Eevee").');
-    addLog('Microphone ready (WebRTC AEC enabled).');
+    addLog('Ready for voice calls.');
     if (previewMode === 'setup') {
       setView('setup');
       updateStatusPill();
@@ -2269,16 +1999,16 @@ async function boot(): Promise<void> {
       liveStartedAt = Date.now() - 23_000;
       setView('main');
       renderCaptions([
-        { id: 1, source: 'user', text: 'Hey Granola, find a late-night ramen spot near Shibuya' },
+        { id: 1, source: 'user', text: 'Find a late-night ramen spot near Shibuya' },
         { id: 2, source: 'model', text: 'Ichiran Shibuya is open 24 hours, six minutes away.' },
         { id: 3, source: 'user', text: 'Nice, how busy is it right now?' },
       ]);
       renderVisualizer(0.74, 'live', false);
       updateStageUi();
     } else {
-      phase = 'listening';
+      phase = 'idle';
       setView('main');
-      renderVisualizer(0.24, 'listening', false);
+      renderVisualizer(0, 'idle', false);
       updateStageUi();
     }
     return;
@@ -2290,16 +2020,7 @@ async function boot(): Promise<void> {
   void syncAvailableAudioOutputs();
   navigator.mediaDevices?.addEventListener?.('devicechange', () => {
     void syncAvailableAudioOutputs();
-    if (deviceChangeTimer !== undefined) window.clearTimeout(deviceChangeTimer);
-    deviceChangeTimer = window.setTimeout(() => {
-      deviceChangeTimer = undefined;
-      void recoverWakeMicrophone('devicechange');
-    }, 500);
   });
-
-  if (apiKey.configured) {
-    void syncWakeWordStreaming();
-  }
 }
 
 void boot();

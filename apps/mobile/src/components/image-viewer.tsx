@@ -5,6 +5,7 @@
  * dismiss, tap to toggle top Close / Share controls.
  */
 
+import { MESSAGE_BUBBLE } from '@eevee/shared';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Image, type ImageSource } from 'expo-image';
 import { SymbolView, type SFSymbol } from 'expo-symbols';
@@ -53,7 +54,7 @@ const SPRING = { damping: 30, stiffness: 320, mass: 1 };
 const PAGE_SPRING = { damping: 38, stiffness: 360, mass: 1, overshootClamping: true };
 const MORPH = { duration: 340, easing: Easing.bezier(0.22, 1, 0.36, 1) };
 const FADE = { duration: 220, easing: Easing.out(Easing.quad) };
-const THUMB_RADIUS = 14;
+const THUMB_RADIUS = MESSAGE_BUBBLE.borderRadius;
 
 function decodeBase64(b64: string): Uint8Array {
   const binary = atob(b64.replace(/\s+/g, ''));

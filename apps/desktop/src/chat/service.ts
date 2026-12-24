@@ -329,7 +329,7 @@ export class ChatService {
     const current = this.deps.chatStore.getById(id);
     if (!current || current.kind !== 'call') return;
 
-    // Drop empty calls (e.g. accidental wake-word trigger with no speech).
+    // Drop empty calls with no speech.
     if (current.turns.length === 0) {
       this.deps.chatStore.remove(id);
       return;

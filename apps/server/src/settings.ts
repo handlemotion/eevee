@@ -42,8 +42,6 @@ export interface AudioOutputOption {
 }
 
 export interface DeviceSettings {
-  wakeWordEnabled: boolean;
-  wakeSensitivity: number;
   soundEffects: boolean;
   audioOutputId?: string;
   audioOutputLabel?: string;
@@ -68,8 +66,6 @@ export const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
 };
 
 export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
-  wakeWordEnabled: true,
-  wakeSensitivity: 0.55,
   soundEffects: true,
 };
 
@@ -239,13 +235,6 @@ export function normalizeDeviceSettings(
   base: DeviceSettings = DEFAULT_DEVICE_SETTINGS,
 ): DeviceSettings {
   const input = (raw ?? {}) as Record<string, unknown>;
-  const wakeWordEnabled =
-    typeof input.wakeWordEnabled === 'boolean' ? input.wakeWordEnabled : base.wakeWordEnabled;
-  const sensNum =
-    typeof input.wakeSensitivity === 'number' ? input.wakeSensitivity : Number(input.wakeSensitivity);
-  const wakeSensitivity = Number.isFinite(sensNum)
-    ? Math.max(0.1, Math.min(0.9, Math.round(sensNum * 100) / 100))
-    : base.wakeSensitivity;
   const soundEffects =
     typeof input.soundEffects === 'boolean' ? input.soundEffects : base.soundEffects;
 
@@ -275,8 +264,6 @@ export function normalizeDeviceSettings(
   const localBridgePort = normalizeOptionalPort(input, 'localBridgePort', base.localBridgePort);
 
   return {
-    wakeWordEnabled,
-    wakeSensitivity,
     soundEffects,
     ...(audioOutputId ? { audioOutputId } : {}),
     ...(audioOutputLabel ? { audioOutputLabel } : {}),

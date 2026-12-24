@@ -11,7 +11,6 @@ import {
   type ReplyTo,
 } from '@eevee/shared';
 import * as Haptics from 'expo-haptics';
-import { Image } from 'expo-image';
 import { createContext, memo, use, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, View } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
@@ -31,7 +30,7 @@ import { fonts, useTheme } from '@/theme';
 import { InputRequestCard } from './cards/input-request-card';
 import { McpConnectCard } from './cards/mcp-connect-card';
 import { ChatFile } from './chat-file';
-import { ChatImage } from './chat-image';
+import { ChatImage, ChatImageFrame, ChatImages } from './chat-image';
 import { CallIcon, ReplyFilledIcon } from './icons';
 import { ImageViewer } from './image-viewer';
 import { Txt } from './kit';
@@ -294,21 +293,18 @@ function UserBubble({ entry }: { entry: UserEntry }) {
   const text = sentMessageText(entry.text, syncedImages.length > 0 || Boolean(entry.attachments?.length));
   return (
     <View style={{ alignItems: 'flex-end', gap: 4 }}>
-      {entry.attachments?.map((a, idx) => (
-        <Pressable
-          key={a.id}
-          onPress={() => setViewerIndex(idx)}
-          accessibilityRole="imagebutton"
-          accessibilityLabel={`Open ${a.name}`}
-        >
-          <Image
-            source={`data:${a.mimeType};base64,${a.dataBase64}`}
-            accessibilityLabel={a.name}
-            contentFit="cover"
-            style={{ width: 240, height: 180, borderRadius: 16, borderCurve: 'continuous' }}
-          />
-        </Pressable>
-      ))}
+      {entry.attachments?.length ? (
+        <ChatImages columns>
+          {entry.attachments.map((a, idx) => (
+            <ChatImageFrame
+              key={a.id}
+              src={`data:${a.mimeType};base64,${a.dataBase64}`}
+              label={`Open ${a.name}`}
+              onPress={() => setViewerIndex(idx)}
+            />
+          ))}
+        </ChatImages>
+      ) : null}
       {viewerIndex !== null && entry.attachments?.length ? (
         <ImageViewer
           images={entry.attachments.map((a) => ({
@@ -320,9 +316,13 @@ function UserBubble({ entry }: { entry: UserEntry }) {
           onClosed={() => setViewerIndex(null)}
         />
       ) : null}
-      {syncedImages.map((image) => (
-        <ChatImage key={image.id} image={image} />
-      ))}
+      {syncedImages.length ? (
+        <ChatImages columns>
+          {syncedImages.map((image) => (
+            <ChatImage key={image.id} image={image} />
+          ))}
+        </ChatImages>
+      ) : null}
       {text ? <HoldableBubble entry={entry} /> : null}
     </View>
   );
@@ -335,9 +335,13 @@ function AssistantBubble({ entry }: { entry: AssistantEntry }) {
   return (
     <View style={{ alignItems: 'flex-start', gap: 6 }}>
       {entry.text ? <HoldableBubble entry={entry} /> : null}
-      {entry.images?.map((image) => (
-        <ChatImage key={image.id} image={image} />
-      ))}
+      {entry.images?.length ? (
+        <ChatImages>
+          {entry.images.map((image) => (
+            <ChatImage key={image.id} image={image} />
+          ))}
+        </ChatImages>
+      ) : null}
       {entry.files?.map((file) => (
         <ChatFile key={file.id} file={file} />
       ))}

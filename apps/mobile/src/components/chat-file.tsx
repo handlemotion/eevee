@@ -1,14 +1,97 @@
-import { CHAT_CARD_PHONE_MAX_WIDTH, describeChatFile, MESSAGE_BUBBLE, type ChatFileAttachment, type FilePageTone } from '@eevee/shared';
+import {
+  artifactText,
+  CHAT_CARD_PHONE_MAX_WIDTH,
+  describeChatFile,
+  isMarkdownFile,
+  MARKDOWN_CARD,
+  markdownPreview,
+  MESSAGE_BUBBLE,
+  type ChatFileAttachment,
+  type FilePageTone,
+  type TaskArtifact,
+} from '@eevee/shared';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
-import { API_URL, authHeaders, errorMessage } from '@/api/client';
+import { api, API_URL, authHeaders, errorMessage } from '@/api/client';
 import { useToast } from '@/providers/toast';
-import { useTheme } from '@/theme';
-import { FileIcon } from './icons';
+import { fonts, useTheme } from '@/theme';
+import { parseMarkdown } from '@/utils/chat-text';
+import { ArrowDownIcon, FileIcon } from './icons';
 import { Txt } from './kit';
 import { PressableScale } from './pressable-scale';
+import { RichText } from './rich-text';
+
+const markdownCache = new Map<string, string>();
+
+/** The text of a markdown file; `failed` when it cannot be read, or the file is not markdown. */
+function useMarkdownText(file: ChatFileAttachment) {
+  const path = isMarkdownFile(file)
+    ? `/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}`
+    : null;
+  const [text, setText] = useState(() => (path ? (markdownCache.get(path) ?? null) : null));
+  const [failed, setFailed] = useState(!path);
+
+  useEffect(() => {
+    if (!path || text !== null) return;
+    let cancelled = false;
+    api<{ artifact: TaskArtifact }>(path)
+      .then(({ artifact }) => {
+        const next = artifactText(artifact.content);
+        markdownCache.set(path, next);
+        if (!cancelled) setText(next);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [path, text]);
+
+  return { text, failed };
+}
+
+/** The first lines of a markdown file, inset in its card and faded out where they are cut. */
+function MarkdownPreview({ body, loading }: { body: string; loading: boolean }) {
+  const { colors } = useTheme();
+  const [clipped, setClipped] = useState(false);
+  const blocks = useMemo(() => parseMarkdown(body), [body]);
+  return (
+    <View
+      pointerEvents="none"
+      accessibilityElementsHidden
+      style={{
+        maxHeight: MARKDOWN_CARD.previewMaxHeight,
+        ...(loading ? { height: MARKDOWN_CARD.previewMaxHeight } : {}),
+        overflow: 'hidden',
+        borderRadius: MARKDOWN_CARD.previewRadius,
+        borderCurve: 'continuous',
+        backgroundColor: colors.eeveeBubble,
+      }}
+    >
+      <View
+        onLayout={(e) => setClipped(e.nativeEvent.layout.height > MARKDOWN_CARD.previewMaxHeight + 1)}
+        style={{ flexShrink: 0, paddingHorizontal: MARKDOWN_CARD.previewPaddingX, paddingVertical: MARKDOWN_CARD.previewPaddingY }}
+      >
+        <RichText blocks={blocks} style={{ fontFamily: fonts.regular, fontSize: 15, lineHeight: 21, color: colors.eeveeBubbleText }} />
+      </View>
+      {clipped ? (
+        <View
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: MARKDOWN_CARD.fadeHeight,
+            experimental_backgroundImage: `linear-gradient(to bottom, ${colors.eeveeBubble}00, ${colors.eeveeBubble} 90%)`,
+          }}
+        />
+      ) : null}
+    </View>
+  );
+}
 
 function safeCacheFilename(file: ChatFileAttachment): string {
   const base = file.title.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+/, '') || 'attachment';
@@ -28,12 +111,13 @@ const PAGE_TONES: Record<FilePageTone, { light: string; dark: string }> = {
   neutral: { light: 'rgba(0,0,0,0.32)', dark: 'rgba(255,255,255,0.4)' },
 };
 
-/** A compact PDF/file attachment card sent by Eevee. Downloads with auth headers and opens QuickLook / Share sheet. */
+/** A file Eevee sent: a markdown file shows its first lines, any other file is a compact row. Downloads with auth headers and opens QuickLook / Share sheet. */
 export function ChatFile({ file }: { file: ChatFileAttachment }) {
   const { colors, scheme } = useTheme();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [pressed, setPressed] = useState(false);
+  const markdown = useMarkdownText(file);
 
   const { title: displayTitle, meta: metaText, page } = describeChatFile(file);
   const line = scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)';
@@ -67,6 +151,57 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
     }
   };
 
+  const download = (
+    <View
+      style={{
+        width: 30,
+        height: 30,
+        borderRadius: 15,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: colors.btnBg,
+      }}
+    >
+      {busy ? (
+        <ActivityIndicator size="small" color={colors.muted} />
+      ) : (
+        <ArrowDownIcon size={15} color={colors.muted} />
+      )}
+    </View>
+  );
+  // The touch area must take the chat's width, or long text stretches the card off screen.
+  const touchArea = { width: '100%', maxWidth: CHAT_CARD_PHONE_MAX_WIDTH } as const;
+  const surface = {
+    borderRadius: MESSAGE_BUBBLE.borderRadius,
+    borderCurve: 'continuous',
+    borderWidth: 1,
+    borderColor: colors.cardBorder,
+    backgroundColor: colors.bg,
+    overflow: 'hidden',
+  } as const;
+
+  if (!markdown.failed) {
+    const { title, body } = markdownPreview(markdown.text ?? '', file.title);
+    return (
+      <PressableScale
+        disabled={busy}
+        onPress={() => void openFile()}
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${title}`}
+        containerStyle={touchArea}
+        style={{ ...surface, padding: MARKDOWN_CARD.inset, gap: 8 }}
+      >
+        <View style={{ minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 8, paddingRight: 3 }}>
+          <Txt size={17} weight="medium" color="ink" numberOfLines={2} style={{ flex: 1 }}>
+            {title}
+          </Txt>
+          {download}
+        </View>
+        {markdown.text === null || body ? <MarkdownPreview body={body} loading={markdown.text === null} /> : null}
+      </PressableScale>
+    );
+  }
+
   return (
     <PressableScale
       disabled={busy}
@@ -75,16 +210,11 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
       onPressOut={() => setPressed(false)}
       accessibilityRole="button"
       accessibilityLabel={`Download ${file.title}`}
-      // The touch area must take the chat's width, or a long file name stretches the card off screen.
-      containerStyle={{ width: '100%', maxWidth: CHAT_CARD_PHONE_MAX_WIDTH }}
+      containerStyle={touchArea}
       style={{
-        borderRadius: MESSAGE_BUBBLE.borderRadius,
-        borderCurve: 'continuous',
-        borderWidth: 1,
-        borderColor: colors.cardBorder,
+        ...surface,
         // The iPhone's stand-in for the web's hover fill. The page stays white on top of it.
         backgroundColor: pressed ? (scheme === 'dark' ? 'rgba(255,255,255,0.025)' : '#fafafa') : colors.bg,
-        overflow: 'hidden',
         flexDirection: 'row',
         alignItems: 'center',
         gap: 16,

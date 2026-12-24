@@ -16,7 +16,7 @@ import { RollingCaptions, type CaptionRow, type TranscriptWireEvent } from './ro
  * (`gemini-live-duplex-1` or `gemini-live-1`).
  *
  * Lifecycle:
- *   1. Local wake word ("Hey Granola") or manual trigger fires.
+ *   1. User starts a voice call (button or shortcut).
  *   2. Main process creates the interaction and mints an ephemeral auth_token
  *      (the long-lived GEMINI_API_KEY never enters the renderer).
  *   3. Renderer connects directly to Google over WebRTC via
