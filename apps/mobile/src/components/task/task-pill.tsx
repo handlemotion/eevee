@@ -1,7 +1,7 @@
 import { deriveTaskTitle, TASK_PILL, taskHasScreen, taskStatusLine } from '@eevee/shared';
 import { Image } from 'expo-image';
-import { useState, type ComponentProps, type ReactNode } from 'react';
-import { Text, useWindowDimensions, View } from 'react-native';
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import { Pressable, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { interpolate, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -25,7 +25,7 @@ const ROUND_BUTTON = TASK_PILL.height;
 
 const PILL_TEXT = { fontFamily: fonts.medium, fontSize: TASK_PILL.fontSize, lineHeight: TASK_PILL.lineHeight } as const;
 
-/** A task in the conversation: a pill that grows into a preview with its screen and steps. */
+/** A task in the conversation: a pill that grows into its screen. A tap swaps the screen for the steps and Stop. */
 export function TaskPill({ task }: { task: CloudTask }) {
   const { colors } = useTheme();
   const { taskAction } = useAccount();
@@ -35,6 +35,7 @@ export function TaskPill({ task }: { task: CloudTask }) {
   const [previewMounted, setPreviewMounted] = useState(false);
   const [measured, setMeasured] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [stepsAsked, setStepsAsked] = useState(false);
   const progress = useSharedValue(0);
   const pillWidth = useSharedValue(0);
   const pillHeight = useSharedValue<number>(TASK_PILL.height);
@@ -49,7 +50,10 @@ export function TaskPill({ task }: { task: CloudTask }) {
 
   const resize = (open: boolean) => {
     setExpanded(open);
-    if (open) setPreviewMounted(true);
+    if (open) {
+      setPreviewMounted(true);
+      setStepsAsked(false);
+    }
     progress.set(
       withSpring(open ? 1 : 0, RESIZE_SPRING, (finished) => {
         if (finished && !open) scheduleOnRN(setPreviewMounted, false);
@@ -57,6 +61,12 @@ export function TaskPill({ task }: { task: CloudTask }) {
     );
   };
   const hasScreen = taskHasScreen({ status, target: task.target, artifacts: task.artifacts });
+  /** Work on the user's own computer has no screen, so its steps are all there is. */
+  const showSteps = stepsAsked || !hasScreen;
+  const showStop = showSteps && isTaskActive(task);
+  useEffect(() => {
+    if (expanded && !hasScreen) resize(false);
+  }, [hasScreen]);
   const stop = async () => {
     setStopping(true);
     await taskAction(task, 'cancel');
@@ -127,7 +137,8 @@ export function TaskPill({ task }: { task: CloudTask }) {
               <TaskPreview
                 task={task}
                 width={cardWidth - 2}
-                hasScreen={hasScreen}
+                showSteps={showSteps}
+                {...(hasScreen ? { onPress: () => setStepsAsked((v) => !v) } : {})}
                 onHeight={(height) =>
                   cardHeight.set(progress.get() > 0.9 ? withSpring(height + 2, RESIZE_SPRING) : height + 2)
                 }
@@ -144,14 +155,14 @@ export function TaskPill({ task }: { task: CloudTask }) {
             style={{
               flexShrink: 1,
               // Leaves room for the buttons: the moving title does not shrink by itself.
-              ...(expanded ? { maxWidth: cardWidth - 24 - (isTaskActive(task) ? 2 : 1) * (ROUND_BUTTON + 8) } : {}),
+              ...(expanded ? { maxWidth: cardWidth - 24 - (showStop ? 2 : 1) * (ROUND_BUTTON + 8) } : {}),
             }}
           >
             <PressableScale
-              onPress={() => resize(!expanded)}
+              onPress={() => (expanded && hasScreen ? setStepsAsked((v) => !v) : resize(!expanded))}
               hitSlop={expanded ? 0 : 4}
               accessibilityLabel={title}
-              accessibilityHint={expanded ? 'Closes the preview' : 'Shows a preview'}
+              accessibilityHint={!expanded ? 'Shows a preview' : !hasScreen ? 'Closes the preview' : stepsAsked ? 'Shows the screen' : 'Shows the steps'}
               accessibilityState={{ expanded }}
               style={[row, { overflow: 'hidden', borderRadius: 100, backgroundColor: TASK_PILL.background }]}
             >
@@ -159,7 +170,7 @@ export function TaskPill({ task }: { task: CloudTask }) {
               {content}
             </PressableScale>
           </View>
-          {previewMounted && isTaskActive(task) ? (
+          {previewMounted && showStop ? (
             <RoundButton label="Stop this task" frame={roundButton} disabled={stopping} onPress={() => void stop()}>
               <Rect x={3} y={3} width={10} height={10} rx={2.5} fill="#fff" fillOpacity={0.85} />
             </RoundButton>
@@ -226,16 +237,18 @@ function RoundButton({
   );
 }
 
-/** Eevee's screen, when the task has one, over its steps. Reports its height so the card can follow. */
+/** Eevee's screen or the task's steps, never both. Reports its height so the card can follow. */
 function TaskPreview({
   task: summary,
   width,
-  hasScreen,
+  showSteps,
+  onPress,
   onHeight,
 }: {
   task: CloudTask;
   width: number;
-  hasScreen: boolean;
+  showSteps: boolean;
+  onPress?: () => void;
   onHeight: (height: number) => void;
 }) {
   const { task: detail, loaded, error } = useTask(summary.id);
@@ -243,17 +256,17 @@ function TaskPreview({
   const status = taskStatus(task);
   const steps = task.steps ?? [];
   const line = taskStatusLine({ ...task, status });
+  const currentStep = steps.find((s) => s.status === 'in_progress')?.content;
   return (
-    <View
+    <Pressable
+      disabled={!onPress}
+      onPress={onPress}
+      accessibilityRole={onPress ? 'button' : 'none'}
+      accessibilityLabel={onPress ? (showSteps ? 'Show the screen' : 'Show the steps') : undefined}
       style={{ position: 'absolute', top: 0, left: 0, width }}
       onLayout={(e) => onHeight(e.nativeEvent.layout.height)}
     >
-      {hasScreen ? (
-        <View style={{ width, height: (width * 10) / 16 }}>
-          <TaskScreen task={task} line={line} waiting={!loaded && !error} />
-        </View>
-      ) : null}
-      {steps.length > 0 || !hasScreen ? (
+      {showSteps ? (
         <View style={{ gap: 10, paddingHorizontal: 16, paddingTop: 16, paddingBottom: TASK_PILL.height + 24 }}>
           {steps.length > 0 ? <TaskSteps steps={steps} active={isTaskActive(task)} /> : null}
           {steps.length === 0 || status === 'failed' || status === 'paused' ? (
@@ -262,8 +275,12 @@ function TaskPreview({
             </Txt>
           ) : null}
         </View>
-      ) : null}
-    </View>
+      ) : (
+        <View style={{ width, height: (width * 10) / 16 }}>
+          <TaskScreen task={task} line={(status === 'running' && currentStep) || line} waiting={!loaded && !error} />
+        </View>
+      )}
+    </Pressable>
   );
 }
 
@@ -277,7 +294,7 @@ function TaskScreen({ task, line, waiting }: { task: CloudTask; line: string; wa
 
   const loading = !active && (waiting || (lastImage && !failed));
   return (
-    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 24 }}>
+    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 24, paddingBottom: TASK_PILL.height + 10 }}>
       {active || loading ? <Orb size={32} live /> : <TaskStatusIcon status={taskStatus(task)} size={22} />}
       {loading ? null : (
         <Txt size={13} numberOfLines={3} style={{ textAlign: 'center', color: '#a9a9ad' }}>
