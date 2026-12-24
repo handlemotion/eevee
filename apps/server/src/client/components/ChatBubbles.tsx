@@ -117,20 +117,17 @@ function SyncedImages({ images }: { images: ChatImageAttachment[] }) {
   const ready = items.flatMap(({ image, src }) => (src ? [{ id: image.id, src, alt: image.title || 'Attachment' }] : []));
   if (items.length === 0) return null;
 
-  const { tiles, hidden, wideFirst } = albumLayout(items.length);
+  const { tiles, hidden, ratio, tallFirst } = albumLayout(items.length);
   const album = items.length > 1;
   const shown = items.slice(0, tiles).map(({ image, src }, i) => {
-    const wide = wideFirst && i === 0;
     const more = i === tiles - 1 ? hidden : 0;
-    const shape = album ? `relative w-full ${wide ? 'col-span-2' : ''}` : 'w-full';
-    const shapeStyle = album ? { aspectRatio: wide ? IMAGE_ALBUM.wideRatio : 1 } : undefined;
+    const shape = album ? `relative size-full min-h-0 ${tallFirst && i === 0 ? 'row-span-2' : ''}` : 'w-full';
     if (!src) {
       return (
         <div
           key={image.id}
           aria-label={image.title || 'Loading image'}
-          style={shapeStyle}
-          className={`${shape} animate-pulse bg-[var(--dork-bubble)] ${album ? '' : 'aspect-[16/10] rounded-[24px]'}`}
+          className={`${shape} animate-pulse rounded-[24px] bg-[var(--dork-bubble)] ${album ? '' : 'aspect-[16/10]'}`}
         />
       );
     }
@@ -139,12 +136,7 @@ function SyncedImages({ images }: { images: ChatImageAttachment[] }) {
         key={image.id}
         index={ready.findIndex((r) => r.id === image.id)}
         aria-label={`Open ${image.title || 'image'}${more ? ` and ${more} more` : ''}`}
-        style={shapeStyle}
-        className={
-          album
-            ? `${shape} block cursor-zoom-in overflow-hidden border-0 bg-[var(--dork-bubble)] p-0 transition-opacity hover:opacity-95`
-            : CHAT_IMAGE_FRAME_CLASS
-        }
+        className={`${CHAT_IMAGE_FRAME_CLASS} ${album ? shape : ''}`}
       >
         {({ imageRef }) => (
           <>
@@ -178,8 +170,8 @@ function SyncedImages({ images }: { images: ChatImageAttachment[] }) {
       {album ? (
         <div
           data-testid="chat-image-album"
-          className="grid w-full grid-cols-2 overflow-hidden rounded-[24px] border border-[var(--card-border)]"
-          style={{ gap: IMAGE_ALBUM.gap }}
+          className={`grid w-full grid-cols-2 ${tiles > 2 ? 'grid-rows-2' : ''}`}
+          style={{ gap: IMAGE_ALBUM.gap, aspectRatio: ratio }}
         >
           {shown}
         </div>

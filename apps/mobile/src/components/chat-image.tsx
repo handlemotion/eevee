@@ -139,9 +139,11 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
     );
   }
 
-  const { tiles, hidden, wideFirst } = albumLayout(items.length);
+  const { tiles, hidden, ratio, tallFirst } = albumLayout(items.length);
   const shown = items.slice(0, tiles);
-  const rows = wideFirst ? [shown.slice(0, 1), shown.slice(1)] : [shown.slice(0, 2), shown.slice(2)];
+  const columns = tallFirst
+    ? [shown.slice(0, 1), shown.slice(1)]
+    : [shown.filter((_, i) => i % 2 === 0), shown.filter((_, i) => i % 2 === 1)];
   const ready = items.flatMap(({ image, src }) => (src ? [{ image, src }] : []));
 
   const openViewer = (id: string) => {
@@ -157,79 +159,78 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
         style={{
           width: '100%',
           maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
+          aspectRatio: ratio,
+          flexDirection: 'row',
           gap: IMAGE_ALBUM.gap,
-          overflow: 'hidden',
-          borderRadius: MESSAGE_BUBBLE.borderRadius,
-          borderCurve: 'continuous',
-          borderWidth: 1,
-          borderColor: colors.cardBorder,
         }}
       >
-        {rows
-          .filter((row) => row.length > 0)
-          .map((row) => (
-            <View key={row[0]!.image.id} style={{ flexDirection: 'row', gap: IMAGE_ALBUM.gap }}>
-              {row.map(({ image, src }) => {
-                const more = image.id === shown[tiles - 1]!.image.id ? hidden : 0;
-                return (
-                  <View
-                    key={image.id}
-                    ref={(node) => {
-                      tileRefs.current[image.id] = node;
-                    }}
-                    collapsable={false}
-                    style={{
-                      flex: 1,
-                      aspectRatio: row.length === 1 ? IMAGE_ALBUM.wideRatio : 1,
-                      backgroundColor: colors.eeveeBubble,
-                      opacity: hiddenId === image.id ? 0 : 1,
-                    }}
+        {columns.map((column) => (
+          <View key={column[0]!.image.id} style={{ flex: 1, gap: IMAGE_ALBUM.gap }}>
+            {column.map(({ image, src }) => {
+              const more = image.id === shown[tiles - 1]!.image.id ? hidden : 0;
+              return (
+                <View
+                  key={image.id}
+                  ref={(node) => {
+                    tileRefs.current[image.id] = node;
+                  }}
+                  collapsable={false}
+                  style={{
+                    flex: 1,
+                    overflow: 'hidden',
+                    borderRadius: MESSAGE_BUBBLE.borderRadius,
+                    borderCurve: 'continuous',
+                    borderWidth: 1,
+                    borderColor: colors.cardBorder,
+                    backgroundColor: colors.eeveeBubble,
+                    opacity: hiddenId === image.id ? 0 : 1,
+                  }}
+                >
+                  <Pressable
+                    disabled={!src}
+                    onPress={() => openViewer(image.id)}
+                    accessibilityRole="imagebutton"
+                    accessibilityLabel={`${image.title || 'Image'}${more ? ` and ${more} more` : ''}`}
+                    style={{ flex: 1 }}
                   >
-                    <Pressable
-                      disabled={!src}
-                      onPress={() => openViewer(image.id)}
-                      accessibilityRole="imagebutton"
-                      accessibilityLabel={`${image.title || 'Image'}${more ? ` and ${more} more` : ''}`}
-                      style={{ flex: 1 }}
-                    >
-                      {src ? (
-                        <Image
-                          source={src}
-                          contentFit="cover"
-                          contentPosition="top"
-                          style={{ flex: 1 }}
-                          onLoad={({ source }) => {
-                            if (!source.width || !source.height) return;
-                            const size = { width: source.width, height: source.height };
-                            setSizes((prev) => ({ ...prev, [image.id]: size }));
-                          }}
-                        />
-                      ) : null}
-                      {more ? (
-                        <View
-                          pointerEvents="none"
-                          style={{
-                            position: 'absolute',
-                            top: 0,
-                            right: 0,
-                            bottom: 0,
-                            left: 0,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            backgroundColor: IMAGE_ALBUM.moreOverlay,
-                          }}
-                        >
-                          <Txt size={IMAGE_ALBUM.moreFontSize} weight="medium" style={{ color: '#ffffff' }}>
-                            +{more}
-                          </Txt>
-                        </View>
-                      ) : null}
-                    </Pressable>
-                  </View>
-                );
-              })}
-            </View>
-          ))}
+                    {src ? (
+                      <Image
+                        source={src}
+                        contentFit="cover"
+                        contentPosition="top"
+                        style={{ flex: 1 }}
+                        onLoad={({ source }) => {
+                          if (!source.width || !source.height) return;
+                          const size = { width: source.width, height: source.height };
+                          setSizes((prev) => ({ ...prev, [image.id]: size }));
+                        }}
+                      />
+                    ) : null}
+                    {more ? (
+                      <View
+                        pointerEvents="none"
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          right: 0,
+                          bottom: 0,
+                          left: 0,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          backgroundColor: IMAGE_ALBUM.moreOverlay,
+                        }}
+                      >
+                        <Txt size={IMAGE_ALBUM.moreFontSize} weight="medium" style={{ color: '#ffffff' }}>
+                          +{more}
+                        </Txt>
+                      </View>
+                    ) : null}
+                  </Pressable>
+                </View>
+              );
+            })}
+          </View>
+        ))}
       </View>
       {viewer && opened ? (
         <ImageViewer

@@ -100,15 +100,16 @@ export const CHAT_CARD_PHONE_MAX_WIDTH = 440;
 export const CHAT_IMAGE_MAX_HEIGHT = 420;
 
 /**
- * Several images in one of Eevee's messages: one group as wide as a card, square tiles in two columns.
- * With three, the first spans the top. Past `maxTiles`, the last tile counts the rest.
+ * Several images in one message: together they take the space of one image (`ratio`), in two columns,
+ * each with its own rounded corners. Two are squares. With three, the first fills the left column.
+ * Past `maxTiles`, the last tile counts the rest.
  */
-export const IMAGE_ALBUM = { gap: 3, maxTiles: 4, wideRatio: 2, moreFontSize: 26, moreOverlay: 'rgba(0,0,0,0.5)' } as const;
+export const IMAGE_ALBUM = { gap: 6, maxTiles: 4, ratio: 16 / 10, pairRatio: 2, moreFontSize: 22, moreOverlay: 'rgba(0,0,0,0.5)' } as const;
 
-/** How many of an album's images get a tile, how many hide behind the last one, and whether the first is wide. */
-export function albumLayout(count: number): { tiles: number; hidden: number; wideFirst: boolean } {
+/** How many of an album's images get a tile, how many hide behind the last one, the whole album's shape, and whether the first is tall. */
+export function albumLayout(count: number): { tiles: number; hidden: number; ratio: number; tallFirst: boolean } {
   const tiles = Math.min(count, IMAGE_ALBUM.maxTiles);
-  return { tiles, hidden: count - tiles, wideFirst: count === 3 };
+  return { tiles, hidden: count - tiles, ratio: count === 2 ? IMAGE_ALBUM.pairRatio : IMAGE_ALBUM.ratio, tallFirst: count === 3 };
 }
 
 /** Several links in one message share a card, one row each. Every row's picture takes the same slot. */
