@@ -22,6 +22,7 @@ const dark = {
   ink: '#ffffff',
   muted: 'rgba(255,255,255,0.55)',
   tertiary: 'rgba(255,255,255,0.3)',
+  replyLine: '#48484d',
   ok: '#30d158',
   warn: '#ff9f0a',
   err: '#ff453a',
@@ -58,6 +59,7 @@ const light: UiColors = {
   ink: '#000000',
   muted: 'rgba(0,0,0,0.52)',
   tertiary: 'rgba(0,0,0,0.28)',
+  replyLine: '#d8d8dd',
   ok: '#28a745',
   warn: '#d97706',
   err: '#d70015',
@@ -210,16 +212,18 @@ export function menuPosition(input: {
   return { y, height, scale };
 }
 
-/** iMessage-style reply connector lines and swipe-to-reply geometry shared across surfaces. */
+/**
+ * iMessage-style replies: the quote is an outline, and one line of the same stroke and color joins it
+ * (or the parent bubble) to the reply. Same side: straight down across `gap`. Other side: down, then
+ * around `cornerRadius` into the reply at the height of its first line. `edgeInset` is where the line
+ * leaves the parent, on the flat part of the smallest bubble. Also holds the swipe-to-reply distances.
+ */
 export const REPLY_THREAD = {
-  strokeWidth: 2.5,
-  cornerRadius: 14,
+  strokeWidth: 2,
+  cornerRadius: 18,
   edgeInset: 22,
-  height: 28,
-  topGap: 10,
-  bottomGap: 5,
-  lineOpacity: 0.34,
-  quotedOpacity: 0.5,
+  gap: 14,
+  quote: { paddingX: 14, paddingY: 9, borderRadius: 20 },
   swipeThreshold: 52,
   swipeMax: 72,
 } as const;

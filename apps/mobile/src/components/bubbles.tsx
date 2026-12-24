@@ -4,6 +4,7 @@ import {
   MESSAGE_BUBBLE,
   MESSAGE_GAP,
   MESSAGE_TEXT,
+  replyJoin,
   REPLY_THREAD,
   sentMessageText,
   TIMELINE_GAP,
@@ -38,7 +39,7 @@ import { CallIcon, ReplyFilledIcon } from './icons';
 import { Txt } from './kit';
 import { HoldMessageContext } from './message-menu';
 import { MessageReceipt } from './message-receipt';
-import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './reply-connector';
+import { ReplyCountLink, ReplyElbow, ReplyLead } from './reply-connector';
 import { RichText } from './rich-text';
 import { TaskPill } from './task/task-pill';
 
@@ -65,6 +66,12 @@ const triggerSwipeHaptic = () => {
 
 function rootForEntry(entry: UserEntry | AssistantEntry): ReplyTo {
   return entry.replyTo ?? toReplyTo({ id: entry.id, role: entry.kind, text: entry.text });
+}
+
+/** Whether the message opens with a text bubble, not with an image or card as wide as the chat. */
+function startsWithBubble(entry: UserEntry | AssistantEntry): boolean {
+  if (entry.kind === 'user') return !entry.attachments?.length && !entry.images?.length;
+  return Boolean(entry.text || entry.streaming);
 }
 
 /** Every streamed token rebuilds the rows; only the ones that changed should render again. */
@@ -113,14 +120,15 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
       ? () => openThread({ root: replyTo, autoFocus: false })
       : undefined;
 
+  const join = replyJoin({ link: row.replyLink, parentSide: row.replyParentSide, replyTo, flushTop: row.flushTop });
+  const elbow = isChatMessage && join !== null && join.from !== side && startsWithBubble(item);
+  // A quote belongs to the reply under it, so it keeps its distance from the message above.
   const topGap =
-    row.replyLink === 'adjacent'
+    row.flushTop || (join && !join.quote)
       ? 0
-      : row.flushTop
-        ? 0
-        : row.isRun
-          ? MESSAGE_GAP.sameSender
-          : MESSAGE_GAP.newSender;
+      : row.isRun && !join
+        ? MESSAGE_GAP.sameSender
+        : MESSAGE_GAP.newSender;
 
   return (
     <View>
@@ -133,16 +141,12 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
             : null,
         ]}
       >
-        {row.replyLink === 'adjacent' && row.replyParentSide ? (
-          <ReplyConnector fromSide={row.replyParentSide} toSide={side} onPress={openExistingThread} />
-        ) : row.replyLink === 'quoted' && replyTo && openExistingThread ? (
-          <QuotedParentBubble replyTo={replyTo} toSide={side} onPress={openExistingThread} />
-        ) : null}
+        {join ? <ReplyLead {...join} stem={!elbow} onPress={openExistingThread} /> : null}
 
         {item.kind === 'user' ? (
-          <UserBubble entry={item} />
+          <UserBubble entry={item} elbow={elbow} />
         ) : item.kind === 'assistant' ? (
-          <AssistantBubble entry={item} />
+          <AssistantBubble entry={item} elbow={elbow} />
         ) : item.kind === 'task' ? (
           <TaskPill task={item.task} />
         ) : item.kind === 'input_request' ? (
@@ -201,7 +205,8 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
 function noop() {}
 
 /** Holding a message lifts it out of the chat; dragging right opens the reply thread. */
-function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
+function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; elbow: boolean }) {
+  const mine = entry.kind === 'user';
   const { colors } = useTheme();
   const holdMessage = use(HoldMessageContext);
   const openThread = use(ReplyThreadContext);
@@ -275,7 +280,7 @@ function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
 
   return (
     <GestureDetector gesture={pan}>
-      <View style={{ width: '100%', alignItems: entry.kind === 'user' ? 'flex-end' : 'flex-start', justifyContent: 'center' }}>
+      <View style={{ width: '100%', flexDirection: 'row', justifyContent: mine ? 'flex-end' : 'flex-start', alignItems: 'center' }}>
         <Animated.View
           pointerEvents="none"
           style={[
@@ -292,17 +297,19 @@ function HoldableBubble({ entry }: { entry: UserEntry | AssistantEntry }) {
         >
           <ReplyFilledIcon size={20} color={colors.muted} />
         </Animated.View>
+        {elbow && mine ? <ReplyElbow to="right" /> : null}
         <Animated.View style={[{ maxWidth: '86%' }, bubbleMoveStyle]}>
           <View ref={ref} collapsable={false} style={{ opacity: lifted ? 0 : 1 }}>
             <MessageBubble entry={entry} {...(interactive ? { onLongPress: hold } : {})} />
           </View>
         </Animated.View>
+        {elbow && !mine ? <ReplyElbow to="left" /> : null}
       </View>
     </GestureDetector>
   );
 }
 
-function UserBubble({ entry }: { entry: UserEntry }) {
+function UserBubble({ entry, elbow }: { entry: UserEntry; elbow: boolean }) {
   const images: ChatImageAttachment[] = entry.attachments?.length
     ? entry.attachments.map((a) => ({ id: a.id, title: a.name, url: `data:${a.mimeType};base64,${a.dataBase64}` }))
     : (entry.images ?? []);
@@ -310,19 +317,26 @@ function UserBubble({ entry }: { entry: UserEntry }) {
   return (
     <View style={{ alignItems: 'flex-end', gap: 4 }}>
       {images.length > 0 ? <ChatImageAlbum images={images} /> : null}
-      {text ? <HoldableBubble entry={entry} /> : null}
+      {text ? <HoldableBubble entry={entry} elbow={elbow} /> : null}
     </View>
   );
 }
 
-function AssistantBubble({ entry }: { entry: AssistantEntry }) {
+function AssistantBubble({ entry, elbow }: { entry: AssistantEntry; elbow: boolean }) {
   const { colors } = useTheme();
-  if (entry.streaming && !entry.text) return <TypingBubble />;
+  if (entry.streaming && !entry.text) {
+    return (
+      <View style={{ flexDirection: 'row' }}>
+        <TypingBubble />
+        {elbow ? <ReplyElbow to="left" /> : null}
+      </View>
+    );
+  }
   if (!entry.text && !entry.error && !entry.images?.length && !entry.files?.length && !entry.links?.length) return null;
   const links = entry.links ?? [];
   return (
     <View style={{ alignItems: 'flex-start', gap: 6 }}>
-      {entry.text ? <HoldableBubble entry={entry} /> : null}
+      {entry.text ? <HoldableBubble entry={entry} elbow={elbow} /> : null}
       {entry.images?.length ? <ChatImageAlbum images={entry.images} /> : null}
       {entry.files?.map((file) => (
         <ChatFile key={file.id} file={file} />

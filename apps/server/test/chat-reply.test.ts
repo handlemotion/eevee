@@ -5,6 +5,7 @@ import {
   messageCopyText,
   parseReplyTo,
   replyConnectorMode,
+  replyJoin,
   replyCountByRoot,
   replySummaryLabel,
   threadRootId,
@@ -63,4 +64,13 @@ test('thread helpers group replies under one root and pick adjacent vs quoted co
   assert.equal(thread.root?.id, 'r1');
   assert.deepEqual(thread.replies.map((m) => m.id), ['m2', 'm3', 'm5']);
   assert.equal(thread.rootQuote?.id, 'r1');
+});
+
+test('a reply joins the bubble above it, or a quote when a divider or another message is between', () => {
+  const replyTo = { id: 'm1', role: 'assistant', text: 'oak or white?' } as const;
+  const base = { link: 'adjacent', parentSide: 'right', replyTo, flushTop: false } as const;
+  assert.deepEqual(replyJoin(base), { quote: null, from: 'right' });
+  assert.deepEqual(replyJoin({ ...base, flushTop: true }), { quote: replyTo, from: 'left' });
+  assert.deepEqual(replyJoin({ ...base, link: 'quoted', parentSide: 'left' }), { quote: replyTo, from: 'left' });
+  assert.equal(replyJoin({ ...base, link: 'none', parentSide: null }), null);
 });

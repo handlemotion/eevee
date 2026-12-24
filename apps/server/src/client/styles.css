@@ -40,6 +40,7 @@
   --tab-icon: rgba(255, 255, 255, 0.46);
   --tab-icon-active: rgba(255, 255, 255, 0.78);
   --tertiary: rgba(255, 255, 255, 0.3);
+  --reply-line: #48484d;
   --accent-ring: rgba(10, 132, 255, 0.65);
   --ok: #30d158;
   --warn: #ff9f0a;
@@ -121,6 +122,7 @@
     --tab-icon: rgba(0, 0, 0, 0.42);
     --tab-icon-active: rgba(0, 0, 0, 0.68);
     --tertiary: rgba(0, 0, 0, 0.28);
+    --reply-line: #d8d8dd;
     --ok: #28a745;
     --warn: #d97706;
     --danger-bg: rgba(255, 59, 48, 0.92);
@@ -196,6 +198,7 @@
   --tab-icon: rgba(0, 0, 0, 0.42);
   --tab-icon-active: rgba(0, 0, 0, 0.68);
   --tertiary: rgba(0, 0, 0, 0.28);
+  --reply-line: #d8d8dd;
   --ok: #28a745;
   --warn: #d97706;
   --danger-bg: rgba(255, 59, 48, 0.92);

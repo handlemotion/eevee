@@ -61,6 +61,21 @@ export function replyConnectorMode(
   return 'quoted';
 }
 
+/**
+ * What a reply's line starts from: the bubble right above, or a quote of the message it answers. A
+ * divider between the two (`flushTop`) breaks the line, so the reply quotes its parent instead.
+ */
+export function replyJoin(reply: {
+  link: ReplyConnectorMode;
+  parentSide: 'left' | 'right' | null;
+  replyTo: ReplyTo | undefined;
+  flushTop: boolean;
+}): { quote: ReplyTo | null; from: 'left' | 'right' } | null {
+  if (reply.link === 'none' || !reply.replyTo) return null;
+  if (reply.link === 'adjacent' && reply.parentSide && !reply.flushTop) return { quote: null, from: reply.parentSide };
+  return { quote: reply.replyTo, from: reply.replyTo.role === 'user' ? 'right' : 'left' };
+}
+
 /** Counts how many messages in the stream belong to each thread root. */
 export function replyCountByRoot(messages: readonly { id: string; replyTo?: ReplyTo }[]): Map<string, number> {
   const counts = new Map<string, number>();
