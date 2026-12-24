@@ -128,6 +128,17 @@ const shopScreenshot = (shop: string, item: string, price: string, color: string
     </svg>`,
   )}`;
 
+/** A photo of the wall the shelf goes on, sent as a reply with no text. */
+const WALL_PHOTO_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300" viewBox="0 0 480 300">
+    <rect width="480" height="300" fill="#d9cfc1"/>
+    <rect y="232" width="480" height="68" fill="#a98863"/>
+    <rect y="224" width="480" height="8" fill="#f3eee6"/>
+    <rect x="112" y="168" width="256" height="64" rx="6" fill="#7d8f83"/>
+    <rect x="176" y="48" width="128" height="84" fill="#f7f4ee" stroke="#5d4a36" stroke-width="5"/>
+  </svg>`,
+)}`;
+
 /** Natural, chronologically ordered conversation showcasing images, PDFs, links, tasks, MCP, and payments. */
 const MESSAGES: SeedMessage[] = [
   {
@@ -202,6 +213,116 @@ const MESSAGES: SeedMessage[] = [
     },
     ago: 2 * HOUR - 11 * MIN,
   },
+  // Replies of every kind: each side to each side, under their parent and quoted, short, long and only a photo.
+  {
+    id: 'shelf-width',
+    role: 'user',
+    text: 'the shelf wall is 84 cm wide',
+    ago: 75 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: 'got it. oak or white?',
+    meta: { replyTo: { id: 'shelf-width', role: 'user', text: 'the shelf wall is 84 cm wide' } },
+    ago: 74 * MIN,
+  },
+  {
+    role: 'user',
+    text: 'oak',
+    meta: { replyTo: { id: 'shelf-width', role: 'user', text: 'the shelf wall is 84 cm wide' } },
+    ago: 73 * MIN + 30_000,
+  },
+  {
+    role: 'user',
+    text: 'and no visible screws',
+    meta: { replyTo: { id: 'shelf-width', role: 'user', text: 'the shelf wall is 84 cm wide' } },
+    ago: 73 * MIN,
+  },
+  {
+    id: 'shelf-options',
+    role: 'assistant',
+    text: 'found three that fit, the cheapest is $49. does it need to hold more than 10 kg?',
+    ago: 72 * MIN,
+  },
+  {
+    id: 'store-hours',
+    role: 'user',
+    text: 'what time does the store close today',
+    ago: 71 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: '9 pm',
+    ago: 70 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: 'the $49 one ships in two weeks, so pick it up in store if you want it this weekend',
+    meta: { replyTo: { id: 'shelf-options', role: 'assistant', text: 'found three that fit, the cheapest is $49. does it need to hold more than 10 kg?' } },
+    ago: 69 * MIN,
+  },
+  {
+    id: 'shelf-load',
+    role: 'user',
+    text: 'the cheapest one is fine, but it has to hold a record player and about forty records, so more than 10 kg for sure. can you check how it mounts too? the wall is old plaster and i really do not want to drill it twice',
+    meta: { replyTo: { id: 'shelf-options', role: 'assistant', text: 'found three that fit, the cheapest is $49. does it need to hold more than 10 kg?' } },
+    ago: 68 * MIN,
+  },
+  {
+    id: 'wall-photo',
+    role: 'assistant',
+    text: 'can you send me a photo of the wall?',
+    ago: 67 * MIN,
+  },
+  {
+    role: 'user',
+    text: '[attachment]',
+    meta: { images: [{ id: 'seed-wall', title: 'Wall', url: WALL_PHOTO_SVG }], replyTo: { id: 'wall-photo', role: 'assistant', text: 'can you send me a photo of the wall?' } },
+    ago: 66 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: 'perfect, that is a solid wall',
+    meta: { replyTo: { id: 'wall-photo', role: 'assistant', text: 'can you send me a photo of the wall?' } },
+    ago: 65 * MIN + 30_000,
+  },
+  {
+    role: 'user',
+    text: 'ok going tomorrow then',
+    meta: { replyTo: { id: 'store-hours', role: 'user', text: 'what time does the store close today' } },
+    ago: 65 * MIN,
+  },
+  {
+    id: 'shelf-mount',
+    role: 'assistant',
+    text: 'yes, it holds 25 kg, so the record player and the records are fine. for old plaster use two hollow-wall anchors, not the plugs that come in the box. mark both holes with a level first and you only drill once.',
+    meta: { replyTo: { id: 'shelf-load', role: 'user', text: 'the cheapest one is fine, but it has to hold a record player and about forty records, so more than 10 kg for sure. can you check how it mounts too? the wall is old plaster and i really do not want to drill it twice' } },
+    ago: 64 * MIN,
+  },
+  {
+    role: 'user',
+    text: 'hi',
+    meta: { replyTo: { id: 'shelf-load', role: 'user', text: 'the cheapest one is fine, but it has to hold a record player and about forty records, so more than 10 kg for sure. can you check how it mounts too? the wall is old plaster and i really do not want to drill it twice' } },
+    ago: 63 * MIN,
+  },
+  {
+    role: 'user',
+    text: 'that photo is the wall by the window',
+    meta: { replyTo: { id: 'wall-photo', role: 'assistant', text: 'can you send me a photo of the wall?' } },
+    ago: 62 * MIN,
+  },
+  {
+    id: 'wall-corner',
+    role: 'assistant',
+    text: 'and the corner next to it?',
+    ago: 61 * MIN,
+  },
+  {
+    role: 'user',
+    text: '[attachment]',
+    meta: { images: [{ id: 'seed-corner-1', title: 'Corner', url: WALL_PHOTO_SVG }, { id: 'seed-corner-2', title: 'Corner, closer', url: WALL_PHOTO_SVG }], replyTo: { id: 'wall-corner', role: 'assistant', text: 'and the corner next to it?' } },
+    ago: 60 * MIN,
+  },
   {
     role: 'user',
     text: 'putting u in hardware like an alexa, can u find the best pieces at a good price? luisa will design the speaker shell',
@@ -235,6 +356,12 @@ const MESSAGES: SeedMessage[] = [
       ],
     },
     ago: 37 * MIN,
+  },
+  {
+    role: 'user',
+    text: 'the second one',
+    meta: { replyTo: { id: 'hardware-builds', role: 'assistant', text: 'love that, especially with luisa designing the shell. two solid builds:' } },
+    ago: 36 * MIN,
   },
   {
     role: 'user',
@@ -303,6 +430,7 @@ const MESSAGES: SeedMessage[] = [
     role: 'user',
     text: 'what about these?',
     meta: {
+      replyTo: { id: 'respeaker-prices', role: 'assistant', text: 'best deal is the seeed store on aliexpress: kit + 5W speaker, MX$695.95 with free shipping. want me to grab it?' },
       images: [
         { id: 'seed-sent-1', title: 'DigiKey', url: shopScreenshot('DigiKey', 'ReSpeaker Lite', 'US$29.90', '#b91c1c') },
         { id: 'seed-sent-2', title: 'Mouser', url: shopScreenshot('Mouser', 'ReSpeaker Lite', 'US$31.20', '#1d4ed8') },

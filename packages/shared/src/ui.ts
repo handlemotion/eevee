@@ -22,6 +22,7 @@ const dark = {
   ink: '#ffffff',
   muted: 'rgba(255,255,255,0.55)',
   tertiary: 'rgba(255,255,255,0.3)',
+  replyLine: '#48484d',
   ok: '#30d158',
   warn: '#ff9f0a',
   err: '#ff453a',
@@ -58,6 +59,7 @@ const light: UiColors = {
   ink: '#000000',
   muted: 'rgba(0,0,0,0.52)',
   tertiary: 'rgba(0,0,0,0.28)',
+  replyLine: '#d8d8dd',
   ok: '#28a745',
   warn: '#d97706',
   err: '#d70015',
@@ -111,6 +113,17 @@ export function albumLayout(count: number): { tiles: number; hidden: number; col
   const tiles = Math.min(count, IMAGE_ALBUM.maxTiles);
   const columns = tiles === 3 ? 3 : 2;
   return { tiles, hidden: count - tiles, columns, width: columns * IMAGE_ALBUM.tile + (columns - 1) * IMAGE_ALBUM.gap };
+}
+
+/**
+ * What a message opens with, which is what a reply's line has to reach: a text bubble, a card or image
+ * as wide as the cards, or an album of the given width. `images` counts only those above the text.
+ */
+export type ReplyOpening = 'bubble' | 'card' | number;
+
+export function replyOpening(images: number, hasText: boolean): ReplyOpening {
+  if (images > 1) return albumLayout(images).width;
+  return images === 1 || !hasText ? 'card' : 'bubble';
 }
 
 /** Several links in one message share a card, one row each. Every row's picture takes the same slot. */
@@ -210,16 +223,22 @@ export function menuPosition(input: {
   return { y, height, scale };
 }
 
-/** iMessage-style reply connector lines and swipe-to-reply geometry shared across surfaces. */
+/**
+ * iMessage-style replies: the quote is an outline, and one line of the same stroke and color joins it
+ * (or the parent bubble) to the reply. Same side: straight down across `gap`. Other side: down, then
+ * around `cornerRadius` into the reply at the height of its first line. `edgeInset` is where the line
+ * leaves the parent, on the flat part of the smallest bubble. Its tip is round and stops `endGap` short
+ * of the reply. Also holds the swipe-to-reply distances.
+ */
 export const REPLY_THREAD = {
-  strokeWidth: 2.5,
-  cornerRadius: 14,
+  strokeWidth: 2,
+  cornerRadius: 18,
   edgeInset: 22,
-  height: 28,
-  topGap: 10,
-  bottomGap: 5,
-  lineOpacity: 0.34,
-  quotedOpacity: 0.5,
+  gap: 16,
+  endGap: 6,
+  /** With less space than this beside a card or album, the line goes straight down onto it instead. */
+  minElbowRoom: 36,
+  quote: { paddingX: 14, paddingY: 9, borderRadius: 20 },
   swipeThreshold: 52,
   swipeMax: 72,
 } as const;

@@ -1,87 +1,109 @@
-import { MESSAGE_BUBBLE, REPLY_THREAD, replySummaryLabel, type ReplyTo } from '@eevee/shared';
+import { MESSAGE_BUBBLE, MESSAGE_TEXT, REPLY_THREAD, replySummaryLabel, type ReplyOpening, type ReplyTo } from '@eevee/shared';
+import { CHAT_CARD_WIDTH_CLASS } from './SmoothHeight.js';
 
-const W = 72;
-const H = REPLY_THREAD.height;
-const R = REPLY_THREAD.cornerRadius;
-const EDGE = REPLY_THREAD.edgeInset;
-const STROKE = REPLY_THREAD.strokeWidth;
+type Side = 'left' | 'right';
 
-/** Curved iMessage-style thread line dropping from the parent bubble toward the reply bubble. */
-export function ReplyConnector({
-  fromSide,
-  toSide,
-  onClick,
-}: {
-  fromSide: 'left' | 'right';
-  toSide: 'left' | 'right';
-  onClick?: () => void;
-}) {
-  const yEnd = H - STROKE;
-  let d: string;
-  let align: string;
+const { strokeWidth: STROKE, cornerRadius, edgeInset, gap: GAP, endGap: END_GAP, quote: QUOTE } = REPLY_THREAD;
+const LINE = 'var(--reply-line)';
+const ELBOW_HEIGHT = GAP + MESSAGE_BUBBLE.paddingY + MESSAGE_TEXT.desktop.lineHeight / 2 + STROKE / 2;
 
-  if (fromSide === 'left' && toSide === 'right') {
-    align = 'self-start';
-    d = `M ${EDGE} 0 L ${EDGE} ${yEnd - R} Q ${EDGE} ${yEnd} ${EDGE + R} ${yEnd} L ${W - 8} ${yEnd}`;
-  } else if (fromSide === 'right' && toSide === 'left') {
-    align = 'self-end';
-    const x = W - EDGE;
-    d = `M ${x} 0 L ${x} ${yEnd - R} Q ${x} ${yEnd} ${x - R} ${yEnd} L 8 ${yEnd}`;
-  } else if (fromSide === 'left') {
-    align = 'self-start';
-    d = `M ${EDGE} 0 L ${EDGE} ${yEnd - R} Q ${EDGE} ${yEnd} ${EDGE + R} ${yEnd} L ${EDGE + R + 10} ${yEnd}`;
-  } else {
-    align = 'self-end';
-    const x = W - EDGE;
-    d = `M ${x} 0 L ${x} ${yEnd - R} Q ${x} ${yEnd} ${x - R} ${yEnd} L ${x - R - 10} ${yEnd}`;
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label="Open reply thread"
-      className={`${align} block cursor-pointer border-0 bg-transparent p-0 transition-opacity hover:opacity-75`}
-      style={{
-        width: W,
-        height: H,
-        marginTop: REPLY_THREAD.topGap,
-        marginBottom: REPLY_THREAD.bottomGap,
-        opacity: REPLY_THREAD.lineOpacity,
-      }}
-    >
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} fill="none" aria-hidden="true">
-        <path d={d} stroke="var(--tertiary)" strokeWidth={STROKE} strokeLinecap="round" />
-      </svg>
-    </button>
-  );
+/**
+ * Where a card or album leaves the line room to curve into its side (`minElbowRoom`), as window widths:
+ * its width, the room and the chat's 14px gutters. A two-column album always does.
+ */
+function elbowClasses(opening: Exclude<ReplyOpening, 'bubble'>): { stem: string; elbow: string } {
+  if (opening === 'card') return { stem: 'min-[504px]:hidden', elbow: 'hidden min-[504px]:flex' };
+  if (opening > 300) return { stem: 'min-[424px]:hidden', elbow: 'hidden min-[424px]:flex' };
+  return { stem: 'hidden', elbow: 'flex' };
 }
 
-/** Dimmed quoted parent bubble shown when replying to an earlier non-adjacent message. */
-export function QuotedParentBubble({
-  replyTo,
-  toSide,
+/** What sits above a reply: the quote, when its parent is not right there, and the space its line crosses. */
+export function ReplyLead({
+  quote,
+  from,
+  to,
+  opening,
   onClick,
 }: {
-  replyTo: ReplyTo;
-  toSide: 'left' | 'right';
-  onClick: () => void;
+  quote: ReplyTo | null;
+  from: Side;
+  to: Side;
+  opening: ReplyOpening;
+  onClick?: () => void;
 }) {
-  const fromSide: 'left' | 'right' = replyTo.role === 'user' ? 'right' : 'left';
+  const align = from === 'right' ? 'self-end' : 'self-start';
+  const stemClass = from === to ? '' : opening === 'bubble' ? 'hidden' : elbowClasses(opening).stem;
   return (
-    <div className="flex w-full flex-col">
+    <>
+      {quote ? (
+        <button
+          type="button"
+          onClick={onClick}
+          aria-label={`Open reply thread for ${quote.text}`}
+          style={{
+            padding: `${QUOTE.paddingY}px ${QUOTE.paddingX}px`,
+            borderRadius: QUOTE.borderRadius,
+            border: `${STROKE}px solid ${LINE}`,
+            minWidth: MESSAGE_BUBBLE.minWidth,
+          }}
+          className={`${align} max-w-[72%] cursor-pointer bg-transparent text-left text-[13.5px] leading-[19px] text-[var(--muted)] transition-colors hover:text-[var(--text)]`}
+        >
+          <span className="mx-auto line-clamp-2 w-fit break-words">{quote.text}</span>
+        </button>
+      ) : null}
       <button
         type="button"
         onClick={onClick}
-        aria-label={`Open reply thread for ${replyTo.text}`}
-        style={{ borderRadius: MESSAGE_BUBBLE.borderRadius - 4, opacity: REPLY_THREAD.quotedOpacity }}
-        className={`${
-          fromSide === 'right' ? 'self-end bg-[var(--input-bg)]' : 'self-start bg-[var(--dork-bubble)]'
-        } max-w-[72%] cursor-pointer border border-[var(--card-border)] px-3.5 py-2.5 text-left text-[13.5px] leading-[19px] text-[var(--muted)] transition-opacity hover:opacity-80`}
+        aria-label="Open reply thread"
+        className={`${align} relative block shrink-0 cursor-pointer border-0 bg-transparent p-0`}
+        style={{ width: edgeInset * 2, height: GAP }}
       >
-        <span className="line-clamp-2 break-words">{replyTo.text}</span>
+        <span
+          aria-hidden="true"
+          className={`absolute top-0 ${stemClass}`}
+          style={{ [from]: edgeInset, bottom: END_GAP, width: STROKE, background: LINE, borderRadius: `0 0 ${STROKE}px ${STROKE}px` }}
+        />
       </button>
-      <ReplyConnector fromSide={fromSide} toSide={toSide} onClick={onClick} />
+    </>
+  );
+}
+
+/**
+ * The line from a parent on the other side, curving into the reply at its first line. It fills the
+ * space beside the bubble, so it always stops just short of the bubble, whatever its width.
+ */
+export function ReplyElbow({ to, opening }: { to: Side; opening: ReplyOpening }) {
+  const from = to === 'right' ? 'left' : 'right';
+  const line = (
+    <div aria-hidden="true" className="pointer-events-none relative min-w-0 flex-1 self-stretch">
+      <div
+        className="absolute"
+        style={{
+          top: -GAP,
+          height: ELBOW_HEIGHT,
+          [from]: edgeInset,
+          [to]: END_GAP + STROKE / 2,
+          borderBottom: `${STROKE}px solid ${LINE}`,
+          ...(from === 'left'
+            ? { borderLeft: `${STROKE}px solid ${LINE}`, borderBottomLeftRadius: cornerRadius }
+            : { borderRight: `${STROKE}px solid ${LINE}`, borderBottomRightRadius: cornerRadius }),
+        }}
+      >
+        {/* Borders end square; this rounds the tip. */}
+        <span
+          className="absolute rounded-full"
+          style={{ bottom: -STROKE, [to]: -STROKE / 2, width: STROKE, height: STROKE, background: LINE }}
+        />
+      </div>
+    </div>
+  );
+  if (opening === 'bubble') return line;
+  return (
+    <div
+      className={`pointer-events-none absolute inset-x-0 top-0 ${elbowClasses(opening).elbow} ${to === 'left' ? 'flex-row-reverse' : ''}`}
+    >
+      {line}
+      {opening === 'card' ? <div className={CHAT_CARD_WIDTH_CLASS} /> : <div style={{ width: opening, maxWidth: '100%' }} />}
     </div>
   );
 }

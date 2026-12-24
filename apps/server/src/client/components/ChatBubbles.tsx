@@ -17,6 +17,8 @@ import {
   linkHostOf,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
+  replyJoin,
+  replyOpening,
   REPLY_THREAD,
   sentMessageText,
   TASK_PILL,
@@ -45,7 +47,7 @@ import { MessageReceipt } from './MessageReceipt.js';
 import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
 import { StatusDot } from './Primitives.js';
-import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './ReplyConnector.js';
+import { ReplyCountLink, ReplyElbow, ReplyLead } from './ReplyConnector.js';
 import { ServiceFavicon } from './SettingsKit.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS } from './SmoothHeight.js';
 import { SmoothResize } from './SmoothResize.js';
@@ -1063,14 +1065,13 @@ export const UserBubble = memo(function UserBubble({
   );
   const withAttachments = images.length > 0;
   const text = sentMessageText(entry.text, withAttachments);
-  const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
+  const opening = replyOpening(images.length, Boolean(text));
+  const join = replyJoin({ link: replyLink, parentSide: replyParentSide, replyTo: entry.replyTo, flushTop: afterCall });
+  // A quote belongs to the reply under it, so it keeps its distance from the message above.
+  const topClass = afterCall || (join && !join.quote) ? 'mt-0' : isRun && !join ? 'mt-2' : 'mt-5';
   return (
     <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-end ${topClass}`}>
-      {replyLink === 'adjacent' && replyParentSide ? (
-        <ReplyConnector fromSide={replyParentSide} toSide="right" onClick={onOpenThread} />
-      ) : replyLink === 'quoted' && entry.replyTo && onOpenThread ? (
-        <QuotedParentBubble replyTo={entry.replyTo} toSide="right" onClick={onOpenThread} />
-      ) : null}
+      {join ? <ReplyLead {...join} to="right" opening={opening} onClick={onOpenThread} /> : null}
 
       <div className="relative flex w-full items-center justify-end">
         <div
@@ -1081,6 +1082,7 @@ export const UserBubble = memo(function UserBubble({
         >
           <IconArrowCornerUpLeft size={15} />
         </div>
+        {join?.from === 'left' ? <ReplyElbow to="right" opening={opening} /> : null}
         <MessageWithTime side="right" at={entry.at} onReply={onReply} withAttachments={withAttachments}>
           {images.length > 0 ? (
             <div className={`${CHAT_CARD_WIDTH_CLASS} flex flex-col items-end ${text ? 'mb-2' : ''}`}>
@@ -1144,8 +1146,11 @@ export const AssistantBubble = memo(function AssistantBubble({
   const images = entry.meta?.images ?? [];
   const files = entry.meta?.files ?? [];
   const links = entry.meta?.links ?? [];
-  const withAttachments = images.length > 0 || files.length > 0 || links.length > 0;
-  const bubbleClass = `${messageBubbleClass(withAttachments)} ${
+  const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
+  // Images sit above the text; files and links under it.
+  const opening = replyOpening(images.length, hasTextBubble);
+  const cardFirst = opening !== 'bubble';
+  const bubbleClass = `${messageBubbleClass(cardFirst)} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
       : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
@@ -1163,19 +1168,16 @@ export const AssistantBubble = memo(function AssistantBubble({
     />
   );
 
-  const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
   if (!hasTextBubble && images.length === 0 && files.length === 0 && links.length === 0) {
     return null;
   }
-  const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
+  const join = replyJoin({ link: replyLink, parentSide: replyParentSide, replyTo: entry.replyTo, flushTop: afterCall });
+  // A quote belongs to the reply under it, so it keeps its distance from the message above.
+  const topClass = afterCall || (join && !join.quote) ? 'mt-0' : isRun && !join ? 'mt-2' : 'mt-5';
 
   return (
     <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-start ${topClass}`}>
-      {replyLink === 'adjacent' && replyParentSide ? (
-        <ReplyConnector fromSide={replyParentSide} toSide="left" onClick={onOpenThread} />
-      ) : replyLink === 'quoted' && entry.replyTo && onOpenThread ? (
-        <QuotedParentBubble replyTo={entry.replyTo} toSide="left" onClick={onOpenThread} />
-      ) : null}
+      {join ? <ReplyLead {...join} to="left" opening={opening} onClick={onOpenThread} /> : null}
 
       <div className="relative flex w-full items-center justify-start">
         <div
@@ -1186,7 +1188,7 @@ export const AssistantBubble = memo(function AssistantBubble({
         >
           <IconArrowCornerUpLeft size={15} />
         </div>
-        <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined} withAttachments={withAttachments}>
+        <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined} withAttachments={cardFirst}>
           {images.length > 0 ? (
             <div className={`${hasTextBubble || files.length > 0 || links.length > 0 ? 'mb-2 ' : ''}${CHAT_CARD_WIDTH_CLASS}`}>
               <SyncedImages images={images} />
@@ -1216,6 +1218,7 @@ export const AssistantBubble = memo(function AssistantBubble({
             )
           ) : null}
         </MessageWithTime>
+        {join?.from === 'right' ? <ReplyElbow to="left" opening={opening} /> : null}
       </div>
 
       {files.length > 0 ? (

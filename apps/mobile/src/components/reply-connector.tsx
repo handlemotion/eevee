@@ -1,112 +1,117 @@
-import { MESSAGE_BUBBLE, REPLY_THREAD, replySummaryLabel, type ReplyTo } from '@eevee/shared';
+import { MESSAGE_BUBBLE, MESSAGE_TEXT, REPLY_THREAD, replySummaryLabel, type ReplyTo } from '@eevee/shared';
 import { Pressable, View } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
 import { useTheme } from '@/theme';
 import { Txt } from './kit';
 
-const W = 72;
-const H = REPLY_THREAD.height;
-const R = REPLY_THREAD.cornerRadius;
-const EDGE = REPLY_THREAD.edgeInset;
-const STROKE = REPLY_THREAD.strokeWidth;
+type Side = 'left' | 'right';
+
+const { strokeWidth: STROKE, cornerRadius, edgeInset, gap: GAP, endGap: END_GAP, quote: QUOTE } = REPLY_THREAD;
+const ELBOW_HEIGHT = GAP + MESSAGE_BUBBLE.paddingY + MESSAGE_TEXT.phone.lineHeight / 2 + STROKE / 2;
 
 /**
- * Curved iMessage-style thread line dropping from the parent bubble toward the reply bubble.
- * Tapping it opens the focused reply thread.
+ * What sits above a reply: the quote, when its parent is not right there, and the space its line
+ * crosses. Tapping either opens the reply thread.
  */
-export function ReplyConnector({
-  fromSide,
-  toSide,
+export function ReplyLead({
+  quote,
+  from,
+  stem,
   onPress,
 }: {
-  fromSide: 'left' | 'right';
-  toSide: 'left' | 'right';
+  quote: ReplyTo | null;
+  from: Side;
+  /** The line goes straight down: same side, or a card or image that fills the width. Otherwise `ReplyElbow` draws it. */
+  stem: boolean;
   onPress?: () => void;
 }) {
   const { colors } = useTheme();
-  const h = H;
-  const yEnd = h - STROKE;
-  let d: string;
-  let align: 'flex-start' | 'flex-end';
-
-  if (fromSide === 'left' && toSide === 'right') {
-    align = 'flex-start';
-    d = `M ${EDGE} 0 L ${EDGE} ${yEnd - R} Q ${EDGE} ${yEnd} ${EDGE + R} ${yEnd} L ${W - 8} ${yEnd}`;
-  } else if (fromSide === 'right' && toSide === 'left') {
-    align = 'flex-end';
-    const x = W - EDGE;
-    d = `M ${x} 0 L ${x} ${yEnd - R} Q ${x} ${yEnd} ${x - R} ${yEnd} L 8 ${yEnd}`;
-  } else if (fromSide === 'left') {
-    align = 'flex-start';
-    d = `M ${EDGE} 0 L ${EDGE} ${yEnd - R} Q ${EDGE} ${yEnd} ${EDGE + R} ${yEnd} L ${EDGE + R + 10} ${yEnd}`;
-  } else {
-    align = 'flex-end';
-    const x = W - EDGE;
-    d = `M ${x} 0 L ${x} ${yEnd - R} Q ${x} ${yEnd} ${x - R} ${yEnd} L ${x - R - 10} ${yEnd}`;
-  }
-
+  const alignSelf = from === 'right' ? 'flex-end' : 'flex-start';
   return (
-    <Pressable
-      onPress={onPress}
-      disabled={!onPress}
-      hitSlop={8}
-      accessibilityRole={onPress ? 'button' : undefined}
-      accessibilityLabel={onPress ? 'Open reply thread' : undefined}
-      style={({ pressed }) => ({
-        alignSelf: align,
-        height: h,
-        width: W,
-        marginTop: REPLY_THREAD.topGap,
-        marginBottom: REPLY_THREAD.bottomGap,
-        opacity: pressed ? REPLY_THREAD.lineOpacity * 0.7 : REPLY_THREAD.lineOpacity,
-      })}
-    >
-      <Svg width={W} height={h} viewBox={`0 0 ${W} ${h}`}>
-        <Path d={d} stroke={colors.tertiary} strokeWidth={STROKE} strokeLinecap="round" fill="none" />
-      </Svg>
-    </Pressable>
+    <>
+      {quote ? (
+        <Pressable
+          onPress={onPress}
+          accessibilityRole="button"
+          accessibilityLabel={`Open reply thread for ${quote.text}`}
+          style={({ pressed }) => ({
+            alignSelf,
+            alignItems: 'center',
+            minWidth: MESSAGE_BUBBLE.minWidth,
+            maxWidth: '72%',
+            paddingHorizontal: QUOTE.paddingX,
+            paddingVertical: QUOTE.paddingY,
+            borderRadius: QUOTE.borderRadius,
+            borderCurve: 'continuous',
+            borderWidth: STROKE,
+            borderColor: colors.replyLine,
+            opacity: pressed ? 0.6 : 1,
+          })}
+        >
+          <Txt size={14} color="muted" numberOfLines={2}>
+            {quote.text}
+          </Txt>
+        </Pressable>
+      ) : null}
+      <Pressable
+        onPress={onPress}
+        disabled={!onPress}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel="Open reply thread"
+        style={{ alignSelf, width: edgeInset * 2, height: GAP }}
+      >
+        {stem ? (
+          <View
+            style={{
+              position: 'absolute',
+              top: 0,
+              bottom: END_GAP,
+              [from]: edgeInset,
+              width: STROKE,
+              borderBottomLeftRadius: STROKE / 2,
+              borderBottomRightRadius: STROKE / 2,
+              backgroundColor: colors.replyLine,
+            }}
+          />
+        ) : null}
+      </Pressable>
+    </>
   );
 }
 
 /**
- * Dimmed preview of the earlier message being replied to when it is not immediately above in chat,
- * followed by the curved connector line into the reply bubble.
+ * The line from a parent on the other side, curving into the reply at its first line. It sits beside
+ * the bubble in a row and fills what is left, so it always stops just short of the bubble.
  */
-export function QuotedParentBubble({
-  replyTo,
-  toSide,
-  onPress,
-}: {
-  replyTo: ReplyTo;
-  toSide: 'left' | 'right';
-  onPress: () => void;
-}) {
+export function ReplyElbow({ to }: { to: Side }) {
   const { colors } = useTheme();
-  const fromSide: 'left' | 'right' = replyTo.role === 'user' ? 'right' : 'left';
   return (
-    <View style={{ width: '100%' }}>
-      <Pressable
-        onPress={onPress}
-        accessibilityRole="button"
-        accessibilityLabel={`Open reply thread for ${replyTo.text}`}
-        style={({ pressed }) => ({
-          alignSelf: fromSide === 'right' ? 'flex-end' : 'flex-start',
-          maxWidth: '72%',
-          paddingHorizontal: 14,
-          paddingVertical: 10,
-          borderRadius: MESSAGE_BUBBLE.borderRadius - 4,
-          borderCurve: 'continuous',
-          borderWidth: 1,
-          borderColor: colors.cardBorder,
-          backgroundColor: fromSide === 'right' ? colors.inputBg : colors.eeveeBubble,
-          opacity: pressed ? REPLY_THREAD.quotedOpacity * 0.7 : REPLY_THREAD.quotedOpacity,
-        })}
+    <View pointerEvents="none" style={{ flex: 1, alignSelf: 'stretch' }}>
+      <View
+        style={{
+          position: 'absolute',
+          top: -GAP,
+          height: ELBOW_HEIGHT,
+          borderColor: colors.replyLine,
+          borderBottomWidth: STROKE,
+          ...(to === 'right'
+            ? { left: edgeInset, right: END_GAP + STROKE / 2, borderLeftWidth: STROKE, borderBottomLeftRadius: cornerRadius }
+            : { left: END_GAP + STROKE / 2, right: edgeInset, borderRightWidth: STROKE, borderBottomRightRadius: cornerRadius }),
+        }}
       >
-        <Txt size={14} color="muted" numberOfLines={2}>
-          {replyTo.text}
-        </Txt>
-      </Pressable>
-      <ReplyConnector fromSide={fromSide} toSide={toSide} onPress={onPress} />
+        {/* Borders end square; this rounds the tip. */}
+        <View
+          style={{
+            position: 'absolute',
+            bottom: -STROKE,
+            [to]: -STROKE / 2,
+            width: STROKE,
+            height: STROKE,
+            borderRadius: STROKE / 2,
+            backgroundColor: colors.replyLine,
+          }}
+        />
+      </View>
     </View>
   );
 }

@@ -20,7 +20,7 @@
 - Eevee tries a CAPTCHA herself first. If she cannot read it, its picture goes in the chat; never send the user to the task's screen for it.
 - Eevee is a person you message, not a prompt box: the composer has no Stop button while a reply is on its way, only Send.
 - Dropping images anywhere in the web or desktop window attaches them to the composer on screen (`ImageDropZone`).
-- A reply quotes the message it answers inside its own bubble. The quote is stored in `meta.replyTo` and reaches the model through `withReplyContext` (`packages/shared/src/chat-reply.ts`).
+- A reply is joined to the message it answers by one thin line (`REPLY_THREAD`): straight down on the same side, or curving into the side of the reply at its first line. When that message is not right above, it is quoted there as an outline with no fill (`replyJoin` decides). The line has a round tip that stops 6px short of the reply (`endGap`) and always points at it. The quote is stored in `meta.replyTo` and reaches the model through `withReplyContext` (`packages/shared/src/chat-reply.ts`).
 - Eevee decides whether her answer quotes a message (`reply_to_message`); clients never copy the user's quote onto it. One waiting message gets a plain answer: `replyNeedsQuote` drops a quote that says nothing.
 
 ## App Shell
