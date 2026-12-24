@@ -21,12 +21,15 @@ export function MessageReceipt({ phase }: { phase: ReceiptPhase }) {
         <span
           key={label}
           aria-hidden={label !== current}
-          className="col-start-1 row-start-1 flex items-center transition-opacity ease-out motion-reduce:transition-none"
+          className="col-start-1 row-start-1 flex items-center transition-[opacity,transform,filter] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
           style={{
             gap: RECEIPT.gap,
             opacity: label === current ? 1 : 0,
-            transitionDuration: `${RECEIPT.fadeMs}ms`,
-            transitionDelay: label === 'Read' ? `${RECEIPT.fadeMs}ms` : '0ms',
+            // Read waits below; Sent leaves upward.
+            transform:
+              label === current ? 'none' : `translateY(${label === 'Read' || !current ? RECEIPT.shift : -RECEIPT.shift}px)`,
+            filter: label === current ? 'none' : 'blur(3px)',
+            transitionDuration: `${RECEIPT.swapMs}ms`,
           }}
         >
           {label}

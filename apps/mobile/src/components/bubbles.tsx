@@ -166,7 +166,10 @@ const bubble = {
   paddingVertical: MESSAGE_BUBBLE.paddingY,
   borderRadius: MESSAGE_BUBBLE.borderRadius,
   borderCurve: 'continuous',
+  minWidth: MESSAGE_BUBBLE.minWidth,
 } as const;
+/** Texts this short can be narrower than the smallest bubble, so they sit in its middle. */
+const SHORT_TEXT = 6;
 const bubbleText = { fontFamily: fonts.regular, ...MESSAGE_TEXT.phone } as const;
 
 /** A sent text message, as it looks in the chat, lifted above its menu, and inside a reply thread. */
@@ -178,7 +181,11 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
     <Pressable
       accessible={false}
       onLongPress={onLongPress}
-      style={[bubble, { backgroundColor: mine ? colors.userBubble : colors.eeveeBubble }]}
+      style={[
+        bubble,
+        { backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
+        entry.text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
+      ]}
     >
       <RichText
         blocks={parseChatText(entry.text)}
@@ -377,7 +384,7 @@ export function TypingBubble() {
       accessibilityLabel="Eevee is typing"
       style={[
         bubble,
-        { alignSelf: 'flex-start', height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2, flexDirection: 'row', alignItems: 'center', gap: TYPING_DOTS.gap, backgroundColor: colors.eeveeBubble },
+        { alignSelf: 'flex-start', justifyContent: 'center', height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2, flexDirection: 'row', alignItems: 'center', gap: TYPING_DOTS.gap, backgroundColor: colors.eeveeBubble },
       ]}
     >
       {[0, 1, 2].map((i) => (

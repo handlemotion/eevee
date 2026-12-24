@@ -44,7 +44,7 @@ test('a fast reply marks the message read at once and never shows typing', (t) =
   assert.deepEqual(seen, ['sending', 'sent', 'read']);
 });
 
-test('a newer message silences the old receipt, and only the newest message has one', (t) => {
+test('a newer message silences the old receipt, and anything after the message hides it', (t) => {
   const { tracker, seen } = setup(t);
   tracker.opened();
   tracker.cancel();
@@ -54,6 +54,7 @@ test('a newer message silences the old receipt, and only the newest message has 
 
   const receipt: ChatReceipt = { messageId: 'm', replyId: 'r', phase: 'read' };
   const mine = { id: 'm', kind: 'user' };
-  assert.equal(receiptForLatest([mine, { id: 'r', kind: 'assistant' }], receipt), receipt);
+  assert.equal(receiptForLatest([mine], receipt), receipt);
+  assert.equal(receiptForLatest([mine, { id: 'r', kind: 'assistant' }], receipt), null);
   assert.equal(receiptForLatest([mine, { id: 'later', kind: 'user' }], receipt), null);
 });

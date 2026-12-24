@@ -1,6 +1,6 @@
 /**
- * The line under the user's newest message: Sent once Eevee's server has it, Read once she starts
- * on it. Her typing bubble waits for Read, so it only shows while she is writing the answer.
+ * The line under the user's message while it is the last one: Sent once Eevee's server has it, Read
+ * once she starts on it. Then her typing bubble takes over and the line goes away.
  */
 export type ReceiptPhase = 'sending' | 'sent' | 'read' | 'typing';
 
@@ -13,8 +13,8 @@ export interface ChatReceipt {
 export const RECEIPT_TIMING = {
   /** Sent stays up at least this long, or it would flash by. */
   sentMs: 700,
-  /** Pause between Read and the typing bubble. */
-  typingDelayMs: 450,
+  /** Read stays up this long before the typing bubble replaces it. */
+  typingDelayMs: 900,
 } as const;
 
 export interface ReceiptTracker {
@@ -103,14 +103,10 @@ export function receiptLabel(phase: ReceiptPhase): 'Sent' | 'Read' | null {
   return phase === 'sent' ? 'Sent' : 'Read';
 }
 
-/** The receipt, if it belongs under the newest of the user's messages. */
+/** The receipt, only while the user's message is the last thing in the chat. */
 export function receiptForLatest(
-  entries: readonly { id: string; kind: string }[],
+  entries: readonly { id: string }[],
   receipt: ChatReceipt | null | undefined,
 ): ChatReceipt | null {
-  if (!receipt) return null;
-  for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i]!.kind === 'user') return entries[i]!.id === receipt.messageId ? receipt : null;
-  }
-  return null;
+  return receipt && entries.at(-1)?.id === receipt.messageId ? receipt : null;
 }

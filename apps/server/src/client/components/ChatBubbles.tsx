@@ -767,6 +767,7 @@ const messageBubbleClass = (withAttachments: boolean) =>
 const MESSAGE_BUBBLE_STYLE = {
   padding: `${MESSAGE_BUBBLE.paddingY}px ${MESSAGE_BUBBLE.paddingX}px`,
   borderRadius: MESSAGE_BUBBLE.borderRadius,
+  minWidth: MESSAGE_BUBBLE.minWidth,
   fontSize: MESSAGE_TEXT.desktop.fontSize,
   lineHeight: `${MESSAGE_TEXT.desktop.lineHeight}px`,
 };
@@ -1050,7 +1051,7 @@ export const UserBubble = memo(function UserBubble({
               style={MESSAGE_BUBBLE_STYLE}
               className={`${messageBubbleClass(withAttachments)} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
             >
-              {text}
+              <div className="mx-auto w-fit">{text}</div>
             </div>
           ) : null}
         </MessageWithTime>
@@ -1111,7 +1112,7 @@ export const AssistantBubble = memo(function AssistantBubble({
     <TypingDots />
   ) : (
     <div
-      className={entry.streaming ? 'eevee-md animate-text-in' : 'eevee-md'}
+      className={`eevee-md mx-auto w-fit ${entry.streaming ? 'animate-text-in' : ''}`}
       onClick={onBubbleClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />

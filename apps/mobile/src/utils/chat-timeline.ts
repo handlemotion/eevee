@@ -89,7 +89,7 @@ export interface TimelineRow {
   threadRootId: string | null;
   /** Shown on the last reply of a thread so "N Replies" appears once underneath it. */
   threadCount: number;
-  /** Sent or Read, under the user's newest message only. */
+  /** Sent or Read, only while the user's message is the last row. */
   receipt: ReceiptPhase | null;
 }
 

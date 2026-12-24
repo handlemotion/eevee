@@ -1,6 +1,7 @@
 import {
   collectThread,
   formatSessionDivider,
+  receiptForLatest,
   MESSAGE_GAP,
   SESSION_GAP_MS,
   TIMELINE_GAP,
@@ -93,6 +94,7 @@ export function ReplyThreadOverlay({
         : { id: thread.root.id, kind: 'assistant', text: thread.root.text, at: replies[0]?.at ?? Date.now() });
     return [rootEntry, ...replies];
   }, [entries, thread.root]);
+  const shownReceipt = receiptForLatest(entries, receipt);
 
   useEffect(() => {
     if (reduced) {
@@ -204,7 +206,7 @@ export function ReplyThreadOverlay({
                         <MessageBubble entry={entry} />
                       </View>
                     ) : null}
-                    {receipt?.messageId === entry.id ? <MessageReceipt phase={receipt.phase} /> : null}
+                    {shownReceipt?.messageId === entry.id ? <MessageReceipt phase={shownReceipt.phase} /> : null}
                     {entry.kind === 'assistant' && entry.links && entry.links.length > 0 ? (
                       <View style={{ width: '100%', gap: 6, marginTop: entry.text ? 6 : 0 }}>
                         {entry.links.map((link) => (

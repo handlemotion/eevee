@@ -4,7 +4,7 @@ import type { CSSProperties } from 'react';
 /** Three dots hopping in a cascade while Eevee writes. */
 export function TypingDots() {
   return (
-    <div className="flex h-5 items-center" style={{ gap: TYPING_DOTS.gap }} role="status" aria-label="Eevee is typing">
+    <div className="flex h-5 items-center justify-center" style={{ gap: TYPING_DOTS.gap }} role="status" aria-label="Eevee is typing">
       {[0, 1, 2].map((i) => (
         <span
           key={i}

@@ -32,6 +32,7 @@ const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
 const BUBBLE_STYLE = {
   padding: `${MESSAGE_BUBBLE.paddingY}px ${MESSAGE_BUBBLE.paddingX}px`,
   borderRadius: MESSAGE_BUBBLE.borderRadius,
+  minWidth: MESSAGE_BUBBLE.minWidth,
   fontSize: MESSAGE_TEXT.desktop.fontSize,
   lineHeight: `${MESSAGE_TEXT.desktop.lineHeight}px`,
 };
@@ -293,10 +294,10 @@ export function ReplyThreadOverlay({
                       }`}
                     >
                       {mine ? (
-                        entry.text
+                        <div className="mx-auto w-fit">{entry.text}</div>
                       ) : (
                         <div
-                          className="eevee-md"
+                          className="eevee-md mx-auto w-fit"
                           onClick={onBubbleClick}
                           dangerouslySetInnerHTML={{ __html: renderChatText(entry.text) }}
                         />
