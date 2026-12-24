@@ -89,6 +89,19 @@ export const MESSAGE_BUBBLE = { paddingX: 16, paddingY: 14, borderRadius: 24 } a
 /** Cards fill the chat's width on phones, up to this. Desktop caps them at 380 (`CHAT_CARD_WIDTH_CLASS`). */
 export const CHAT_CARD_PHONE_MAX_WIDTH = 440;
 
+/** Images in the chat are as wide as the cards. Taller ones are cut at the bottom; opening one shows it whole. */
+export const CHAT_IMAGE_MAX_HEIGHT = 420;
+
+/** A markdown file's card: its title over an inset preview. The preview's corners follow the card's. */
+export const MARKDOWN_CARD = {
+  inset: 8,
+  previewRadius: MESSAGE_BUBBLE.borderRadius - 8,
+  previewMaxHeight: 128,
+  previewPaddingX: 14,
+  previewPaddingY: 12,
+  fadeHeight: 56,
+} as const;
+
 /** Space above a message: tight after one from the same sender, wider when the speaker changes. */
 export const MESSAGE_GAP = { sameSender: 8, newSender: 20 } as const;
 

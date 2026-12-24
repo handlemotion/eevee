@@ -146,6 +146,27 @@ const MESSAGES: SeedMessage[] = [
   },
   {
     role: 'user',
+    text: 'put the whole trip in one doc for me',
+    ago: 2 * HOUR - 10 * MIN,
+  },
+  {
+    role: 'assistant',
+    text: 'here you go:',
+    meta: {
+      files: [
+        {
+          id: 'seed-trip-doc',
+          title: 'Newark trip.md',
+          mimeType: 'text/markdown',
+          taskId: '__SEED_TASK_0__',
+          artifactId: '__SEED_TASK_0__-art-3',
+        },
+      ],
+    },
+    ago: 2 * HOUR - 11 * MIN,
+  },
+  {
+    role: 'user',
     text: 'also pull my open blockers from linear',
     ago: 20 * MIN,
   },
@@ -310,6 +331,14 @@ const TASKS: SeedTask[] = [
         content:
           '| Airline | Depart | Arrive | Price |\n| --- | --- | --- | --- |\n| United | 8:05 AM | 4:41 PM | $321 |\n| Alaska | 10:30 AM | 7:08 PM | $368 |\n| United | 1:15 PM | 9:52 PM | $394 |',
       },
+      {
+        kind: 'doc',
+        title: 'Newark trip.md',
+        summary: 'The whole trip in one place',
+        mimeType: 'text/markdown',
+        content:
+          '# Newark Trip, Nov 12–14\n\n**Flight:** United, SFO 8:05 AM to EWR 4:41 PM, nonstop\n**Hotel:** 100 Example Street, Newark. Check-in after 3:00 PM with a keypad.\n- Room **214**, confirmation **EX-5521**\n- Late checkout until 1:00 PM\n\n## Getting there\n\n1. AirTrain to Newark Penn Station\n2. Ten minutes on foot\n',
+      },
     ],
     result: 'Booked United 8:05 AM nonstop SFO → EWR for $321.00. Confirmation #UA-849201.',
     ago: 2 * HOUR - 50_000,
@@ -422,7 +451,7 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
           files: (meta.files as Array<Record<string, unknown>>).map((f) => ({
             ...f,
             taskId: f.taskId === '__SEED_TASK_0__' ? seedTask0Id : f.taskId,
-            artifactId: f.artifactId === '__SEED_TASK_0__-art-pdf' ? `${seedTask0Id}-art-pdf` : f.artifactId,
+            artifactId: String(f.artifactId).replace('__SEED_TASK_0__', seedTask0Id),
           })),
         };
       }
