@@ -335,6 +335,10 @@ function getDesktopApiBridge(): DesktopApiBridge | undefined {
   return (window as unknown as { granola?: DesktopApiBridge }).granola;
 }
 
+export function isDesktopApp(): boolean {
+  return getDesktopApiBridge()?.apiFetch !== undefined;
+}
+
 /**
  * Navigates to an OAuth authorization URL. On desktop (Electron/Tauri), opens
  * in the user's system browser so the app window isn't navigated away; on web,

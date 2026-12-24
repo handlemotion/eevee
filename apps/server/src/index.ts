@@ -4,6 +4,7 @@ import {
   SPEAKER_EMBEDDING_MODEL_ID,
   classifyToolSensitivity,
   deriveTaskTitle,
+  isTaskScreenLive,
   formatCurrentTimeContext,
   isPlacesReflexToolName,
   inferDeviceKind,
@@ -42,6 +43,7 @@ import {
   listTaskArtifacts,
   saveTaskArtifact,
   saveTaskReport,
+  saveFinalScreen,
   upsertTaskArtifacts,
 } from './tasks/artifacts.js';
 import { reportTaskCompletionToChat } from './tasks/completion-reply.js';
@@ -50,7 +52,7 @@ import {
   broadcastTaskUpdated,
   postEeveeChatMessage,
 } from './tasks/notify.js';
-import { authenticateTaskRuntimeRequest } from './tasks/runtime-auth.js';
+import { authenticateTaskRuntimeRequest, mintScreenTicket, verifyScreenTicket } from './tasks/runtime-auth.js';
 import { searchUserTasks } from './tasks/search.js';
 import {
   appendTaskUpdate,
@@ -693,6 +695,45 @@ app.get('/v1/tasks/:id/vnc/ws', async (c) => {
   doUrl.searchParams.set('taskId', taskId);
   doUrl.searchParams.set('userId', user.id);
   return taskStub(c.env, user.id).fetch(new Request(doUrl.toString(), c.req.raw));
+});
+
+async function findLiveCloudTask(env: Env, userId: string, taskId: string) {
+  const row = await env.DB.prepare('select target, status from tasks where id = ? and user_id = ?')
+    .bind(taskId, userId)
+    .first<{ target: string; status: string }>();
+  if (!row) return { error: 'not_found', status: 404 } as const;
+  if (row.target === 'computer' || !isTaskScreenLive(row.status)) return { error: 'not_live', status: 409 } as const;
+  return null;
+}
+
+app.post('/v1/tasks/:id/screen/ticket', async (c) => {
+  const user = c.get('user');
+  const taskId = c.req.param('id');
+  const problem = await findLiveCloudTask(c.env, user.id, taskId);
+  if (problem) return c.json({ error: problem.error }, problem.status);
+  const ticket = await mintScreenTicket(c.env, user.id, taskId);
+  if (!ticket) return c.json({ error: 'not_configured' }, 503);
+  return c.json({ path: `/v1/screen/ws?ticket=${encodeURIComponent(ticket)}`, serverUrl: new URL(c.req.url).origin });
+});
+
+/** Outside `requireUser`: the ticket is the sign-in. */
+app.get('/v1/screen/ws', async (c) => {
+  const pass = await verifyScreenTicket(c.env, c.req.query('ticket') ?? '');
+  if (!pass) return c.json({ error: 'invalid_ticket' }, 401);
+  const doUrl = new URL('https://tasks.internal/vnc/viewer');
+  doUrl.searchParams.set('taskId', pass.taskId);
+  doUrl.searchParams.set('userId', pass.userId);
+  return taskStub(c.env, pass.userId).fetch(new Request(doUrl.toString(), c.req.raw));
+});
+
+/** The live screen as one picture, for the iPhone app. `seen` is the version it already shows. */
+app.get('/v1/tasks/:id/screen', async (c) => {
+  const user = c.get('user');
+  const taskId = c.req.param('id');
+  const problem = await findLiveCloudTask(c.env, user.id, taskId);
+  if (problem) return c.json({ error: problem.error }, problem.status);
+  const params = new URLSearchParams({ taskId, seen: c.req.query('seen') ?? '' });
+  return taskStub(c.env, user.id).fetch(`https://tasks.internal/screen/frame?${params}`);
 });
 
 app.get('/v1/tasks/:id/updates', async (c) => {
@@ -2231,6 +2272,17 @@ app.get('/v1/computers/:id/tasks/:taskId/vnc/ws', async (c) => {
   return taskStub(c.env, user.id).fetch(new Request(doUrl.toString(), c.req.raw));
 });
 
+/** The machine's side of a task's screen: it hears about viewers at once and answers requests for a frame. */
+app.get('/v1/computers/:id/tasks/:taskId/screen/ws', async (c) => {
+  const user = c.get('user');
+  const taskId = c.req.param('taskId');
+  const problem = await findLiveCloudTask(c.env, user.id, taskId);
+  if (problem?.status === 404) return c.json({ error: problem.error }, problem.status);
+  return taskStub(c.env, user.id).fetch(
+    new Request(`https://tasks.internal/screen/machine?taskId=${encodeURIComponent(taskId)}`, c.req.raw),
+  );
+});
+
 async function resolveDesktopComputerForTask(
   db: D1Database,
   userId: string,
@@ -2299,6 +2351,8 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   const parsed = parseTaskStream(stdout);
   const effectiveSessionId =
     (typeof body.sessionId === 'string' && body.sessionId.trim()) || parsed.sessionId || null;
+  // Saved before the status moves, so a client that sees the task stop finds the frame to freeze on.
+  await saveFinalScreen(c.env, user.id, taskId, body.finalFrame).catch(() => {});
   const existing = await c.env.DB.prepare(
     'select status, started_at as startedAt, description from tasks where id = ? and user_id = ?',
   )
@@ -2374,24 +2428,8 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
         .bind(stdout, stderr, now, taskId, user.id)
         .run();
     }
-    const artifactsToSave = [...parsed.artifacts];
-    const hasImageArtifact = artifactsToSave.some((a) => a.kind === 'image');
-    if (
-      !hasImageArtifact &&
-      typeof body.finalFrame === 'string' &&
-      body.finalFrame.startsWith('data:image/')
-    ) {
-      artifactsToSave.push({
-        callKey: 'final-screen',
-        kind: 'image',
-        title: 'final-screen.jpg',
-        summary: 'Final screen capture',
-        mimeType: body.finalFrame.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
-        content: body.finalFrame,
-      });
-    }
-    if (artifactsToSave.length > 0) {
-      await upsertTaskArtifacts(c.env, user.id, taskId, artifactsToSave).catch(() => {});
+    if (parsed.artifacts.length > 0) {
+      await upsertTaskArtifacts(c.env, user.id, taskId, parsed.artifacts).catch(() => {});
     }
     if (!coordinatorPaused && currentRuntime?.state !== 'paused' && (body.paused === true || parsed.pauseRequest)) {
       const pauseKind = parsed.pauseRequest?.kind ?? 'action';
@@ -2497,7 +2535,8 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
           : [[], new Set<string>()];
       const unsent = saved.filter((a) => !sent.has(a.id));
       const images = unsent
-        .filter((a) => a.kind === 'image')
+        // The machine's last frame belongs to the task's screen. Eevee sends the pictures the work saved.
+        .filter((a) => a.kind === 'image' && !a.screen)
         .map((a) => ({
           id: a.id,
           title: a.title,

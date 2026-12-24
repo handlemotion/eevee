@@ -4,7 +4,7 @@ set -euo pipefail
 # Provision a persistent Ubuntu 24.04 x86_64 VPS (e.g. Hetzner CPX21 / CX32)
 # as an always-on Eevee Cloud Worker with:
 #   - Claude Code CLI (primary task engine)
-#   - cua-driver MCP + Xvfb (:99) + Openbox + Google Chrome (real persistent browser)
+#   - cua-driver MCP + TigerVNC (:99) + Openbox + Google Chrome (real persistent browser)
 #   - Localhost-only noVNC (127.0.0.1:6080) for optional Tailscale/SSH visual login
 #   - systemd units for both virtual desktop and @eevee/vps-worker
 #
@@ -24,13 +24,18 @@ if [ "$(uname -m)" != "x86_64" ]; then
   echo "Warning: cua-driver & Chrome packages below assume x86_64 Linux (detected $(uname -m))." >&2
 fi
 
-echo "==> Installing base OS packages + Xvfb virtual desktop + noVNC..."
+echo "==> Installing base OS packages + TigerVNC virtual desktop + noVNC..."
 sudo apt-get update -y
 sudo apt-get install -y \
   ca-certificates curl gnupg git jq unzip python3 \
-  xvfb openbox dbus-x11 at-spi2-core xdotool \
-  x11vnc novnc websockify \
+  tigervnc-standalone-server openbox dbus-x11 at-spi2-core xdotool scrot \
+  novnc websockify \
   fonts-liberation fonts-noto-color-emoji
+
+# Windows fill the screen, so the live view never shows a small window on a black desktop.
+if ! grep -q '<maximized>yes</maximized></application>' /etc/xdg/openbox/rc.xml; then
+  sudo sed -i 's#^</applications>#<application type="normal"><maximized>yes</maximized></application>\n</applications>#' /etc/xdg/openbox/rc.xml
+fi
 
 if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'process.versions.node.split(".")[0]')" -lt 22 ]; then
   echo "==> Installing Node.js 22..."
@@ -117,22 +122,21 @@ set -euo pipefail
 DISPLAY_NUM="${EEVEE_DISPLAY:-:99}"
 SCREEN_GEOM="${EEVEE_SCREEN_GEOM:-1440x900x24}"
 
-Xvfb "${DISPLAY_NUM}" -screen 0 "${SCREEN_GEOM}" -ac +extension GLX +render -noreset &
-XVFB_PID=$!
-trap 'kill ${XVFB_PID} ${VNC_PID:-} ${NOVNC_PID:-} 2>/dev/null || true' EXIT
+# The X server is its own VNC server, strictly on localhost (access via Tailscale or `ssh -L 6080:127.0.0.1:6080`).
+Xtigervnc "${DISPLAY_NUM}" -geometry "${SCREEN_GEOM%x*}" -depth "${SCREEN_GEOM##*x}" -rfbport 5900 -localhost \
+  -SecurityTypes None -AlwaysShared -AcceptSetDesktopSize=0 -FrameRate 30 -ac -noreset +extension GLX &
+X_PID=$!
+trap 'kill ${X_PID} ${NOVNC_PID:-} 2>/dev/null || true' EXIT
 
 sleep 1
 export DISPLAY="${DISPLAY_NUM}"
 eval "$(dbus-launch --sh-syntax)" || true
 openbox-session &
 
-# Bind VNC + noVNC strictly to localhost (access via Tailscale or `ssh -L 6080:127.0.0.1:6080`).
-x11vnc -display "${DISPLAY_NUM}" -localhost -nopw -forever -shared -rfbport 5900 >/dev/null 2>&1 &
-VNC_PID=$!
 websockify --web=/usr/share/novnc/ 127.0.0.1:6080 127.0.0.1:5900 >/dev/null 2>&1 &
 NOVNC_PID=$!
 
-wait "${XVFB_PID}"
+wait "${X_PID}"
 EOF
 sudo chmod 0755 /usr/local/bin/eevee-desktop-session
 
@@ -154,7 +158,7 @@ fi
 echo "==> Installing systemd services..."
 sudo tee /etc/systemd/system/eevee-desktop.service >/dev/null <<EOF
 [Unit]
-Description=Eevee Virtual Desktop (Xvfb + Openbox + localhost noVNC)
+Description=Eevee Virtual Desktop (TigerVNC + Openbox + localhost noVNC)
 After=network-online.target
 
 [Service]

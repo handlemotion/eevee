@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import {
   type ClaimedCloudTask,
   type TaskExecutionResult,
 } from './executor.js';
+import { ScreenLink } from './screen-link.js';
 import { VncBridgeManager } from './vnc-bridge.js';
 
 export const VPS_WORKER_CAPABILITIES = [
@@ -42,14 +44,15 @@ export interface VpsCloudWorkerOptions {
 
 const execFileAsync = promisify(execFile);
 
-/** Best-effort final screen capture from DISPLAY (compact JPEG data URL <= 650 KB) so completed tasks have a visual preview frame. */
-async function captureDisplayFrame(display: string | undefined, taskId: string): Promise<string | undefined> {
+/** The screen as a JPEG of at most 650 KB: the last frame a finished task freezes on, and the iPhone app's live view. */
+export async function captureDisplayFrame(display: string | undefined, taskId: string): Promise<Buffer | undefined> {
   if (!display) return undefined;
   const safeId = taskId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'task';
-  const outPath = join(tmpdir(), `eevee-frame-${safeId}-${Date.now()}.jpg`);
+  const outPath = join(tmpdir(), `eevee-frame-${safeId}-${randomUUID()}.jpg`);
   const env = { ...process.env, DISPLAY: display };
   const attempts: Array<[string, string[]]> = [
     ['scrot', ['-q', '78', '-o', outPath]],
+    ['scrot', ['-q', '45', '-o', outPath]],
     ['import', ['-window', 'root', '-quality', '78', outPath]],
     ['ffmpeg', ['-y', '-loglevel', 'error', '-f', 'x11grab', '-i', display, '-frames:v', '1', '-q:v', '5', outPath]],
   ];
@@ -58,10 +61,7 @@ async function captureDisplayFrame(display: string | undefined, taskId: string):
       try {
         await execFileAsync(cmd, args, { env, timeout: 2_500 });
         const buf = readFileSync(outPath);
-        if (buf.length > 0 && buf.length <= 650_000) {
-          return `data:image/jpeg;base64,${buf.toString('base64')}`;
-        }
-        return undefined;
+        if (buf.length > 0 && buf.length <= 650_000) return buf;
       } catch {
         // Try next available capture tool
       }
@@ -302,10 +302,15 @@ export class VpsCloudWorker {
       }
     };
 
-    // Poll for live VNC viewers every 1.5s while the task runs so opening the preview
-    // connects quickly even during silent model thinking periods.
+    // The server says at once when someone opens the preview. Poll only while that link is down.
+    const link = new ScreenLink({
+      url: `${this.config.serverUrl.replace(/^http/, 'ws')}/v1/computers/${workerId}/tasks/${encTaskId}/screen/ws`,
+      token: this.config.token,
+      onViewer: (viewerId) => this.vncBridge.connectViewer(taskId, viewerId),
+      captureFrame: () => captureDisplayFrame(this.config.display, taskId),
+    });
     const vncPollTimer = setInterval(() => {
-      if (signal.aborted) return;
+      if (signal.aborted || link.isOpen) return;
       void this.api<{ viewerIds?: string[] }>(
         `/v1/computers/${workerId}/tasks/${encTaskId}/vnc/pending`,
       )
@@ -315,6 +320,7 @@ export class VpsCloudWorker {
     vncPollTimer.unref?.();
 
     let result: TaskExecutionResult;
+    let finalFrame: Buffer | undefined;
     try {
       result = await this.executeTask(this.config, claimed, {
         signal,
@@ -330,12 +336,12 @@ export class VpsCloudWorker {
           return { cancelled: Boolean(res.cancelled) };
         },
       });
+      finalFrame = await captureDisplayFrame(this.config.display, taskId).catch(() => undefined);
     } finally {
       clearInterval(vncPollTimer);
+      link.close();
       this.vncBridge.closeTask(taskId);
     }
-
-    const finalFrame = await captureDisplayFrame(this.config.display, taskId).catch(() => undefined);
 
     try {
       const completeRes = await this.api<{ ok?: boolean; taskId?: string; status?: string }>(
@@ -348,7 +354,7 @@ export class VpsCloudWorker {
             stderr: result.stderr,
             exitCode: result.exitCode,
             error: result.error,
-            ...(finalFrame ? { finalFrame } : {}),
+            ...(finalFrame ? { finalFrame: `data:image/jpeg;base64,${finalFrame.toString('base64')}` } : {}),
           },
         },
       );

@@ -4,7 +4,7 @@ Replace ephemeral per-task Boat.dev sandboxes with **one persistent Ubuntu VPS**
 
 - **Claude Code (`claude -p`)** as the primary cloud task engine (plus optional Codex / `agy`)
 - **`cua-driver mcp`** exposed automatically as the `computer` MCP server
-- **Real persistent desktop + Google Chrome** on `Xvfb :99` (with localhost-only `noVNC` for signing into sites or solving CAPTCHAs over SSH/Tailscale)
+- **Real persistent desktop + Google Chrome** on `TigerVNC :99` (with localhost-only `noVNC` for signing into sites or solving CAPTCHAs over SSH/Tailscale)
 - **Per-task temp isolation** so 1–2 concurrent tasks share your persistent workspace, repos, and logins without colliding on `vault.json`, `todos.json`, or `claude-mcp.json`
 
 ## Architecture

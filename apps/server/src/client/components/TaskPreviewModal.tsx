@@ -1,57 +1,35 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  deriveTaskTitle,
-  type TaskArtifact,
-  type TaskArtifactSummary,
-} from '@eevee/shared';
-import { api } from '../api.js';
-import { renderChatMarkdown } from '../lib/chat-markdown.js';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { deriveTaskTitle } from '@eevee/shared';
 import { TaskStatusIcon, type TaskBubbleEntry } from './ChatBubbles.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
-import { EeveeOrb } from './Orb.js';
 import { StopTaskButton } from './StopTaskButton.js';
+import { TaskScreen } from './TaskScreen.js';
 import { TaskSteps } from './TaskSteps.js';
-
-type VncConnectionState = 'connecting' | 'connected' | 'disconnected';
-
-function isCloudTarget(target: TaskBubbleEntry['target']): boolean {
-  return target === 'cloud' || target === 'boat';
-}
 
 export interface TaskPreviewModalProps {
   task: TaskBubbleEntry;
   onClose: () => void;
   onStop: (task: TaskBubbleEntry) => Promise<void> | void;
-  onOpenExternal?: (url: string) => void;
 }
 
 export function TaskPreviewModal({
   task,
   onClose,
   onStop,
-  onOpenExternal,
 }: TaskPreviewModalProps) {
   const { task: effectiveTask, artifacts } = useTaskProgress(task);
-  const [frameSrc, setFrameSrc] = useState<string | null>(null);
-  const [frameAlt, setFrameAlt] = useState<string>('');
-  const [frameLoading, setFrameLoading] = useState(false);
-  const [vncState, setVncState] = useState<VncConnectionState>('connecting');
+  const [live, setLive] = useState(false);
   const [interactive, setInteractive] = useState(false);
-  const [reconnectSeq, setReconnectSeq] = useState(0);
   const [stepsHovered, setStepsHovered] = useState(false);
   /** Opened by a tap, click or key, so it stays without a mouse over it. */
   const [stepsPinned, setStepsPinned] = useState(false);
   const [pillWidth, setPillWidth] = useState<number | null>(null);
   const [expandedHeight, setExpandedHeight] = useState<number>(34);
 
-  const vncContainerRef = useRef<HTMLDivElement | null>(null);
-  const rfbRef = useRef<{ viewOnly: boolean; disconnect: () => void } | null>(null);
   const stepMeasureRef = useRef<HTMLSpanElement | null>(null);
   const stepsBodyRef = useRef<HTMLDivElement | null>(null);
 
   const active = isTaskActive(effectiveTask.status);
-  const isCloud = isCloudTarget(effectiveTask.target);
-  const showLiveVnc = active && isCloud;
 
   const displayTitle = useMemo(
     () => deriveTaskTitle(effectiveTask.description, effectiveTask.title),
@@ -70,116 +48,10 @@ export function TaskPreviewModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  // Pick the last (most recent) image artifact so completed/paused tasks show the agent's
-  // last captured screen frame instead of a markdown wall of text.
-  const latestImageArtifact = useMemo(() => {
-    for (let i = artifacts.length - 1; i >= 0; i -= 1) {
-      if (artifacts[i]!.kind === 'image') return artifacts[i]!;
-    }
-    return null;
-  }, [artifacts]);
-
+  // Control ends with the stream.
   useEffect(() => {
-    if (showLiveVnc || !latestImageArtifact) {
-      setFrameSrc(null);
-      setFrameLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setFrameLoading(true);
-    api<{ artifact?: TaskArtifact }>(
-      `/v1/tasks/${encodeURIComponent(task.taskId)}/artifacts/${encodeURIComponent(latestImageArtifact.id)}`,
-    )
-      .then((res) => {
-        if (cancelled) return;
-        const content = res.artifact?.content ?? '';
-        if (content.startsWith('data:image/') || /^https?:\/\//i.test(content)) {
-          setFrameSrc(content);
-          setFrameAlt(res.artifact?.title || displayTitle);
-        } else {
-          setFrameSrc(null);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setFrameSrc(null);
-      })
-      .finally(() => {
-        if (!cancelled) setFrameLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [showLiveVnc, latestImageArtifact, task.taskId, displayTitle]);
-
-  // Connect live noVNC RFB stream for active cloud tasks.
-  useEffect(() => {
-    if (!showLiveVnc) {
-      setVncState('disconnected');
-      return;
-    }
-    const container = vncContainerRef.current;
-    if (!container) return;
-
-    let disposed = false;
-    let rfbDisconnected = false;
-    let retryTimer: number | null = null;
-    setVncState('connecting');
-
-    void import('@novnc/novnc')
-      .then(({ default: RFB }) => {
-        if (disposed || !vncContainerRef.current) return;
-        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const wsUrl = `${wsProto}//${window.location.host}/v1/tasks/${encodeURIComponent(task.taskId)}/vnc/ws`;
-
-        const rfb = new RFB(vncContainerRef.current, wsUrl, {
-          wsProtocols: ['binary'],
-        });
-        rfb.scaleViewport = true;
-        rfb.resizeSession = false;
-        rfb.viewOnly = !interactive;
-        rfb.background = '#0d0d0f';
-        rfb.qualityLevel = 7;
-        rfb.compressionLevel = 2;
-        rfbRef.current = rfb;
-
-        const onConnect = () => {
-          if (!disposed) setVncState('connected');
-        };
-        const onDisconnect = () => {
-          rfbDisconnected = true;
-          if (disposed) return;
-          setVncState('connecting');
-          retryTimer = window.setTimeout(() => {
-            if (!disposed) setReconnectSeq((n) => n + 1);
-          }, 2_500);
-        };
-
-        rfb.addEventListener('connect', onConnect);
-        rfb.addEventListener('disconnect', onDisconnect);
-      })
-      .catch(() => {
-        if (!disposed) setVncState('disconnected');
-      });
-
-    return () => {
-      disposed = true;
-      if (retryTimer !== null) window.clearTimeout(retryTimer);
-      const current = rfbRef.current;
-      rfbRef.current = null;
-      if (current && !rfbDisconnected) {
-        try {
-          current.disconnect();
-        } catch {}
-      }
-    };
-  }, [showLiveVnc, task.taskId, reconnectSeq]);
-
-  // Sync interactive toggle onto live RFB instance without reconnecting.
-  useEffect(() => {
-    if (rfbRef.current) {
-      rfbRef.current.viewOnly = !interactive;
-    }
-  }, [interactive]);
+    if (!live) setInteractive(false);
+  }, [live]);
 
   // Compute current step text + counter for the small pill underneath the screen.
   const stepSummary = useMemo(() => {
@@ -272,26 +144,6 @@ export function TaskPreviewModal({
     return () => ro.disconnect();
   }, [canExpand, steps, displayTitle, expandedWidth]);
 
-  const resultHtml = useMemo(() => {
-    const text = (effectiveTask.result ?? '').trim();
-    return text ? renderChatMarkdown(text) : '';
-  }, [effectiveTask.result]);
-
-  const handleMarkdownClick = useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
-      const target = event.target as HTMLElement | null;
-      const link = target?.closest<HTMLAnchorElement>('a[data-external-href]');
-      if (!link) return;
-      event.preventDefault();
-      const href = link.getAttribute('data-external-href');
-      if (href) {
-        if (onOpenExternal) onOpenExternal(href);
-        else window.open(href, '_blank', 'noopener,noreferrer');
-      }
-    },
-    [onOpenExternal],
-  );
-
   return (
     <div
       role="dialog"
@@ -304,68 +156,12 @@ export function TaskPreviewModal({
     >
       {/* Pure 16:10 cloud machine screen (matches 1440x900 DISPLAY=:99), no window chrome */}
       <div className="eevee-preview-dialog relative aspect-[16/10] w-[min(78vw,1080px,calc(74vh*1.6))] max-sm:w-[92vw] overflow-hidden rounded-[16px] bg-[#0d0d0f] ring-1 ring-white/[0.08]">
-        {showLiveVnc ? (
-          <>
-            <div
-              ref={vncContainerRef}
-              className={`h-full w-full ${interactive ? 'cursor-default' : 'pointer-events-none'}`}
-            />
-            {vncState !== 'connected' ? (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0d0d0f] px-6 text-center">
-                <EeveeOrb size="sm" dark />
-                <div className="text-[13.5px] font-medium text-white/85">
-                  {effectiveTask.status === 'queued' || effectiveTask.status === 'provisioning'
-                    ? "Waking Eevee's Machine…"
-                    : vncState === 'disconnected'
-                      ? 'Live screen disconnected'
-                      : "Connecting to Eevee's Machine…"}
-                </div>
-                {vncState === 'disconnected' ? (
-                  <button
-                    type="button"
-                    onClick={() => setReconnectSeq((n) => n + 1)}
-                    className="mt-1 cursor-pointer rounded-full bg-white/[0.08] px-3 py-1 text-[12px] font-medium text-white/90 transition-colors hover:bg-white/[0.14]"
-                  >
-                    Reconnect
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-          </>
-        ) : frameSrc ? (
-          <img
-            src={frameSrc}
-            alt={frameAlt || displayTitle}
-            draggable={false}
-            className="h-full w-full bg-[#0d0d0f] object-contain"
-          />
-        ) : frameLoading ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#0d0d0f] px-6 text-center">
-            <EeveeOrb size="sm" dark />
-          </div>
-        ) : (
-          <div className="flex h-full w-full flex-col overflow-y-auto px-6 py-5 text-white/90">
-            {effectiveTask.error ? (
-              <div className="mb-4 rounded-[12px] bg-[#ff453a]/12 px-4 py-3 text-[13.5px] leading-relaxed text-[#ff6961]">
-                {effectiveTask.error}
-              </div>
-            ) : null}
-
-            {resultHtml ? (
-              <div
-                data-selectable
-                className="eevee-md text-[14px] leading-[1.55] text-white/90"
-                onClick={handleMarkdownClick}
-                dangerouslySetInnerHTML={{ __html: resultHtml }}
-              />
-            ) : (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-white/55">
-                <TaskStatusIcon status={effectiveTask.status} size={28} />
-                <p className="max-w-[380px] text-[13.5px]">{effectiveTask.description}</p>
-              </div>
-            )}
-          </div>
-        )}
+        <TaskScreen
+          task={effectiveTask}
+          {...(artifacts.length > 0 ? { artifacts } : {})}
+          interactive={interactive}
+          onLiveChange={setLive}
+        />
       </div>
 
       {/* Morphing step pill underneath (expands upward into checklist card on hover) */}
@@ -456,7 +252,7 @@ export function TaskPreviewModal({
         </div>
 
         <div className="flex shrink-0 items-center gap-2 empty:hidden">
-          {showLiveVnc && vncState === 'connected' ? (
+          {live ? (
             <button
               type="button"
               onClick={() => setInteractive((v) => !v)}

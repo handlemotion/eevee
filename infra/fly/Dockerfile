@@ -1,6 +1,6 @@
 # Persistent scale-to-zero Fly.io Machine for Eevee cloud tasks
 # Runs Claude Code (strictly via Eevee's connected Claude subscription) +
-# cua-driver MCP + Google Chrome + Xvfb (:99) as non-root user `eevee`.
+# cua-driver MCP + Google Chrome + TigerVNC (:99) as non-root user `eevee`.
 
 FROM ubuntu:24.04
 
@@ -15,10 +15,14 @@ ENV EEVEE_WORKER_CONCURRENCY=2
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gnupg git jq unzip python3 \
-    xvfb openbox dbus-x11 at-spi2-core xdotool \
-    x11vnc novnc websockify \
+    tigervnc-standalone-server openbox dbus-x11 at-spi2-core xdotool scrot \
+    novnc websockify \
     fonts-liberation fonts-noto-color-emoji \
   && rm -rf /var/lib/apt/lists/*
+
+# Windows fill the screen, so the live view never shows a small window on a black desktop.
+RUN sed -i 's#^</applications>#<application type="normal"><maximized>yes</maximized></application>\n</applications>#' /etc/xdg/openbox/rc.xml \
+  && grep -q '<maximized>yes</maximized></application>' /etc/xdg/openbox/rc.xml
 
 # Node.js 22 + pnpm
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \

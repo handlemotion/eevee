@@ -132,7 +132,9 @@ test('zero-exposure Vault: cards are locked by default, non-card items resolve b
 
   // 1. Metadata passed to task worker NEVER includes raw card number, CVC, or password.
   const meta = await listVaultMetadataForTask(env, userId);
-  const serializedMeta = JSON.stringify(meta);
+  // Item ids are random UUIDs, which can contain "3782" or "8431" by chance.
+  for (const m of meta) assert.match(m.id, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  const serializedMeta = JSON.stringify(meta.map(({ id: _id, ...rest }) => rest));
   assert.equal(serializedMeta.includes('3782'), false);
   assert.equal(serializedMeta.includes('8431'), false);
   assert.equal(serializedMeta.includes('super-secret-password-99'), false);
