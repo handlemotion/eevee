@@ -3,7 +3,7 @@ import { CHAT_CARD_WIDTH_CLASS } from './SmoothHeight.js';
 
 type Side = 'left' | 'right';
 
-const { strokeWidth: STROKE, cornerRadius, edgeInset, gap: GAP, quote: QUOTE } = REPLY_THREAD;
+const { strokeWidth: STROKE, cornerRadius, edgeInset, gap: GAP, endGap: END_GAP, quote: QUOTE } = REPLY_THREAD;
 const LINE = 'var(--reply-line)';
 const ELBOW_HEIGHT = GAP + MESSAGE_BUBBLE.paddingY + MESSAGE_TEXT.desktop.lineHeight / 2 + STROKE / 2;
 
@@ -23,7 +23,7 @@ export function ReplyLead({
   onClick?: () => void;
 }) {
   const align = from === 'right' ? 'self-end' : 'self-start';
-  const stemClass = from === to ? '' : card ? 'min-[496px]:hidden' : 'hidden';
+  const stemClass = from === to ? '' : card ? 'min-[504px]:hidden' : 'hidden';
   return (
     <>
       {quote ? (
@@ -51,8 +51,8 @@ export function ReplyLead({
       >
         <span
           aria-hidden="true"
-          className={`absolute inset-y-0 ${stemClass}`}
-          style={{ [from]: edgeInset, width: STROKE, background: LINE }}
+          className={`absolute top-0 ${stemClass}`}
+          style={{ [from]: edgeInset, bottom: END_GAP, width: STROKE, background: LINE, borderRadius: `0 0 ${STROKE}px ${STROKE}px` }}
         />
       </button>
     </>
@@ -61,7 +61,7 @@ export function ReplyLead({
 
 /**
  * The line from a parent on the other side, curving into the reply at its first line. It fills the
- * space beside the bubble, so it always ends at the bubble's edge, whatever its width.
+ * space beside the bubble, so it always stops just short of the bubble, whatever its width.
  */
 export function ReplyElbow({ to, card }: { to: Side; card: boolean }) {
   const from = to === 'right' ? 'left' : 'right';
@@ -73,19 +73,25 @@ export function ReplyElbow({ to, card }: { to: Side; card: boolean }) {
           top: -GAP,
           height: ELBOW_HEIGHT,
           [from]: edgeInset,
-          [to]: 0,
+          [to]: END_GAP + STROKE / 2,
           borderBottom: `${STROKE}px solid ${LINE}`,
           ...(from === 'left'
             ? { borderLeft: `${STROKE}px solid ${LINE}`, borderBottomLeftRadius: cornerRadius }
             : { borderRight: `${STROKE}px solid ${LINE}`, borderBottomRightRadius: cornerRadius }),
         }}
-      />
+      >
+        {/* Borders end square; this rounds the tip. */}
+        <span
+          className="absolute rounded-full"
+          style={{ bottom: -STROKE, [to]: -STROKE / 2, width: STROKE, height: STROKE, background: LINE }}
+        />
+      </div>
     </div>
   );
   if (!card) return line;
   return (
     <div
-      className={`pointer-events-none absolute inset-x-0 top-0 hidden min-[496px]:flex ${to === 'left' ? 'flex-row-reverse' : ''}`}
+      className={`pointer-events-none absolute inset-x-0 top-0 hidden min-[504px]:flex ${to === 'left' ? 'flex-row-reverse' : ''}`}
     >
       {line}
       <div className={CHAT_CARD_WIDTH_CLASS} />

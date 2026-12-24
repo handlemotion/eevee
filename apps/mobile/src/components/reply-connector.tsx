@@ -5,7 +5,7 @@ import { Txt } from './kit';
 
 type Side = 'left' | 'right';
 
-const { strokeWidth: STROKE, cornerRadius, edgeInset, gap: GAP, quote: QUOTE } = REPLY_THREAD;
+const { strokeWidth: STROKE, cornerRadius, edgeInset, gap: GAP, endGap: END_GAP, quote: QUOTE } = REPLY_THREAD;
 const ELBOW_HEIGHT = GAP + MESSAGE_BUBBLE.paddingY + MESSAGE_TEXT.phone.lineHeight / 2 + STROKE / 2;
 
 /**
@@ -61,7 +61,18 @@ export function ReplyLead({
         style={{ alignSelf, width: edgeInset * 2, height: GAP }}
       >
         {stem ? (
-          <View style={{ position: 'absolute', top: 0, bottom: 0, [from]: edgeInset, width: STROKE, backgroundColor: colors.replyLine }} />
+          <View
+            style={{
+              position: 'absolute',
+              top: 0,
+              bottom: END_GAP,
+              [from]: edgeInset,
+              width: STROKE,
+              borderBottomLeftRadius: STROKE / 2,
+              borderBottomRightRadius: STROKE / 2,
+              backgroundColor: colors.replyLine,
+            }}
+          />
         ) : null}
       </Pressable>
     </>
@@ -70,7 +81,7 @@ export function ReplyLead({
 
 /**
  * The line from a parent on the other side, curving into the reply at its first line. It sits beside
- * the bubble in a row and fills what is left, so it always ends at the bubble's edge.
+ * the bubble in a row and fills what is left, so it always stops just short of the bubble.
  */
 export function ReplyElbow({ to }: { to: Side }) {
   const { colors } = useTheme();
@@ -84,10 +95,23 @@ export function ReplyElbow({ to }: { to: Side }) {
           borderColor: colors.replyLine,
           borderBottomWidth: STROKE,
           ...(to === 'right'
-            ? { left: edgeInset, right: 0, borderLeftWidth: STROKE, borderBottomLeftRadius: cornerRadius }
-            : { left: 0, right: edgeInset, borderRightWidth: STROKE, borderBottomRightRadius: cornerRadius }),
+            ? { left: edgeInset, right: END_GAP + STROKE / 2, borderLeftWidth: STROKE, borderBottomLeftRadius: cornerRadius }
+            : { left: END_GAP + STROKE / 2, right: edgeInset, borderRightWidth: STROKE, borderBottomRightRadius: cornerRadius }),
         }}
-      />
+      >
+        {/* Borders end square; this rounds the tip. */}
+        <View
+          style={{
+            position: 'absolute',
+            bottom: -STROKE,
+            [to]: -STROKE / 2,
+            width: STROKE,
+            height: STROKE,
+            borderRadius: STROKE / 2,
+            backgroundColor: colors.replyLine,
+          }}
+        />
+      </View>
     </View>
   );
 }

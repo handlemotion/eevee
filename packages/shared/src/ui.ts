@@ -216,13 +216,15 @@ export function menuPosition(input: {
  * iMessage-style replies: the quote is an outline, and one line of the same stroke and color joins it
  * (or the parent bubble) to the reply. Same side: straight down across `gap`. Other side: down, then
  * around `cornerRadius` into the reply at the height of its first line. `edgeInset` is where the line
- * leaves the parent, on the flat part of the smallest bubble. Also holds the swipe-to-reply distances.
+ * leaves the parent, on the flat part of the smallest bubble. Its tip is round and stops `endGap` short
+ * of the reply. Also holds the swipe-to-reply distances.
  */
 export const REPLY_THREAD = {
   strokeWidth: 2,
   cornerRadius: 18,
   edgeInset: 22,
-  gap: 14,
+  gap: 16,
+  endGap: 6,
   quote: { paddingX: 14, paddingY: 9, borderRadius: 20 },
   swipeThreshold: 52,
   swipeMax: 72,
