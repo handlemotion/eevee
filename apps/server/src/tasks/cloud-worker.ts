@@ -164,7 +164,7 @@ export function buildCloudTaskPrompt(opts: {
     '- Leave Chrome open on the relevant page when finishing a check/lookup (do not close the tab/browser) so if the user replies to buy, book, or continue, this exact task can re-wake right on the same page without starting over.';
   const taskProtocolHint =
     '\n\nTask progress & deliverables:\n' +
-    '- Start by creating a short 2–6 step checklist using `eevee-todo set \'[{"content":"...","status":"in_progress"},{"content":"...","status":"pending"}]\'` (and optionally `eevee-todo title "<4-6 word title>"`). Update each step with `eevee-todo update <1-based-index> completed` (or `in_progress`) as you work.\n' +
+    '- Start by creating a short 2–6 step checklist using `eevee-todo set \'[{"content":"...","status":"in_progress"},{"content":"...","status":"pending"}]\'`. Update each step with `eevee-todo update <1-based-index> completed` (or `in_progress`) as you work.\n' +
     '- When you produce a reusable deliverable (a report/summary doc, structured Markdown table, screenshot/image, or downloaded ticket/receipt PDF), save it with `eevee-artifact save --kind doc|table|image|pdf|file --title "..." --content "..."` (or `--file /path/to/file`). Add `--send` (or run `eevee-send --file /path/to/tickets.pdf --title "Tickets.pdf"`) to push downloaded PDFs, boarding passes, QR images, or receipts directly into Eevee chat immediately.\n' +
     '- Visual screenshots (REQUIRED for seat maps, seat lists, showtime/availability grids, charts, booking confirmations, webpage previews, or UI checks): ALWAYS capture a clean screenshot before finishing. Dismiss any cookie banners or popups first, wait for the content to finish rendering, crop tightly around the relevant subject (skipping empty margins and browser chrome) at crisp legible resolution, and save it with `eevee-artifact save --kind image --title "..." --file /path/to/image.png`. Saved image artifacts are attached directly to Eevee\'s chat reply so the user sees the visual directly instead of reading a long wall of text.\n' +
     '- Payments & purchases: NEVER relay a checkout link back to the user asking them to pay themselves when they asked you to buy/book something. Navigate to checkout, verify the exact merchant, line items, and total, then run `eevee-pay request --merchant "<merchant>" --url "<https://...>" --description "<short subtitle>" --items \'[{"label":"...","value":"..."}]\' --amount "<exact total>" [--verb "Pay|Book"] [--card <vault_card_name>] --checkpoint "<where you stopped>"` and stop immediately. Once the user approves the payment card in chat, you will resume right here with a 10-minute single-checkout grant (`{{secret:payment_card_number}}`, `{{secret:payment_card_expiry}}`, `{{secret:payment_card_cvc}}`, `{{secret:payment_card_holder}}`).\n' +
@@ -186,6 +186,27 @@ export function buildCloudTaskPrompt(opts: {
     : '';
   const outputHint = '\n- End with a clear, well-structured Markdown final answer summarizing the outcome.';
   return `${vaultSection ? `${basePrompt}\n\n${vaultSection}` : basePrompt}${machineHint}${taskProtocolHint}${resumeSection}${outputHint}`;
+}
+
+/** The prompt for a task that runs on the user's own computer through the desktop app. */
+export function buildDesktopTaskPrompt(opts: {
+  description: string;
+  computerName?: string | null;
+  platform?: string | null;
+  resume?: { wasPaused?: boolean; pauseMessage?: string | null; userMessage?: string | null };
+}): string {
+  const where = [opts.computerName, opts.platform].filter(Boolean).join(', ');
+  const environment =
+    '\n\nEnvironment:\n' +
+    `- You are running directly on the user's own computer${where ? ` (${where})` : ''}, not on a remote or cloud machine. Commands and app control act on it immediately.\n` +
+    '- Do the work here yourself. Do not hand the user commands to paste when you can run them.';
+  const resume = opts.resume
+    ? '\n\n[Continuing this task]\n' +
+      (opts.resume.wasPaused ? `Previous pause reason: ${opts.resume.pauseMessage || 'paused'}\n` : '') +
+      `User follow-up: ${opts.resume.userMessage || 'Please continue.'}\n` +
+      'Continue from where the task stopped without repeating finished work.'
+    : '';
+  return `${opts.description}${environment}${resume}\n\nEnd with a short, clear Markdown summary of the outcome.`;
 }
 
 export async function buildCloudWorkerTaskPayload(

@@ -1823,6 +1823,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                       id: `task-${t.taskId}`,
                       kind: 'task',
                       taskId: t.taskId,
+                      ...(t.title ? { title: t.title } : {}),
                       description: t.description,
                       target: t.target,
                       status: mapTaskStatus(t.status),
@@ -2374,6 +2375,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                               afterCall={afterCall}
                               animate={shouldAnimate}
                               onClick={(t) => setPreviewTaskId(t.id)}
+                              onOpenTask={(t) => setSelectedTaskId(t.id)}
                             />
                           );
                         } else if (entry.kind === 'input_request' || entry.kind === 'mcp_request') {

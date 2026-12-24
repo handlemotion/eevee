@@ -24,6 +24,8 @@ import {
   MAX_SET_CLIPBOARD_CHARS,
   SET_CLIPBOARD_TOOL,
   SET_CLIPBOARD_TOOL_NAME,
+  cleanTaskTitle,
+  TASK_TITLE_GUIDANCE,
   toReplyTo,
   TV_CONTROL_CHAT_TOOL,
   TV_CONTROL_TOOL_NAME,
@@ -137,6 +139,7 @@ export interface UnifiedChatInput {
 
 export interface StartedTaskNotice {
   taskId: string;
+  title?: string;
   description: string;
   target: 'cloud' | 'computer';
   status: string;
@@ -486,6 +489,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
+          title: { type: 'string', description: TASK_TITLE_GUIDANCE },
           task: { type: 'string', description: 'Clear, self-contained instruction for the agent.' },
           target: {
             type: 'string',
@@ -499,7 +503,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           },
           urgency: { type: 'string', enum: ['routine', 'urgent', 'context_only'] },
         },
-        required: ['task'],
+        required: ['title', 'task'],
       }),
     },
     {
@@ -949,6 +953,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       if (name === 'delegate_task') {
         const description = typeof args.task === 'string' ? args.task.trim() : '';
         if (!description) return { error: 'task description is required' };
+        const title = cleanTaskTitle(args.title, description);
         const rawTarget: 'auto' | 'cloud' | 'computer' =
           args.target === 'computer' ? 'computer' : args.target === 'cloud' ? 'cloud' : 'auto';
         const inputNames = Array.isArray(args.inputNames)
@@ -983,6 +988,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           body: JSON.stringify({
             userId,
             description,
+            ...(title ? { title } : {}),
             target: requestedTarget,
             ...(computerId ? { computerId } : {}),
             ...(inputNames && inputNames.length > 0 ? { inputNames } : {}),
@@ -1001,6 +1007,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         if (taskId) {
           startedTasks.push({
             taskId,
+            ...(title ? { title } : {}),
             description,
             target: requestedTarget,
             status,

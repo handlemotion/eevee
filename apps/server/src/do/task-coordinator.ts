@@ -11,6 +11,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import {
+  cleanTaskTitle,
   deriveTaskTitle,
   parseTaskStream,
   type TaskPauseKind,
@@ -25,9 +26,12 @@ import {
 } from '../inputs/store.js';
 import { buildTaskMcpConfig } from '../mcp/store.js';
 import { CODEX_AUTH_SECRET } from '../openai/codex-sign-in.js';
+import { resolveProactiveModelAdapter } from '../proactive/model.js';
 import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import {
+  CLOUD_WORKER_CAPABILITY,
+  parseCapabilitiesList,
   resolveCloudTaskRunner,
   resolveCloudWorkerForUser,
   wakeFlyMachineIfConfigured,
@@ -45,6 +49,7 @@ import {
   trySetTaskPausedStatus,
   upsertTaskRuntimeState,
 } from '../tasks/runtime-state.js';
+import { generateTaskTitle } from '../tasks/title.js';
 import { openVaultForTask } from '../vault/store.js';
 
 const MAX_LIVE_TASKS = 3;
@@ -218,7 +223,8 @@ export class TaskCoordinator extends DurableObject<Env> {
     const urgency = input.urgency ?? 'routine';
     const model = input.model?.trim() || null;
     const description = input.description.trim();
-    const title = deriveTaskTitle(description, input.title);
+    const explicitTitle = cleanTaskTitle(input.title, description);
+    const title = deriveTaskTitle(description, explicitTitle);
 
     const insertTaskRow = async (dbTarget: 'cloud' | 'boat' | 'computer'): Promise<void> => {
       try {
@@ -279,6 +285,9 @@ export class TaskCoordinator extends DurableObject<Env> {
     }
 
     this.ctx.storage.sql.exec('insert into start_timestamps (ts) values (?)', now);
+    if (!explicitTitle) {
+      this.ctx.waitUntil(this.nameTask(input.userId, taskId, description, title).catch(() => {}));
+    }
 
     // Attach any recent chat-scoped secure inputs to this task.
     const attachedInputNames = await attachChatInputsToTask(
@@ -413,6 +422,24 @@ export class TaskCoordinator extends DurableObject<Env> {
     };
   }
 
+  /** Replaces the prompt-derived placeholder title, unless the runner has already set its own. */
+  private async nameTask(userId: string, taskId: string, description: string, placeholder: string): Promise<void> {
+    const row = await this.env.DB.prepare('select settings_json from user_settings where user_id = ?')
+      .bind(userId)
+      .first<{ settings_json: string }>()
+      .catch(() => null);
+    const settings = normalizeAccountSettings(parseSettingsJson(row?.settings_json));
+    const adapter = await resolveProactiveModelAdapter(this.env, userId, { settings });
+    const title = adapter ? await generateTaskTitle(adapter, description) : undefined;
+    if (!title) return;
+    const updated = await this.env.DB.prepare(
+      'update tasks set title = ? where id = ? and user_id = ? and title = ? returning status',
+    )
+      .bind(title, taskId, userId, placeholder)
+      .first<{ status: string }>();
+    if (updated) await broadcastTaskUpdated(this.env, userId, { taskId, status: updated.status });
+  }
+
   private async pauseTask(input: PauseTaskInput): Promise<{ status: number; body: Record<string, unknown> }> {
     const taskRow = await this.env.DB.prepare(
       'select id, user_id as userId, session_id as sessionId, status, stdout from tasks where id = ? and user_id = ?',
@@ -505,7 +532,7 @@ export class TaskCoordinator extends DurableObject<Env> {
 
   private async resumeTask(input: ResumeTaskInput): Promise<{ status: number; body: Record<string, unknown> }> {
     const taskRow = await this.env.DB.prepare(
-      'select id, user_id as userId, session_id as sessionId, status, target, runner, model from tasks where id = ? and user_id = ?',
+      'select id, user_id as userId, session_id as sessionId, status, target, computer_id as computerId, runner, model from tasks where id = ? and user_id = ?',
     )
       .bind(input.taskId, input.userId)
       .first<{
@@ -514,6 +541,7 @@ export class TaskCoordinator extends DurableObject<Env> {
         sessionId: string;
         status: string;
         target: string;
+        computerId: string | null;
         runner: string;
         model: string | null;
       }>();
@@ -535,7 +563,9 @@ export class TaskCoordinator extends DurableObject<Env> {
       };
     }
 
-    const liveCount = await this.liveCloudTaskCount(input.userId);
+    // Work on the user's own computer resumes there, never on Eevee's Machine.
+    const onUserComputer = taskRow.target === 'computer';
+    const liveCount = onUserComputer ? 0 : await this.liveCloudTaskCount(input.userId);
     if (liveCount >= MAX_LIVE_TASKS) {
       return {
         status: 429,
@@ -549,8 +579,10 @@ export class TaskCoordinator extends DurableObject<Env> {
     await attachChatInputsToTask(this.env, input.userId, input.taskId, input.inputNames).catch(() => []);
     const availableInputs = await listAvailableInputNames(this.env, input.userId, input.taskId).catch(() => []);
     const now = Date.now();
-    const cloudWorker = await resolveCloudWorkerForUser(this.env.DB, input.userId, now).catch(() => null);
-    if (!cloudWorker) {
+    const cloudWorker = onUserComputer
+      ? null
+      : await resolveCloudWorkerForUser(this.env.DB, input.userId, now).catch(() => null);
+    if (!onUserComputer && !cloudWorker) {
       return {
         status: 400,
         body: {
@@ -559,6 +591,10 @@ export class TaskCoordinator extends DurableObject<Env> {
         },
       };
     }
+
+    // Unpinned computer tasks are claimed by whichever desktop polls first. A session only exists where it ran.
+    const desktopId = onUserComputer ? await this.desktopComputerId(input.userId, taskRow.computerId) : null;
+    const resumeComputerId = cloudWorker?.id ?? desktopId;
 
     const wasPaused = effectiveStatus === 'paused';
     const userReply =
@@ -572,6 +608,7 @@ export class TaskCoordinator extends DurableObject<Env> {
       pauseKind: null,
       pauseInputRequestId: null,
       ...(wasPaused ? {} : { pauseMessage: null }),
+      ...(onUserComputer && !desktopId ? { runnerSessionId: null } : {}),
       resumeCount: (runtimeState?.resumeCount ?? 0) + 1,
       lastResumeMessage: userReply,
       resumedAt: now,
@@ -580,10 +617,10 @@ export class TaskCoordinator extends DurableObject<Env> {
     await this.env.DB.prepare(
       "update tasks set status = 'queued', computer_id = ?, error = null, finished_at = null, updated_at = ? where id = ? and user_id = ?",
     )
-      .bind(cloudWorker.id, now, input.taskId, input.userId)
+      .bind(resumeComputerId, now, input.taskId, input.userId)
       .run();
 
-    const flyWake = !cloudWorker.online
+    const flyWake = cloudWorker && !cloudWorker.online
       ? await wakeFlyMachineIfConfigured(this.env, input.userId)
       : { configured: false, woke: false };
 
@@ -591,13 +628,13 @@ export class TaskCoordinator extends DurableObject<Env> {
       "insert or replace into coordinator_meta (k, v) values ('user_id', ?)",
       input.userId,
     );
-    await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_FIRST_TICK_MS);
+    if (cloudWorker) await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_FIRST_TICK_MS);
 
     await appendTaskUpdate(this.env, input.userId, input.taskId, {
       kind: 'resumed',
       message: userReply,
       metadata: {
-        workerMode: 'vps',
+        workerMode: cloudWorker ? 'vps' : 'computer',
         inputCount: availableInputs.length,
         ...(flyWake.configured ? { flyWoke: flyWake.woke } : {}),
       },
@@ -616,11 +653,21 @@ export class TaskCoordinator extends DurableObject<Env> {
       body: {
         taskId: input.taskId,
         status: 'queued',
-        workerMode: 'vps',
-        computerId: cloudWorker.id,
+        workerMode: cloudWorker ? 'vps' : 'computer',
+        ...(resumeComputerId ? { computerId: resumeComputerId } : {}),
         ...(flyWake.configured ? { flyWoke: flyWake.woke } : {}),
       },
     };
+  }
+
+  /** The task's own computer, or null when it is gone or is really a cloud worker. */
+  private async desktopComputerId(userId: string, computerId: string | null): Promise<string | null> {
+    if (!computerId) return null;
+    const row = await this.env.DB.prepare('select capabilities from computers where id = ? and user_id = ?')
+      .bind(computerId, userId)
+      .first<{ capabilities: string | null }>();
+    if (!row || parseCapabilitiesList(row.capabilities).includes(CLOUD_WORKER_CAPABILITY)) return null;
+    return computerId;
   }
 
   private async completeTask(input: CompleteTaskInput): Promise<{ status: number; body: Record<string, unknown> }> {

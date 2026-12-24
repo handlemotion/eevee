@@ -15,6 +15,7 @@ import {
   OPENAI_VOICES,
   PLACES_REFLEX_TOOLS,
   SEND_CHAT_MESSAGE_TOOL,
+  TASK_TITLE_GUIDANCE,
   TIMER_REFLEX_TOOLS,
   DESKTOP_LOCAL_TOOLS_HINT,
   GET_CLIPBOARD_TOOL_NAME,
@@ -104,6 +105,7 @@ export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
   parameters: {
     type: 'object',
     properties: {
+      title: { type: 'string', description: TASK_TITLE_GUIDANCE },
       task: {
         type: 'string',
         description: 'Clear, self-contained internal instruction describing what should be accomplished.',
@@ -120,7 +122,7 @@ export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
         description: 'Optional urgency level (defaults to routine).',
       },
     },
-    required: ['task'],
+    required: ['title', 'task'],
   },
 };
 

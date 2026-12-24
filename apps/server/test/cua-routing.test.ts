@@ -12,7 +12,7 @@ test('DELEGATE_TASK_TOOL exposes target enum for computer vs cloud routing', () 
     properties?: Record<string, { type?: string; enum?: string[] }>;
     required?: string[];
   };
-  assert.deepEqual(params.required, ['task']);
+  assert.deepEqual(params.required, ['title', 'task']);
   assert.deepEqual(params.properties?.target?.enum, ['auto', 'computer', 'cloud']);
   assert.match(params.properties?.target?.type ?? '', /string/);
 });

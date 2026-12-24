@@ -78,6 +78,7 @@ import {
 import {
   CLOUD_WORKER_CAPABILITY,
   buildCloudWorkerTaskPayload,
+  buildDesktopTaskPrompt,
   createWorkerSessionToken,
   isFlyAutoWakeConfigured,
   parseCapabilitiesList,
@@ -2044,10 +2045,10 @@ app.get('/v1/computers/:id/poll', async (c) => {
     .run();
 
   const compRow = await c.env.DB.prepare(
-    'select capabilities from computers where id = ? and user_id = ?',
+    'select name, platform, capabilities from computers where id = ? and user_id = ?',
   )
     .bind(computerId, user.id)
-    .first<{ capabilities: string | null }>()
+    .first<{ name: string | null; platform: string | null; capabilities: string | null }>()
     .catch(() => null);
   const capabilities = parseCapabilitiesList(compRow?.capabilities);
   const isCloudWorker = capabilities.includes(CLOUD_WORKER_CAPABILITY);
@@ -2146,8 +2147,24 @@ app.get('/v1/computers/:id/poll', async (c) => {
       ? runtimeState.runnerSessionId.trim()
       : undefined;
 
+  const prompt = buildDesktopTaskPrompt({
+    description: candidate.description,
+    computerName: compRow?.name,
+    platform: compRow?.platform,
+    ...(runtimeState && runtimeState.resumeCount > 0
+      ? {
+          resume: {
+            wasPaused: Boolean(runtimeState.pauseMessage),
+            pauseMessage: runtimeState.pauseMessage,
+            userMessage: runtimeState.lastResumeMessage,
+          },
+        }
+      : {}),
+  });
+
   return c.json({
     task: candidate,
+    prompt,
     mcpConfig: taskMcp.config,
     claudeMcpConfigJson: buildClaudeMcpConfigJson(taskMcp.config),
     ...(Object.keys(desktopEnv).length > 0 ? { env: desktopEnv } : {}),
@@ -2939,6 +2956,7 @@ app.post('/v1/tools/call', async (c) => {
       body: JSON.stringify({
         userId: user.id,
         description,
+        ...(typeof toolInput.title === 'string' ? { title: toolInput.title } : {}),
         target,
         ...(computerId ? { computerId } : {}),
         sessionId,

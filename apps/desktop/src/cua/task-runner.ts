@@ -383,7 +383,7 @@ export class ComputerTaskRunner {
           });
 
           result = await agent.run({
-            task: task.description,
+            task: pollResponse.prompt?.trim() || task.description,
             ...(task.model ? { model: task.model } : {}),
             signal: controller.signal,
             onProgress: (progress) => {

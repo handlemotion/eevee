@@ -32,6 +32,7 @@ const TERMINAL_TASK_STATUSES = new Set<TaskStatus>(['completed', 'failed', 'canc
 
 export interface StartedTaskPayload {
   taskId: string;
+  title?: string;
   description: string;
   target: 'cloud' | 'computer';
   status: string;
@@ -75,6 +76,7 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
         clientActions?: unknown;
         startedTasks?: Array<{
           taskId?: unknown;
+          title?: unknown;
           description?: unknown;
           target?: unknown;
           status?: unknown;
@@ -112,6 +114,7 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
         if (typeof t?.taskId === 'string' && t.taskId.trim() && typeof t?.description === 'string') {
           startedTasks.push({
             taskId: t.taskId.trim(),
+            ...(typeof t.title === 'string' && t.title.trim() ? { title: t.title.trim() } : {}),
             description: t.description,
             target: t.target === 'computer' ? 'computer' : 'cloud',
             status: typeof t.status === 'string' ? t.status : 'provisioning',
@@ -771,6 +774,7 @@ export class ChatService {
               id: taskEntryId,
               kind: 'task',
               taskId: t.taskId,
+              ...(t.title ? { title: t.title } : {}),
               description: t.description,
               target: t.target,
               status: mapTaskStatus(t.status),
@@ -1185,6 +1189,7 @@ export class ChatService {
       return {
         ...entry,
         status,
+        ...(task.title ? { title: task.title } : {}),
         ...(task.stdout !== null && task.stdout !== undefined ? { output: task.stdout } : {}),
         ...(task.stderr !== null && task.stderr !== undefined ? { stderr: task.stderr } : {}),
         ...(task.error !== null && task.error !== undefined ? { error: task.error } : {}),
