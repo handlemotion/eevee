@@ -625,3 +625,61 @@ test('runUnifiedChatTurn surfaces inline SSE error objects instead of returning 
   assert.equal(result.ok, false);
   assert.match(result.error ?? '', /Service temporarily overloaded/);
 });
+
+test('runUnifiedChatTurn recovers from PROHIBITED_CONTENT caused by an older image in chat history', async () => {
+  const seenPayloads: Array<{ hasInlineData: boolean; turnCount: number }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes(':embedContent')) {
+      return new Response(JSON.stringify({ embedding: { values: [0.1, 0.2] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      contents?: Array<{ role: string; parts: Array<{ text?: string; inlineData?: unknown }> }>;
+    };
+    const contents = body.contents ?? [];
+    const hasInlineData = contents.some((c) => c.parts.some((p) => Boolean(p.inlineData)));
+    seenPayloads.push({ hasInlineData, turnCount: contents.length });
+
+    if (hasInlineData) {
+      const sse = `data: ${JSON.stringify({ promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } })}\n\n`;
+      return new Response(sse, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }
+
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'alive and here, what do you need?' }] } }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const result = await runUnifiedChatTurn({
+    env: makeStubEnv(),
+    userId: 'u1',
+    apiKey: 'test-key',
+    messages: [
+      {
+        role: 'user',
+        text: 'look at this earlier screenshot',
+        attachments: [{ mimeType: 'image/png', dataBase64: 'AAAA' }],
+      },
+      { role: 'model', text: 'got it' },
+      { role: 'user', text: 'u good?' },
+    ],
+    onTextDelta: () => {},
+    fetchImpl,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.reply, 'alive and here, what do you need?');
+  assert.equal(seenPayloads.length, 2);
+  assert.equal(seenPayloads[0]!.hasInlineData, true);
+  assert.equal(seenPayloads[1]!.hasInlineData, false);
+  assert.equal(seenPayloads[1]!.turnCount, 3);
+});

@@ -378,6 +378,69 @@ async function executeToolWithTimeout(
   }
 }
 
+function stripInlineDataFromContents(
+  contents: GeminiContent[],
+  keepLastTurnMedia: boolean,
+): GeminiContent[] {
+  const out: GeminiContent[] = [];
+  for (let i = 0; i < contents.length; i += 1) {
+    const turn = contents[i]!;
+    const isLast = i === contents.length - 1;
+    const parts =
+      keepLastTurnMedia && isLast
+        ? [...turn.parts]
+        : turn.parts.filter((p) => !p.inlineData);
+    if (parts.length > 0) {
+      out.push({ role: turn.role, parts });
+    }
+  }
+  while (out.length > 0 && out[0]!.role !== 'user') {
+    out.shift();
+  }
+  return out;
+}
+
+function buildBlockRecoveryStages(
+  contents: GeminiContent[],
+  systemInstruction: string,
+): Array<{ stage: string; contents: GeminiContent[]; systemInstruction: string; dropTools: boolean }> {
+  const stages: Array<{ stage: string; contents: GeminiContent[]; systemInstruction: string; dropTools: boolean }> = [];
+  const hasEarlierMedia = contents.slice(0, -1).some((c) => c.parts.some((p) => Boolean(p.inlineData)));
+  const hasAnyMedia = contents.some((c) => c.parts.some((p) => Boolean(p.inlineData)));
+
+  if (hasEarlierMedia) {
+    const stripped = stripInlineDataFromContents(contents, true);
+    if (stripped.length > 0) {
+      stages.push({ stage: 'strip_old_images', contents: stripped, systemInstruction, dropTools: false });
+    }
+  }
+
+  const textOnlyAll = hasAnyMedia ? stripInlineDataFromContents(contents, false) : contents;
+  if (textOnlyAll.length > 6) {
+    const recent = textOnlyAll.slice(-6);
+    while (recent.length > 0 && recent[0]!.role !== 'user') recent.shift();
+    if (recent.length > 0) {
+      stages.push({ stage: 'recent_6_text_only', contents: recent, systemInstruction, dropTools: false });
+    }
+  } else if (hasAnyMedia && textOnlyAll.length > 0) {
+    stages.push({ stage: 'all_text_only', contents: textOnlyAll, systemInstruction, dropTools: false });
+  }
+
+  const lastUser = [...textOnlyAll].reverse().find((c) => c.role === 'user');
+  if (lastUser) {
+    stages.push({ stage: 'latest_turn_only', contents: [lastUser], systemInstruction, dropTools: false });
+    stages.push({
+      stage: 'minimal_system_latest_turn',
+      contents: [lastUser],
+      systemInstruction:
+        'You are Eevee, a concise, casual, helpful personal assistant texting 1-on-1. Reply in plain text only, 1 to 2 short lines.',
+      dropTools: true,
+    });
+  }
+
+  return stages;
+}
+
 function extractVisibleText(parts: GeminiContentPart[]): string {
   return parts
     .filter((p) => p.thought !== true && typeof p.text === 'string')
@@ -790,7 +853,8 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
         );
 
       // Recover when Gemini returns HTTP 200 with zero visible text and zero tool calls
-      // (e.g. thought-only parts, MALFORMED_FUNCTION_CALL, or empty SSE on low thinking).
+      // (e.g. promptFeedback.blockReason=PROHIBITED_CONTENT from an older image/message in the
+      // 24-turn window, thought-only parts, MALFORMED_FUNCTION_CALL, or empty SSE on low thinking).
       if (functionCalls.length === 0 && extractVisibleText(modelParts) === '') {
         const firstFinish = candidate?.finishReason ?? null;
         const firstBlock = apiRes.data.promptFeedback?.blockReason ?? null;
@@ -813,64 +877,112 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
         const dropToolsForRetry =
           firstFinish === 'MALFORMED_FUNCTION_CALL' || firstFinish === 'UNEXPECTED_TOOL_CALL';
 
-        const retryRes = await callGenerateContent({
-          fetchImpl,
-          apiKey: input.apiKey,
-          model: activeModel,
-          thinkingLevel: retryThinking,
-          systemInstruction: input.systemInstruction,
-          contents: conversationContents,
-          tools: dropToolsForRetry ? undefined : tools,
-          signal: controller.signal,
-        });
-
-        if (retryRes.ok) {
-          const retryCandidate = retryRes.data.candidates?.[0];
-          const retryParts = retryCandidate?.content?.parts ?? [];
-          const retryFcs = retryParts
+        const tryApplyCandidate = (
+          res: { ok: true; data: GenerateContentResponse } | { ok: false; status: number; message: string },
+          stage: string,
+          usedModel: string,
+          usedThinking: ThinkingLevel | undefined,
+        ): boolean => {
+          if (!res.ok) return false;
+          const nextCandidate = res.data.candidates?.[0];
+          const nextParts = nextCandidate?.content?.parts ?? [];
+          const nextFcs = nextParts
             .map((p) => p.functionCall)
             .filter(
               (fc): fc is { name: string; args?: Record<string, unknown>; id?: string } =>
                 Boolean(fc && typeof fc.name === 'string' && fc.name.trim() !== ''),
             );
-          if (retryFcs.length > 0 || extractVisibleText(retryParts) !== '') {
-            apiRes = retryRes;
-            candidate = retryCandidate;
-            modelParts = retryParts;
-            functionCalls = retryFcs;
-            activeThinkingLevel = retryThinking;
+          if (nextFcs.length > 0 || extractVisibleText(nextParts) !== '') {
+            apiRes = res;
+            candidate = nextCandidate;
+            modelParts = nextParts;
+            functionCalls = nextFcs;
+            activeModel = usedModel;
+            activeThinkingLevel = usedThinking;
+            console.info(
+              '[edge-chat] empty_turn_recovered',
+              JSON.stringify({
+                stage,
+                model: usedModel,
+                thinkingLevel: usedThinking ?? null,
+                originalBlockReason: firstBlock,
+                originalFinishReason: firstFinish,
+              }),
+            );
+            return true;
           }
-        }
+          return false;
+        };
 
-        if (functionCalls.length === 0 && extractVisibleText(modelParts) === '' && !triedFallback) {
-          triedFallback = true;
-          const fbRes = await callGenerateContent({
+        let recovered = false;
+
+        if (firstBlock) {
+          // Prompt was blocked by Gemini safety/prohibited-content filter (often caused by an older
+          // image or turn still sitting in the 24-message window). Progressively strip old media
+          // and trim history so a single earlier turn can never brick the entire conversation.
+          const stages = buildBlockRecoveryStages(conversationContents, input.systemInstruction);
+          for (const s of stages) {
+            const stageRes = await callGenerateContent({
+              fetchImpl,
+              apiKey: input.apiKey,
+              model: activeModel,
+              thinkingLevel: retryThinking,
+              systemInstruction: s.systemInstruction,
+              contents: s.contents,
+              tools: s.dropTools ? undefined : tools,
+              signal: controller.signal,
+            });
+            if (tryApplyCandidate(stageRes, s.stage, activeModel, retryThinking)) {
+              conversationContents.splice(0, conversationContents.length, ...s.contents);
+              recovered = true;
+              break;
+            }
+            console.warn(
+              '[edge-chat] block_recovery_stage_failed',
+              JSON.stringify({
+                stage: s.stage,
+                model: activeModel,
+                ok: stageRes.ok,
+                blockReason: stageRes.ok ? (stageRes.data.promptFeedback?.blockReason ?? null) : null,
+                finishReason: stageRes.ok ? (stageRes.data.candidates?.[0]?.finishReason ?? null) : null,
+              }),
+            );
+          }
+        } else {
+          const retryRes = await callGenerateContent({
             fetchImpl,
             apiKey: input.apiKey,
-            model: fallbackModel,
+            model: activeModel,
+            thinkingLevel: retryThinking,
             systemInstruction: input.systemInstruction,
             contents: conversationContents,
             tools: dropToolsForRetry ? undefined : tools,
             signal: controller.signal,
           });
-          if (fbRes.ok) {
-            const fbCandidate = fbRes.data.candidates?.[0];
-            const fbParts = fbCandidate?.content?.parts ?? [];
-            const fbFcs = fbParts
-              .map((p) => p.functionCall)
-              .filter(
-                (fc): fc is { name: string; args?: Record<string, unknown>; id?: string } =>
-                  Boolean(fc && typeof fc.name === 'string' && fc.name.trim() !== ''),
-              );
-            if (fbFcs.length > 0 || extractVisibleText(fbParts) !== '') {
-              activeModel = fallbackModel;
-              activeThinkingLevel = undefined;
-              apiRes = fbRes;
-              candidate = fbCandidate;
-              modelParts = fbParts;
-              functionCalls = fbFcs;
-            }
-          }
+          recovered = tryApplyCandidate(retryRes, 'non_stream_retry', activeModel, retryThinking);
+        }
+
+        if (!recovered && !triedFallback) {
+          triedFallback = true;
+          const fallbackContents = firstBlock
+            ? (() => {
+                const textOnly = stripInlineDataFromContents(conversationContents, false);
+                const lastUser = [...textOnly].reverse().find((c) => c.role === 'user');
+                return lastUser ? [lastUser] : conversationContents;
+              })()
+            : conversationContents;
+          const fbRes = await callGenerateContent({
+            fetchImpl,
+            apiKey: input.apiKey,
+            model: fallbackModel,
+            systemInstruction: firstBlock
+              ? 'You are Eevee, a concise, casual, helpful personal assistant texting 1-on-1. Reply in plain text only, 1 to 2 short lines.'
+              : input.systemInstruction,
+            contents: fallbackContents,
+            tools: dropToolsForRetry || firstBlock ? undefined : tools,
+            signal: controller.signal,
+          });
+          tryApplyCandidate(fbRes, 'fallback_model', fallbackModel, undefined);
         }
       }
 
