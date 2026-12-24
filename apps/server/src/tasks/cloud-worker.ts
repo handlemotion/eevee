@@ -413,7 +413,7 @@ export interface FlyWakeResult {
 
 /**
  * Wakes a sleeping Fly.io Machine (`POST /v1/apps/:app/machines/:id/start`) so a
- * scale-to-zero persistent cloud worker boots in ~2-3s and claims the queued task.
+ * scale-to-zero persistent cloud worker boots in ~6s and claims the queued task.
  * Reads per-user secrets (`FLY_API_TOKEN`, `FLY_APP_NAME`, `FLY_MACHINE_ID`) first,
  * falling back to server-level env bindings.
  */
@@ -436,6 +436,7 @@ export async function wakeFlyMachineIfConfigured(
     return { configured: false, woke: false };
   }
 
+  const startedAt = Date.now();
   try {
     const res = await fetchImpl(
       `https://api.machines.dev/v1/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(machineId)}/start`,
@@ -447,6 +448,7 @@ export async function wakeFlyMachineIfConfigured(
         },
       },
     );
+    console.log(`[fly-wake] start -> ${res.status} in ${Date.now() - startedAt}ms`);
     return {
       configured: true,
       woke: res.ok,
