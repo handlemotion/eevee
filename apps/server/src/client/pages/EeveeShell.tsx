@@ -2344,9 +2344,9 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                         const divider = newSession ? (
                           <div
                             key={`divider-${entry.id}`}
-                            className={`chat-row flex justify-center pb-3 text-[12px] text-[var(--muted)] tabular-nums select-none ${
-                              !prev ? 'pt-1' : prev.kind === 'call' ? 'pt-2' : 'pt-8'
-                            }`}
+                            className={`chat-row flex justify-center text-[12px] text-[var(--muted)] tabular-nums select-none ${
+                              !prev ? 'pt-1' : 'pt-6'
+                            } ${entry.kind === 'call' ? 'pb-0' : 'pb-6'}`}
                           >
                             {formatSessionDivider(at)}
                           </div>

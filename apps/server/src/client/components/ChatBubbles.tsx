@@ -842,8 +842,8 @@ export const CallBubble = memo(function CallBubble({
     <div
       title={tooltip}
       className={`chat-row flex items-center justify-center gap-1.5 text-[12.5px] text-[var(--muted)] select-none ${
-        afterDivider ? 'pt-0' : 'pt-6'
-      } ${beforeDivider ? 'pb-2' : 'pb-6'}`}
+        afterDivider ? 'pt-1.5' : 'pt-6'
+      } ${beforeDivider ? 'pb-0' : 'pb-6'}`}
     >
       {isLive ? (
         <StatusDot tone="connected" />

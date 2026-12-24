@@ -89,6 +89,16 @@ export const MESSAGE_BUBBLE = { paddingX: 16, paddingY: 14, borderRadius: 24 } a
 /** Space above a message: tight after one from the same sender, wider when the speaker changes. */
 export const MESSAGE_GAP = { sameSender: 8, newSender: 20 } as const;
 
+/** Vertical rhythm around centered session dividers and voice call rows. */
+export const TIMELINE_GAP = {
+  /** Space above and below a session divider or call row. */
+  outer: 24,
+  /** Space above the very first session divider at the top of the chat. */
+  firstDividerTop: 4,
+  /** Tight gap between a session divider and a call row that starts that session. */
+  dividerToCall: 6,
+} as const;
+
 /**
  * The task pill in the chat. Insets run from the pill's outer edge to the mark, so the mark has
  * the same space on its left as above and below it: (height - mark) / 2.

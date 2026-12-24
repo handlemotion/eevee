@@ -65,6 +65,8 @@ export interface TimelineRow {
   isRun: boolean;
   /** Directly under a divider or a call row, which bring their own spacing. */
   flushTop: boolean;
+  /** The next row starts a new conversation (gets a session divider). */
+  beforeDivider: boolean;
   isFirst: boolean;
   /** How this reply connects to what sits above it: curved line from adjacent, dimmed quote + line, or none. */
   replyLink: ReplyConnectorMode;
@@ -219,8 +221,11 @@ export function toRows(items: TimelineItem[]): TimelineRow[] {
 
   return items.map((item, index) => {
     const prev = items[index - 1];
+    const next = items[index + 1];
     const prevEnd = prev?.kind === 'call' ? prev.endedAt : prev?.at;
+    const itemEnd = item.kind === 'call' ? item.endedAt : item.at;
     const newSession = prevEnd === undefined || item.at - prevEnd >= SESSION_GAP_MS;
+    const beforeDivider = next !== undefined && next.at - itemEnd >= SESSION_GAP_MS;
     const replyTo = replyOf(item);
     const prevMsg = prev && (prev.kind === 'user' || prev.kind === 'assistant') ? prev : undefined;
     const replyLink: ReplyConnectorMode = replyTo ? replyConnectorMode(prevMsg, { id: item.id, replyTo }) : 'none';
@@ -242,6 +247,7 @@ export function toRows(items: TimelineItem[]): TimelineRow[] {
       dividerAt: newSession ? item.at : null,
       isRun: !newSession && prev !== undefined && side(prev) === side(item),
       flushTop: newSession || prev?.kind === 'call',
+      beforeDivider,
       isFirst: index === 0,
       replyLink,
       replyParentSide,

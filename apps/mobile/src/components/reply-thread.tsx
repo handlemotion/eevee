@@ -3,6 +3,7 @@ import {
   formatSessionDivider,
   MESSAGE_GAP,
   SESSION_GAP_MS,
+  TIMELINE_GAP,
   type ReplyTo,
 } from '@eevee/shared';
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
@@ -181,7 +182,7 @@ export function ReplyThreadOverlay({
               return (
                 <View key={entry.id}>
                   {showDivider ? (
-                    <Txt size={12.5} color="muted" style={{ textAlign: 'center', paddingTop: 24, paddingBottom: 10 }}>
+                    <Txt size={12.5} color="muted" style={{ textAlign: 'center', paddingVertical: TIMELINE_GAP.outer }}>
                       {formatSessionDivider(entry.at)}
                     </Txt>
                   ) : null}
