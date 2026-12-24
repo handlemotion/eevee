@@ -18,6 +18,8 @@ import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { postEeveeChatMessage, type ChatFileAttachment, type ChatImageAttachment } from './notify.js';
 
 const SYNTHESIS_TIMEOUT_MS = 8_000;
+/** Room for the model's thinking, which counts against the limit too. The prompt keeps the message itself short. */
+const MAX_REPLY_TOKENS = 2_048;
 const RECENT_CHAT_HISTORY_LIMIT = 8;
 const MAX_FALLBACK_CHARS = 2_400;
 const MAX_RAW_RESULT_CHARS = 6_000;
@@ -232,7 +234,7 @@ async function callGeminiCompletion(input: {
   const doFetch = input.fetchImpl;
   const generationConfig: Record<string, unknown> = {
     temperature: 0.3,
-    maxOutputTokens: 360,
+    maxOutputTokens: MAX_REPLY_TOKENS,
   };
   const lower = input.model.toLowerCase();
   if (input.thinkingLevel && (lower.includes('helium') || lower.includes('gemini-3') || lower.includes('gemini-2.5'))) {
@@ -259,8 +261,10 @@ async function callGeminiCompletion(input: {
     return { ok: false, status: res.status, text: '' };
   }
   const payload = (await res.json().catch(() => null)) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+    candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
   } | null;
+  // A reply that hit the limit stops mid-sentence: never send it, let the caller fall back.
+  if (payload?.candidates?.[0]?.finishReason === 'MAX_TOKENS') return { ok: true, status: res.status, text: '' };
   const parts = payload?.candidates?.[0]?.content?.parts ?? [];
   const text = parts
     .filter((p) => p.thought !== true && typeof p.text === 'string')

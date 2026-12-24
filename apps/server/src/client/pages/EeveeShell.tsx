@@ -439,6 +439,23 @@ function isAssistantTimelineItem(item: TimelineItem | undefined): boolean {
  * converting MCP connect messages into single-message cards, and interleaving
  * task pills and secure input request cards chronologically as assistant-side rows.
  */
+type CloudMetaById = ReadonlyMap<string, NonNullable<SyncedChatMessage['meta']>>;
+
+/** Fills in what the desktop app's own copy of a message lacks. */
+function withCloudMeta(entries: AnyChatEntry[], metaById: CloudMetaById): AnyChatEntry[] {
+  if (metaById.size === 0) return entries;
+  return entries.map((entry) => {
+    if (entry.kind !== 'user' && entry.kind !== 'assistant') return entry;
+    const meta = metaById.get(entry.id);
+    if (!meta) return entry;
+    const replyTo = entry.replyTo ?? meta.replyTo;
+    const quote = replyTo ? { replyTo } : {};
+    if (entry.kind === 'assistant') return { ...entry, meta: { ...meta, ...entry.meta }, ...quote };
+    const images = entry.images ?? meta.images;
+    return { ...entry, ...(images ? { images } : {}), ...quote };
+  });
+}
+
 function buildTimelineItems(
   entries: AnyChatEntry[],
   tasks: readonly TaskChatEntry[],
@@ -605,6 +622,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
   const [desktopUser, setDesktopUser] = useState<SessionUser | null>(null);
   const [desktopCloudTasks, setDesktopCloudTasks] = useState<TaskChatEntry[]>([]);
+  const [desktopCloudMeta, setDesktopCloudMeta] = useState<CloudMetaById>(new Map());
   const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
   const [signingInCloud, setSigningInCloud] = useState(false);
 
@@ -738,9 +756,13 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     });
   }, [chatState.entries, desktopCloudTasks, isDesktop]);
 
+  const chatEntries = useMemo(
+    () => (bridge ? withCloudMeta(chatState.entries, desktopCloudMeta) : chatState.entries),
+    [bridge, chatState.entries, desktopCloudMeta],
+  );
   const conversation = useMemo(
-    () => buildTimelineItems(chatState.entries, tasks, inputRequests, hasMoreMessages),
-    [chatState.entries, tasks, inputRequests, hasMoreMessages],
+    () => buildTimelineItems(chatEntries, tasks, inputRequests, hasMoreMessages),
+    [chatEntries, tasks, inputRequests, hasMoreMessages],
   );
 
   const threadMeta = useMemo(() => {
@@ -1166,6 +1188,25 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
   }, [bridge, desktopUser]);
+
+  // Desktop apps up to 0.17 drop a synced message's images, files, cards and quote, so read those from the
+  // server whenever a message arrives. Eevee's screenshots then show without waiting for an app update.
+  const newestMessageId = bridge
+    ? chatState.entries.filter((e) => e.kind === 'user' || e.kind === 'assistant').at(-1)?.id
+    : undefined;
+  useEffect(() => {
+    if (!bridge || !desktopUser || !newestMessageId) return;
+    let cancelled = false;
+    void api<{ messages?: SyncedChatMessage[] }>('/v1/chat/messages?limit=200')
+      .then((res) => {
+        if (cancelled) return;
+        setDesktopCloudMeta(new Map((res.messages ?? []).flatMap((m) => (m.meta ? [[m.id, m.meta] as const] : []))));
+      })
+      .catch(() => undefined); // The next message tries again.
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, desktopUser, newestMessageId]);
 
   // Web mode: load synced chat history + cloud tasks from D1 and subscribe to live updates
   const webDeviceIdRef = useRef<string>('');

@@ -192,6 +192,28 @@ test('reportTaskCompletionToChat persists and broadcasts a synthesized Gemini re
   assert.equal(upserts.length, 1);
 });
 
+test('a reply cut off by the token limit is never sent', async () => {
+  const { sqlite, env } = createTestEnv({ geminiApiKey: 'test-gemini-key' });
+  const out = await reportTaskCompletionToChat({
+    env,
+    userId: 'user-1',
+    taskId: 'task-water',
+    status: 'completed',
+    previousStatus: 'running',
+    description: 'Check the water bill',
+    result: 'You owe $265 in total: $134 overdue for 5/2026 and $131 for 6/2026.',
+    fetchImpl: async () =>
+      Response.json({
+        candidates: [
+          { finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'not fully paid, you owe $265 MXN total ($134 overdue for' }] } },
+        ],
+      }),
+  });
+  assert.equal(out.mode, 'fallback');
+  const { text } = sqlite.prepare("select text from chat_messages where id = 'task-complete:task-water'").get() as { text: string };
+  assert.match(text, /\$131 for 6\/2026/);
+});
+
 test('reportTaskCompletionToChat falls back cleanly without API keys and flattens markdown tables', async () => {
   const { sqlite, env, broadcasted } = createTestEnv();
 

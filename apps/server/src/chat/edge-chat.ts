@@ -893,7 +893,7 @@ export async function runEdgeWebSearch(
         'Search the web and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Plain text only.',
       contents: [{ role: 'user', parts: [{ text: cleaned }] }],
       tools: [{ google_search: {} }],
-      maxOutputTokens: 320,
+      maxOutputTokens: 2_048,
       signal: controller.signal,
     });
 
@@ -908,7 +908,7 @@ export async function runEdgeWebSearch(
           'Search the web and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Plain text only.',
         contents: [{ role: 'user', parts: [{ text: cleaned }] }],
         tools: [{ google_search: {} }],
-        maxOutputTokens: 320,
+        maxOutputTokens: 2_048,
         signal: controller.signal,
       });
     }
