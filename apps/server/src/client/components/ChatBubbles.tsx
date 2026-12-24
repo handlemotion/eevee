@@ -5,6 +5,7 @@ import {
   deriveTaskTitle,
   formatClock,
   formatDuration,
+  ARCHIVE_ART,
   describeChatFile,
   formatMonthDay,
   isMarkdownFile,
@@ -23,7 +24,7 @@ import {
   type TaskStep,
   type TaskUpdateItem,
 } from '@eevee/shared';
-import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent, useId } from 'react';
 import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { hasLastFrame } from '../lib/live-screen.js';
@@ -157,8 +158,33 @@ function DocumentPagePeek({ tone }: { tone: FilePageTone }) {
   );
 }
 
+function ArchiveFolder() {
+  const id = useId();
+  return (
+    <svg
+      aria-hidden="true"
+      width={ARCHIVE_ART.width}
+      height={ARCHIVE_ART.height}
+      viewBox={`0 0 ${ARCHIVE_ART.width} ${ARCHIVE_ART.height}`}
+      className="my-0.5 shrink-0"
+    >
+      <defs>
+        {Object.entries(ARCHIVE_ART.gradients).map(([name, { from, to }]) => (
+          <linearGradient key={name} id={`${id}-${name}`} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor={from} />
+            <stop offset="1" stopColor={to} />
+          </linearGradient>
+        ))}
+      </defs>
+      {ARCHIVE_ART.shapes.map(({ d, fill }) => (
+        <path key={d} d={d} fill={fill in ARCHIVE_ART.gradients ? `url(#${id}-${fill})` : fill} />
+      ))}
+    </svg>
+  );
+}
+
 function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
-  const { title: displayTitle, meta: metaText, page } = describeChatFile(file);
+  const { title: displayTitle, meta: metaText, page, archive } = describeChatFile(file);
   const rawUrl =
     file.url && /^https?:\/\//i.test(file.url)
       ? file.url
@@ -176,6 +202,8 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
     >
       {page ? (
         <DocumentPagePeek tone={page} />
+      ) : archive ? (
+        <ArchiveFolder />
       ) : (
         <span
           aria-hidden="true"

@@ -1,4 +1,5 @@
 import {
+  ARCHIVE_ART,
   artifactText,
   CHAT_CARD_PHONE_MAX_WIDTH,
   describeChatFile,
@@ -14,6 +15,7 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
+import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { api, API_URL, authHeaders, errorMessage } from '@/api/client';
 import { useToast } from '@/providers/toast';
 import { fonts, useTheme } from '@/theme';
@@ -111,6 +113,29 @@ const PAGE_TONES: Record<FilePageTone, { light: string; dark: string }> = {
   neutral: { light: 'rgba(0,0,0,0.32)', dark: 'rgba(255,255,255,0.4)' },
 };
 
+function ArchiveFolder() {
+  return (
+    <Svg
+      width={ARCHIVE_ART.width}
+      height={ARCHIVE_ART.height}
+      viewBox={`0 0 ${ARCHIVE_ART.width} ${ARCHIVE_ART.height}`}
+      style={{ marginVertical: 2 }}
+    >
+      <Defs>
+        {Object.entries(ARCHIVE_ART.gradients).map(([name, { from, to }]) => (
+          <LinearGradient key={name} id={name} x1="0" y1="0" x2="1" y2="1">
+            <Stop offset="0" stopColor={from} />
+            <Stop offset="1" stopColor={to} />
+          </LinearGradient>
+        ))}
+      </Defs>
+      {ARCHIVE_ART.shapes.map(({ d, fill }) => (
+        <Path key={d} d={d} fill={fill in ARCHIVE_ART.gradients ? `url(#${fill})` : fill} />
+      ))}
+    </Svg>
+  );
+}
+
 /** A file Eevee sent: a markdown file shows its first lines, any other file is a compact row. Downloads with auth headers and opens QuickLook / Share sheet. */
 export function ChatFile({ file }: { file: ChatFileAttachment }) {
   const { colors, scheme } = useTheme();
@@ -119,7 +144,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
   const [pressed, setPressed] = useState(false);
   const markdown = useMarkdownText(file);
 
-  const { title: displayTitle, meta: metaText, page } = describeChatFile(file);
+  const { title: displayTitle, meta: metaText, page, archive } = describeChatFile(file);
   const line = scheme === 'dark' ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.13)';
 
   const openFile = async () => {
@@ -229,6 +254,8 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
           <View style={{ height: 2, width: '100%', borderRadius: 1, backgroundColor: line }} />
           <View style={{ height: 2, width: '78%', borderRadius: 1, backgroundColor: line }} />
         </View>
+      ) : archive ? (
+        <ArchiveFolder />
       ) : (
         <View
           style={{

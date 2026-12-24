@@ -24,8 +24,8 @@ test('a logo is never borrowed from a registry or a shared host', () => {
 });
 
 test('documents get a page and a readable type; other files do not', () => {
-  assert.deepEqual(describeChatFile({ title: 'Notes.md', mimeType: 'text/plain', sizeBytes: 2048 }), { title: 'Notes', meta: 'MD · 2 KB', page: 'neutral' });
+  assert.deepEqual(describeChatFile({ title: 'Notes.md', mimeType: 'text/plain', sizeBytes: 2048 }), { title: 'Notes', meta: 'MD · 2 KB', page: 'neutral', archive: false });
   assert.equal(describeChatFile({ title: 'Receipt: 5/2026', mimeType: 'text/plain' }).meta, 'TXT');
   assert.equal(describeChatFile({ title: 'Contract.docx', mimeType: 'application/octet-stream' }).page, 'blue');
-  assert.deepEqual(describeChatFile({ title: 'Photos.zip', mimeType: 'application/zip' }), { title: 'Photos.zip', meta: 'ZIP', page: null });
+  assert.deepEqual(describeChatFile({ title: 'Photos.zip', mimeType: 'application/zip' }), { title: 'Photos', meta: 'ZIP', page: null, archive: true });
 });
