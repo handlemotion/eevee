@@ -8,6 +8,7 @@
 - Scheduled check-ins and watches are **hidden internal plumbing** managed by Eevee through its tools—never expose them as a separate UI list or dashboard.
 - Phones (the iPhone app and phone browsers) never show the time beside a bubble. Holding a message lifts it and opens a menu with its date and time, Reply and Copy.
 - Inline chat cards (MCP connect, secure inputs, payment approvals, paused tasks, confirmations, files) fill the chat's width on phones (up to `CHAT_CARD_PHONE_MAX_WIDTH`) and are `380px` wide at most on larger screens.
+- Images in the chat are exactly as wide as those cards (`CHAT_IMAGE_MAX_HEIGHT` cuts tall ones), and a markdown file is a card with its title over a fading preview (`MARKDOWN_CARD`).
 - A card is the whole message: Eevee never posts a bubble that repeats what a secure input or payment card says (the phone gets a push instead).
 - Secure cards are only for secrets (passwords, card numbers, keys, one-time codes). Emails, phone numbers, addresses and CAPTCHA letters are asked for in a normal chat message (`plainChatInputReason` in `packages/shared/src/inputs.ts` rejects them), and only real secrets offer Save to Vault.
 - A question Eevee asks mid-task is one plain message, answered in the chat: no paused-task card under it.
