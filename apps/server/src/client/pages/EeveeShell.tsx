@@ -504,6 +504,18 @@ function buildTimelineItems(
       continue;
     }
 
+    if (
+      entry.kind === 'assistant' &&
+      !entry.streaming &&
+      !entry.error &&
+      !entry.text.trim() &&
+      !(entry.meta?.images?.length) &&
+      !(entry.meta?.files?.length) &&
+      !(entry.meta?.links?.length)
+    ) {
+      continue;
+    }
+
     if (entry.source === 'voice' && !(entry.kind === 'assistant' && entry.error)) {
       const turn: CallTranscriptTurn = {
         source: entry.kind === 'user' ? 'user' : 'model',
@@ -1898,21 +1910,24 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               ...(attachedLinks.length > 0 ? { links: attachedLinks } : {}),
             }
           : undefined;
+      const hasAssistantContent = Boolean(accumulated.trim() || attachedLinks.length > 0);
       setChatState((prev) => ({
         ...prev,
         streamingEntryId: prev.streamingEntryId === assistantId ? null : prev.streamingEntryId,
-        entries: prev.entries.map((entry) =>
-          entry.id === assistantId && entry.kind === 'assistant'
-            ? {
-                ...entry,
-                text: accumulated,
-                at: replyAt,
-                streaming: false,
-                ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
-                ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
-              }
-            : entry,
-        ),
+        entries: hasAssistantContent
+          ? prev.entries.map((entry) =>
+              entry.id === assistantId && entry.kind === 'assistant'
+                ? {
+                    ...entry,
+                    text: accumulated,
+                    at: replyAt,
+                    streaming: false,
+                    ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
+                    ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
+                  }
+                : entry,
+            )
+          : prev.entries.filter((entry) => entry.id !== assistantId),
       }));
 
       // The images only go up again if the first save failed.

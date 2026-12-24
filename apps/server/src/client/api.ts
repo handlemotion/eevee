@@ -424,6 +424,7 @@ export function parseGeminiSseChunk(buffer: string): {
   links: ChatLinkAttachment[];
   replyTo?: ReplyTo;
   clientActions: DesktopClientAction[];
+  errorMessage?: string;
   remainder: string;
 } {
   const normalized = buffer.replace(/\r\n/g, '\n');
@@ -436,6 +437,7 @@ export function parseGeminiSseChunk(buffer: string): {
   const links: ChatLinkAttachment[] = [];
   let replyTo: ReplyTo | undefined;
   const clientActions: DesktopClientAction[] = [];
+  let errorMessage: string | undefined;
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -445,6 +447,8 @@ export function parseGeminiSseChunk(buffer: string): {
 
     try {
       const parsed = JSON.parse(data) as {
+        error?: unknown;
+        message?: unknown;
         candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }>;
         eeveeMeta?: {
           startedTasks?: Array<{
@@ -461,6 +465,15 @@ export function parseGeminiSseChunk(buffer: string): {
           clientActions?: unknown;
         };
       };
+      if (parsed.error) {
+        const msg =
+          typeof parsed.message === 'string' && parsed.message.trim()
+            ? parsed.message.trim()
+            : typeof parsed.error === 'string' && parsed.error.trim()
+              ? parsed.error.trim()
+              : 'Chat stream failed.';
+        errorMessage = msg;
+      }
       const parts = parsed.candidates?.[0]?.content?.parts;
       if (Array.isArray(parts)) {
         for (const part of parts) {
@@ -508,7 +521,17 @@ export function parseGeminiSseChunk(buffer: string): {
     }
   }
 
-  return { textDelta, startedTasks, inputRequests, mcpRequests, links, ...(replyTo ? { replyTo } : {}), clientActions, remainder };
+  return {
+    textDelta,
+    startedTasks,
+    inputRequests,
+    mcpRequests,
+    links,
+    ...(replyTo ? { replyTo } : {}),
+    clientActions,
+    ...(errorMessage ? { errorMessage } : {}),
+    remainder,
+  };
 }
 
 export async function streamWebChat(
@@ -573,6 +596,9 @@ export async function streamWebChat(
       buffer += decoder.decode(value, { stream: true });
       const parsed = parseGeminiSseChunk(buffer);
       buffer = parsed.remainder;
+      if (parsed.errorMessage) {
+        throw new Error(parsed.errorMessage);
+      }
       const hasMeta =
         parsed.startedTasks.length > 0 ||
         parsed.inputRequests.length > 0 ||
@@ -599,6 +625,9 @@ export async function streamWebChat(
     buffer += decoder.decode();
     if (buffer.trim()) {
       const parsed = parseGeminiSseChunk(`${buffer}\n`);
+      if (parsed.errorMessage) {
+        throw new Error(parsed.errorMessage);
+      }
       const hasMeta =
         parsed.startedTasks.length > 0 ||
         parsed.inputRequests.length > 0 ||

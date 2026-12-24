@@ -543,3 +543,85 @@ test('runUnifiedChatTurn keeps delegate_task target=auto on cloud even when a de
   assert.equal(result.startedTasks.length, 1);
   assert.equal(result.startedTasks[0]!.target, 'cloud');
 });
+
+test('runUnifiedChatTurn recovers when gemini-helium stream returns thought-only or empty parts on low thinking', async () => {
+  const calls: Array<{ url: string; thinkingLevel?: string }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes(':embedContent')) {
+      return new Response(JSON.stringify({ embedding: { values: [0.1, 0.2] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+    };
+    calls.push({ url, thinkingLevel: body.generationConfig?.thinkingConfig?.thinkingLevel });
+
+    if (calls.length === 1) {
+      // Simulate HTTP 200 SSE stream with only a thought part and zero visible text.
+      const sse = `data: ${JSON.stringify({
+        candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'thinking...' }] }, finishReason: 'STOP' }],
+      })}\n\n`;
+      return new Response(sse, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }
+
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'yeah im here, what do you need?' }] } }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const deltas: string[] = [];
+  const result = await runUnifiedChatTurn({
+    env: makeStubEnv(),
+    userId: 'u1',
+    apiKey: 'test-key',
+    messages: [{ role: 'user', text: 'u good?' }],
+    onTextDelta: (d) => deltas.push(d),
+    fetchImpl,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.reply, 'yeah im here, what do you need?');
+  assert.equal(calls.length, 2);
+  assert.match(calls[0]!.url, /:streamGenerateContent\?alt=sse$/);
+  assert.equal(calls[0]!.thinkingLevel, 'low');
+  assert.match(calls[1]!.url, /:generateContent$/);
+  assert.equal(calls[1]!.thinkingLevel, 'medium');
+});
+
+test('runUnifiedChatTurn surfaces inline SSE error objects instead of returning empty ok', async () => {
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes(':embedContent')) {
+      return new Response(JSON.stringify({ embedding: { values: [0.1, 0.2] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    const sse = `data: ${JSON.stringify({ error: { code: 503, message: 'Service temporarily overloaded' } })}\n\n`;
+    return new Response(sse, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  };
+
+  const result = await runUnifiedChatTurn({
+    env: makeStubEnv(),
+    userId: 'u1',
+    apiKey: 'test-key',
+    messages: [{ role: 'user', text: 'u good?' }],
+    onTextDelta: () => {},
+    fetchImpl,
+  });
+
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? '', /Service temporarily overloaded/);
+});

@@ -1115,6 +1115,9 @@ export const AssistantBubble = memo(function AssistantBubble({
   );
 
   const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
+  if (!hasTextBubble && images.length === 0 && files.length === 0 && links.length === 0) {
+    return null;
+  }
   const topClass = replyLink === 'adjacent' ? 'mt-0' : afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5';
 
   return (

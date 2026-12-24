@@ -3552,6 +3552,7 @@ app.post('/v1/chat/stream', async (c) => {
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
+      const startedAt = Date.now();
       let streamedChars = 0;
       const sendData = (obj: Record<string, unknown>) => {
         controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
@@ -3582,7 +3583,24 @@ app.post('/v1/chat/stream', async (c) => {
           waitUntil: (p) => scheduleWaitUntil(c, p),
         });
 
+        const telemetry = {
+          modelUsed: result.modelUsed,
+          thinkingLevel: result.thinkingLevel,
+          ok: result.ok,
+          replyChars: result.reply.length,
+          streamedChars,
+          roundsUsed: result.roundsUsed,
+          toolCallsUsed: result.toolCallsUsed,
+          linksCount: result.links?.length ?? 0,
+          tasksCount: result.startedTasks.length,
+          inputRequestsCount: result.inputRequests.length,
+          mcpRequestsCount: result.mcpRequests?.length ?? 0,
+          durationMs: Date.now() - startedAt,
+          ...(result.error ? { error: result.error } : {}),
+        };
+
         if (!result.ok) {
+          console.error('[chat/stream] failed', JSON.stringify(telemetry));
           sendData({
             error: 'upstream_error',
             message: result.error ?? 'Chat agent failed.',
@@ -3595,6 +3613,25 @@ app.post('/v1/chat/stream', async (c) => {
           controller.close();
           return;
         }
+
+        const hasVisibleOutcome =
+          streamedChars > 0 ||
+          result.reply.trim().length > 0 ||
+          (result.links?.length ?? 0) > 0 ||
+          result.startedTasks.length > 0 ||
+          result.inputRequests.length > 0 ||
+          (result.mcpRequests?.length ?? 0) > 0;
+        if (!hasVisibleOutcome) {
+          console.error('[chat/stream] empty_reply', JSON.stringify(telemetry));
+          sendData({
+            error: 'empty_reply',
+            message: 'Model returned an empty response. Try again.',
+          });
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+          return;
+        }
+        console.info('[chat/stream] done', JSON.stringify(telemetry));
 
         const finalPayload: Record<string, unknown> = {
           ...(streamedChars === 0 && result.reply

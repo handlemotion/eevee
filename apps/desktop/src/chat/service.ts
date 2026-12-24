@@ -47,6 +47,7 @@ export interface ParsedSseResult {
   startedTasks: StartedTaskPayload[];
   links: ChatLinkAttachment[];
   clientActions: DesktopClientAction[];
+  errorMessage?: string;
   remainder: string;
 }
 
@@ -64,6 +65,7 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
   const startedTasks: StartedTaskPayload[] = [];
   const links: ChatLinkAttachment[] = [];
   const clientActions: DesktopClientAction[] = [];
+  let errorMessage: string | undefined;
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -72,6 +74,8 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
     if (!data || data === '[DONE]') continue;
 
     let parsed: {
+      error?: unknown;
+      message?: unknown;
       candidates?: Array<{
         content?: { parts?: Array<{ text?: unknown }> };
         groundingMetadata?: { webSearchQueries?: unknown };
@@ -93,6 +97,15 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
       parsed = JSON.parse(data);
     } catch {
       continue;
+    }
+
+    if (parsed.error) {
+      errorMessage =
+        typeof parsed.message === 'string' && parsed.message.trim()
+          ? parsed.message.trim()
+          : typeof parsed.error === 'string' && parsed.error.trim()
+            ? parsed.error.trim()
+            : 'Chat stream failed.';
     }
 
     const candidate = parsed.candidates?.[0];
@@ -132,7 +145,15 @@ export function parseGeminiSseChunk(buffer: string): ParsedSseResult {
     clientActions.push(...parseDesktopClientActions(parsed.eeveeMeta?.clientActions));
   }
 
-  return { textDelta, searchQueries, startedTasks, links, clientActions, remainder };
+  return {
+    textDelta,
+    searchQueries,
+    startedTasks,
+    links,
+    clientActions,
+    ...(errorMessage ? { errorMessage } : {}),
+    remainder,
+  };
 }
 
 function mapTaskStatus(raw: string): TaskStatus {
@@ -869,17 +890,21 @@ export class ChatService {
         return;
       }
 
-      this.deps.chatStore.update(assistantId, (entry) =>
-        entry.kind === 'assistant'
-          ? {
-              ...entry,
-              text: accumulatedText || entry.text,
-              streaming: false,
-              ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
-              ...(traces.length > 0 ? { traces: [...traces] } : {}),
-            }
-          : entry,
-      );
+      if (!accumulatedText.trim() && attachedLinks.length === 0 && traces.length === 0) {
+        this.deps.chatStore.remove(assistantId);
+      } else {
+        this.deps.chatStore.update(assistantId, (entry) =>
+          entry.kind === 'assistant'
+            ? {
+                ...entry,
+                text: accumulatedText || entry.text,
+                streaming: false,
+                ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
+                ...(traces.length > 0 ? { traces: [...traces] } : {}),
+              }
+            : entry,
+        );
+      }
 
       // Best-effort async reflection into cross-device memory & synced chat history when signed in.
       if (cloudSession !== undefined && (accumulatedText.trim() !== '' || attachedLinks.length > 0)) {
@@ -1317,6 +1342,9 @@ export async function readGeminiSseStream(
       buffer += decoder.decode(value, { stream: true });
       const parsed = parseGeminiSseChunk(buffer);
       buffer = parsed.remainder;
+      if (parsed.errorMessage) {
+        throw new Error(parsed.errorMessage);
+      }
       if (hasSsePayload(parsed)) {
         onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks, parsed.clientActions, parsed.links);
       }
@@ -1324,6 +1352,9 @@ export async function readGeminiSseStream(
     buffer += decoder.decode();
     if (buffer.trim()) {
       const parsed = parseGeminiSseChunk(`${buffer}\n`);
+      if (parsed.errorMessage) {
+        throw new Error(parsed.errorMessage);
+      }
       if (hasSsePayload(parsed)) {
         onDelta(parsed.textDelta, parsed.searchQueries, parsed.startedTasks, parsed.clientActions, parsed.links);
       }

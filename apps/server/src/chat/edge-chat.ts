@@ -402,6 +402,10 @@ interface GenerateContentResponse {
     };
     finishReason?: string;
   }>;
+  promptFeedback?: {
+    blockReason?: string;
+    blockReasonMessage?: string;
+  };
   error?: { message?: string; status?: string; code?: number };
 }
 
@@ -555,6 +559,9 @@ async function callGenerateContentStream(opts: {
 
   const accumulatedParts: GeminiContentPart[] = [];
   let finishReason: string | undefined;
+  let promptFeedback: GenerateContentResponse['promptFeedback'];
+  let streamError: { status: number; message: string } | undefined;
+  let sseChunkCount = 0;
   let sawFunctionCall = false;
 
   const processDataLine = (data: string): void => {
@@ -564,6 +571,16 @@ async function callGenerateContentStream(opts: {
       chunk = JSON.parse(data) as GenerateContentResponse;
     } catch {
       return;
+    }
+    sseChunkCount += 1;
+    if (chunk.error) {
+      streamError = {
+        status: typeof chunk.error.code === 'number' ? chunk.error.code : 502,
+        message: chunk.error.message || chunk.error.status || 'Upstream Gemini stream error',
+      };
+    }
+    if (chunk.promptFeedback) {
+      promptFeedback = chunk.promptFeedback;
     }
     const candidate = chunk.candidates?.[0];
     if (candidate?.finishReason) finishReason = candidate.finishReason;
@@ -606,6 +623,40 @@ async function callGenerateContentStream(opts: {
     reader.releaseLock();
   }
 
+  if (streamError && accumulatedParts.length === 0) {
+    console.error(
+      '[edge-chat] stream_error',
+      JSON.stringify({
+        model: opts.model,
+        thinkingLevel: opts.thinkingLevel ?? null,
+        status: streamError.status,
+        message: streamError.message,
+        sseChunkCount,
+      }),
+    );
+    return { ok: false, status: streamError.status, message: streamError.message };
+  }
+
+  const visibleChars = extractVisibleText(accumulatedParts).length;
+  if (!sawFunctionCall && visibleChars === 0) {
+    const thoughtPartsCount = accumulatedParts.filter((p) => p.thought === true).length;
+    console.warn(
+      '[edge-chat] empty_stream_output',
+      JSON.stringify({
+        model: opts.model,
+        thinkingLevel: opts.thinkingLevel ?? null,
+        contentType,
+        sseChunkCount,
+        partsCount: accumulatedParts.length,
+        thoughtPartsCount,
+        finishReason: finishReason ?? null,
+        blockReason: promptFeedback?.blockReason ?? null,
+        blockReasonMessage: promptFeedback?.blockReasonMessage ?? null,
+        streamError: streamError?.message ?? null,
+      }),
+    );
+  }
+
   return {
     ok: true,
     data: {
@@ -615,6 +666,7 @@ async function callGenerateContentStream(opts: {
           ...(finishReason ? { finishReason } : {}),
         },
       ],
+      ...(promptFeedback ? { promptFeedback } : {}),
     },
   };
 }
@@ -707,6 +759,16 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
       }
 
       if (!apiRes.ok) {
+        console.error(
+          '[edge-chat] model_error',
+          JSON.stringify({
+            model: activeModel,
+            thinkingLevel: activeThinkingLevel ?? null,
+            round,
+            status: apiRes.status,
+            message: apiRes.message,
+          }),
+        );
         return {
           ok: false,
           reply: '',
@@ -718,8 +780,111 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
         };
       }
 
-      const modelParts = apiRes.data.candidates?.[0]?.content?.parts;
+      let candidate = apiRes.data.candidates?.[0];
+      let modelParts = candidate?.content?.parts ?? [];
+      let functionCalls = modelParts
+        .map((p) => p.functionCall)
+        .filter(
+          (fc): fc is { name: string; args?: Record<string, unknown>; id?: string } =>
+            Boolean(fc && typeof fc.name === 'string' && fc.name.trim() !== ''),
+        );
+
+      // Recover when Gemini returns HTTP 200 with zero visible text and zero tool calls
+      // (e.g. thought-only parts, MALFORMED_FUNCTION_CALL, or empty SSE on low thinking).
+      if (functionCalls.length === 0 && extractVisibleText(modelParts) === '') {
+        const firstFinish = candidate?.finishReason ?? null;
+        const firstBlock = apiRes.data.promptFeedback?.blockReason ?? null;
+        const thoughtParts = modelParts.filter((p) => p.thought === true).length;
+        console.warn(
+          '[edge-chat] empty_turn_recovering',
+          JSON.stringify({
+            model: activeModel,
+            thinkingLevel: activeThinkingLevel ?? null,
+            round,
+            finishReason: firstFinish,
+            blockReason: firstBlock,
+            partsCount: modelParts.length,
+            thoughtParts,
+          }),
+        );
+
+        const retryThinking: ThinkingLevel | undefined =
+          activeThinkingLevel === 'low' ? 'medium' : activeThinkingLevel;
+        const dropToolsForRetry =
+          firstFinish === 'MALFORMED_FUNCTION_CALL' || firstFinish === 'UNEXPECTED_TOOL_CALL';
+
+        const retryRes = await callGenerateContent({
+          fetchImpl,
+          apiKey: input.apiKey,
+          model: activeModel,
+          thinkingLevel: retryThinking,
+          systemInstruction: input.systemInstruction,
+          contents: conversationContents,
+          tools: dropToolsForRetry ? undefined : tools,
+          signal: controller.signal,
+        });
+
+        if (retryRes.ok) {
+          const retryCandidate = retryRes.data.candidates?.[0];
+          const retryParts = retryCandidate?.content?.parts ?? [];
+          const retryFcs = retryParts
+            .map((p) => p.functionCall)
+            .filter(
+              (fc): fc is { name: string; args?: Record<string, unknown>; id?: string } =>
+                Boolean(fc && typeof fc.name === 'string' && fc.name.trim() !== ''),
+            );
+          if (retryFcs.length > 0 || extractVisibleText(retryParts) !== '') {
+            apiRes = retryRes;
+            candidate = retryCandidate;
+            modelParts = retryParts;
+            functionCalls = retryFcs;
+            activeThinkingLevel = retryThinking;
+          }
+        }
+
+        if (functionCalls.length === 0 && extractVisibleText(modelParts) === '' && !triedFallback) {
+          triedFallback = true;
+          const fbRes = await callGenerateContent({
+            fetchImpl,
+            apiKey: input.apiKey,
+            model: fallbackModel,
+            systemInstruction: input.systemInstruction,
+            contents: conversationContents,
+            tools: dropToolsForRetry ? undefined : tools,
+            signal: controller.signal,
+          });
+          if (fbRes.ok) {
+            const fbCandidate = fbRes.data.candidates?.[0];
+            const fbParts = fbCandidate?.content?.parts ?? [];
+            const fbFcs = fbParts
+              .map((p) => p.functionCall)
+              .filter(
+                (fc): fc is { name: string; args?: Record<string, unknown>; id?: string } =>
+                  Boolean(fc && typeof fc.name === 'string' && fc.name.trim() !== ''),
+              );
+            if (fbFcs.length > 0 || extractVisibleText(fbParts) !== '') {
+              activeModel = fallbackModel;
+              activeThinkingLevel = undefined;
+              apiRes = fbRes;
+              candidate = fbCandidate;
+              modelParts = fbParts;
+              functionCalls = fbFcs;
+            }
+          }
+        }
+      }
+
       if (!Array.isArray(modelParts) || modelParts.length === 0) {
+        console.error(
+          '[edge-chat] empty_turn_exhausted',
+          JSON.stringify({
+            model: activeModel,
+            thinkingLevel: activeThinkingLevel ?? null,
+            round,
+            finishReason: candidate?.finishReason ?? null,
+            blockReason: apiRes.data.promptFeedback?.blockReason ?? null,
+          }),
+        );
         return {
           ok: true,
           reply: '',
@@ -729,13 +894,6 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           modelUsed: activeModel,
         };
       }
-
-      const functionCalls = modelParts
-        .map((p) => p.functionCall)
-        .filter(
-          (fc): fc is { name: string; args?: Record<string, unknown>; id?: string } =>
-            Boolean(fc && typeof fc.name === 'string' && fc.name.trim() !== ''),
-        );
 
       if (functionCalls.length === 0) {
         const reply = extractVisibleText(modelParts);
