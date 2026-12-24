@@ -28,6 +28,7 @@ export { IconCrossSmall as CrossIcon } from '@central-icons-react-native/round-o
 export { IconEyeOpen as EyeIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconEyeOpen';
 export { IconEyeSlash as EyeOffIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconEyeSlash';
 export { IconFileText as FileIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconFileText';
+export { IconGlobe as GlobeIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconGlobe';
 export { IconMagnifyingGlass2 as SearchIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconMagnifyingGlass2';
 export { IconPlay as PlayIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconPlay';
 export { IconPlusMedium as PlusIcon } from '@central-icons-react-native/round-outlined-radius-2-stroke-2/IconPlusMedium';

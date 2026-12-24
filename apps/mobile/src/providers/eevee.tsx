@@ -7,6 +7,7 @@ import { streamChat, type ModelMessage } from '@/api/chat-stream';
 import type {
   Bootstrap,
   ChatAttachment,
+  ChatLinkAttachment,
   CloudTask,
   InputRequestView,
   McpConnection,
@@ -313,13 +314,21 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
         () => false,
       );
 
-      const patchReply = (patch: { text?: string; at?: number; streaming?: boolean; error?: string; replyTo?: ReplyTo }) =>
+      const patchReply = (patch: {
+        text?: string;
+        at?: number;
+        streaming?: boolean;
+        error?: string;
+        replyTo?: ReplyTo;
+        links?: ChatLinkAttachment[];
+      }) =>
         setEntries((prev) => prev.map((e) => (e.id === replyId && e.kind === 'assistant' ? { ...e, ...patch } : e)));
 
       const run = async () => {
         let reply = '';
         let firstCardAt = Infinity;
         let effectiveReplyTo = replyTo;
+        let attachedLinks: ChatLinkAttachment[] = [];
         try {
           await streamChat(
             history,
@@ -330,6 +339,16 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
               if (event.replyTo) {
                 effectiveReplyTo = event.replyTo;
                 patchReply({ replyTo: effectiveReplyTo });
+              }
+              if (event.links.length) {
+                const seen = new Set(attachedLinks.map((l) => l.url.toLowerCase()));
+                for (const link of event.links) {
+                  const key = link.url.toLowerCase();
+                  if (!seen.has(key)) {
+                    seen.add(key);
+                    attachedLinks = [...attachedLinks, link];
+                  }
+                }
               }
               for (const card of [...event.inputRequests, ...event.mcpRequests]) {
                 firstCardAt = Math.min(firstCardAt, card.createdAt);
@@ -355,14 +374,36 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
           );
           // The reply introduces the cards it created, so it has to sort above them.
           const at = Math.min(Date.now(), firstCardAt - 1);
-          patchReply({ text: reply, at, streaming: false, ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}) });
+          const assistantMeta =
+            effectiveReplyTo || attachedLinks.length > 0
+              ? {
+                  ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
+                  ...(attachedLinks.length > 0 ? { links: attachedLinks } : {}),
+                }
+              : undefined;
+          patchReply({
+            text: reply,
+            at,
+            streaming: false,
+            ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
+            ...(attachedLinks.length > 0 ? { links: attachedLinks } : {}),
+          });
           setEntries((prev) => [...prev].sort((a, b) => a.at - b.at));
           // The images only go up again if the first save failed.
           const savedAlready = await userMessageSaved;
           void saveMessages([
             savedAlready ? userMessage : userMessageWithImages,
-            ...(reply.trim()
-              ? [{ id: replyId, role: 'assistant' as const, text: reply, source: 'text' as const, at, ...(effectiveReplyTo ? { meta: { replyTo: effectiveReplyTo } } : {}) }]
+            ...(reply.trim() || attachedLinks.length > 0
+              ? [
+                  {
+                    id: replyId,
+                    role: 'assistant' as const,
+                    text: reply,
+                    source: 'text' as const,
+                    at,
+                    ...(assistantMeta ? { meta: assistantMeta } : {}),
+                  },
+                ]
               : []),
           ]).catch(() => undefined);
         } catch (err) {

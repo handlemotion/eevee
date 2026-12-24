@@ -15,6 +15,7 @@ import {
   normalizeDesktopContext,
   normalizeKnownSpeakers,
   normalizeMacAddress,
+  parseChatLinks,
   parseStoredSteps,
   parseReplyTo,
   parseStoredStringList,
@@ -3618,6 +3619,7 @@ app.post('/v1/chat/stream', async (c) => {
             ...(result.inputRequests.length > 0 ? { inputRequests: result.inputRequests } : {}),
             ...(result.mcpRequests && result.mcpRequests.length > 0 ? { mcpRequests: result.mcpRequests } : {}),
             ...(result.replyTo ? { replyTo: result.replyTo } : {}),
+            ...(result.links && result.links.length > 0 ? { links: result.links } : {}),
             ...(result.clientActions && result.clientActions.length > 0 ? { clientActions: result.clientActions } : {}),
           },
         };
@@ -3844,7 +3846,7 @@ app.post('/v1/chat/messages', async (c) => {
       text?: string;
       source?: string;
       error?: string | null;
-      meta?: { replyTo?: unknown };
+      meta?: { replyTo?: unknown; links?: unknown };
       attachments?: unknown;
       at?: number;
     }>;
@@ -3874,14 +3876,20 @@ app.post('/v1/chat/messages', async (c) => {
       const source = normalizeChatSource(item.source, role);
       const error = typeof item.error === 'string' && item.error.trim() ? item.error.trim().slice(0, 2000) : null;
       const createdAt = typeof item.at === 'number' && Number.isFinite(item.at) ? Math.trunc(item.at) : now + idx;
-      if (!text && !error) return null;
       // Everything else in meta is written by the server itself.
       const replyTo = role === 'user' || role === 'assistant' ? parseReplyTo(item.meta?.replyTo) : undefined;
+      const links = role === 'assistant' ? parseChatLinks(item.meta?.links) : [];
+      if (!text && !error && links.length === 0) return null;
       const images: StoredChatImage[] =
         role === 'user' ? await saveChatImages(c.env.DB, user.id, id, item.attachments) : [];
-      const meta = replyTo || images.length > 0
-        ? { ...(replyTo ? { replyTo } : {}), ...(images.length > 0 ? { images } : {}) }
-        : undefined;
+      const meta =
+        replyTo || images.length > 0 || links.length > 0
+          ? {
+              ...(replyTo ? { replyTo } : {}),
+              ...(images.length > 0 ? { images } : {}),
+              ...(links.length > 0 ? { links } : {}),
+            }
+          : undefined;
       savedMessages.push({
         id,
         role,
@@ -3898,6 +3906,7 @@ app.post('/v1/chat/messages', async (c) => {
            text = excluded.text,
            error = excluded.error,
            meta_json = case when json_extract(excluded.meta_json, '$.images') is not null
+             or json_extract(excluded.meta_json, '$.links') is not null
              then excluded.meta_json else chat_messages.meta_json end
          where chat_messages.user_id = excluded.user_id`,
       ).bind(id, user.id, role, text, source, error, meta ? JSON.stringify(meta) : null, createdAt);

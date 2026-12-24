@@ -21,6 +21,7 @@ import {
   parseReplyTo,
   PLACES_REFLEX_TOOLS,
   RECOMMENDED_MCPS,
+  MAX_CHAT_LINKS,
   MAX_SET_CLIPBOARD_CHARS,
   SET_CLIPBOARD_TOOL,
   SET_CLIPBOARD_TOOL_NAME,
@@ -30,6 +31,7 @@ import {
   TV_CONTROL_CHAT_TOOL,
   TV_CONTROL_TOOL_NAME,
   validateTvControlClientAction,
+  type ChatLinkAttachment,
   type DesktopClientAction,
   type DesktopContext,
   type McpAuthMode,
@@ -64,6 +66,7 @@ import {
   type GeminiFunctionDeclaration,
   type ThinkingLevel,
 } from './edge-chat.js';
+import { resolveChatLinkAttachments } from './link-preview.js';
 import { isAllowedRemoteUrl } from '../mcp/oauth.js';
 import { createMcpTurnExecutor, listMcpConnections } from '../mcp/store.js';
 import { maybeConsolidateChatTurns } from '../memory/chat-consolidation.js';
@@ -156,6 +159,8 @@ export interface UnifiedChatResult {
   mcpRequests?: McpConnectRequestView[];
   /** When Eevee explicitly replied to an earlier message via `reply_to_message`. */
   replyTo?: ReplyTo;
+  /** Rich Open Graph link preview cards attached via `attach_links`. */
+  links?: ChatLinkAttachment[];
   /** Local actions for the desktop to run (e.g. put text on the clipboard). */
   clientActions?: DesktopClientAction[];
   roundsUsed: number;
@@ -616,6 +621,30 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         required: ['message_id'],
       }),
     },
+    {
+      name: 'attach_links',
+      description:
+        'Attach 1 to 6 real https:// links as rich Open Graph preview cards directly below your chat message (for products, parts, places, articles, docs, or anything to buy or check out). Call this proactively after finding links instead of asking "want me to pull links?", and do NOT paste those URLs or markdown links inline in your reply text.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          links: {
+            type: 'array',
+            description: 'Up to 6 real http(s) links to attach as OG preview cards.',
+            items: {
+              type: 'object',
+              properties: {
+                url: { type: 'string', description: 'Exact verified https:// URL.' },
+                title: { type: 'string', description: 'Short product or page title (used if the page blocks OG scraping).' },
+                description: { type: 'string', description: 'Optional brief 1-line note such as price or store (used if OG description is unavailable).' },
+              },
+              required: ['url'],
+            },
+          },
+        },
+        required: ['links'],
+      }),
+    },
     ...TIMER_REFLEX_TOOLS.map((tool) => ({
       name: tool.name!,
       description: tool.description ?? tool.name!,
@@ -698,6 +727,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const startedTasks: StartedTaskNotice[] = [];
   const inputRequests: InputRequestView[] = [];
   const mcpRequests: McpConnectRequestView[] = [];
+  const attachedLinks: ChatLinkAttachment[] = [];
   let selectedReplyTo: ReplyTo | undefined;
   const clientActions: DesktopClientAction[] = [];
   const sessionId = input.sessionId?.trim() || 'web-chat';
@@ -948,6 +978,43 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           // Non-fatal in minimal test envs
         }
         return { error: `Message "${messageId}" was not found.` };
+      }
+
+      if (name === 'attach_links') {
+        const rawLinks = Array.isArray(args.links) ? args.links : [];
+        const inputs = rawLinks
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+          .map((item) => ({
+            url: typeof item.url === 'string' ? item.url : '',
+            ...(typeof item.title === 'string' ? { title: item.title } : {}),
+            ...(typeof item.description === 'string' ? { description: item.description } : {}),
+          }))
+          .filter((item) => item.url.trim().length > 0);
+        if (inputs.length === 0) {
+          return { error: 'links array with at least one https:// url is required.' };
+        }
+        const resolvedLinks = await resolveChatLinkAttachments(inputs, {
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        });
+        if (resolvedLinks.length === 0) {
+          return { error: 'No valid public http(s) URLs were provided.' };
+        }
+        const seen = new Set(attachedLinks.map((l) => l.url.toLowerCase()));
+        const added: ChatLinkAttachment[] = [];
+        for (const link of resolvedLinks) {
+          if (attachedLinks.length >= MAX_CHAT_LINKS) break;
+          const key = link.url.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          attachedLinks.push(link);
+          added.push(link);
+        }
+        return {
+          ok: true,
+          count: added.length,
+          links: added.map((l) => ({ title: l.title, url: l.url, siteName: l.siteName ?? null })),
+          note: 'Attached as link preview cards below your message. Do NOT paste these URLs or markdown links inline in your reply text.',
+        };
       }
 
       if (name === 'delegate_task') {
@@ -1277,6 +1344,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         inputRequests,
         mcpRequests,
         ...(selectedReplyTo ? { replyTo: selectedReplyTo } : {}),
+        ...(attachedLinks.length > 0 ? { links: attachedLinks } : {}),
         ...(clientActions.length > 0 ? { clientActions } : {}),
         roundsUsed: cgResult.roundsUsed,
         toolCallsUsed: cgResult.toolCallsUsed,
@@ -1328,6 +1396,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       inputRequests,
       mcpRequests,
       ...(selectedReplyTo ? { replyTo: selectedReplyTo } : {}),
+      ...(attachedLinks.length > 0 ? { links: attachedLinks } : {}),
       ...(clientActions.length > 0 ? { clientActions } : {}),
       roundsUsed: result.roundsUsed,
       toolCallsUsed: result.toolCallsUsed,

@@ -1,10 +1,18 @@
-import { parseReplyTo, type InputRequestView, type McpConnectRequestView, type ReplyTo } from '@eevee/shared';
+import {
+  parseChatLinks,
+  parseReplyTo,
+  type ChatLinkAttachment,
+  type InputRequestView,
+  type McpConnectRequestView,
+  type ReplyTo,
+} from '@eevee/shared';
 
 export interface ChatStreamEvent {
   text: string;
   startedTask: boolean;
   inputRequests: InputRequestView[];
   mcpRequests: McpConnectRequestView[];
+  links: ChatLinkAttachment[];
   replyTo?: ReplyTo;
 }
 
@@ -12,7 +20,7 @@ export interface ChatStreamEvent {
 export function parseChatSse(buffer: string): { event: ChatStreamEvent | null; remainder: string } {
   const lines = buffer.replace(/\r\n/g, '\n').split('\n');
   const remainder = lines.pop() ?? '';
-  const event: ChatStreamEvent = { text: '', startedTask: false, inputRequests: [], mcpRequests: [] };
+  const event: ChatStreamEvent = { text: '', startedTask: false, inputRequests: [], mcpRequests: [], links: [] };
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -26,6 +34,7 @@ export function parseChatSse(buffer: string): { event: ChatStreamEvent | null; r
           startedTasks?: unknown[];
           inputRequests?: InputRequestView[];
           mcpRequests?: McpConnectRequestView[];
+          links?: unknown;
           replyTo?: unknown;
         };
       };
@@ -42,6 +51,7 @@ export function parseChatSse(buffer: string): { event: ChatStreamEvent | null; r
           event.mcpRequests.push(r);
         }
       }
+      event.links.push(...parseChatLinks(meta?.links));
       const replyTo = parseReplyTo(meta?.replyTo);
       if (replyTo) event.replyTo = replyTo;
     } catch {
@@ -50,6 +60,11 @@ export function parseChatSse(buffer: string): { event: ChatStreamEvent | null; r
   }
 
   const empty =
-    !event.text && !event.startedTask && !event.inputRequests.length && !event.mcpRequests.length && !event.replyTo;
+    !event.text &&
+    !event.startedTask &&
+    !event.inputRequests.length &&
+    !event.mcpRequests.length &&
+    !event.links.length &&
+    !event.replyTo;
   return { event: empty ? null : event, remainder };
 }

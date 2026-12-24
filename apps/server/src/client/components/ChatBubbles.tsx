@@ -1,15 +1,17 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
 import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
 import { IconArrowInbox } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowInbox';
+import { IconGlobe } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconGlobe';
 import {
+  ARCHIVE_ART,
   CHAT_IMAGE_MAX_HEIGHT,
   deriveTaskTitle,
+  describeChatFile,
   formatClock,
   formatDuration,
-  ARCHIVE_ART,
-  describeChatFile,
   formatMonthDay,
   isMarkdownFile,
+  linkHostOf,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
   REPLY_THREAD,
@@ -18,6 +20,7 @@ import {
   taskHasScreen,
   taskStatusLine,
   type ChatFileAttachment,
+  type ChatLinkAttachment,
   type FilePageTone,
   type ReplyConnectorMode,
   type ReplyTo,
@@ -25,8 +28,8 @@ import {
   type TaskStep,
   type TaskUpdateItem,
 } from '@eevee/shared';
-import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent, useId } from 'react';
-import { api, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
+import { memo, useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
+import { api, isDesktopApp, openExternalUrl, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
 import { hasLastFrame } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
@@ -38,6 +41,7 @@ import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
 import { StatusDot } from './Primitives.js';
 import { QuotedParentBubble, ReplyConnector, ReplyCountLink } from './ReplyConnector.js';
+import { ServiceFavicon } from './SettingsKit.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS } from './SmoothHeight.js';
 import { SmoothResize } from './SmoothResize.js';
 import { StopTaskButton } from './StopTaskButton.js';
@@ -235,6 +239,131 @@ function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
   );
 
   return isMarkdownFile(file) ? <MarkdownFileCard file={file} downloadUrl={downloadUrl} fallback={card} /> : card;
+}
+
+function isSafeLinkImage(src: string | undefined): src is string {
+  return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
+}
+
+/**
+ * Open Graph link preview attachment card adapted to Eevee's 24px card surface and Geist typography.
+ * - With an OG image: slightly inset 1.91:1 image with concentric 18px corners on a white backdrop
+ *   (keeping transparent light-mode OG art legible in dark mode), followed by title and domain.
+ * - Without an OG image (or if the image fails to load): clean single-row card with a circular
+ *   favicon/globe badge, truncated title, and site · domain subtitle.
+ */
+export function AssistantLinkAttachment({ link }: { link: ChatLinkAttachment }) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const [faviconFailed, setFaviconFailed] = useState(false);
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [link.imageUrl]);
+
+  useEffect(() => {
+    setFaviconFailed(false);
+  }, [link.faviconUrl, link.url]);
+
+  const domain = linkHostOf(link.url);
+  const rawSite = link.siteName?.trim();
+  const site = rawSite && rawSite.toLowerCase() !== domain.toLowerCase() ? rawSite : undefined;
+  const subtitle = site ? `${site} · ${domain}` : domain;
+  const picture = !imageFailed && isSafeLinkImage(link.imageUrl) ? link.imageUrl : undefined;
+  const explicitFavicon = !faviconFailed && isSafeLinkImage(link.faviconUrl) ? link.faviconUrl : undefined;
+
+  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (isDesktopApp()) {
+      event.preventDefault();
+      openExternalUrl(link.url);
+    }
+  };
+
+  if (!picture) {
+    return (
+      <a
+        href={link.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={handleClick}
+        data-testid="chat-link-attachment"
+        data-link-layout="row"
+        className={`group/link ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex min-w-0 items-center gap-3 overflow-hidden px-3.5 py-3 text-left text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
+      >
+        <span
+          aria-hidden="true"
+          className="inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--btn-bg)] text-[var(--muted)]"
+        >
+          {explicitFavicon ? (
+            <img
+              src={explicitFavicon}
+              width={20}
+              height={20}
+              alt=""
+              draggable={false}
+              referrerPolicy="no-referrer"
+              onError={() => setFaviconFailed(true)}
+              className="block size-5 rounded-[4px] object-contain"
+            />
+          ) : (
+            <ServiceFavicon
+              url={link.url}
+              size={20}
+              className="rounded-[4px]"
+              fallback={<IconGlobe size={17} aria-hidden="true" />}
+            />
+          )}
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-[14px] font-medium leading-[1.35] text-[var(--ink)]">
+            {link.title}
+          </span>
+          <span className="truncate text-[12.5px] leading-[1.35] text-[var(--muted)]">
+            {subtitle}
+          </span>
+        </span>
+      </a>
+    );
+  }
+
+  return (
+    <a
+      href={link.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={handleClick}
+      data-testid="chat-link-attachment"
+      data-link-layout="image"
+      className={`group/link ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex min-w-0 flex-col overflow-hidden text-left text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
+    >
+      <span className="block px-1.5 pt-1.5">
+        <span className="relative block aspect-[1.91/1] w-full overflow-hidden rounded-[18px]">
+          <img
+            src={picture}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            draggable={false}
+            onError={() => setImageFailed(true)}
+            className="block h-full w-full bg-white object-cover"
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-[18px] border border-[var(--card-border)]"
+          />
+        </span>
+      </span>
+      <span className="flex min-w-0 flex-col gap-1 px-4 pt-2.5 pb-3.5">
+        <span className="line-clamp-2 text-[14px] font-medium leading-[1.35] text-[var(--ink)] [overflow-wrap:anywhere]">
+          {link.title}
+        </span>
+        <span className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[1.35] text-[var(--muted)]">
+          <IconGlobe size={13} aria-hidden="true" className="shrink-0 opacity-80" />
+          <span className="truncate">{subtitle}</span>
+        </span>
+      </span>
+    </a>
+  );
 }
 
 export interface UserBubbleEntry {
@@ -961,7 +1090,8 @@ export const AssistantBubble = memo(function AssistantBubble({
   const html = useMemo(() => (entry.text ? renderChatText(entry.text) : ''), [entry.text]);
   const images = entry.meta?.images ?? [];
   const files = entry.meta?.files ?? [];
-  const withAttachments = images.length > 0 || files.length > 0;
+  const links = entry.meta?.links ?? [];
+  const withAttachments = images.length > 0 || files.length > 0 || links.length > 0;
   const bubbleClass = `${messageBubbleClass(withAttachments)} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
@@ -1006,7 +1136,7 @@ export const AssistantBubble = memo(function AssistantBubble({
         </div>
         <MessageWithTime side="left" at={entry.at} onReply={canInteract ? onReply : undefined} withAttachments={withAttachments}>
           {images.length > 0 ? (
-            <div className={`${hasTextBubble || files.length > 0 ? 'mb-2 ' : ''}${CHAT_CARD_WIDTH_CLASS} flex flex-col gap-2`}>
+            <div className={`${hasTextBubble || files.length > 0 || links.length > 0 ? 'mb-2 ' : ''}${CHAT_CARD_WIDTH_CLASS} flex flex-col gap-2`}>
               {images.map((img) => (
                 <SyncedImage key={img.id} image={img} />
               ))}
@@ -1035,16 +1165,24 @@ export const AssistantBubble = memo(function AssistantBubble({
               </div>
             )
           ) : null}
-
-          {files.length > 0 ? (
-            <div className={`${hasTextBubble ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
-              {files.map((file) => (
-                <AssistantFileAttachment key={file.id} file={file} />
-              ))}
-            </div>
-          ) : null}
         </MessageWithTime>
       </div>
+
+      {files.length > 0 ? (
+        <div className={`${hasTextBubble || images.length > 0 ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
+          {files.map((file) => (
+            <AssistantFileAttachment key={file.id} file={file} />
+          ))}
+        </div>
+      ) : null}
+
+      {links.length > 0 ? (
+        <div className={`${hasTextBubble || images.length > 0 || files.length > 0 ? 'mt-2 ' : ''}flex w-full flex-col items-start gap-2`}>
+          {links.map((link) => (
+            <AssistantLinkAttachment key={link.id} link={link} />
+          ))}
+        </div>
+      ) : null}
 
       {threadCount > 0 && onOpenThread ? (
         <ReplyCountLink count={threadCount} side="left" onClick={onOpenThread} />

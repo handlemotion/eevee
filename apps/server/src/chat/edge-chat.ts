@@ -392,6 +392,14 @@ interface GenerateContentResponse {
       role?: string;
       parts?: GeminiContentPart[];
     };
+    groundingMetadata?: {
+      groundingChunks?: Array<{
+        web?: {
+          uri?: string;
+          title?: string;
+        };
+      }>;
+    };
     finishReason?: string;
   }>;
   error?: { message?: string; status?: string; code?: number };
@@ -917,11 +925,25 @@ export async function runEdgeWebSearch(
       return { error: `Web search failed (${res.status}): ${res.message}` };
     }
 
-    const parts = res.data.candidates?.[0]?.content?.parts ?? [];
+    const candidate = res.data.candidates?.[0];
+    const parts = candidate?.content?.parts ?? [];
     const summary = extractVisibleText(parts);
+    const seenSourceUrls = new Set<string>();
+    const sources: Array<{ title: string; url: string }> = [];
+    for (const chunk of candidate?.groundingMetadata?.groundingChunks ?? []) {
+      const url = typeof chunk?.web?.uri === 'string' ? chunk.web.uri.trim() : '';
+      if (!url || !/^https?:\/\//i.test(url)) continue;
+      const key = url.toLowerCase();
+      if (seenSourceUrls.has(key)) continue;
+      seenSourceUrls.add(key);
+      const title = typeof chunk?.web?.title === 'string' && chunk.web.title.trim() ? chunk.web.title.trim() : url;
+      sources.push({ title, url });
+      if (sources.length >= 8) break;
+    }
     const payload: Record<string, unknown> = {
       query: cleaned,
       summary: summary || 'No results found.',
+      ...(sources.length > 0 ? { sources } : {}),
     };
     if (!opts?.bypassCache && summary) {
       if (webSearchCache.size >= MAX_WEB_SEARCH_CACHE_ENTRIES) {

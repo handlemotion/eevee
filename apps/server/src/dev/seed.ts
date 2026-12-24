@@ -92,7 +92,27 @@ const FLIGHT_FINAL_SCREEN_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
   </svg>`,
 )}`;
 
-/** Natural, chronologically ordered conversation showcasing images, PDFs, tasks, MCP, and payments. */
+/** Inline SVG OG preview art for dev seed link cards (loads offline with zero external flakiness). */
+const RESPEAKER_OG_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="314" viewBox="0 0 600 314" font-family="system-ui,sans-serif">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#111827"/>
+        <stop offset="100%" stop-color="#1e293b"/>
+      </linearGradient>
+    </defs>
+    <rect width="600" height="314" fill="url(#bg)"/>
+    <circle cx="430" cy="157" r="96" fill="#0ea5e9" fill-opacity="0.16"/>
+    <circle cx="430" cy="157" r="62" fill="#22c55e" fill-opacity="0.22" stroke="#4ade80" stroke-width="2"/>
+    <circle cx="404" cy="157" r="10" fill="#e2e8f0"/>
+    <circle cx="456" cy="157" r="10" fill="#e2e8f0"/>
+    <text x="48" y="132" font-size="28" font-weight="700" fill="#ffffff">ReSpeaker Lite</text>
+    <text x="48" y="168" font-size="16" fill="#cbd5e1">XIAO ESP32-S3 · Dual Mic Array</text>
+    <text x="48" y="202" font-size="14" fill="#4ade80">Echo cancellation · 3m far-field</text>
+  </svg>`,
+)}`;
+
+/** Natural, chronologically ordered conversation showcasing images, PDFs, links, tasks, MCP, and payments. */
 const MESSAGES: SeedMessage[] = [
   {
     role: 'user',
@@ -165,6 +185,63 @@ const MESSAGES: SeedMessage[] = [
       ],
     },
     ago: 2 * HOUR - 11 * MIN,
+  },
+  {
+    role: 'user',
+    text: 'putting u in hardware like an alexa, can u find the best pieces at a good price? luisa will design the speaker shell',
+    ago: 38 * MIN,
+  },
+  {
+    id: 'hardware-builds',
+    role: 'assistant',
+    text:
+      'love that, especially with luisa designing the shell. two solid builds:\n' +
+      '- budget (~$25): ESP32-S3 + INMP441 mic + MAX98357A amp + 4-ohm speaker, tiny and easy to hide\n' +
+      '- better far-field voice (~$55): Seeed ReSpeaker Lite with XIAO ESP32-S3, dual mics with echo cancellation up to 3m\n\n' +
+      'let me know if you want a tiny LED ring or round screen so she can factor it into the shape.',
+    meta: {
+      links: [
+        {
+          id: 'seed-link-respeaker',
+          url: 'https://www.seeedstudio.com/ReSpeaker-Lite-p-5928.html',
+          title: 'ReSpeaker Lite Voice Assistant Kit with XIAO ESP32-S3',
+          description: 'Dual-microphone array with XMOS XU316 noise & echo cancellation (~$54 USD)',
+          siteName: 'Seeed Studio',
+          imageUrl: RESPEAKER_OG_SVG,
+        },
+        {
+          id: 'seed-link-esp32',
+          url: 'https://www.amazon.com.mx/s?k=ESP32-S3-N16R8',
+          title: 'ESP32-S3-N16R8 Dev Board + INMP441 I2S Mic + MAX98357A Amp',
+          description: 'Compact budget voice kit parts (~$22 USD total) ready for a custom enclosure.',
+          siteName: 'Amazon Mexico',
+        },
+      ],
+    },
+    ago: 37 * MIN,
+  },
+  {
+    role: 'user',
+    text: 'send me the respeaker docs too',
+    ago: 35 * MIN,
+  },
+  {
+    id: 'respeaker-docs',
+    role: 'assistant',
+    text: 'here is the wiring and ESPHome setup guide for it:',
+    meta: {
+      links: [
+        {
+          id: 'seed-link-respeaker-wiki',
+          url: 'https://wiki.seeedstudio.com/respeaker_lite/',
+          title: 'Getting Started with ReSpeaker Lite',
+          description: 'Pinout, I2S audio setup, enclosure tips, and ESPHome voice assistant firmware guide.',
+          siteName: 'Seeed Studio Wiki',
+          imageUrl: RESPEAKER_OG_SVG,
+        },
+      ],
+    },
+    ago: 34 * MIN,
   },
   {
     role: 'user',

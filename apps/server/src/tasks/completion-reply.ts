@@ -10,6 +10,7 @@
 import { LIVE_INTERACTIONS_API_BASE, stripChatMarkdown } from '@eevee/shared';
 import { DEFAULT_EDGE_CHAT_MODEL, FALLBACK_EDGE_CHAT_MODEL } from '../chat/constants.js';
 import { resolveEdgeGeminiModel, type ThinkingLevel } from '../chat/edge-chat.js';
+import { resolveChatLinkAttachments, type LinkAttachmentInput } from '../chat/link-preview.js';
 import type { Env } from '../env.js';
 import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
@@ -78,6 +79,34 @@ export function parseAttachmentChoice(raw: string): { text: string; picks: numbe
     picks: [...line[1]!.matchAll(/\d+/g)].map((m) => Number(m[0])),
     report: /\breport\b/i.test(line[1]!),
   };
+}
+
+/** Reads and removes any `LINK:` / `LINKS:` directive lines (`LINK: https://... | Optional title`). */
+export function parseLinkDirectives(raw: string): { text: string; links: LinkAttachmentInput[] } {
+  const links: LinkAttachmentInput[] = [];
+  const keptLines: string[] = [];
+  for (const line of raw.replace(/\r\n/g, '\n').split('\n')) {
+    const match = /^[ \t]*LINKS?:[ \t]*(.+)$/i.exec(line);
+    if (!match) {
+      keptLines.push(line);
+      continue;
+    }
+    const body = match[1]!.trim();
+    if (/^none$/i.test(body)) continue;
+    for (const part of body.split(/\s*,\s*(?=https?:\/\/)/i)) {
+      const [rawUrl, ...rest] = part.split('|');
+      const url = rawUrl?.trim() ?? '';
+      if (!/^https?:\/\/\S+$/i.test(url)) continue;
+      const title = rest[0]?.trim();
+      const description = rest[1]?.trim();
+      links.push({
+        url,
+        ...(title ? { title } : {}),
+        ...(description ? { description } : {}),
+      });
+    }
+  }
+  return { text: keptLines.join('\n').trim(), links };
 }
 
 export type PaymentOutcome = 'paid' | 'failed' | 'unknown';
@@ -231,7 +260,8 @@ function buildCompletionPrompts(input: {
       : '- KEEP IT SHORT: 1 to 2 quick lines, at most 30 words. Lead with the bottom line, give only the top 1 to 2 specifics the user actually needs, and if it is buyable/bookable (tickets, flights, reservations, items), end by asking if they want you to grab/book it for them instead of relaying a checkout link for them to do it themselves.',
     '- HARD BAN on em-dashes: NEVER use "—". Use commas, periods, or line breaks instead.',
     '- NEVER mention "task", "background task", "done:", "sandbox", "cloud machine", "agent", exit codes, or narrate what you clicked/opened.',
-    '- Plain text only: NO markdown headings, bold, italics, inline code, code fences, or raw markdown pipe tables (turn any table rows into brief plain lines). Keep URLs clean and clickable.',
+    '- Plain text only: NO markdown headings, bold, italics, inline code, code fences, or raw markdown pipe tables (turn any table rows into brief plain lines).',
+    '- LINKS AS ATTACHMENTS: when sharing real product, page, or reference URLs from the outcome, do NOT paste URLs inline in the message text. Instead put one line per URL right before the text formatted as "LINK: https://... | Short title | Optional brief note" (up to 6 links). Those lines are removed and rendered as rich preview cards underneath your message.',
     '- No side notes: leave out receipt, folio and authorization numbers, processing-time caveats, and anything a card, file or earlier message already shows. Example: "paid, $134 for the overdue water bill. want me to pay the current one too ($131)?"',
     '- Give the real concrete answer (times, best pick, price, link, etc.), never just "it finished".',
     '- If the work failed or returned nothing useful, explain in 1 short casual line without exposing technical errors and offer to retry.',
@@ -364,13 +394,16 @@ export async function reportTaskCompletionToChat(
   const images = input.images ?? [];
   const files = input.files ?? [];
   let choice: { picks: number[] | null; report: boolean } = { picks: null, report: false };
+  let parsedLinks: LinkAttachmentInput[] = [];
   /** The text to send, once Eevee's pick of attachments is taken out of it. */
   const readReply = (raw: string) => {
     const paid = parsePaymentOutcome(raw);
-    const { text, ...picked } = parseAttachmentChoice(paid.text);
-    const cleaned = stripChatMarkdown(flattenMarkdownTables(text), { preserveLinks: true }).trim();
-    if (cleaned) {
+    const { text: withoutSend, ...picked } = parseAttachmentChoice(paid.text);
+    const { text: withoutLinks, links: directiveLinks } = parseLinkDirectives(withoutSend);
+    const cleaned = stripChatMarkdown(flattenMarkdownTables(withoutLinks), { preserveLinks: true }).trim();
+    if (cleaned || directiveLinks.length > 0) {
       choice = picked;
+      parsedLinks = directiveLinks;
       paymentOutcome = paid.outcome;
     }
     return cleaned;
@@ -404,7 +437,7 @@ export async function reportTaskCompletionToChat(
         fetchImpl: doFetch,
       });
       const cleaned = readReply(synthesized);
-      if (cleaned) {
+      if (cleaned || parsedLinks.length > 0) {
         reply = cleaned;
         mode = 'chatgpt';
       }
@@ -413,7 +446,7 @@ export async function reportTaskCompletionToChat(
     }
   }
 
-  if (!reply && geminiKey) {
+  if (!reply && parsedLinks.length === 0 && geminiKey) {
     const resolved = resolveEdgeGeminiModel(DEFAULT_EDGE_CHAT_MODEL, DEFAULT_EDGE_CHAT_MODEL);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SYNTHESIS_TIMEOUT_MS);
@@ -439,7 +472,7 @@ export async function reportTaskCompletionToChat(
       }
       if (res.ok && res.text) {
         const cleaned = readReply(res.text);
-        if (cleaned) {
+        if (cleaned || parsedLinks.length > 0) {
           reply = cleaned;
           mode = 'gemini';
         }
@@ -451,7 +484,7 @@ export async function reportTaskCompletionToChat(
     }
   }
 
-  if (!reply) {
+  if (!reply && parsedLinks.length === 0) {
     reply = fallback;
     mode = 'fallback';
   }
@@ -460,7 +493,12 @@ export async function reportTaskCompletionToChat(
     await settlePayment(input.env, input.userId, input.taskId, payment.requestId, paymentOutcome).catch(() => {});
   }
 
-  if (!reply.trim()) {
+  const sendLinks =
+    parsedLinks.length > 0
+      ? await resolveChatLinkAttachments(parsedLinks, { fetchImpl: doFetch }).catch(() => [])
+      : [];
+
+  if (!reply.trim() && sendLinks.length === 0) {
     return { posted: false, skippedReason: 'empty' };
   }
 
@@ -478,6 +516,7 @@ export async function reportTaskCompletionToChat(
     id: messageId,
     ...(sendImages.length > 0 ? { images: sendImages } : {}),
     ...(sendFiles.length > 0 ? { files: sendFiles } : {}),
+    ...(sendLinks.length > 0 ? { links: sendLinks } : {}),
   });
   return {
     posted: Boolean(posted),

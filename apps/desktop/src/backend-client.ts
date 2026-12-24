@@ -5,6 +5,7 @@
 // then POST /v1/auth/desktop/exchange. Keep it in the OS keychain, not a file.
 
 import type {
+  ChatLinkAttachment,
   ConfirmationRequest,
   DeferredToolResult,
   DesktopClientAction,
@@ -254,6 +255,7 @@ export class BackendClient {
       text: string;
       source?: 'text' | 'voice';
       error?: string | null;
+      meta?: Record<string, unknown>;
       attachments?: Array<{ name: string; mimeType: string; dataBase64: string }>;
       at?: number;
     }>,
@@ -527,6 +529,7 @@ export class BackendClient {
       queries: string[],
       startedTasks?: Array<{ taskId: string; title?: string; description: string; target: 'cloud' | 'computer'; status: string }>,
       clientActions?: DesktopClientAction[],
+      links?: ChatLinkAttachment[],
     ) => void,
     signal?: AbortSignal,
     fetchImpl: typeof fetch = fetch,

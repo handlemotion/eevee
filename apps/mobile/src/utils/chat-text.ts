@@ -1,7 +1,10 @@
+import { splitChatLinesIntoBlocks, splitListItemLeadIn } from '@eevee/shared';
+
 export interface TextSpan {
   text: string;
   href?: string;
   bold?: boolean;
+  lead?: boolean;
   italic?: boolean;
   code?: boolean;
 }
@@ -12,8 +15,6 @@ export type TextBlock =
   | { kind: 'code'; language: string; code: string }
   | { kind: 'table'; header: TextSpan[][]; rows: TextSpan[][][] };
 
-const BULLET = /^\s*[-*]\s+/;
-const NUMBER = /^\s*\d+\.\s+/;
 const HEADING = /^[ \t]*#{1,6}[ \t]+/;
 
 const TOKEN = new RegExp(
@@ -34,7 +35,15 @@ export function parseInline(raw: string, styled: boolean): TextSpan[] {
   const spans: TextSpan[] = [];
   const push = (span: TextSpan) => {
     const last = spans[spans.length - 1];
-    if (last && !last.href && !span.href && last.bold === span.bold && last.italic === span.italic && last.code === span.code) {
+    if (
+      last &&
+      !last.href &&
+      !span.href &&
+      last.bold === span.bold &&
+      last.lead === span.lead &&
+      last.italic === span.italic &&
+      last.code === span.code
+    ) {
       last.text += span.text;
     } else if (span.text) {
       spans.push({ ...span });
@@ -68,14 +77,24 @@ export function parseInline(raw: string, styled: boolean): TextSpan[] {
   return spans;
 }
 
+function parseListItem(item: string, styled: boolean): TextSpan[] {
+  if (!styled) {
+    const lead = splitListItemLeadIn(item);
+    if (lead) {
+      const labelSpans = parseInline(`${lead.label}:`, false).map((s) => ({ ...s, lead: true }));
+      const restSpans = parseInline(` ${lead.rest}`, false);
+      return [...labelSpans, ...restSpans];
+    }
+  }
+  return parseInline(item, styled);
+}
+
 function parseLines(lines: string[], styled: boolean): TextBlock[] {
-  if (lines.every((l) => BULLET.test(l))) {
-    return [{ kind: 'list', ordered: false, items: lines.map((l) => parseInline(l.replace(BULLET, ''), styled)) }];
-  }
-  if (lines.every((l) => NUMBER.test(l))) {
-    return [{ kind: 'list', ordered: true, items: lines.map((l) => parseInline(l.replace(NUMBER, ''), styled)) }];
-  }
-  return [{ kind: 'paragraph', spans: parseInline(lines.join('\n'), styled) }];
+  return splitChatLinesIntoBlocks(lines).map((block) =>
+    block.kind === 'list'
+      ? { kind: 'list', ordered: block.ordered, items: block.items.map((item) => parseListItem(item, styled)) }
+      : { kind: 'paragraph', spans: parseInline(block.lines.join('\n'), styled) },
+  );
 }
 
 /** Chat bubbles: paragraphs, simple lists and links. Other markdown is stripped so replies read like texts. */

@@ -1,3 +1,4 @@
+import { MESSAGE_TYPOGRAPHY } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
 import * as WebBrowser from 'expo-web-browser';
 import { ScrollView, Text, View, type TextStyle } from 'react-native';
@@ -9,10 +10,10 @@ export function openLink(url: string) {
   void WebBrowser.openBrowserAsync(url).catch(() => undefined);
 }
 
-function Spans({ spans, link }: { spans: TextSpan[]; link: string }) {
+function Spans({ spans, link, leadColor }: { spans: TextSpan[]; link: string; leadColor?: string }) {
   return spans.map((span, i) => {
     const { href } = span;
-    if (!href && !span.bold && !span.italic && !span.code) return span.text;
+    if (!href && !span.bold && !span.lead && !span.italic && !span.code) return span.text;
     return (
       <Text
         key={i}
@@ -20,6 +21,7 @@ function Spans({ spans, link }: { spans: TextSpan[]; link: string }) {
         style={{
           ...(href ? { color: link, textDecorationLine: 'underline' as const } : {}),
           ...(span.bold ? { fontFamily: fonts.semibold } : {}),
+          ...(span.lead ? { fontFamily: fonts.medium, ...(leadColor ? { color: leadColor } : {}) } : {}),
           ...(span.italic ? { fontStyle: 'italic' as const } : {}),
           ...(span.code ? { fontFamily: fonts.mono } : {}),
         }}
@@ -30,30 +32,61 @@ function Spans({ spans, link }: { spans: TextSpan[]; link: string }) {
   });
 }
 
-export function RichText({ blocks, style, linkColor, onLongPress }: { blocks: TextBlock[]; style: TextStyle; linkColor?: string; onLongPress?: () => void }) {
+export function RichText({
+  blocks,
+  style,
+  linkColor,
+  leadColor,
+  markerColor,
+  onLongPress,
+}: {
+  blocks: TextBlock[];
+  style: TextStyle;
+  linkColor?: string;
+  leadColor?: string;
+  markerColor?: string;
+  onLongPress?: () => void;
+}) {
   const { colors } = useTheme();
   const link = linkColor ?? colors.link;
+  const lead = leadColor ?? colors.ink;
+  const marker = markerColor ?? colors.muted;
   // Task results can be selected; in chat bubbles a long press opens the message menu instead.
   const selectable = !onLongPress;
+  const { paragraphGap, introToListGap, listItemGap } = MESSAGE_TYPOGRAPHY.phone;
+
   return (
-    <View style={{ gap: 10 }}>
+    <View>
       {blocks.map((block, i) => {
+        const prev = i > 0 ? blocks[i - 1] : undefined;
+        const marginTop =
+          i === 0
+            ? 0
+            : block.kind === 'list' && prev?.kind === 'paragraph'
+              ? introToListGap
+              : paragraphGap;
         switch (block.kind) {
           case 'paragraph':
           case 'heading':
             return (
-              <Text key={i} selectable={selectable} onLongPress={onLongPress} suppressHighlighting style={[style, block.kind === 'heading' ? { fontFamily: fonts.semibold } : null]}>
-                <Spans spans={block.spans} link={link} />
+              <Text
+                key={i}
+                selectable={selectable}
+                onLongPress={onLongPress}
+                suppressHighlighting
+                style={[style, { marginTop }, block.kind === 'heading' ? { fontFamily: fonts.semibold } : null]}
+              >
+                <Spans spans={block.spans} link={link} leadColor={lead} />
               </Text>
             );
           case 'list':
             return (
-              <View key={i} style={{ gap: 4 }}>
+              <View key={i} style={{ marginTop, gap: listItemGap }}>
                 {block.items.map((item, n) => (
                   <View key={n} style={{ flexDirection: 'row', gap: 8 }}>
-                    <Text style={style}>{block.ordered ? `${n + 1}.` : '•'}</Text>
-                    <Text selectable={selectable} onLongPress={onLongPress} suppressHighlighting style={[style, { flexShrink: 1 }]}>
-                      <Spans spans={item} link={link} />
+                    <Text style={[style, { color: marker }]}>{block.ordered ? `${n + 1}.` : '•'}</Text>
+                    <Text selectable={selectable} onLongPress={onLongPress} suppressHighlighting style={[style, { flex: 1 }]}>
+                      <Spans spans={item} link={link} leadColor={lead} />
                     </Text>
                   </View>
                 ))}
@@ -61,7 +94,7 @@ export function RichText({ blocks, style, linkColor, onLongPress }: { blocks: Te
             );
           case 'code':
             return (
-              <View key={i} style={{ borderRadius: 10, borderCurve: 'continuous', backgroundColor: colors.inputBg }}>
+              <View key={i} style={{ marginTop, borderRadius: 10, borderCurve: 'continuous', backgroundColor: colors.inputBg }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 10, paddingBottom: 0 }}>
                   <Txt size={12} color="muted">
                     {block.language}
@@ -77,7 +110,7 @@ export function RichText({ blocks, style, linkColor, onLongPress }: { blocks: Te
             );
           case 'table':
             return (
-              <ScrollView key={i} horizontal>
+              <ScrollView key={i} horizontal style={{ marginTop }}>
                 <View>
                   {[block.header, ...block.rows].map((row, r) => (
                     <View key={r} style={{ flexDirection: 'row', borderBottomWidth: 1, borderColor: colors.rowDivider }}>
@@ -87,7 +120,7 @@ export function RichText({ blocks, style, linkColor, onLongPress }: { blocks: Te
                           selectable
                           style={[style, { width: 150, paddingVertical: 8, paddingRight: 12 }, r === 0 ? { fontFamily: fonts.semibold } : null]}
                         >
-                          <Spans spans={cell} link={link} />
+                          <Spans spans={cell} link={link} leadColor={lead} />
                         </Text>
                       ))}
                     </View>

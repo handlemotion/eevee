@@ -300,7 +300,7 @@ test('renderChatText renders bullets and links without bold, italic, code, or he
   assert.doesNotMatch(html, /<strong>|<em>|<code>|<script>|md-heading/);
   assert.match(html, /<p>Quick check<\/p>/);
   assert.match(html, /not refundable on one\.google\.com with exceptions\./);
-  assert.match(html, /<ul><li>Play: <a href="#" data-external-href="https:\/\/play\.google\.com\/store">https:\/\/play\.google\.com\/store<\/a><\/li>/);
+  assert.match(html, /<ul><li><span class="eevee-lead">Play:<\/span> <a href="#" data-external-href="https:\/\/play\.google\.com\/store">https:\/\/play\.google\.com\/store<\/a><\/li>/);
   assert.match(html, /<a href="#" data-external-href="https:\/\/reportaproblem\.apple\.com">Apple<\/a> &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 });
 
