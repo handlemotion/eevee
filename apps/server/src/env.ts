@@ -53,6 +53,17 @@ export interface Env {
   FLY_API_TOKEN?: string;
   FLY_APP_NAME?: string;
   FLY_MACHINE_ID?: string;
+  FLY_REGION?: string;
+  FLY_WORKER_IMAGE?: string;
+  FLY_API_BASE_URL?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PRICE_ID?: string;
+  STRIPE_METER_EVENT_NAME?: string;
+  STRIPE_METER_MODE?: string;
+  STRIPE_METER_FLUSH_THRESHOLD?: string;
+  STRIPE_API_BASE_URL?: string;
+  BILLING_CRON_SECRET?: string;
   TOKEN_TTL_SECONDS?: string;
   SESSION_IDLE_TIMEOUT_SECONDS?: string;
   EMBEDDING_DIMENSIONS?: string;

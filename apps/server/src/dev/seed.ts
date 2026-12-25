@@ -942,4 +942,64 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
     }),
   ];
   await db.batch(statements);
+
+  // Seed an active Eevee SaaS subscription, idempotent 10,000-credit grant, sample usage, and managed Fly Machine.
+  const periodStart = now - 10 * 24 * HOUR;
+  const periodEnd = now + 20 * 24 * HOUR;
+  const subId = `sub_dev_${userId.slice(0, 12)}`;
+  const custId = `cus_dev_${userId.slice(0, 12)}`;
+  try {
+    await db.batch([
+      db
+        .prepare(
+          `insert or ignore into billing_subscriptions (
+             user_id, stripe_customer_id, stripe_subscription_id, stripe_price_id,
+             plan_id, status, current_period_start, current_period_end,
+             cancel_at_period_end, created_at, updated_at
+           ) values (?, ?, ?, 'price_dev_eevee_29', 'eevee_monthly', 'active', ?, ?, 0, ?, ?)`,
+        )
+        .bind(userId, custId, subId, periodStart, periodEnd, periodStart, now),
+      db
+        .prepare(
+          `insert or ignore into billing_grants (
+             id, user_id, idempotency_key, source, credits_granted, period_start, period_end, created_at
+           ) values (?, ?, ?, 'dev_seed', 10000, ?, ?, ?)`,
+        )
+        .bind(`grant-dev-${userId}`, userId, `grant:${subId}:${periodStart}`, periodStart, periodEnd, periodStart),
+      db
+        .prepare(
+          `insert or ignore into usage_events (
+             id, user_id, idempotency_key, kind, credits, raw_quantity, model,
+             period_start, period_end, stripe_status, created_at
+           ) values (?, ?, ?, 'chat', 640, 185000, 'gemini-helium', ?, ?, 'reported', ?)`,
+        )
+        .bind(`usage-dev-chat-${userId}`, userId, `dev:seed:chat:${userId}`, periodStart, periodEnd, now - 4 * HOUR),
+      db
+        .prepare(
+          `insert or ignore into usage_events (
+             id, user_id, idempotency_key, kind, credits, raw_quantity, model,
+             period_start, period_end, stripe_status, created_at
+           ) values (?, ?, ?, 'voice', 720, 2160, 'gemini-live-duplex-1', ?, ?, 'reported', ?)`,
+        )
+        .bind(`usage-dev-voice-${userId}`, userId, `dev:seed:voice:${userId}`, periodStart, periodEnd, now - 2 * HOUR),
+      db
+        .prepare(
+          `insert or ignore into usage_events (
+             id, user_id, idempotency_key, kind, credits, raw_quantity, model,
+             period_start, period_end, stripe_status, created_at
+           ) values (?, ?, ?, 'fly_task', 60, 1800000, 'fly-shared-cpu-2x', ?, ?, 'reported', ?)`,
+        )
+        .bind(`usage-dev-fly-${userId}`, userId, `dev:seed:fly:${userId}`, periodStart, periodEnd, now - HOUR),
+      db
+        .prepare(
+          `insert or ignore into user_machines (
+             user_id, provider, app_name, machine_id, volume_id, region, image,
+             status, last_woken_at, created_at, updated_at
+           ) values (?, 'fly', 'eevee-worker', ?, ?, 'iad', 'registry.fly.io/eevee-worker:latest', 'ready', ?, ?, ?)`,
+        )
+        .bind(userId, `mach_dev_${userId.slice(0, 8)}`, `vol_dev_${userId.slice(0, 8)}`, now - 40 * MIN, periodStart, now),
+    ]);
+  } catch {
+    // Ignore if billing migration has not been applied in a minimal test database.
+  }
 }

@@ -516,8 +516,6 @@ export function ChatEngineDialog({
 /* Voice Engine Dialog                                                       */
 /* ────────────────────────────────────────────────────────────────────────── */
 
-type VoiceDialogView = 'main' | 'api-key';
-
 export function VoiceEngineDialog({
   open,
   onOpenChange,
@@ -525,9 +523,6 @@ export function VoiceEngineDialog({
   voice,
   settingsLoaded,
   onUpdateVoiceModel,
-  hasOpenAiKey,
-  hasGeminiKey,
-  onRefreshKeys,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -535,27 +530,9 @@ export function VoiceEngineDialog({
   voice: string;
   settingsLoaded: boolean;
   onUpdateVoiceModel: (nextModel: VoiceModelId, nextVoice?: string) => void;
-  hasOpenAiKey: boolean;
-  hasGeminiKey: boolean;
-  onRefreshKeys: () => Promise<void>;
 }) {
-  const [view, setView] = useState<VoiceDialogView>('main');
-  const [keyVal, setKeyVal] = useState('');
-  const [keyBusy, setKeyBusy] = useState(false);
-  const [keyError, setKeyError] = useState('');
-
   const isOpenAi = model.startsWith('gpt-');
   const provider: 'gemini' | 'openai' = isOpenAi ? 'openai' : 'gemini';
-  const activeKeySaved = isOpenAi ? hasOpenAiKey : hasGeminiKey;
-  const activeSecretName = isOpenAi ? 'OPENAI_API_KEY' : 'GEMINI_API_KEY';
-
-  useEffect(() => {
-    if (!open) {
-      setView('main');
-      setKeyVal('');
-      setKeyError('');
-    }
-  }, [open]);
 
   function handleProviderChange(next: 'gemini' | 'openai') {
     if (next === provider) return;
@@ -565,183 +542,73 @@ export function VoiceEngineDialog({
     onUpdateVoiceModel(nextModel, voiceValid ? undefined : next === 'openai' ? 'marin' : 'Fola');
   }
 
-  async function handleKeySave(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = keyVal.trim();
-    if (!trimmed) return;
-    setKeyBusy(true);
-    setKeyError('');
-    try {
-      await api('/v1/secrets', {
-        method: 'PUT',
-        body: JSON.stringify({ name: activeSecretName, value: trimmed }),
-      });
-      setKeyVal('');
-      await onRefreshKeys();
-      setView('main');
-      notify.success(isOpenAi ? 'OpenAI API key saved' : 'Gemini API key saved', {
-        description: isOpenAi
-          ? 'Encrypted and ready for GPT-Live voice and Eevee chat.'
-          : 'Encrypted and ready for Gemini Live voice and chat.',
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not save API key';
-      setKeyError(msg);
-      notify.error('Could not save API key', { description: msg });
-    } finally {
-      setKeyBusy(false);
-    }
-  }
-
-  async function handleKeyRemove() {
-    setKeyBusy(true);
-    setKeyError('');
-    try {
-      await api(`/v1/secrets/${activeSecretName}`, { method: 'DELETE' });
-      setKeyVal('');
-      await onRefreshKeys();
-      setView('main');
-      notify.success(isOpenAi ? 'OpenAI API key removed' : 'Gemini API key removed');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not remove API key';
-      setKeyError(msg);
-      notify.error('Could not remove API key', { description: msg });
-    } finally {
-      setKeyBusy(false);
-    }
-  }
-
   return (
     <SettingsDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={view === 'api-key' ? (isOpenAi ? 'OpenAI API key' : 'Gemini API key') : 'Voice engine'}
-      description={
-        view === 'api-key'
-          ? activeKeySaved
-            ? `Replace or remove your saved ${isOpenAi ? 'OpenAI' : 'Gemini'} API key.`
-            : `Add ${isOpenAi ? 'an OpenAI' : 'a Gemini'} API key for live duplex voice.`
-          : 'Choose the live voice provider, model, and API key.'
-      }
+      title="Voice engine"
+      description="Hosted live voice is included in your Eevee plan — no API keys needed."
       maxWidth={420}
     >
-      {view === 'main' ? (
-        <div className="flex flex-col gap-3.5">
-          <SegmentedControl
-            ariaLabel="Voice provider"
-            value={provider}
-            disabled={!settingsLoaded}
-            options={[
-              { value: 'gemini', label: 'Gemini Live' },
-              { value: 'openai', label: 'OpenAI Live' },
-            ]}
-            onChange={handleProviderChange}
-          />
+      <div className="flex flex-col gap-3.5">
+        <SegmentedControl
+          ariaLabel="Voice provider"
+          value={provider}
+          disabled={!settingsLoaded}
+          options={[
+            { value: 'gemini', label: 'Gemini Live' },
+            { value: 'openai', label: 'OpenAI Live' },
+          ]}
+          onChange={handleProviderChange}
+        />
 
-          <SettingsCard>
-            <div className="flex items-center justify-between gap-3 h-[52px] px-3">
-              <span className="text-[13px] font-normal text-[var(--text)]">Model</span>
-              <InlineSelect
-                ariaLabel="Voice model"
-                value={model}
-                options={isOpenAi ? OPENAI_VOICE_MODEL_OPTIONS : GEMINI_VOICE_MODEL_OPTIONS}
-                disabled={!settingsLoaded}
-                onChange={(nextModel) => onUpdateVoiceModel(nextModel)}
-              />
-            </div>
+        <SettingsCard>
+          <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+            <span className="text-[13px] font-normal text-[var(--text)]">Model</span>
+            <InlineSelect
+              ariaLabel="Voice model"
+              value={model}
+              options={isOpenAi ? OPENAI_VOICE_MODEL_OPTIONS : GEMINI_VOICE_MODEL_OPTIONS}
+              disabled={!settingsLoaded}
+              onChange={(nextModel) => onUpdateVoiceModel(nextModel)}
+            />
+          </div>
 
-            <RowDivider />
+          <RowDivider />
 
-            <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <IconBadge>
-                  {isOpenAi ? (
-                    <ServiceFavicon
-                      url="https://platform.openai.com"
-                      fallback={<span className="text-[12px] font-semibold">OA</span>}
-                    />
-                  ) : (
-                    <GeminiIcon />
-                  )}
-                </IconBadge>
-                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  <div className="flex items-center gap-[7px] min-w-0">
-                    <span className="text-[13px] font-normal text-[var(--text)] truncate">
-                      {isOpenAi ? 'OpenAI API key' : 'Gemini API key'}
-                    </span>
-                    <StatusDot
-                      tone={activeKeySaved ? 'connected' : 'idle'}
-                      title={activeKeySaved ? 'Saved' : 'Not set'}
-                    />
-                  </div>
-                  <span className="text-[12px] text-[var(--muted)] truncate">
-                    {activeKeySaved
-                      ? 'Saved · Required for live voice'
-                      : `Required for ${isOpenAi ? 'GPT-Live' : 'Gemini Live'} voice`}
+          <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <IconBadge>
+                {isOpenAi ? (
+                  <ServiceFavicon
+                    url="https://platform.openai.com"
+                    fallback={<span className="text-[12px] font-semibold">OA</span>}
+                  />
+                ) : (
+                  <GeminiIcon />
+                )}
+              </IconBadge>
+              <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                <div className="flex items-center gap-[7px] min-w-0">
+                  <span className="text-[13px] font-normal text-[var(--text)] truncate">
+                    Hosted by Eevee
                   </span>
+                  <StatusDot tone="connected" title="Included in your plan" />
                 </div>
-              </div>
-              <div className="shrink-0">
-                <Button
-                  onClick={() => {
-                    setKeyError('');
-                    setKeyVal('');
-                    setView('api-key');
-                  }}
-                >
-                  {activeKeySaved ? 'Manage' : 'Add'}
-                </Button>
+                <span className="text-[12px] text-[var(--muted)] truncate">
+                  {isOpenAi ? 'Included in Eevee · GPT-Live' : 'Included in Eevee · Gemini Live'}
+                </span>
               </div>
             </div>
-          </SettingsCard>
-
-          <div className="flex items-center justify-end pt-0.5">
-            <Button variant="primary" onClick={() => onOpenChange(false)}>
-              Done
-            </Button>
           </div>
+        </SettingsCard>
+
+        <div className="flex items-center justify-end pt-0.5">
+          <Button variant="primary" onClick={() => onOpenChange(false)}>
+            Done
+          </Button>
         </div>
-      ) : (
-        <form onSubmit={(e) => void handleKeySave(e)} className="flex flex-col gap-3">
-          <TextInput
-            type="password"
-            value={keyVal}
-            onChange={(e) => {
-              setKeyVal(e.target.value);
-              setKeyError('');
-            }}
-            placeholder={isOpenAi ? 'sk-…' : 'Paste Gemini API key…'}
-            autoComplete="off"
-            autoFocus
-            disabled={keyBusy}
-            required
-          />
-
-          {keyError ? (
-            <div role="alert" className="text-[12.5px] text-[var(--err)]">
-              {keyError}
-            </div>
-          ) : null}
-
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <div>
-              {activeKeySaved ? (
-                <Button variant="danger" disabled={keyBusy} onClick={() => void handleKeyRemove()}>
-                  Remove
-                </Button>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-2">
-              <Button disabled={keyBusy} onClick={() => setView('main')}>
-                Back
-              </Button>
-              <Button type="submit" variant="primary" disabled={keyBusy}>
-                {keyBusy ? 'Saving…' : 'Save'}
-              </Button>
-            </div>
-          </div>
-        </form>
-      )}
+      </div>
     </SettingsDialog>
   );
 }

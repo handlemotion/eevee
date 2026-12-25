@@ -1,14 +1,18 @@
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
+import * as WebBrowser from 'expo-web-browser';
 import { useState } from 'react';
+import { formatUsdPrice } from '@eevee/shared';
 import { api, errorMessage } from '@/api/client';
 import type { SessionUser } from '@/api/types';
-import { Avatar, Page, Row, Section, SelectRow } from '@/components/kit';
+import { Avatar, Button, Page, Row, Section, SelectRow } from '@/components/kit';
 import { useAppearance, type AppearanceChoice } from '@/providers/appearance';
 import { useAccount } from '@/providers/eevee';
+import { useSettings } from '@/providers/settings';
 import { useToast } from '@/providers/toast';
 import { pickProfileImage } from '@/utils/pick-images';
 import { promptForValue } from '@/utils/prompt';
+import type { Tone } from '@/utils/tasks';
 
 const THEMES: { value: AppearanceChoice; label: string }[] = [
   { value: 'system', label: 'System' },
@@ -19,9 +23,59 @@ const THEMES: { value: AppearanceChoice; label: string }[] = [
 export function General() {
   const toast = useToast();
   const { user, setUser } = useAccount();
+  const { overview, refresh } = useSettings();
   const { choice, setChoice } = useAppearance();
   const updates = Updates.useUpdates();
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [billingBusy, setBillingBusy] = useState(false);
+
+  const billing = overview?.billing ?? null;
+  const isLegacyGrace = Boolean(billing?.legacyGrace);
+  const graceDaysLeft = billing?.graceEndsAt
+    ? Math.max(1, Math.ceil((billing.graceEndsAt - Date.now()) / (24 * 60 * 60 * 1000)))
+    : 14;
+  const priceLabel = billing ? `${formatUsdPrice(billing.priceUsdCents)}/mo` : '$29/mo';
+  const periodEndLabel = billing?.currentPeriodEnd
+    ? new Date(billing.currentPeriodEnd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+    : '';
+  const planTone: Tone = isLegacyGrace
+    ? 'warn'
+    : billing?.active
+      ? billing.cancelAtPeriodEnd || billing.usagePercent >= 80
+        ? 'warn'
+        : 'ok'
+      : billing?.status === 'past_due'
+        ? 'warn'
+        : 'idle';
+  const planSubtitle = !billing
+    ? `${priceLabel} · Hosted chat, voice, and cloud machine`
+    : isLegacyGrace
+      ? `Migrating from API keys · ${graceDaysLeft}d left`
+      : billing.status === 'past_due'
+        ? `${priceLabel} · Payment past due`
+        : billing.active
+          ? billing.cancelAtPeriodEnd
+            ? `${priceLabel} · Ends ${periodEndLabel || 'at period end'}`
+            : `${priceLabel} · Renews ${periodEndLabel || 'monthly'}`
+          : `${priceLabel} · Subscription required`;
+
+  const openBillingFlow = async () => {
+    if (billingBusy) return;
+    setBillingBusy(true);
+    try {
+      const manage = !isLegacyGrace && Boolean(billing?.active || billing?.hasCustomer);
+      const endpoint = manage ? '/v1/billing/portal' : '/v1/billing/checkout';
+      const res = await api<{ url: string }>(endpoint, { method: 'POST', body: {} });
+      if (res.url) {
+        await WebBrowser.openBrowserAsync(res.url);
+        await refresh();
+      }
+    } catch (err) {
+      toast.error('Billing unavailable', errorMessage(err));
+    } finally {
+      setBillingBusy(false);
+    }
+  };
 
   const checkForUpdate = async () => {
     if (checkingUpdate || !Updates.isEnabled) return;
@@ -77,8 +131,64 @@ export function General() {
       onSubmit: (value) => save({ [field]: value }),
     });
 
+  const canManage = !isLegacyGrace && Boolean(billing?.active || billing?.hasCustomer);
+
   return (
     <Page>
+      <Section
+        title="Plan"
+        {...(isLegacyGrace
+          ? { footer: 'Your saved API keys stay active during migration and are removed automatically once you subscribe.' }
+          : {})}
+      >
+        <Row
+          title="Eevee"
+          subtitle={planSubtitle}
+          tone={planTone}
+          toneLabel={
+            isLegacyGrace
+              ? 'Migrating'
+              : billing?.active
+                ? 'Active'
+                : billing?.status === 'past_due'
+                  ? 'Past due'
+                  : 'Inactive'
+          }
+          trailing={
+            <Button
+              title={canManage ? 'Manage' : isLegacyGrace ? 'Switch' : 'Subscribe'}
+              {...(canManage ? {} : { variant: 'primary' as const })}
+              busy={billingBusy}
+              onPress={() => void openBillingFlow()}
+            />
+          }
+        />
+        {billing?.active ? (
+          <Row
+            title={isLegacyGrace ? 'Migration allowance' : 'Monthly allowance'}
+            subtitle={
+              periodEndLabel
+                ? `${isLegacyGrace ? 'Ends' : 'Resets'} ${periodEndLabel}`
+                : isLegacyGrace
+                  ? 'Migration period'
+                  : 'Resets monthly'
+            }
+            value={`${billing.usagePercent}% used`}
+          />
+        ) : null}
+        {billing?.active ? (
+          <Row
+            title="Eevee's Machine"
+            subtitle={
+              billing.machine?.provisioned
+                ? `Dedicated cloud machine · ${(billing.machine.region ?? 'iad').toUpperCase()}`
+                : 'Dedicated cloud machine · Included'
+            }
+            tone={billing.machine?.provisioned ? 'ok' : 'idle'}
+            toneLabel={billing.machine?.provisioned ? 'Ready' : 'Included'}
+          />
+        ) : null}
+      </Section>
       <Section title="Account">
         <Row title="Photo" trailing={<Avatar user={user} size={32} />} onPress={() => void changePhoto()} />
         <Row title="Name" value={user?.name ?? ''} onPress={() => edit('name')} />

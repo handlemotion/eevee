@@ -5,7 +5,9 @@
  * Kept strictly free of `cloudflare:workers` imports so Node unit tests can import it directly.
  */
 
-import { inferDeviceKind, parseTaskStream, type AmbientWeather, type UserLocation } from '@eevee/shared';
+import { inferDeviceKind, parseTaskStream, type AmbientWeather, type BillingSummary, type UserLocation } from '@eevee/shared';
+import { formatPlanAwarenessContext } from '../billing/context.js';
+import { getBillingSummary } from '../billing/store.js';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
 import { listAvailableInputNames } from '../inputs/store.js';
@@ -95,6 +97,8 @@ export interface EeveeTurnContext {
   runtimeByTask: TaskRuntimeStateMap;
   availableInputs: AvailableInputList;
   vaultItems: VaultItemList;
+  billingSummary: BillingSummary | null;
+  planAwarenessContext: string;
 }
 
 export interface AssemblePromptSectionsInput {
@@ -375,6 +379,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     recentCompletedTasks,
     availableInputs,
     vaultItems,
+    billingSummary,
   ] = await Promise.all([
     getCloudMcpLiveToolset(env, userId).catch(
       (): CloudMcpToolset => ({
@@ -405,6 +410,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     recentCompletedTasksPromise,
     includeAvailableInputs ? listAvailableInputNames(env, userId).catch(() => []) : Promise.resolve([]),
     includeVault ? listVault(env, userId).catch(() => []) : Promise.resolve([]),
+    getBillingSummary(env.DB, userId).catch(() => null),
   ]);
 
   const { timeContext, ambientContext } = buildAmbientContextStrings({
@@ -412,6 +418,12 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     weather,
     ...(opts.timeZone?.trim() ? { timeZone: opts.timeZone.trim() } : {}),
   });
+
+  // Only emit compact plan awareness when the user actually has a billing row (keeps stub unit tests clean).
+  const planAwarenessContext =
+    billingSummary && (billingSummary.status !== 'none' || billingSummary.hasCustomer)
+      ? formatPlanAwarenessContext(billingSummary)
+      : '';
 
   return {
     mcpToolset,
@@ -428,6 +440,8 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     runtimeByTask,
     availableInputs,
     vaultItems,
+    billingSummary,
+    planAwarenessContext,
   };
 }
 

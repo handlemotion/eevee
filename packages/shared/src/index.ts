@@ -22,3 +22,4 @@ export * from './chat-receipt.js';
 export * from './chat-reply.js';
 export * from './chat-links.js';
 export * from './chat-text.js';
+export * from './billing.js';

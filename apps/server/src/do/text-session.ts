@@ -7,6 +7,8 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import { EEVEE_PLAN } from '@eevee/shared';
+import { checkHostedEntitlement, maybeScheduleBulkFlush, recordUsageEvent } from '../billing/store.js';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import { ensureD1Columns } from '../db-schema.js';
 import type { Env } from '../env.js';
@@ -671,7 +673,10 @@ export class TextSession extends DurableObject<Env> {
     const storage = this.getProactiveStorage();
     try {
       const accountSettings = await this.loadProactiveAccountSettings(userId);
-      const [adapter, sources, location, memoryContext, recentChatRows] = await Promise.all([
+      const [entitlement, rawAdapter, sources, location, memoryContext, recentChatRows] = await Promise.all([
+        checkHostedEntitlement(this.env.DB, userId, EEVEE_PLAN.rates.proactiveCheckCredits, now).catch(() => ({
+          allowed: true,
+        })),
         resolveProactiveModelAdapter(this.env, userId, { settings: accountSettings }),
         listConnectedMcpSources(this.env, userId, isReadOnlyCandidate).catch(() => []),
         loadUserLocation(this.env.DB, userId).catch(() => null),
@@ -684,6 +689,7 @@ export class TextSession extends DurableObject<Env> {
           .then((r) => (r.results ?? []).reverse())
           .catch(() => []),
       ]);
+      const adapter = entitlement.allowed ? rawAdapter : null;
 
       if (!adapter) {
         // Timers and plain reminders need no model: ring them anyway, and wake for the next one on time.
@@ -815,6 +821,22 @@ export class TextSession extends DurableObject<Env> {
         force,
         now,
       });
+
+      if (summary.triaged) {
+        const minuteBucket = Math.floor(now / 60_000);
+        const metered = await recordUsageEvent(this.env.DB, {
+          userId,
+          idempotencyKey: `proactive:${userId}:${minuteBucket}`,
+          kind: 'proactive',
+          credits: EEVEE_PLAN.rates.proactiveCheckCredits,
+          rawQuantity: 1,
+          meta: { dueWatches: summary.dueWatches, sent: summary.sent },
+          now,
+        }).catch(() => null);
+        if (metered) {
+          maybeScheduleBulkFlush(this.env, userId, metered.pendingCount, (p) => this.ctx.waitUntil(p));
+        }
+      }
 
       const activeWatches = storage.listActiveWatches(Date.now());
       const delayMs = computeNextCheckDelayMs(

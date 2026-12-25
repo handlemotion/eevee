@@ -3,10 +3,11 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import {
   AVAILABLE_VOICES,
-  DEFAULT_LIVE_MODEL,
+  DEFAULT_OPENAI_VOICE,
   DEFAULT_THINKING_LEVEL,
-  DEFAULT_VOICE,
   EEVEE_VOICE_SYSTEM_INSTRUCTION as DEFAULT_SYSTEM_INSTRUCTION,
+  HOSTED_VOICE_MODEL,
+  OPENAI_VOICES,
   isLegacyDefaultVoiceInstruction,
   type LiveModelId,
   type ThinkingLevel,
@@ -68,8 +69,8 @@ export function maskApiKey(key: string): string {
 
 export function defaultUserSettings(config: DesktopConfig): UserSettings {
   return {
-    model: DEFAULT_LIVE_MODEL,
-    voice: DEFAULT_VOICE,
+    model: HOSTED_VOICE_MODEL,
+    voice: DEFAULT_OPENAI_VOICE,
     thinkingLevel: config.thinkingLevel,
     idleTimeoutMs: config.idleTimeoutMs,
     soundEffects: true,
@@ -140,21 +141,14 @@ export class DesktopStore {
     const next: UserSettings = {
       ...this.cachedSettings,
       ...patch,
+      model: HOSTED_VOICE_MODEL,
     };
-    if (
-      next.model !== 'gemini-live-duplex-1' &&
-      next.model !== 'gemini-live-1' &&
-      next.model !== 'gpt-live-1.2' &&
-      next.model !== 'gpt-live-1' &&
-      next.model !== 'gpt-realtime'
-    ) {
-      next.model = 'gemini-live-duplex-1';
-    }
     if (next.thinkingLevel !== 'low' && next.thinkingLevel !== 'medium' && next.thinkingLevel !== 'high') {
       next.thinkingLevel = DEFAULT_THINKING_LEVEL;
     }
     next.idleTimeoutMs = Math.max(10_000, Math.min(120_000, Number(next.idleTimeoutMs) || 25_000));
-    next.voice = next.voice.trim() || 'Fola';
+    const trimmedVoice = next.voice.trim().toLowerCase();
+    next.voice = (OPENAI_VOICES as readonly string[]).includes(trimmedVoice) ? trimmedVoice : DEFAULT_OPENAI_VOICE;
     next.systemInstruction = next.systemInstruction.trim() || DEFAULT_SYSTEM_INSTRUCTION;
 
     this.cachedSettings = next;
@@ -170,7 +164,10 @@ export class DesktopStore {
       const merged: UserSettings = {
         ...defaults,
         ...parsed,
+        model: HOSTED_VOICE_MODEL,
       };
+      const trimmedVoice = (merged.voice ?? '').trim().toLowerCase();
+      merged.voice = (OPENAI_VOICES as readonly string[]).includes(trimmedVoice) ? trimmedVoice : DEFAULT_OPENAI_VOICE;
       // Migrate legacy built-in voice system instructions to the latest fast Eevee prompt while preserving custom edits.
       if (isLegacyDefaultVoiceInstruction(merged.systemInstruction)) {
         merged.systemInstruction = defaults.systemInstruction;

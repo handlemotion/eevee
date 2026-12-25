@@ -48,14 +48,13 @@ test('mintDictationGrant mints ephemeral token locked to gemini-transcribe-live-
   }) as typeof fetch;
 
   const grant = await mintDictationGrant(fakeEnv({ GEMINI_API_KEY: 'server-key' }), {
-    userKey: 'user-key',
     languages: ['en-US', 'pt-BR'],
     now: 1_700_000_000_000,
     fetchImpl: fakeFetch,
   });
 
   assert.equal(seenUrl, 'https://generativelanguage.googleapis.com/v1beta/auth_tokens');
-  assert.equal(seenKey, 'user-key');
+  assert.equal(seenKey, 'server-key');
   assert.equal(grant.token, 'auth_tokens/ephemeral-123');
   assert.equal(grant.model, DICTATION_MODEL);
   assert.deepEqual(grant.languages, ['en-US', 'pt-BR']);

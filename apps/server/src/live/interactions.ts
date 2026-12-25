@@ -27,6 +27,8 @@ import {
   type ThinkingLevel,
   type UserLocation,
 } from '@eevee/shared';
+import { EEVEE_PLAN_AWARENESS_GUIDANCE } from '../billing/context.js';
+import { isUserInLegacyGrace } from '../billing/store.js';
 import { assemblePromptSections, buildEeveeTurnContext, formatTvDevicesContext } from '../chat/turn-context.js';
 import type { Env } from '../env.js';
 import { MemoryEngine } from '../memory/engine.js';
@@ -179,36 +181,48 @@ export interface CloudLiveInteractionGrant {
   thinkingLevel: string;
 }
 
-export async function resolveVoiceKey(env: Env, userId: string): Promise<string> {
-  const userKey = await getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined);
-  const key = (userKey?.trim() || env.GEMINI_API_KEY?.trim() || '');
-  if (!key) throw new TokenNotConfiguredError();
-  return key;
+export async function resolveVoiceKey(env: Env, userId?: string): Promise<string> {
+  const hosted = env.GEMINI_API_KEY?.trim() || '';
+  if (hosted) return hosted;
+  if (userId && env.DB && (await isUserInLegacyGrace(env.DB, userId).catch(() => false))) {
+    const legacy = (await getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined))?.trim() || '';
+    if (legacy) return legacy;
+  }
+  throw new TokenNotConfiguredError();
 }
 
-export async function resolveOpenAiApiKey(env: Env, userId: string): Promise<string | undefined> {
-  const userKey = await getSecret(env, userId, 'OPENAI_API_KEY').catch(() => undefined);
-  const key = (userKey?.trim() || env.OPENAI_API_KEY?.trim() || '');
-  return key || undefined;
+export async function resolveOpenAiApiKey(env: Env, userId?: string): Promise<string | undefined> {
+  const hosted = env.OPENAI_API_KEY?.trim() || '';
+  if (hosted) return hosted;
+  if (userId && env.DB && (await isUserInLegacyGrace(env.DB, userId).catch(() => false))) {
+    const legacy = (await getSecret(env, userId, 'OPENAI_API_KEY').catch(() => undefined))?.trim() || '';
+    if (legacy) return legacy;
+  }
+  return undefined;
 }
 
-export async function getCloudVoiceStatus(env: Env, userId: string): Promise<{
+export async function getCloudVoiceStatus(env: Env, userId?: string): Promise<{
   ready: boolean;
-  source: 'cloud' | 'user-cloud' | 'none';
+  source: 'cloud' | 'none';
   geminiReady: boolean;
   openaiReady: boolean;
 }> {
-  const [userGeminiKey, userOpenAiKey] = await Promise.all([
-    getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined),
-    getSecret(env, userId, 'OPENAI_API_KEY').catch(() => undefined),
-  ]);
-  const geminiReady = Boolean(userGeminiKey?.trim() || env.GEMINI_API_KEY?.trim());
-  const openaiReady = Boolean(userOpenAiKey?.trim() || env.OPENAI_API_KEY?.trim());
-  const hasUserKey = Boolean(userGeminiKey?.trim() || userOpenAiKey?.trim());
-  const hasCloudKey = Boolean(env.GEMINI_API_KEY?.trim() || env.OPENAI_API_KEY?.trim());
+  let geminiReady = Boolean(env.GEMINI_API_KEY?.trim());
+  let openaiReady = Boolean(env.OPENAI_API_KEY?.trim());
+  if ((!geminiReady || !openaiReady) && userId && env.DB) {
+    const inGrace = await isUserInLegacyGrace(env.DB, userId).catch(() => false);
+    if (inGrace) {
+      if (!geminiReady) {
+        geminiReady = Boolean((await getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined))?.trim());
+      }
+      if (!openaiReady) {
+        openaiReady = Boolean((await getSecret(env, userId, 'OPENAI_API_KEY').catch(() => undefined))?.trim());
+      }
+    }
+  }
   return {
-    ready: geminiReady || openaiReady,
-    source: hasUserKey ? 'user-cloud' : hasCloudKey ? 'cloud' : 'none',
+    ready: openaiReady || geminiReady,
+    source: openaiReady || geminiReady ? 'cloud' : 'none',
     geminiReady,
     openaiReady,
   };
@@ -310,13 +324,14 @@ export async function createCloudLiveInteraction(
     ambientContext,
     desktopComputer: onlineDesktopCua,
     tvDevices,
+    planAwarenessContext,
   } = turnContext;
 
   const openAiKey = useOpenAi ? providerKey : undefined;
   const geminiKey = useOpenAi ? '' : (providerKey ?? '');
   if (useOpenAi && !openAiKey) {
     throw new TokenNotConfiguredError(
-      'OPENAI_API_KEY is not configured. Add your OpenAI API key in Settings.',
+      'Hosted voice is temporarily unavailable on this server. Try again in a moment.',
       'openai_key_not_configured',
     );
   }
@@ -418,9 +433,10 @@ export async function createCloudLiveInteraction(
     POST_HANGUP_FOLLOW_THROUGH_GUIDANCE,
     CLARIFICATION_GUIDANCE_INSTRUCTION,
     memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
+    planAwarenessContext ? EEVEE_PLAN_AWARENESS_GUIDANCE : '',
   ];
   const semiStaticSections = [baseToolContextHint, desktopCuaHint, tvDevicesHint, desktopLocalToolsHint];
-  const volatileSections = [timeContext, ambientContext, desktopContextHint];
+  const volatileSections = [timeContext, ambientContext, desktopContextHint, planAwarenessContext];
 
   const effectiveSystemInstruction = assemblePromptSections({
     staticSections,

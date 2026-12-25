@@ -88,6 +88,7 @@ export async function startVoiceCall(opts: CallOptions): Promise<CallHandle> {
   };
   let interactionId = `ios_${Date.now()}`;
   let closed = false;
+  let serverInteractionId: string | null = null;
   let liveAt: number | null = null;
   let lastActivityAt = Date.now();
   let toolCalls = 0;
@@ -103,6 +104,13 @@ export async function startVoiceCall(opts: CallOptions): Promise<CallHandle> {
     flush('user');
     flush('model');
     closed = true;
+    if (serverInteractionId) {
+      const durationSeconds = Math.max(1, Math.round((Date.now() - (liveAt ?? lastActivityAt)) / 1000));
+      void api(`/v1/live/interactions/${encodeURIComponent(serverInteractionId)}/end`, {
+        method: 'POST',
+        body: { durationSeconds },
+      }).catch(() => {});
+    }
     clearTimeout(hangUpTimer);
     clearInterval(idleTimer);
     for (const track of media.getTracks()) track.stop();
@@ -260,7 +268,10 @@ export async function startVoiceCall(opts: CallOptions): Promise<CallHandle> {
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
     });
-    if (grant.interactionId) interactionId = grant.interactionId;
+    if (grant.interactionId) {
+      interactionId = grant.interactionId;
+      serverInteractionId = grant.interactionId;
+    }
 
     let sdpAnswer = grant.sdpAnswer ?? '';
     if (!sdpAnswer && grant.protocol === 'openai-realtime' && grant.authToken) {

@@ -2,12 +2,14 @@ import {
   parseChatLinks,
   parseDesktopClientActions,
   parseReplyTo,
+  type BillingSummary,
   type ChatFileAttachment,
   type ChatLinkAttachment,
   type DesktopClientAction,
   type DesktopContext,
   type DiscoveredTv,
   type InputRequestView,
+  type ManagedMachineSummary,
   type McpConnectRequestView,
   type ReplyTo,
   type TaskArtifact,
@@ -19,10 +21,12 @@ import {
 } from '@eevee/shared';
 
 export type {
+  BillingSummary,
   ChatFileAttachment,
   ChatLinkAttachment,
   DiscoveredTv,
   InputRequestView,
+  ManagedMachineSummary,
   McpConnectRequestView,
   TaskArtifact,
   TaskArtifactSummary,
@@ -39,6 +43,11 @@ export interface SessionUser {
   image?: string | null;
 }
 
+export interface HostedProviders {
+  gemini: boolean;
+  openai: boolean;
+}
+
 export interface BootstrapPayload {
   user: SessionUser;
   messages: SyncedChatMessage[];
@@ -46,6 +55,8 @@ export interface BootstrapPayload {
   tasks: CloudTaskSummary[];
   inputs: InputRequestView[];
   mcpConnections?: McpConnection[];
+  billing?: BillingSummary | null;
+  hostedProviders?: HostedProviders;
 }
 
 export interface AntigravityStatus {
@@ -582,6 +593,7 @@ export async function streamWebChat(
     }>;
     mode?: 'auto' | 'fast' | 'deep';
     timeZone?: string;
+    turnId?: string;
     desktopContext?: DesktopContext;
   },
   onDelta: (
@@ -599,14 +611,22 @@ export async function streamWebChat(
   /** Eevee has the message and started on the answer. */
   onOpen?: () => void,
 ): Promise<void> {
+  const lastUserId = [...input.messages]
+    .reverse()
+    .find((m) => m.role === 'user' && typeof m.id === 'string' && m.id.trim())?.id;
+  const turnId = input.turnId?.trim() || lastUserId || crypto.randomUUID();
   const res = await fetch('/v1/chat/stream', {
     method: 'POST',
     credentials: 'include',
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      'x-idempotency-key': turnId,
+    },
     body: JSON.stringify({
       messages: input.messages,
       mode: input.mode ?? 'auto',
       timeZone: input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      turnId,
       ...(input.desktopContext ? { desktopContext: input.desktopContext } : {}),
     }),
     signal,

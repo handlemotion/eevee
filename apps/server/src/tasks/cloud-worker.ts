@@ -29,6 +29,12 @@ import { buildSecureInputsAndPausePromptSection } from './sandbox-helpers.js';
 import { listVaultMetadataForTask } from '../vault/store.js';
 import { buildVaultPromptSection, type TaskVaultMetadataEntry } from '../vault/types.js';
 import type { TaskMcpConfig } from '../mcp/types.js';
+import {
+  ensureUserFlyMachine,
+  flyApiBase,
+  getUserMachineRecord,
+  isPlatformFlyConfigured,
+} from './fly-machines.js';
 
 const CODEX_AUTH_SECRET = 'CODEX_AUTH_JSON';
 const ANTIGRAVITY_TOKEN = 'ANTIGRAVITY_OAUTH_TOKEN';
@@ -231,7 +237,6 @@ export async function buildCloudWorkerTaskPayload(
     claudeToken,
     codexAuthJson,
     agyToken,
-    userGeminiKey,
     settingsRow,
     opCreds,
     taskMcp,
@@ -244,7 +249,6 @@ export async function buildCloudWorkerTaskPayload(
       getSecret(env, userId, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
       getSecret(env, userId, CODEX_AUTH_SECRET).catch(() => undefined),
       getSecret(env, userId, ANTIGRAVITY_TOKEN).catch(() => undefined),
-      getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined),
       env.DB.prepare('select settings_json from user_settings where user_id = ?')
         .bind(userId)
         .first<{ settings_json: string }>()
@@ -293,8 +297,6 @@ export async function buildCloudWorkerTaskPayload(
   const workerEnv: Record<string, string> = {};
   if (runner === 'claude' && claudeToken) {
     workerEnv.CLAUDE_CODE_OAUTH_TOKEN = claudeToken;
-  } else if (runner === 'agy' && !agyToken && userGeminiKey) {
-    workerEnv.GEMINI_API_KEY = userGeminiKey;
   }
   if (opCreds?.mode === 'service_account') {
     workerEnv.OP_SERVICE_ACCOUNT_TOKEN = opCreds.serviceAccountToken;
@@ -392,54 +394,84 @@ export async function createWorkerSessionToken(
 }
 
 export async function isFlyAutoWakeConfigured(env: Env, userId: string): Promise<boolean> {
-  const [userToken, userApp, userMachine] = await Promise.all([
-    getSecret(env, userId, 'FLY_API_TOKEN').catch(() => undefined),
-    getSecret(env, userId, 'FLY_APP_NAME').catch(() => undefined),
-    getSecret(env, userId, 'FLY_MACHINE_ID').catch(() => undefined),
-  ]);
+  if (!isPlatformFlyConfigured(env)) return false;
+  const userMachine = await getUserMachineRecord(env.DB, userId).catch(() => null);
   return Boolean(
-    (userToken || env.FLY_API_TOKEN || '').trim() &&
-      (userApp || env.FLY_APP_NAME || '').trim() &&
-      (userMachine || env.FLY_MACHINE_ID || '').trim(),
+    userMachine?.machineId ||
+      env.FLY_WORKER_IMAGE?.trim() ||
+      env.FLY_MACHINE_ID?.trim(),
   );
 }
 
 export interface FlyWakeResult {
   configured: boolean;
   woke: boolean;
+  provisioned?: boolean;
+  machineId?: string;
   status?: number;
   error?: string;
 }
 
 /**
- * Wakes a sleeping Fly.io Machine (`POST /v1/apps/:app/machines/:id/start`) so a
- * scale-to-zero persistent cloud worker boots in ~6s and claims the queued task.
- * Reads per-user secrets (`FLY_API_TOKEN`, `FLY_APP_NAME`, `FLY_MACHINE_ID`) first,
- * falling back to server-level env bindings.
+ * Wakes the user's SaaS Fly.io Machine (`POST /v1/apps/:app/machines/:id/start`) so
+ * their scale-to-zero cloud worker boots in ~6s and claims the queued task.
+ *
+ * Automatically provisions a dedicated per-user Machine + persistent volume when
+ * `FLY_WORKER_IMAGE` (or a discoverable template image) is available, falling back
+ * to `env.FLY_MACHINE_ID` when running in single-machine mode.
  */
 export async function wakeFlyMachineIfConfigured(
   env: Env,
   userId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<FlyWakeResult> {
-  const [userToken, userApp, userMachine] = await Promise.all([
-    getSecret(env, userId, 'FLY_API_TOKEN').catch(() => undefined),
-    getSecret(env, userId, 'FLY_APP_NAME').catch(() => undefined),
-    getSecret(env, userId, 'FLY_MACHINE_ID').catch(() => undefined),
-  ]);
+  const apiToken = (env.FLY_API_TOKEN || '').trim();
+  const defaultAppName = (env.FLY_APP_NAME || '').trim();
+  if (!apiToken || !defaultAppName) {
+    return { configured: false, woke: false };
+  }
 
-  const apiToken = (userToken || env.FLY_API_TOKEN || '').trim();
-  const appName = (userApp || env.FLY_APP_NAME || '').trim();
-  const machineId = (userMachine || env.FLY_MACHINE_ID || '').trim();
+  let appName = defaultAppName;
+  let machineId = '';
+  let provisionedNow = false;
 
-  if (!apiToken || !appName || !machineId) {
+  const existing = await getUserMachineRecord(env.DB, userId).catch(() => null);
+  if (existing?.machineId && existing.status !== 'suspended') {
+    appName = existing.appName || defaultAppName;
+    machineId = existing.machineId;
+  } else if (env.FLY_WORKER_IMAGE?.trim()) {
+    const prov = await ensureUserFlyMachine(env, userId, {
+      createWorkerToken: createWorkerSessionToken,
+      fetchImpl,
+    }).catch(() => ({ provisioned: false as const, created: false as const, machine: undefined }));
+    if (prov.provisioned && prov.machine?.machineId) {
+      appName = prov.machine.appName || defaultAppName;
+      machineId = prov.machine.machineId;
+      provisionedNow = prov.created;
+    }
+  } else {
+    machineId = (env.FLY_MACHINE_ID || '').trim();
+    if (!machineId) {
+      const prov = await ensureUserFlyMachine(env, userId, {
+        createWorkerToken: createWorkerSessionToken,
+        fetchImpl,
+      }).catch(() => ({ provisioned: false as const, created: false as const, machine: undefined }));
+      if (prov.provisioned && prov.machine?.machineId) {
+        appName = prov.machine.appName || defaultAppName;
+        machineId = prov.machine.machineId;
+        provisionedNow = prov.created;
+      }
+    }
+  }
+
+  if (!machineId) {
     return { configured: false, woke: false };
   }
 
   const startedAt = Date.now();
   try {
     const res = await fetchImpl(
-      `https://api.machines.dev/v1/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(machineId)}/start`,
+      `${flyApiBase(env)}/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(machineId)}/start`,
       {
         method: 'POST',
         headers: {
@@ -448,10 +480,18 @@ export async function wakeFlyMachineIfConfigured(
         },
       },
     );
-    console.log(`[fly-wake] start -> ${res.status} in ${Date.now() - startedAt}ms`);
+    console.log(`[fly-wake] start ${machineId} -> ${res.status} in ${Date.now() - startedAt}ms`);
+    if (res.ok && existing?.machineId) {
+      await env.DB.prepare('update user_machines set last_woken_at = ?, updated_at = ? where user_id = ?')
+        .bind(Date.now(), Date.now(), userId)
+        .run()
+        .catch(() => {});
+    }
     return {
       configured: true,
       woke: res.ok,
+      ...(provisionedNow ? { provisioned: true } : {}),
+      machineId,
       status: res.status,
       ...(res.ok ? {} : { error: (await res.text().catch(() => '')).slice(0, 200) }),
     };
@@ -459,6 +499,7 @@ export async function wakeFlyMachineIfConfigured(
     return {
       configured: true,
       woke: false,
+      machineId,
       error: err instanceof Error ? err.message : String(err),
     };
   }

@@ -81,15 +81,20 @@ test('DesktopStore falls back to GEMINI_API_KEY env when no Keychain secret is s
     assert.equal(status.source, 'env');
     assert.equal(status.maskedKey, 'AIza••••••1122');
 
-    // Persisting user settings clamps timeout bounds.
+    // Persisting user settings clamps timeout bounds and keeps voice locked to hosted GPT-Live.
     const updated = store.updateSettings({
-      voice: 'Aoede',
+      voice: 'coral',
       thinkingLevel: 'high',
       idleTimeoutMs: 500,
     });
-    assert.equal(updated.voice, 'Aoede');
+    assert.equal(updated.model, 'gpt-live-1.2');
+    assert.equal(updated.voice, 'coral');
     assert.equal(updated.thinkingLevel, 'high');
     assert.equal(updated.idleTimeoutMs, 10_000);
+
+    // Legacy Gemini voice names coerce cleanly to the default GPT-Live voice.
+    const coerced = store.updateSettings({ voice: 'Aoede' });
+    assert.equal(coerced.voice, 'marin');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

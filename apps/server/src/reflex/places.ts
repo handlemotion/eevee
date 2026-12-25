@@ -91,8 +91,14 @@ async function resolveMapsKey(env: Env, userId: string): Promise<string> {
 
 async function resolveGeminiKey(env: Env, userId: string, provided?: string): Promise<string> {
   if (provided?.trim()) return provided.trim();
-  const userKey = await getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined);
-  return (userKey?.trim() || env.GEMINI_API_KEY?.trim() || '');
+  const hosted = env.GEMINI_API_KEY?.trim() || '';
+  if (hosted) return hosted;
+  const { isUserInLegacyGrace } = await import('../billing/store.js');
+  if (env.DB && (await isUserInLegacyGrace(env.DB, userId).catch(() => false))) {
+    const userKey = await getSecret(env, userId, 'GEMINI_API_KEY').catch(() => undefined);
+    if (userKey?.trim()) return userKey.trim();
+  }
+  return '';
 }
 
 export async function executeFindPlaces(

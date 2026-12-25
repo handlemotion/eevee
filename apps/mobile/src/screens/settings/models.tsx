@@ -5,20 +5,12 @@ import { Alert } from 'react-native';
 import { api, errorMessage } from '@/api/client';
 import type { AccountSettings, SettingsOverview } from '@/api/types';
 import { Button, Favicon, Row, Section, SelectRow } from '@/components/kit';
-import { useApiKeyRow } from '@/hooks/use-api-key';
 import { useSettings } from '@/providers/settings';
 import { useToast } from '@/providers/toast';
-import { KeyIcon } from '@/components/icons';
-import { useTheme } from '@/theme';
 import { promptForValue } from '@/utils/prompt';
 import type { Tone } from '@/utils/tasks';
 import { SettingsGate } from './settings-gate';
 
-const CHAT_ENGINES: { value: NonNullable<AccountSettings['chatEngine']>; label: string }[] = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'chatgpt', label: 'ChatGPT / OpenAI' },
-  { value: 'gemini', label: 'Gemini' },
-];
 const TASK_ENGINES: { value: NonNullable<AccountSettings['taskEngine']>; label: string }[] = [
   { value: 'auto', label: 'Auto' },
   { value: 'claude', label: 'Claude Code' },
@@ -35,12 +27,9 @@ export function Models() {
   return <SettingsGate>{(overview) => <Content overview={overview} />}</SettingsGate>;
 }
 
-function Content({ overview: { settings, chatgpt, claude, codex, antigravity } }: { overview: SettingsOverview }) {
-  const { colors } = useTheme();
+function Content({ overview: { settings, claude, codex, antigravity, billing } }: { overview: SettingsOverview }) {
   const toast = useToast();
   const { update, refresh, setPart } = useSettings();
-  const openAiKey = useApiKeyRow('OPENAI_API_KEY');
-  const geminiKey = useApiKeyRow('GEMINI_API_KEY');
   const [busy, setBusy] = useState<string | null>(null);
 
   const run = async (name: string, action: () => Promise<void>) => {
@@ -83,17 +72,6 @@ function Content({ overview: { settings, chatgpt, claude, codex, antigravity } }
       },
     });
   };
-
-  const connectChatGpt = () =>
-    run('ChatGPT', async () => {
-      const started = await api<{ url: string; mode: 'paste' | 'redirect' }>('/v1/chatgpt/sign-in', { method: 'POST', body: {} });
-      if (started.mode === 'paste') {
-        await finishByPasting('ChatGPT', started.url, '/v1/chatgpt/sign-in/finish');
-      } else {
-        await WebBrowser.openBrowserAsync(started.url);
-        await refresh();
-      }
-    });
 
   const connectClaude = () =>
     promptForValue({
@@ -176,14 +154,22 @@ function Content({ overview: { settings, chatgpt, claude, codex, antigravity } }
     );
   };
 
+  const planActive = Boolean(billing?.active);
+
   return (
     <>
-      <Section title="Chat">
-        <SelectRow
-          title="Engine"
-          value={settings.chatEngine ?? 'auto'}
-          options={CHAT_ENGINES}
-          onChange={(chatEngine) => void update({ chatEngine })}
+      <Section title="Chat" footer="Hosted by Eevee — no API keys needed.">
+        <Row
+          title="Hosted chat"
+          subtitle={
+            planActive
+              ? billing?.legacyGrace
+                ? 'Migration period active'
+                : 'Included in your Eevee plan'
+              : 'Eevee plan required'
+          }
+          tone={planActive ? 'ok' : 'idle'}
+          toneLabel={planActive ? (billing?.legacyGrace ? 'Migrating' : 'Active') : 'Subscription required'}
         />
         <SelectRow
           title="Thinking depth"
@@ -191,18 +177,8 @@ function Content({ overview: { settings, chatgpt, claude, codex, antigravity } }
           options={THINKING}
           onChange={(thinkingLevel) => void update({ thinkingLevel })}
         />
-        {service({
-          name: 'ChatGPT',
-          site: 'https://chatgpt.com',
-          status: chatgpt,
-          detail: chatgpt?.connected ? (chatgpt.email ?? 'Subscription') : 'Use your subscription',
-          path: '/v1/chatgpt',
-          connect: connectChatGpt,
-        })}
-        <Row {...openAiKey} icon={<KeyIcon size={18} color={colors.muted} />} />
-        <Row {...geminiKey} icon={<KeyIcon size={18} color={colors.muted} />} />
       </Section>
-      <Section title="Tasks">
+      <Section title="Tasks" footer="Connect a coding CLI subscription for autonomous tasks on Eevee's Machine.">
         <SelectRow
           title="Engine"
           value={settings.taskEngine ?? 'auto'}
