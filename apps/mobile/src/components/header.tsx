@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/theme';
+import { GlassSurface } from './glass';
 import { ChevronRightIcon } from './icons';
 import { Txt } from './kit';
 import { PressableScale } from './pressable-scale';
@@ -13,21 +14,18 @@ export const HEADER = 60;
 
 export function HeaderButton({ label, background, onPress, children }: { label: string; background?: string; onPress: () => void; children: ReactNode }) {
   const { colors } = useTheme();
+  const circle = {
+    width: HEADER_BUTTON,
+    height: HEADER_BUTTON,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    borderRadius: HEADER_BUTTON / 2,
+  };
   return (
-    <PressableScale
-      onPress={onPress}
-      hitSlop={8}
-      accessibilityLabel={label}
-      style={{
-        width: HEADER_BUTTON,
-        height: HEADER_BUTTON,
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderRadius: HEADER_BUTTON / 2,
-        backgroundColor: background ?? colors.sendDisabledBg,
-      }}
-    >
-      {children}
+    <PressableScale onPress={onPress} hitSlop={8} accessibilityLabel={label} style={circle}>
+      <GlassSurface interactive tintColor={background} fallbackBg={background ?? colors.sendDisabledBg} style={circle}>
+        {children}
+      </GlassSurface>
     </PressableScale>
   );
 }
