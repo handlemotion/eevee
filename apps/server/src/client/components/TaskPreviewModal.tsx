@@ -118,8 +118,9 @@ export function TaskPreviewModal({
     if (!el) return;
     const update = () => {
       // Use offsetWidth (unscaled layout width) so parent entry scale transforms never under-measure.
-      const w = Math.ceil(el.offsetWidth) + 2;
-      if (w > 2) setPillWidth(w);
+      // It rounds, so 1px on top of the 2px border keeps the label from ending in an ellipsis.
+      const w = el.offsetWidth + 3;
+      if (w > 3) setPillWidth(w);
     };
     update();
     const ro = new ResizeObserver(update);
@@ -222,10 +223,10 @@ export function TaskPreviewModal({
               </div>
             ) : null}
 
-            {/* Collapsed summary bar — cross-fades out cleanly when expanded so counter & text never duplicate */}
+            {/* Collapsed summary bar: 32px, the pill's 34 without its border — cross-fades out cleanly when expanded so counter & text never duplicate */}
             <div
               aria-hidden={expanded}
-              className={`absolute inset-x-0 bottom-0 z-10 flex h-[34px] w-full items-center justify-center gap-2 px-4 leading-none transition-opacity duration-150 motion-reduce:transition-none ${
+              className={`absolute inset-x-0 bottom-0 z-10 flex h-[32px] w-full items-center justify-center gap-2 px-4 leading-[18px] transition-opacity duration-150 motion-reduce:transition-none ${
                 expanded ? 'pointer-events-none opacity-0' : 'opacity-100'
               }`}
             >

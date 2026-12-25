@@ -13,6 +13,7 @@ import {
   formatMonthDay,
   IMAGE_ALBUM,
   isMarkdownFile,
+  isTaskScreenLive,
   LINK_GROUP,
   linkHostOf,
   MESSAGE_BUBBLE,
@@ -37,7 +38,7 @@ import {
 import { memo, useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
 import { api, isDesktopApp, openExternalUrl, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
-import { hasLastFrame } from '../lib/live-screen.js';
+import { hasLastFrame, preloadLiveScreen, prepareLiveScreen } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
 import { ImageLightbox, ImageTrigger } from './ImageLightbox.js';
 import { MiddleTruncate } from './MiddleTruncate.js';
@@ -680,6 +681,10 @@ export const TaskBubble = memo(function TaskBubble({
 }) {
   const [inlineExpanded, setInlineExpanded] = useState(false);
   const hasScreen = taskHasScreen(entry) || hasLastFrame(entry.taskId);
+  const hasLiveScreen = taskHasScreen(entry) && isTaskScreenLive(entry.status);
+  useEffect(() => {
+    if (hasLiveScreen) preloadLiveScreen();
+  }, [hasLiveScreen]);
   // Keep the preview card surface & overlay mounted while shrinking back to pill size
   // so shrink is 100% symmetric with grow (never vanishes on frame 1).
   const [keepSurfaceMounted, setKeepSurfaceMounted] = useState(false);
@@ -789,6 +794,9 @@ export const TaskBubble = memo(function TaskBubble({
                   else if (hasScreen) onClick(entry);
                   else setInlineExpanded(false);
                 }}
+                // A touch enters as it lands, so phones get the head start too.
+                onPointerEnter={hasLiveScreen ? () => prepareLiveScreen(entry.taskId) : undefined}
+                onFocus={hasLiveScreen ? () => prepareLiveScreen(entry.taskId) : undefined}
                 aria-expanded={inlineExpanded}
                 data-testid={`task-pill-${entry.taskId}`}
                 style={taskPillStyle(isRunning)}

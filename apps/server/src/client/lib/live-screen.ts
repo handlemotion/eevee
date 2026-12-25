@@ -5,6 +5,8 @@ type Rfb = InstanceType<RfbConstructor>;
 
 /** Closing a preview and opening it again within this time continues the same stream. */
 const LINGER_MS = 60_000;
+/** A stream opened early, because the pointer reached the pill, is dropped when no preview follows in this time. */
+const PREPARE_MS = 10_000;
 /** A connection with no picture after this long is started over. */
 const STALL_MS = 15_000;
 const RETRY_MIN_MS = 500;
@@ -57,6 +59,7 @@ class LiveScreen {
   private rfb: Rfb | null = null;
   private frame: HTMLCanvasElement | null = null;
   private live = false;
+  private connecting = false;
   private attempt = 0;
   private retryMs = RETRY_MIN_MS;
   private retryTimer: number | undefined;
@@ -68,7 +71,7 @@ class LiveScreen {
   }
 
   get inUse(): boolean {
-    return this.slots.length > 0 || this.rfb !== null;
+    return this.slots.length > 0 || this.rfb !== null || this.connecting;
   }
 
   get hasFrame(): boolean {
@@ -79,13 +82,20 @@ class LiveScreen {
     if (this.frame) copyFrame(this.frame, canvas);
   }
 
+  /** Connects ahead of a likely open, so the picture is there when the preview is. */
+  prepare(): void {
+    if (this.inUse) return;
+    this.connect();
+    this.lingerTimer = window.setTimeout(() => this.disconnect(), PREPARE_MS);
+  }
+
   attach(slot: Slot): () => void {
     window.clearTimeout(this.lingerTimer);
     const below = this.slots.at(-1);
     if (below) this.paint(below.still);
     this.slots.push(slot);
     this.show();
-    if (!this.rfb) this.connect();
+    if (!this.rfb && !this.connecting) this.connect();
     return () => {
       const wasTop = this.slots.at(-1) === slot;
       if (wasTop) this.paint(slot.still);
@@ -120,11 +130,12 @@ class LiveScreen {
   }
 
   retryNow(): void {
-    if (this.slots.length > 0 && !this.rfb) this.connect();
+    if (this.slots.length > 0 && !this.rfb && !this.connecting) this.connect();
   }
 
   private connect(): void {
     const attempt = ++this.attempt;
+    this.connecting = true;
     window.clearTimeout(this.retryTimer);
     window.clearTimeout(this.stallTimer);
     this.stallTimer = window.setTimeout(() => this.restart(attempt), STALL_MS);
@@ -148,10 +159,12 @@ class LiveScreen {
     this.host.replaceChildren(target);
     const rfb = new RFB(target, url.href, { wsProtocols: ['binary'] });
     this.rfb = rfb;
+    this.connecting = false;
     rfb.scaleViewport = true;
     rfb.viewOnly = !this.slots.at(-1)?.interactive;
     rfb.background = 'transparent';
-    rfb.qualityLevel = 8;
+    // Moving parts go out lighter, so they keep up on a slow connection. The machine resends them sharp once still.
+    rfb.qualityLevel = 6;
     rfb.compressionLevel = 2;
     const canvas = target.querySelector('canvas');
     rfb.addEventListener('disconnect', () => this.restart(attempt));
@@ -182,6 +195,7 @@ class LiveScreen {
 
   private disconnect(): void {
     this.attempt += 1;
+    this.connecting = false;
     window.clearTimeout(this.stallTimer);
     window.clearTimeout(this.retryTimer);
     const { rfb } = this;
@@ -209,6 +223,16 @@ function screenFor(taskId: string): LiveScreen {
     if (old !== screen && !old.inUse) screens.delete(id);
   }
   return screen;
+}
+
+/** Loads the stream's code while a running task sits in the chat, so opening it only has to connect. */
+export function preloadLiveScreen(): void {
+  void import('@novnc/novnc').catch(() => undefined);
+}
+
+/** Opens a task's stream before its preview. Safe to call often. */
+export function prepareLiveScreen(taskId: string): void {
+  screenFor(taskId).prepare();
 }
 
 /** Shows a task's stream in `el`, over `still`, until detached. */
