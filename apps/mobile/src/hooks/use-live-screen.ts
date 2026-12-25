@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 import { api } from '@/api/client';
 
-const NEXT_FRAME_MS = 400;
+/** From one request to the next, so a slow answer does not add to the wait. */
+const FRAME_EVERY_MS = 400;
+const MIN_PAUSE_MS = 50;
 const RETRY_MS = 1_500;
 
 /** The last frame seen of each task, so an opened preview starts from it. */
@@ -18,6 +20,7 @@ export function useLiveScreen(taskId: string, live: boolean): string | null {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const next = async () => {
+      const askedAt = Date.now();
       let wait = RETRY_MS;
       if (AppState.currentState === 'active') {
         try {
@@ -27,7 +30,7 @@ export function useLiveScreen(taskId: string, live: boolean): string | null {
             { signal: abort.signal },
           );
           if (abort.signal.aborted) return;
-          if (res.version) wait = NEXT_FRAME_MS;
+          if (res.version) wait = Math.max(MIN_PAUSE_MS, FRAME_EVERY_MS - (Date.now() - askedAt));
           if (res.version && res.frame) {
             lastFrames.delete(taskId);
             lastFrames.set(taskId, { version: res.version, frame: res.frame });
