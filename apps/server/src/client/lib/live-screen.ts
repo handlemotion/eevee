@@ -1,4 +1,5 @@
 import { api, isDesktopApp } from '../api.js';
+import { QUALITY_WINDOW_MS, StreamQuality } from './stream-quality.js';
 
 type RfbConstructor = typeof import('@novnc/novnc').default;
 type Rfb = InstanceType<RfbConstructor>;
@@ -33,6 +34,33 @@ function copyFrame(from: HTMLCanvasElement, to: HTMLCanvasElement): void {
   to.getContext('2d')?.drawImage(from, 0, 0);
 }
 
+/** Shared by every stream: they all come over this window's connection. */
+const quality = new StreamQuality();
+
+/** Follows the connection: counts what arrives and what is drawn, and sets the stream's quality from it. */
+function followConnection(rfb: Rfb, socket: WebSocket, canvas: HTMLCanvasElement): () => void {
+  let bytes = 0;
+  let frames = 0;
+  socket.addEventListener('message', (event) => {
+    if (event.data instanceof ArrayBuffer) bytes += event.data.byteLength;
+  });
+  // noVNC draws each finished frame onto the visible canvas once, and has no event for it.
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return () => undefined;
+  const draw = ctx.drawImage;
+  ctx.drawImage = (...args: unknown[]) => {
+    frames += 1;
+    Reflect.apply(draw, ctx, args);
+  };
+  const timer = window.setInterval(() => {
+    // A hidden window draws late, which says nothing about the connection.
+    if (!document.hidden) rfb.qualityLevel = quality.next(frames, bytes);
+    frames = 0;
+    bytes = 0;
+  }, QUALITY_WINDOW_MS);
+  return () => window.clearInterval(timer);
+}
+
 const probe = document.createElement('canvas');
 probe.width = 16;
 probe.height = 10;
@@ -64,6 +92,7 @@ class LiveScreen {
   private retryMs = RETRY_MIN_MS;
   private retryTimer: number | undefined;
   private stallTimer: number | undefined;
+  private unfollow: (() => void) | undefined;
   private lingerTimer: number | undefined;
 
   constructor(private readonly taskId: string) {
@@ -157,16 +186,18 @@ class LiveScreen {
     const target = document.createElement('div');
     target.style.cssText = 'width:100%;height:100%';
     this.host.replaceChildren(target);
-    const rfb = new RFB(target, url.href, { wsProtocols: ['binary'] });
+    const socket = new WebSocket(url.href, ['binary']);
+    const rfb = new RFB(target, socket);
     this.rfb = rfb;
     this.connecting = false;
     rfb.scaleViewport = true;
     rfb.viewOnly = !this.slots.at(-1)?.interactive;
     rfb.background = 'transparent';
     // Moving parts go out lighter, so they keep up on a slow connection. The machine resends them sharp once still.
-    rfb.qualityLevel = 6;
+    rfb.qualityLevel = quality.level;
     rfb.compressionLevel = 2;
     const canvas = target.querySelector('canvas');
+    if (canvas) this.unfollow = followConnection(rfb, socket, canvas);
     rfb.addEventListener('disconnect', () => this.restart(attempt));
     rfb.addEventListener('connect', () => {
       const waitForPicture = () => {
@@ -196,6 +227,8 @@ class LiveScreen {
   private disconnect(): void {
     this.attempt += 1;
     this.connecting = false;
+    this.unfollow?.();
+    this.unfollow = undefined;
     window.clearTimeout(this.stallTimer);
     window.clearTimeout(this.retryTimer);
     const { rfb } = this;
