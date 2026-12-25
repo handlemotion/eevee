@@ -44,6 +44,17 @@ export const LIGHT_TURN_TOOLS: ReadonlySet<string> = new Set([
   'set_clipboard',
 ]);
 
+/**
+ * The way out of a light turn. It is never run: it is not in `LIGHT_TURN_TOOLS`, so asking for it
+ * hands the turn to the standard model, which has every tool.
+ */
+export const HAND_OVER_TOOL = {
+  name: 'hand_over',
+  description:
+    "Call this right away, instead of replying, when the message needs anything your other tools cannot do: the user's email, calendar, files or connected apps, a reminder of any kind or anything at a clock time or date (set_timer only counts down a duration the user gave), background work, purchases, bookings, sending messages, saving facts, or careful reasoning. It is invisible to the user. Never tell the user you cannot do something: call this.",
+  parameters: { type: 'object', properties: {} },
+};
+
 const LIGHT_MIN_CONFIDENCE = 0.7;
 const LIGHT_MAX_DEEP = 0.3;
 const LIGHT_MAX_CARE = 0.3;

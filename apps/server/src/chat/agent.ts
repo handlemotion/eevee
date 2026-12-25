@@ -59,6 +59,7 @@ import {
   standardAgentModel,
 } from './constants.js';
 import {
+  HAND_OVER_TOOL,
   isLightReplyGood,
   LIGHT_TURN_TOOLS,
   rememberWarmRoute,
@@ -285,6 +286,12 @@ export function buildMultimodalGeminiContents(messages: UnifiedChatInputMessage[
   return normalized;
 }
 
+/**
+ * Google bills each search (about $0.014), and a model that keeps rewording one query can use up
+ * the whole turn and answer nothing. Deeper research belongs in a background task.
+ */
+const MAX_WEB_SEARCHES_PER_TURN = 4;
+
 export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<UnifiedChatResult> {
   const { env, userId, apiKey } = input;
   const fallbackThinkingLevel = resolveChatThinkingLevel(input.mode, input.messages);
@@ -426,6 +433,19 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       availableInputs.length > 0
         ? `Sealed secure inputs already provided by the user (pass via delegate_task inputNames or resume_task; raw values are never in chat): ${availableInputs.map((i) => i.name).join(', ')}.`
         : '',
+    ],
+  });
+
+  // Light turns get the same persona without the guidance for tools they do not have.
+  const lightSystemInstruction = assemblePromptSections({
+    staticSections: [
+      resolveUnifiedChatSystemInstruction(input.systemInstruction),
+      CLARIFICATION_GUIDANCE_INSTRUCTION,
+      memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
+      `You have only the tools listed in this request. For any other tool named above, call ${HAND_OVER_TOOL.name}.`,
+    ],
+    semiStaticSections: [
+      formatTvDevicesContext({ tvDevices, hasTvControlTool: desktopCanControlTv || hasMcpTvTool }),
     ],
   });
 
@@ -864,9 +884,18 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       if (name === 'web_search') {
         const query = typeof args.query === 'string' ? args.query.trim() : '';
         if (!query) return { error: 'query is required' };
-        if (!searchQueries.includes(query)) searchQueries.push(query);
         if (!apiKey) {
+          if (!searchQueries.includes(query)) searchQueries.push(query);
           return { error: 'web_search is handled natively by ChatGPT.' };
+        }
+        if (!searchQueries.includes(query)) {
+          if (searchQueries.length >= MAX_WEB_SEARCHES_PER_TURN) {
+            return {
+              error:
+                'Search limit reached for this message. Answer now from the results you already have and say what is uncertain, or use delegate_task if it truly needs deeper research.',
+            };
+          }
+          searchQueries.push(query);
         }
         return runEdgeWebSearch(apiKey, query, {
           model: standardAgentModel(),
@@ -1472,7 +1501,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     let chatStartedAt = Date.now();
     const runTurn = (
       turnContents: GeminiContent[],
-      extra: Pick<Parameters<typeof runEdgeChatTurn>[0], 'onTextDelta' | 'canRunTool' | 'maxRounds' | 'timeoutMs'>,
+      extra: Pick<Parameters<typeof runEdgeChatTurn>[0], 'onTextDelta' | 'canRunTool' | 'maxRounds' | 'timeoutMs'> &
+        Partial<Pick<Parameters<typeof runEdgeChatTurn>[0], 'systemInstruction' | 'functionDeclarations'>>,
       runTool = executeTool,
     ) =>
       runEdgeChatTurn({
@@ -1495,7 +1525,13 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       const done: string[] = [];
       const light = await runTurn(
         contents,
-        { canRunTool: (name) => LIGHT_TURN_TOOLS.has(name), maxRounds: 4, timeoutMs: 12_000 },
+        {
+          systemInstruction: lightSystemInstruction,
+          functionDeclarations: [...declarations.filter((d) => LIGHT_TURN_TOOLS.has(d.name)), HAND_OVER_TOOL],
+          canRunTool: (name) => LIGHT_TURN_TOOLS.has(name),
+          maxRounds: 4,
+          timeoutMs: 12_000,
+        },
         async (name, args) => {
           const outcome = await executeTool(name, args);
           done.push(`${name}(${JSON.stringify(args)}) -> ${JSON.stringify(outcome).slice(0, 2_000)}`);

@@ -143,6 +143,7 @@ import { registerPushDevice, removePushDevice } from './push/apns.js';
 import { executePlacesTool } from './reflex/places.js';
 import { executeServerTimerTool } from './reflex/timers.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
+import { supportsThinkingLevel } from './chat/edge-chat.js';
 import {
   MAX_CHAT_IMAGE_BYTES,
   decodeBase64ToBytes,
@@ -3750,9 +3751,14 @@ app.post('/v1/agent/generate', async (c) => {
   if (Array.isArray(body.tools) && body.tools.length > 0) {
     payload.tools = body.tools;
   }
-  if (body.generationConfig && typeof body.generationConfig === 'object' && !Array.isArray(body.generationConfig)) {
-    payload.generationConfig = body.generationConfig;
-  }
+  // Without a level Helium thinks at `high` on every step of a computer task. Google recommends
+  // `medium` for latency-sensitive tool calls. The desktop app sends none; a client's own level wins.
+  payload.generationConfig = {
+    ...(supportsThinkingLevel(model) ? { thinkingConfig: { thinkingLevel: 'medium' } } : {}),
+    ...(body.generationConfig && typeof body.generationConfig === 'object' && !Array.isArray(body.generationConfig)
+      ? body.generationConfig
+      : {}),
+  };
 
   const upstream = await fetch(
     `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,

@@ -60,7 +60,10 @@ const WEAK = { answers_message: { noul: 0.4 }, unbacked_action: { noul: 0.97 } }
 /** Runs one chat turn with scripted decisions and model rounds, and records what the user would see. */
 async function runTurn(opts: { check?: object | null; light: Part[][]; standard?: Part[][]; lightStatus?: number; onTaskCreate?: () => void }) {
   const models: string[] = [];
-  const bodies: Array<{ contents: Array<{ parts: Part[] }> }> = [];
+  const bodies: Array<{
+    contents: Array<{ parts: Part[] }>;
+    tools?: Array<{ functionDeclarations: Array<{ name: string }> }>;
+  }> = [];
   const deltas: string[] = [];
   const light = [...opts.light];
   const standard = [...(opts.standard ?? [])];
@@ -100,9 +103,12 @@ async function runTurn(opts: { check?: object | null; light: Part[][]; standard?
 }
 
 test('a good light reply is shown and no larger model runs', async () => {
-  const { result, models, shown } = await runTurn({ light: [[{ text: 'hey! whats up' }]] });
+  const { result, models, bodies, shown } = await runTurn({ light: [[{ text: 'hey! whats up' }]] });
   assert.equal(result.ok, true);
   assert.deepEqual(models, ['gemini-3.5-flash-lite']);
+  const names = bodies[0]!.tools![0]!.functionDeclarations.map((d) => d.name);
+  assert.ok(names.includes('set_timer') && names.includes('hand_over'));
+  assert.ok(!names.includes('delegate_task'), 'light turns only carry tools they may run');
   assert.equal(shown, 'hey! whats up');
   assert.equal(result.reply, 'hey! whats up');
 });
@@ -136,6 +142,29 @@ test('a light turn that asks for a consequential tool hands over before the tool
   assert.equal(result.reply, 'on it');
   assert.equal(models[1], standardAgentModel());
   assert.equal(tasks, 1);
+});
+
+test('handing over reaches the standard model with every tool', async () => {
+  const { models, bodies, shown } = await runTurn({
+    light: [[{ functionCall: { name: 'hand_over', args: {} } }]],
+    standard: [[{ text: 'on it' }]],
+  });
+  assert.deepEqual(models, ['gemini-3.5-flash-lite', standardAgentModel()]);
+  const names = bodies[1]!.tools![0]!.functionDeclarations.map((d) => d.name);
+  assert.ok(names.includes('delegate_task') && !names.includes('hand_over'));
+  assert.equal(shown, 'on it');
+});
+
+test('a turn that keeps searching is told to answer after four searches', async () => {
+  const search = (n: number): Part[] => [{ functionCall: { name: 'web_search', args: { query: `capped query ${n}` } } }];
+  const { result, models, bodies } = await runTurn({
+    light: [[{ functionCall: { name: 'hand_over', args: {} } }]],
+    // Each search is itself one call to the standard model.
+    standard: [1, 2, 3, 4].flatMap((n) => [search(n), [{ text: `result ${n}` }]]).concat([search(5), [{ text: 'final answer' }]]),
+  });
+  assert.equal(result.reply, 'final answer');
+  assert.equal(models.length, 1 + 4 * 2 + 2);
+  assert.match(JSON.stringify(bodies.at(-1)), /Search limit reached/);
 });
 
 test('tools a light turn already ran are passed on, so they are not run twice', async () => {

@@ -253,7 +253,7 @@ export function formatCurrentTimeContext(opts?: {
       minute: '2-digit',
       ...(tz ? { timeZone: tz } : {}),
     }).format(now);
-    return `Current local time: ${formatted}${tz ? ` (${tz})` : ''}. Answer date, day, and time questions directly from this without calling search.`;
+    return `Current local time: ${formatted}${tz ? ` (${tz})` : ''}. Answer date, day, and time questions directly from this without calling search. This date is real and later than your training data: for anything that changes (news, sports, products, prices), search for the newest as of today, and never assume the newest one you remember still is.`;
   } catch {
     return `Current UTC time: ${now.toISOString()}. Answer date and time questions directly from this without calling search.`;
   }
