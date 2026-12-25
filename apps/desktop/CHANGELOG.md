@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.18.0](https://github.com/handlemotion/eevee/compare/desktop-v0.17.0...desktop-v0.18.0) (2026-12-25)
+
+
+### Features
+
+* **auth:** configure Google, GitHub, and Apple OAuth for web and desktop ([94352b2](https://github.com/handlemotion/eevee/commit/94352b2b16d9b344d7ca483b7f8582840c7e1eef))
+* **chat:** hold a message on phones to reply, copy or see its time ([#68](https://github.com/handlemotion/eevee/issues/68)) ([e1b96d7](https://github.com/handlemotion/eevee/commit/e1b96d7a3c1fd960acfd3dbafdfa1ef7ab1e576b))
+* **chat:** iMessage-style reply threads, swipe-to-reply, and reply tool ([#74](https://github.com/handlemotion/eevee/issues/74)) ([b60ff55](https://github.com/handlemotion/eevee/commit/b60ff55a1f46dde58c9b955f7952d89c0c2152ef))
+* **chat:** proactive OG link attachment cards and scannable message readability ([#100](https://github.com/handlemotion/eevee/issues/100)) ([01ecd70](https://github.com/handlemotion/eevee/commit/01ecd70a144d76d9b7a27d888dc8e034b0d28173))
+* **chat:** sent and read receipts, later typing bubble, bouncing dots ([#106](https://github.com/handlemotion/eevee/issues/106)) ([0ec2134](https://github.com/handlemotion/eevee/commit/0ec2134e0dd4b741be2d06cf33fc7b3cb09a9b15))
+* **chat:** share the chat's look across web, desktop and iPhone ([#67](https://github.com/handlemotion/eevee/issues/67)) ([930ba54](https://github.com/handlemotion/eevee/commit/930ba547a30ac3e2a64bc76868ad03652824c572))
+* Eevee SaaS hosted plan, Stripe metering, Fly machines & legacy migration ([#116](https://github.com/handlemotion/eevee/issues/116)) ([5238033](https://github.com/handlemotion/eevee/commit/523803367d0a997d97e001862fb0ae0145dd69b7))
+* inline MCP connect cards, unified secure input cards, pill buttons, and dorks auth page ([0e2f08f](https://github.com/handlemotion/eevee/commit/0e2f08f6ab3e016cb1476997f35de7d09040a051))
+* **mobile:** add the Eevee iPhone app ([#65](https://github.com/handlemotion/eevee/issues/65)) ([22b6f62](https://github.com/handlemotion/eevee/commit/22b6f62398f81b3c291e5f442bd74db27cdc3c00))
+* **tv:** sync LG TV pairing across devices and wire web/chat/voice control ([b9b5405](https://github.com/handlemotion/eevee/commit/b9b54052e61cc9481b150f079fd975ac7fc4cea8))
+* **ui:** iMessage blue bubbles, frosted white focus blur, reply glide motion, and polish ([#85](https://github.com/handlemotion/eevee/issues/85)) ([2ceb7d7](https://github.com/handlemotion/eevee/commit/2ceb7d780c3eb8bbc17a93177c9ea07f029d03ae))
+* **ui:** message-style composer without Stop, drop images anywhere to attach ([#86](https://github.com/handlemotion/eevee/issues/86)) ([5d767b3](https://github.com/handlemotion/eevee/commit/5d767b32592c62bd03e124d420f0c989127b3b60))
+* **voice:** add speaker recognition, side-conversation hangup, and voice authorization ([10f56ed](https://github.com/handlemotion/eevee/commit/10f56edbc5905533687aad6674e1a040ba2464ca))
+* **voice:** remove wake word and background listening engine ([#97](https://github.com/handlemotion/eevee/issues/97)) ([ebe879c](https://github.com/handlemotion/eevee/commit/ebe879c56a77b4c4e2a2113b7117024e1f90f532))
+
+
+### Fixes
+
+* **chat:** check bills with the biller, not the inbox, and sync sent photos across devices ([#92](https://github.com/handlemotion/eevee/issues/92)) ([c024950](https://github.com/handlemotion/eevee/commit/c024950f34e2700e3ea24c509dc171fcea052c14))
+* **chat:** recover empty Gemini replies, add stream telemetry, propagate SSE errors, and drop empty bubbles ([36980d4](https://github.com/handlemotion/eevee/commit/36980d483aa211389253edba2ff687086b470cbd))
+* **chat:** store chat attachments in R2 bucket and sync across devices ([#113](https://github.com/handlemotion/eevee/issues/113)) ([b4cbdc9](https://github.com/handlemotion/eevee/commit/b4cbdc91f2909e699c68ae3ccb5904613f696de4))
+* **desktop:** mute floating call button on first click without opening app ([#73](https://github.com/handlemotion/eevee/issues/73)) ([66477d9](https://github.com/handlemotion/eevee/commit/66477d9848b723894b35fd989f09a84413a99520))
+* **desktop:** remove unintended WIP speaker hunks from main.ts ([3ffeb11](https://github.com/handlemotion/eevee/commit/3ffeb11ec0baec5248dc970e712670ebb73c056c))
+* **tasks:** default tasks to cloud, fix legacy target constraint, sync across devices, and stream live task detail ([f08562c](https://github.com/handlemotion/eevee/commit/f08562c6f1240c2e4d4cd3052f695c06d57f4ce2))
+* **tasks:** short task names, resume Mac tasks on the Mac, no empty screen previews ([#90](https://github.com/handlemotion/eevee/issues/90)) ([e16e878](https://github.com/handlemotion/eevee/commit/e16e87889e6a9bdc5f60f1041a32a15b0cc68e8e))
+* **voice:** cut GPT-Live 1.2 spend with mini delegation, standby, and idle auto-close ([043f7b6](https://github.com/handlemotion/eevee/commit/043f7b61cb5ebcd4280efec4f3a5a3dece06041e))
+
 ## [0.17.0](https://github.com/handlemotion/eevee/compare/desktop-v0.16.2...desktop-v0.17.0) (2026-12-23)
 
 
