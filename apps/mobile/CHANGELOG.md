@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.3.0](https://github.com/handlemotion/eevee/compare/mobile-v1.2.0...mobile-v1.3.0) (2026-12-25)
+
+
+### Features
+
+* **chat:** Eevee decides when her answer quotes a message ([#107](https://github.com/handlemotion/eevee/issues/107)) ([ee7263c](https://github.com/handlemotion/eevee/commit/ee7263cfaa1b674448deffe4de2b19e4ea442e82))
+* **chat:** ghost download icon on zip rows ([#104](https://github.com/handlemotion/eevee/issues/104)) ([9dd0e61](https://github.com/handlemotion/eevee/commit/9dd0e61f6eea9e5ed80571d0650886b2601dc811))
+* **chat:** group images and links, stop sending task write-ups ([#109](https://github.com/handlemotion/eevee/issues/109)) ([9d4abe1](https://github.com/handlemotion/eevee/commit/9d4abe1735133b24c8f9f7a7779c62794be51efb))
+* **chat:** iMessage-style reply quotes and connector lines ([#110](https://github.com/handlemotion/eevee/issues/110)) ([039c8df](https://github.com/handlemotion/eevee/commit/039c8dfd5f1c7c5ff279c41dbd210fc79926ac53))
+* **chat:** preview markdown files in a card and match image width to cards ([#99](https://github.com/handlemotion/eevee/issues/99)) ([4499cfe](https://github.com/handlemotion/eevee/commit/4499cfeb6bf108a3c7358fd80896f65fa4cb654a))
+* **chat:** proactive OG link attachment cards and scannable message readability ([#100](https://github.com/handlemotion/eevee/issues/100)) ([01ecd70](https://github.com/handlemotion/eevee/commit/01ecd70a144d76d9b7a27d888dc8e034b0d28173))
+* **chat:** sent and read receipts, later typing bubble, bouncing dots ([#106](https://github.com/handlemotion/eevee/issues/106)) ([0ec2134](https://github.com/handlemotion/eevee/commit/0ec2134e0dd4b741be2d06cf33fc7b3cb09a9b15))
+* **chat:** show archives as a zipped folder ([#103](https://github.com/handlemotion/eevee/issues/103)) ([577c2ef](https://github.com/handlemotion/eevee/commit/577c2ef911f2183b0dd3f3fb2b4f87b7a69ea301))
+* **mobile:** keyboard-style combined Camera and Gallery photo picker tray ([#115](https://github.com/handlemotion/eevee/issues/115)) ([fb84922](https://github.com/handlemotion/eevee/commit/fb849225ec974dc924d9e2e7d0e546e510f9c748))
+* **mobile:** native Liquid Glass shader on composer, scroll-to-bottom, and call buttons ([#114](https://github.com/handlemotion/eevee/issues/114)) ([8a80104](https://github.com/handlemotion/eevee/commit/8a801049dc30f46c43f23d18a6aa3e3db3b3978d))
+* **tasks:** tasks live in the chat, no tasks or task detail pages ([#91](https://github.com/handlemotion/eevee/issues/91)) ([a633268](https://github.com/handlemotion/eevee/commit/a63326881dd50f704cea3acdb024cbfee196ad64))
+* **ui:** iMessage blue bubbles, frosted white focus blur, reply glide motion, and polish ([#85](https://github.com/handlemotion/eevee/issues/85)) ([2ceb7d7](https://github.com/handlemotion/eevee/commit/2ceb7d780c3eb8bbc17a93177c9ea07f029d03ae))
+* **ui:** message-style composer without Stop, drop images anywhere to attach ([#86](https://github.com/handlemotion/eevee/issues/86)) ([5d767b3](https://github.com/handlemotion/eevee/commit/5d767b32592c62bd03e124d420f0c989127b3b60))
+* **voice:** remove wake word and background listening engine ([#97](https://github.com/handlemotion/eevee/issues/97)) ([ebe879c](https://github.com/handlemotion/eevee/commit/ebe879c56a77b4c4e2a2113b7117024e1f90f532))
+
+
+### Fixes
+
+* balance session divider and call row spacing across web and mobile ([#88](https://github.com/handlemotion/eevee/issues/88)) ([eb74ef3](https://github.com/handlemotion/eevee/commit/eb74ef379fcf30baaff62ed9f7455b322ebd20b8))
+* **chat:** check bills with the biller, not the inbox, and sync sent photos across devices ([#92](https://github.com/handlemotion/eevee/issues/92)) ([c024950](https://github.com/handlemotion/eevee/commit/c024950f34e2700e3ea24c509dc171fcea052c14))
+* **chat:** keep paid cards full size, fix iPhone card layout, logos and document rows ([#98](https://github.com/handlemotion/eevee/issues/98)) ([2dda37b](https://github.com/handlemotion/eevee/commit/2dda37b6af5eecee7e9aaa4fdc620968b1796d45))
+* **chat:** stop repeating cards, ask non-secrets in chat, and settle payment status ([#96](https://github.com/handlemotion/eevee/issues/96)) ([643f84d](https://github.com/handlemotion/eevee/commit/643f84d4de52249dcfec36082ca0d90cf416f632))
+* **chat:** store chat attachments in R2 bucket and sync across devices ([#113](https://github.com/handlemotion/eevee/issues/113)) ([b4cbdc9](https://github.com/handlemotion/eevee/commit/b4cbdc91f2909e699c68ae3ccb5904613f696de4))
+* **mobile:** fix hold-to-focus transformOrigin crash and reply thread keyboard/backdrop ([#83](https://github.com/handlemotion/eevee/issues/83)) ([2884cfe](https://github.com/handlemotion/eevee/commit/2884cfecaa22b29e02ac91f401856e34fa50fad9))
+* **tasks:** live screen connects on desktop, streams fast and freezes on the last frame ([#95](https://github.com/handlemotion/eevee/issues/95)) ([0af3f2d](https://github.com/handlemotion/eevee/commit/0af3f2d6b451ad5267131fac2c0c384c647a336d))
+* **tasks:** short task names, resume Mac tasks on the Mac, no empty screen previews ([#90](https://github.com/handlemotion/eevee/issues/90)) ([e16e878](https://github.com/handlemotion/eevee/commit/e16e87889e6a9bdc5f60f1041a32a15b0cc68e8e))
+
 ## [1.2.0](https://github.com/handlemotion/eevee/compare/mobile-v1.1.0...mobile-v1.2.0) (2026-12-23)
 
 
