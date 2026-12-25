@@ -6,7 +6,9 @@ import {
   type DictationFailureCode,
   type DictationGrant,
 } from '@eevee/shared';
+import { isUserInLegacyGrace } from './billing/store.js';
 import type { Env } from './env.js';
+import { getSecret } from './secrets.js';
 
 const GOOGLE_ORIGIN = 'https://generativelanguage.googleapis.com';
 /** One minute for the client to open the WebSocket stream (single-use token). */
@@ -34,23 +36,25 @@ async function googleRefused(res: Response): Promise<boolean> {
 
 /**
  * Mints a single-use ephemeral token locked to `gemini-transcribe-live-1` on Google's
- * Gemini Live API (`POST /v1beta/auth_tokens`). Uses the user's saved `GEMINI_API_KEY`
- * if present, otherwise falls back to the server's `GEMINI_API_KEY`.
+ * Gemini Live API (`POST /v1beta/auth_tokens`) using Eevee's hosted `GEMINI_API_KEY`.
  */
 export async function mintDictationGrant(
   env: Env,
   opts: {
-    userKey?: string;
+    userId?: string;
     languages?: readonly unknown[];
     now?: number;
     fetchImpl?: typeof fetch;
   } = {},
 ): Promise<DictationGrant> {
-  const apiKey = (opts.userKey?.trim() || env.GEMINI_API_KEY?.trim() || '');
+  let apiKey = env.GEMINI_API_KEY?.trim() || '';
+  if (!apiKey && opts.userId && env.DB && (await isUserInLegacyGrace(env.DB, opts.userId).catch(() => false))) {
+    apiKey = (await getSecret(env, opts.userId, 'GEMINI_API_KEY').catch(() => undefined))?.trim() || '';
+  }
   if (!apiKey) {
     throw new DictationError(
       'no_key',
-      'Add a Google Gemini API key in Settings to use dictation.',
+      'Hosted dictation is not available right now. Try again in a moment.',
       503,
     );
   }
@@ -88,16 +92,14 @@ export async function mintDictationGrant(
   if (await googleRefused(res.clone())) {
     throw new DictationError(
       'key_refused',
-      opts.userKey?.trim()
-        ? 'Google did not accept your Gemini API key. Check it in Settings.'
-        : 'Dictation is not available right now. Try again later.',
-      400,
+      'Hosted dictation is not available right now. Try again later.',
+      503,
     );
   }
   if (res.status === 429) {
     throw new DictationError(
       'limit',
-      'Your Google API key is over its rate limit. Try again in a minute.',
+      'Dictation is busy right now. Try again in a minute.',
       429,
     );
   }

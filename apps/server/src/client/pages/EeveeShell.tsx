@@ -34,8 +34,10 @@ import {
 } from '@eevee/shared';
 import {
   api,
+  openOAuthUrl,
   streamWebChat,
   uploadChatAttachment,
+  type BillingSummary,
   type BootstrapPayload,
   type ChatAttachment,
   type ChatImageAttachment,
@@ -645,8 +647,42 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const [desktopCloudMeta, setDesktopCloudMeta] = useState<CloudMetaById>(new Map());
   const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
   const [signingInCloud, setSigningInCloud] = useState(false);
+  const [billing, setBilling] = useState<BillingSummary | null>(() => initialBootstrap?.billing ?? null);
+  const [billingActionBusy, setBillingActionBusy] = useState(false);
 
   const activeUser = isDesktop ? desktopUser : externalUser;
+
+  useEffect(() => {
+    if (initialBootstrap?.billing !== undefined) {
+      setBilling(initialBootstrap.billing);
+    }
+  }, [initialBootstrap?.billing]);
+
+  const handleOpenCheckout = useCallback(async () => {
+    setBillingActionBusy(true);
+    try {
+      const endpoint = billing?.hasCustomer && billing?.status === 'past_due'
+        ? '/v1/billing/portal'
+        : '/v1/billing/checkout';
+      const body = endpoint === '/v1/billing/portal'
+        ? { returnUrl: window.location.origin }
+        : {
+            successUrl: `${window.location.origin}/?billing=success`,
+            cancelUrl: `${window.location.origin}/?billing=canceled`,
+          };
+      const res = await api<{ url: string }>(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      if (res.url) openOAuthUrl(res.url);
+    } catch (err) {
+      notify.error('Billing unavailable', {
+        description: err instanceof Error ? err.message : 'Try again in a moment.',
+      });
+    } finally {
+      setBillingActionBusy(false);
+    }
+  }, [billing?.hasCustomer, billing?.status]);
   const [isMobileWeb, setIsMobileWeb] = useState(() => {
     if (isDesktop || typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia(MOBILE_WEB_QUERY).matches;
@@ -2695,17 +2731,59 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                   </div>
                 </div>
                 <div className="pointer-events-auto relative mx-auto w-full max-w-[600px] px-3 sm:px-6">
-                  <ComposerCard
-                    inputRef={inputRef}
-                    value={draft}
-                    onChange={setDraft}
-                    attachments={attachments}
-                    onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
-                    onPickImages={() => void handlePickImages()}
-                    onAddImages={addImages}
-                    onSubmit={() => void handleSubmit()}
-                    autoFocus={!isMobileWeb}
-                  />
+                  {billing && !billing.active ? (
+                    <div className={`${CHAT_CARD_SURFACE_CLASS} flex items-center justify-between gap-4 rounded-[20px] px-4 py-3.5`}>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[14px] font-medium text-[var(--text)]">
+                          {billing.status === 'past_due' ? 'Payment issue on your Eevee plan' : 'Subscribe to Eevee · $29/mo'}
+                        </div>
+                        <div className="text-[12.5px] text-[var(--muted)] truncate">
+                          {billing.status === 'past_due'
+                            ? 'Update your billing method to continue hosted chat, voice, and cloud tasks.'
+                            : 'Hosted chat, live voice, and your dedicated cloud machine — no API keys needed.'}
+                        </div>
+                      </div>
+                      <Button
+                        variant="primary"
+                        disabled={billingActionBusy}
+                        onClick={() => void handleOpenCheckout()}
+                      >
+                        {billingActionBusy
+                          ? 'Opening…'
+                          : billing.status === 'past_due'
+                            ? 'Update billing'
+                            : 'Subscribe'}
+                      </Button>
+                    </div>
+                  ) : billing && !billing.canUseHosted ? (
+                    <div className={`${CHAT_CARD_SURFACE_CLASS} flex items-center justify-between gap-4 rounded-[20px] px-4 py-3.5`}>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[14px] font-medium text-[var(--text)]">
+                          Monthly allowance reached
+                        </div>
+                        <div className="text-[12.5px] text-[var(--muted)] truncate">
+                          {billing.currentPeriodEnd
+                            ? `Your allowance resets on ${new Date(billing.currentPeriodEnd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}.`
+                            : 'Your allowance resets on your next billing cycle.'}
+                        </div>
+                      </div>
+                      <Button disabled={billingActionBusy} onClick={() => void handleOpenCheckout()}>
+                        Manage billing
+                      </Button>
+                    </div>
+                  ) : (
+                    <ComposerCard
+                      inputRef={inputRef}
+                      value={draft}
+                      onChange={setDraft}
+                      attachments={attachments}
+                      onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+                      onPickImages={() => void handlePickImages()}
+                      onAddImages={addImages}
+                      onSubmit={() => void handleSubmit()}
+                      autoFocus={!isMobileWeb}
+                    />
+                  )}
                 </div>
               </div>
             </div>

@@ -44,6 +44,7 @@ import {
   type InputRequestView,
   type UserLocation,
 } from '@eevee/shared';
+import { EEVEE_PLAN_AWARENESS_GUIDANCE } from '../billing/context.js';
 import type { Env } from '../env.js';
 import {
   answerInputRequest,
@@ -166,6 +167,10 @@ export interface UnifiedChatResult {
   clientActions?: DesktopClientAction[];
   roundsUsed: number;
   toolCallsUsed: number;
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+  };
   error?: string;
 }
 
@@ -293,6 +298,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     runtimeByTask,
     availableInputs,
     vaultItems,
+    planAwarenessContext,
   } = turnContext;
 
   const hasMcpTvTool = mcpToolset.declarations.some(
@@ -336,6 +342,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
       CLARIFICATION_GUIDANCE_INSTRUCTION,
       memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
+      planAwarenessContext ? EEVEE_PLAN_AWARENESS_GUIDANCE : '',
     ],
     semiStaticSections: [
       mcpToolset.contextHint,
@@ -355,6 +362,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     volatileSections: [
       timeContext,
       ambientContext,
+      planAwarenessContext,
       formatDesktopContextHint(input.desktopContext),
       memorySeed.enabled && memorySeed.context.trim() ? `Relevant user memory:\n${memorySeed.context.trim()}` : '',
       crossChannelContinuity,
@@ -1374,7 +1382,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         mcpRequests: [],
         roundsUsed: 0,
         toolCallsUsed: 0,
-        error: 'Connect Sign in with ChatGPT or configure a Gemini API key in Settings.',
+        error: 'Hosted chat is temporarily unavailable on this server. Try again in a moment.',
       };
     }
 
@@ -1410,6 +1418,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       ...(clientActions.length > 0 ? { clientActions } : {}),
       roundsUsed: result.roundsUsed,
       toolCallsUsed: result.toolCallsUsed,
+      ...(result.usage ? { usage: result.usage } : {}),
       ...(result.error ? { error: result.error } : {}),
     };
   } finally {

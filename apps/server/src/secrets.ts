@@ -8,24 +8,41 @@ export const MAX_SECRET_BYTES = 16 * 1024;
 
 export const ALLOWED_USER_SECRETS = [
   'ANTIGRAVITY_OAUTH_TOKEN',
-  'CHATGPT_OAUTH',
   'CODEX_AUTH_JSON',
   'CLAUDE_CODE_OAUTH_TOKEN',
-  'BOAT_OAUTH',
-  'BOAT_SNAPSHOT',
   'ONEPASSWORD_OAUTH',
   'ONEPASSWORD_INTEGRATION_KEY',
   'OP_SERVICE_ACCOUNT_TOKEN',
-  'GEMINI_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'OPENAI_API_KEY',
-  'FLY_API_TOKEN',
-  'FLY_APP_NAME',
-  'FLY_MACHINE_ID',
   'LGTV_CLIENT_KEYS',
 ] as const;
 
+export const DISALLOWED_HOSTED_USER_SECRETS = new Set<string>([
+  'GEMINI_API_KEY',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'CHATGPT_OAUTH',
+  'BOAT_OAUTH',
+  'BOAT_SNAPSHOT',
+  'FLY_API_TOKEN',
+  'FLY_APP_NAME',
+  'FLY_MACHINE_ID',
+]);
+
 export type UserSecretName = (typeof ALLOWED_USER_SECRETS)[number];
+
+/** Returns an explanation when a client attempts to save a hosted-only API key or Fly credential. */
+export function hostedSecretRejectedMessage(name: string): string | undefined {
+  if (name === 'GEMINI_API_KEY' || name === 'OPENAI_API_KEY' || name === 'ANTHROPIC_API_KEY') {
+    return 'Chat and voice are hosted by Eevee — API keys are no longer used. Connect Claude Code, Codex, or Antigravity via subscription for tasks.';
+  }
+  if (name === 'FLY_API_TOKEN' || name === 'FLY_APP_NAME' || name === 'FLY_MACHINE_ID') {
+    return "Eevee's Cloud Machine is managed automatically by your Eevee plan.";
+  }
+  if (name === 'CHATGPT_OAUTH') {
+    return 'Chat is hosted by Eevee. Connect OpenAI Codex in Settings → Tasks for cloud tasks.';
+  }
+  return undefined;
+}
 
 /**
  * Explains a key saved under the wrong provider, or returns undefined.

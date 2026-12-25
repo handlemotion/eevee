@@ -1,28 +1,22 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { isCloudWorkerDevice, sortDevicesCloudFirst, type VoiceProfileSummary } from '@eevee/shared';
+import { formatUsdPrice, isCloudWorkerDevice, sortDevicesCloudFirst, type BillingSummary, type VoiceProfileSummary } from '@eevee/shared';
 import {
   api,
   openOAuthUrl,
   type AccountSettings,
   type AntigravityStatus,
-  type ChatGptStatus,
   type ClaudeStatus,
   type CodexStatus,
   type Computer,
   type DeviceSettings,
   type OnePasswordStatus,
-  type SecretItem,
   type SessionUser,
 } from '../api.js';
 import { AddTvDialog } from '../components/AddTvDialog.js';
 import { ConnectionsSection } from '../components/ConnectionsSection.js';
 import {
-  ChatEngineDialog,
-  GEMINI_VOICE_OPTIONS,
   OPENAI_VOICE_OPTIONS,
   TaskEngineDialog,
-  VOICE_MODEL_LABELS,
-  VoiceEngineDialog,
 } from '../components/EngineDialogs.js';
 import {
   THEME_CHANGED_EVENT,
@@ -110,11 +104,11 @@ const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNo
 ];
 
 const DEFAULT_ACCOUNT_SETTINGS: AccountSettings = {
-  model: 'gemini-live-duplex-1',
-  voice: 'Fola',
+  model: 'gpt-live-1.2',
+  voice: 'marin',
   thinkingLevel: 'low',
   idleTimeoutMs: 25_000,
-  chatEngine: 'auto',
+  chatEngine: 'gemini',
   taskEngine: 'auto',
 };
 
@@ -328,15 +322,17 @@ export function SettingsPage({
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   // Engine configuration dialogs
-  const [chatEngineDialogOpen, setChatEngineDialogOpen] = useState(false);
-  const [voiceEngineDialogOpen, setVoiceEngineDialogOpen] = useState(false);
   const [voiceRecognitionDialogOpen, setVoiceRecognitionDialogOpen] = useState(false);
   const [taskEngineDialogOpen, setTaskEngineDialogOpen] = useState(false);
   const [voiceProfile, setVoiceProfile] = useState<VoiceProfileSummary | null>(null);
 
-  // Connected engine provider statuses
+  // SaaS Plan & Billing state
+  const [billing, setBilling] = useState<BillingSummary | null>(null);
+  const [billingBusy, setBillingBusy] = useState(false);
+  const [machineProvisionBusy, setMachineProvisionBusy] = useState(false);
+
+  // Connected task engine provider statuses (subscriptions only)
   const [agy, setAgy] = useState<AntigravityStatus | null>(null);
-  const [chatgpt, setChatgpt] = useState<ChatGptStatus | null>(null);
   const [codex, setCodex] = useState<CodexStatus | null>(null);
   const [claude, setClaude] = useState<ClaudeStatus | null>(null);
 
@@ -348,10 +344,6 @@ export function SettingsPage({
   const [opError, setOpError] = useState(
     () => new URLSearchParams(window.location.search).get('onepassword_error') ?? '',
   );
-
-  // Saved API keys
-  const [hasOpenAiKey, setHasOpenAiKey] = useState(false);
-  const [hasGeminiKey, setHasGeminiKey] = useState(false);
 
   // Devices
   const [computers, setComputers] = useState<Computer[] | null>(null);
@@ -431,15 +423,6 @@ export function SettingsPage({
     }
   }, []);
 
-  const loadChatGpt = useCallback(async () => {
-    try {
-      const st = await api<ChatGptStatus>('/v1/chatgpt/status');
-      setChatgpt(st);
-    } catch {
-      // Keep previous status on transient error
-    }
-  }, []);
-
   const loadCodex = useCallback(async () => {
     try {
       const st = await api<CodexStatus>('/v1/codex/status');
@@ -489,15 +472,70 @@ export function SettingsPage({
     }
   }, []);
 
-  const loadApiKeys = useCallback(async () => {
+  const loadBilling = useCallback(async () => {
     try {
-      const { secrets } = await api<{ secrets: SecretItem[] }>('/v1/secrets');
-      setHasGeminiKey(secrets.some((s) => s.name === 'GEMINI_API_KEY'));
-      setHasOpenAiKey(secrets.some((s) => s.name === 'OPENAI_API_KEY'));
+      const res = await api<{ billing: BillingSummary | null }>('/v1/billing/summary');
+      setBilling(res.billing ?? null);
     } catch {
       // Ignore transient errors
     }
   }, []);
+
+  const handleSubscribe = useCallback(async () => {
+    setBillingBusy(true);
+    try {
+      const res = await api<{ url: string }>('/v1/billing/checkout', {
+        method: 'POST',
+        body: JSON.stringify({
+          successUrl: `${window.location.origin}/settings?billing=success`,
+          cancelUrl: `${window.location.origin}/settings?billing=canceled`,
+        }),
+      });
+      if (res.url) {
+        openOAuthUrl(res.url);
+      }
+    } catch (e) {
+      notify.error('Could not start checkout', {
+        description: e instanceof Error ? e.message : 'Try again in a moment.',
+      });
+    } finally {
+      setBillingBusy(false);
+    }
+  }, []);
+
+  const handleManageBilling = useCallback(async () => {
+    setBillingBusy(true);
+    try {
+      const res = await api<{ url: string }>('/v1/billing/portal', {
+        method: 'POST',
+        body: JSON.stringify({ returnUrl: `${window.location.origin}/settings` }),
+      });
+      if (res.url) {
+        openOAuthUrl(res.url);
+      }
+    } catch (e) {
+      notify.error('Could not open billing portal', {
+        description: e instanceof Error ? e.message : 'Try again in a moment.',
+      });
+    } finally {
+      setBillingBusy(false);
+    }
+  }, []);
+
+  const handleProvisionMachine = useCallback(async () => {
+    setMachineProvisionBusy(true);
+    try {
+      await api('/v1/billing/machine/provision', { method: 'POST', body: '{}' });
+      await loadBilling();
+      notify.success("Eevee's Machine ready");
+    } catch (e) {
+      notify.error("Could not provision Eevee's Machine", {
+        description: e instanceof Error ? e.message : 'Try again in a moment.',
+      });
+    } finally {
+      setMachineProvisionBusy(false);
+    }
+  }, [loadBilling]);
 
   const loadComputers = useCallback(async () => {
     try {
@@ -519,14 +557,13 @@ export function SettingsPage({
     void api<{
       settings: AccountSettings;
       antigravity: AntigravityStatus;
-      chatgpt: ChatGptStatus;
       codex: CodexStatus;
       claude: ClaudeStatus;
       onePassword: OnePasswordStatus;
-      secrets: SecretItem[];
       computers: Computer[];
       autoWakeConfigured?: boolean;
       voiceProfile?: VoiceProfileSummary | null;
+      billing?: BillingSummary | null;
     }>('/v1/settings/overview')
       .then((res) => {
         if (cancelled) return;
@@ -538,7 +575,6 @@ export function SettingsPage({
             notify.error('Google Antigravity error', { description: res.antigravity.error, id: 'agy-error' });
           }
         }
-        if (res.chatgpt) setChatgpt(res.chatgpt);
         if (res.codex) setCodex(res.codex);
         if (res.claude) setClaude(res.claude);
         if (res.onePassword) {
@@ -558,10 +594,6 @@ export function SettingsPage({
             });
           }
         }
-        if (Array.isArray(res.secrets)) {
-          setHasGeminiKey(res.secrets.some((s) => s.name === 'GEMINI_API_KEY'));
-          setHasOpenAiKey(res.secrets.some((s) => s.name === 'OPENAI_API_KEY'));
-        }
         if (Array.isArray(res.computers)) {
           setComputers(sortDevicesCloudFirst(res.computers));
           setAutoWakeConfigured(Boolean(res.autoWakeConfigured));
@@ -570,23 +602,25 @@ export function SettingsPage({
         if (res.voiceProfile !== undefined) {
           setVoiceProfile(res.voiceProfile);
         }
+        if (res.billing !== undefined) {
+          setBilling(res.billing);
+        }
       })
       .catch(() => {
         if (cancelled) return;
         // Fallback to individual endpoints if overview fails.
         void loadAccountSettings();
         void loadAgy();
-        void loadChatGpt();
         void loadCodex();
         void loadClaude();
         void loadOnePassword();
-        void loadApiKeys();
+        void loadBilling();
         void loadComputers();
       });
     return () => {
       cancelled = true;
     };
-  }, [loadAccountSettings, loadAgy, loadChatGpt, loadCodex, loadClaude, loadOnePassword, loadApiKeys, loadComputers]);
+  }, [loadAccountSettings, loadAgy, loadCodex, loadClaude, loadOnePassword, loadBilling, loadComputers]);
 
   useEffect(() => {
     if (!computers) return;
@@ -1046,40 +1080,46 @@ export function SettingsPage({
     }, 1500);
   }
 
-  const chatEngine = accountSettings.chatEngine ?? 'auto';
-  const chatResolvedOpenAi =
-    chatEngine === 'chatgpt' ||
-    (chatEngine === 'auto' && (Boolean(chatgpt?.connected) || (!hasGeminiKey && hasOpenAiKey) || (!hasGeminiKey && !hasOpenAiKey)));
-  const chatEngineReady =
-    chatEngine === 'chatgpt'
-      ? Boolean(chatgpt?.connected) || hasOpenAiKey
-      : chatEngine === 'gemini'
-        ? hasGeminiKey
-        : Boolean(chatgpt?.connected) || hasGeminiKey || hasOpenAiKey;
-  const chatEngineSubtitle =
-    chatEngine === 'chatgpt'
-      ? chatgpt?.connected
-        ? 'ChatGPT · Subscription'
-        : hasOpenAiKey
-          ? 'OpenAI · API key'
-          : 'OpenAI · Sign in or add API key'
-      : chatEngine === 'gemini'
-        ? hasGeminiKey
-          ? 'Gemini · API key'
-          : 'Gemini · Add API key'
-        : chatgpt?.connected
-          ? 'Auto · ChatGPT subscription'
-          : hasGeminiKey
-            ? 'Auto · Gemini API key'
-            : hasOpenAiKey
-              ? 'Auto · OpenAI API key'
-              : 'Auto · Add subscription or API key';
+  const planActive = Boolean(billing?.active);
+  const isLegacyGrace = Boolean(billing?.legacyGrace);
+  const graceDaysLeft = billing?.graceEndsAt
+    ? Math.max(1, Math.ceil((billing.graceEndsAt - Date.now()) / (24 * 60 * 60 * 1000)))
+    : 14;
+  const planPriceLabel = billing ? `${formatUsdPrice(billing.priceUsdCents)}/mo` : '$29/mo';
+  const planDateLabel = billing?.currentPeriodEnd
+    ? new Date(billing.currentPeriodEnd).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+      })
+    : '';
+  const planTone: 'connected' | 'signing_in' | 'idle' = isLegacyGrace
+    ? 'signing_in'
+    : billing?.active
+      ? billing.cancelAtPeriodEnd || billing.noticeLevel === 'usage_high' || billing.noticeLevel === 'usage_critical'
+        ? 'signing_in'
+        : 'connected'
+      : billing?.status === 'past_due'
+        ? 'signing_in'
+        : 'idle';
+  const planSubtitle = !billing
+    ? 'Hosted chat, voice, and cloud machine'
+    : isLegacyGrace
+      ? `Migrating from API keys · ${graceDaysLeft}d left${planDateLabel ? ` (ends ${planDateLabel})` : ''}`
+      : billing.status === 'past_due'
+        ? `${planPriceLabel} · Payment issue — update billing`
+        : billing.active
+          ? billing.cancelAtPeriodEnd
+            ? `${planPriceLabel} · Ends ${planDateLabel || 'at period end'}`
+            : `${planPriceLabel} · Renews ${planDateLabel || 'monthly'}`
+          : `${planPriceLabel} · Subscription required`;
 
-  const voiceIsOpenAi = accountSettings.model.startsWith('gpt-');
-  const voiceKeyReady = voiceIsOpenAi ? hasOpenAiKey : hasGeminiKey;
-  const voiceEngineSubtitle = `${VOICE_MODEL_LABELS[accountSettings.model] ?? accountSettings.model} · ${
-    voiceKeyReady ? 'API key saved' : 'API key needed'
-  }`;
+  const hostedStatusLabel = planActive
+    ? isLegacyGrace
+      ? 'Hosted by Eevee · Migration period'
+      : 'Hosted by Eevee · Included in your plan'
+    : 'Hosted by Eevee · Subscription required';
+  const chatEngineSubtitle = hostedStatusLabel;
+  const voiceEngineSubtitle = hostedStatusLabel;
 
   const taskEngine = accountSettings.taskEngine ?? 'auto';
   const agyConnected = Boolean(agy?.connected);
@@ -1293,21 +1333,129 @@ export function SettingsPage({
             </div>
           </SettingsCard>
 
-          {/* Assistant (Chat, Voice, Tasks & Voice preferences) */}
+          {/* Plan & Usage (Single $29/mo USD plan, no free tier) */}
+          <SettingsSection
+            title="Plan"
+            footer={
+              isLegacyGrace
+                ? 'Your saved API keys keep working during migration and are removed automatically once you subscribe.'
+                : undefined
+            }
+          >
+            <SettingsCard>
+              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <IconBadge>
+                    <EeveeOrb size="sm" />
+                  </IconBadge>
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-[7px] min-w-0">
+                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                        Eevee
+                      </span>
+                      <StatusDot
+                        tone={planTone}
+                        title={
+                          isLegacyGrace
+                            ? 'Migrating from API keys'
+                            : planActive
+                              ? 'Active'
+                              : billing?.status === 'past_due'
+                                ? 'Past due'
+                                : 'Inactive'
+                        }
+                      />
+                    </div>
+                    <span className="text-[12px] text-[var(--muted)] truncate">
+                      {planSubtitle}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {!isLegacyGrace && (billing?.active || billing?.hasCustomer) ? (
+                    <Button disabled={billingBusy} onClick={() => void handleManageBilling()}>
+                      {billingBusy ? 'Opening…' : 'Manage'}
+                    </Button>
+                  ) : (
+                    <Button variant="primary" disabled={billingBusy} onClick={() => void handleSubscribe()}>
+                      {billingBusy
+                        ? 'Loading…'
+                        : isLegacyGrace
+                          ? `Switch to Eevee · ${planPriceLabel}`
+                          : `Subscribe · ${planPriceLabel}`}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {billing?.active ? (
+                <>
+                  <RowDivider />
+                  <div className="flex flex-col gap-1.5 py-2.5 px-3">
+                    <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                      <span className="text-[var(--text)]">
+                        {isLegacyGrace ? 'Migration allowance' : 'Monthly allowance'}
+                      </span>
+                      <span className="text-[var(--muted)]">
+                        {billing.usagePercent}% used
+                        {planDateLabel ? ` · ${isLegacyGrace ? 'Ends' : 'Resets'} ${planDateLabel}` : ''}
+                      </span>
+                    </div>
+                    <div className="h-[5px] w-full rounded-full bg-[var(--row-divider)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-300"
+                        style={{
+                          width: `${Math.min(100, Math.max(0, billing.usagePercent))}%`,
+                          backgroundColor:
+                            billing.usagePercent >= 95
+                              ? 'var(--err)'
+                              : billing.usagePercent >= 80
+                                ? '#d97706'
+                                : 'var(--text)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <RowDivider />
+                  <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                    <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                      <div className="flex items-center gap-[7px] min-w-0">
+                        <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                          Eevee&apos;s Machine
+                        </span>
+                        <StatusDot
+                          tone={billing.machine?.provisioned ? 'connected' : 'idle'}
+                          title={billing.machine?.provisioned ? 'Provisioned' : 'Ready to provision'}
+                        />
+                      </div>
+                      <span className="text-[12px] text-[var(--muted)] truncate">
+                        {billing.machine?.provisioned
+                          ? `Dedicated cloud machine · ${billing.machine.region?.toUpperCase() || 'IAD'} · Auto-wakes`
+                          : 'Dedicated cloud machine · Included in your plan'}
+                      </span>
+                    </div>
+                    {!billing.machine?.provisioned ? (
+                      <Button
+                        disabled={machineProvisionBusy}
+                        onClick={() => void handleProvisionMachine()}
+                      >
+                        {machineProvisionBusy ? 'Provisioning…' : 'Provision'}
+                      </Button>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
+            </SettingsCard>
+          </SettingsSection>
+
+          {/* Assistant (Hosted Chat, Hosted Voice, Subscription-only Tasks & Voice preferences) */}
           <SettingsSection title="Assistant">
             <SettingsCard>
               {/* Chat */}
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <IconBadge>
-                    {chatResolvedOpenAi ? (
-                      <ServiceFavicon
-                        url="https://chatgpt.com"
-                        fallback={<span className="text-[12px] font-semibold">AI</span>}
-                      />
-                    ) : (
-                      <GeminiIcon />
-                    )}
+                    <GeminiIcon />
                   </IconBadge>
                   <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                     <div className="flex items-center gap-[7px] min-w-0">
@@ -1315,17 +1463,14 @@ export function SettingsPage({
                         Chat
                       </span>
                       <StatusDot
-                        tone={chatEngineReady ? 'connected' : 'idle'}
-                        title={chatEngineReady ? 'Ready' : 'Not configured'}
+                        tone={planActive ? 'connected' : 'idle'}
+                        title={planActive ? 'Hosted by Eevee' : 'Subscription required'}
                       />
                     </div>
                     <span className="text-[12px] text-[var(--muted)] truncate">
                       {chatEngineSubtitle}
                     </span>
                   </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Button onClick={() => setChatEngineDialogOpen(true)}>Configure</Button>
                 </div>
               </div>
               <RowDivider />
@@ -1334,14 +1479,10 @@ export function SettingsPage({
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <IconBadge>
-                    {voiceIsOpenAi ? (
-                      <ServiceFavicon
-                        url="https://platform.openai.com"
-                        fallback={<span className="text-[12px] font-semibold">OA</span>}
-                      />
-                    ) : (
-                      <GeminiIcon />
-                    )}
+                    <ServiceFavicon
+                      url="https://platform.openai.com"
+                      fallback={<span className="text-[12px] font-semibold">OA</span>}
+                    />
                   </IconBadge>
                   <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                     <div className="flex items-center gap-[7px] min-w-0">
@@ -1349,17 +1490,14 @@ export function SettingsPage({
                         Voice
                       </span>
                       <StatusDot
-                        tone={voiceKeyReady ? 'connected' : 'idle'}
-                        title={voiceKeyReady ? 'API key saved' : 'API key needed'}
+                        tone={planActive ? 'connected' : 'idle'}
+                        title={planActive ? 'Hosted by Eevee' : 'Subscription required'}
                       />
                     </div>
                     <span className="text-[12px] text-[var(--muted)] truncate">
                       {voiceEngineSubtitle}
                     </span>
                   </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Button onClick={() => setVoiceEngineDialogOpen(true)}>Configure</Button>
                 </div>
               </div>
               <RowDivider />
@@ -1446,15 +1584,11 @@ export function SettingsPage({
                 <InlineSelect
                   ariaLabel="Spoken voice"
                   value={
-                    (voiceIsOpenAi ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS).some(
-                      (o) => o.value === accountSettings.voice,
-                    )
+                    OPENAI_VOICE_OPTIONS.some((o) => o.value === accountSettings.voice)
                       ? accountSettings.voice
-                      : voiceIsOpenAi
-                        ? 'marin'
-                        : 'Fola'
+                      : 'marin'
                   }
-                  options={voiceIsOpenAi ? OPENAI_VOICE_OPTIONS : GEMINI_VOICE_OPTIONS}
+                  options={OPENAI_VOICE_OPTIONS}
                   disabled={!settingsLoaded}
                   onChange={(voice) => void updateAccountSetting({ voice })}
                 />
@@ -2063,36 +2197,6 @@ export function SettingsPage({
       </SettingsDialog>
 
       {/* Engine Configuration Dialogs */}
-      <ChatEngineDialog
-        open={chatEngineDialogOpen}
-        onOpenChange={setChatEngineDialogOpen}
-        chatEngine={chatEngine}
-        settingsLoaded={settingsLoaded}
-        onChangeEngine={(next) => void updateAccountSetting({ chatEngine: next })}
-        chatgpt={chatgpt}
-        hasOpenAiKey={hasOpenAiKey}
-        hasGeminiKey={hasGeminiKey}
-        onRefreshChatGpt={loadChatGpt}
-        onRefreshKeys={loadApiKeys}
-      />
-
-      <VoiceEngineDialog
-        open={voiceEngineDialogOpen}
-        onOpenChange={setVoiceEngineDialogOpen}
-        model={accountSettings.model}
-        voice={accountSettings.voice}
-        settingsLoaded={settingsLoaded}
-        onUpdateVoiceModel={(nextModel, nextVoice) =>
-          void updateAccountSetting({
-            model: nextModel,
-            ...(nextVoice ? { voice: nextVoice } : {}),
-          })
-        }
-        hasOpenAiKey={hasOpenAiKey}
-        hasGeminiKey={hasGeminiKey}
-        onRefreshKeys={loadApiKeys}
-      />
-
       <VoiceRecognitionDialog
         open={voiceRecognitionDialogOpen}
         onOpenChange={setVoiceRecognitionDialogOpen}

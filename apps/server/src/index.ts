@@ -195,7 +195,35 @@ import { isMemoryItemKind, MemoryEngine, normalizeMemoryKind } from './memory/en
 import { recordVoiceSessionTurns } from './memory/continuity.js';
 import { executeMemoryTool, isMemoryToolName } from './memory/tools.js';
 import type { SessionTranscriptTurn } from './memory/types.js';
-import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, listSecretNames, SecretsUnavailable, setSecret, wrongProviderKeyMessage } from './secrets.js';
+import {
+  DEFAULT_OPENAI_VOICE,
+  EEVEE_PLAN,
+  HOSTED_CHAT_MODEL,
+  HOSTED_VOICE_MODEL,
+  LIVE_MODEL_IDS,
+  OPENAI_VOICES,
+  computeChatTurnCredits,
+  computeDictationCredits,
+  computeFlyTaskCredits,
+  isOpenAiLiveModel,
+  type LiveModelId,
+} from '@eevee/shared';
+import {
+  assertHostedEntitlement,
+  clearLegacyUserSecrets,
+  flushPendingUsageToStripe,
+  getBillingSummary,
+  maybeScheduleBulkFlush,
+  processStripeWebhook,
+  recordUsageEvent,
+  recordVoiceSessionStart,
+  settleVoiceSessionUsage,
+  startBillingPortal,
+  startSubscriptionCheckout,
+} from './billing/store.js';
+import { BillingError, isStripeConfigured } from './billing/stripe.js';
+import { ensureUserFlyMachine, isPlatformFlyConfigured, suspendUserFlyMachine } from './tasks/fly-machines.js';
+import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, hostedSecretRejectedMessage, listSecretNames, SecretsUnavailable, setSecret, wrongProviderKeyMessage } from './secrets.js';
 import {
   createVaultItem,
   deleteVaultItem,
@@ -215,6 +243,7 @@ import { mintEphemeralToken, TokenNotConfiguredError } from './token.js';
 import { DictationError, mintDictationGrant } from './dictation.js';
 import { IS_LOCAL_DEV } from './dev/local-dev.js';
 import { devRoutes } from './dev/routes.js';
+import { opsRoutes } from './ops/secrets.js';
 
 export { ConfirmationStoreObject } from './do/confirmation-object.js';
 export { TaskCoordinator } from './do/task-coordinator.js';
@@ -237,7 +266,7 @@ app.use('*', async (c, next) => {
     .filter(Boolean);
   return cors({
     origin: (origin) => (allowed.includes(origin) ? origin : allowed[0] ?? '*'),
-    allowHeaders: ['content-type', 'authorization'],
+    allowHeaders: ['content-type', 'authorization', 'x-idempotency-key', 'x-billing-cron-secret'],
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
   })(c, next);
@@ -274,6 +303,9 @@ app.onError((err, c) => {
   if (err instanceof DeviceFlowError) {
     return c.json({ error: err.code, message: err.message }, err.status);
   }
+  if (err instanceof BillingError) {
+    return c.json({ error: err.code, message: err.message, ...(err.details ?? {}) }, err.status);
+  }
   if (err instanceof McpConnectionError) {
     return c.json({ error: err.code, message: err.message }, err.status);
   }
@@ -283,20 +315,65 @@ app.onError((err, c) => {
 
 // ---------------------------------------------------------------- Health & Pages
 
+function hostedVoiceModel(env: Env): LiveModelId {
+  const configured = env.LIVE_MODEL?.trim();
+  if (configured && (LIVE_MODEL_IDS as readonly string[]).includes(configured)) {
+    return configured as LiveModelId;
+  }
+  return HOSTED_VOICE_MODEL;
+}
+
+function hostedChatModel(env: Env): string {
+  return env.CHAT_MODEL?.trim() || HOSTED_CHAT_MODEL;
+}
+
+function enforceHostedSettings(env: Env, settings: AccountSettings): AccountSettings {
+  const voiceModel = hostedVoiceModel(env);
+  const voice =
+    isOpenAiLiveModel(voiceModel) && !(OPENAI_VOICES as readonly string[]).includes(settings.voice.toLowerCase())
+      ? DEFAULT_OPENAI_VOICE
+      : settings.voice;
+  return {
+    ...settings,
+    model: voiceModel,
+    voice,
+    chatEngine: 'gemini',
+  };
+}
+
 app.get('/health', (c) => {
   return c.json({
     status: 'ok',
     service: 'eevee',
-    features: ['auth-otp', 'tasks-do', 'boat-oauth', 'onepassword', 'vault', 'mcp-connections', 'computers', 'antigravity-agy', 'memory', 'confirmations', 'live-voice'],
-    model: c.env.LIVE_MODEL ?? 'gemini-live-duplex-1',
+    features: [
+      'auth-otp',
+      'tasks-do',
+      'onepassword',
+      'vault',
+      'mcp-connections',
+      'computers',
+      'antigravity-agy',
+      'memory',
+      'confirmations',
+      'live-voice',
+      'saas-billing',
+      'stripe-metering',
+      'fly-saas-machines',
+    ],
+    model: hostedVoiceModel(c.env),
+    chatModel: hostedChatModel(c.env),
     authConfigured: Boolean(c.env.BETTER_AUTH_SECRET?.trim()),
     secretsConfigured: Boolean(c.env.SECRETS_KEK?.trim()),
     geminiKeyConfigured: Boolean(c.env.GEMINI_API_KEY?.trim()),
-    boatOAuthConfigured: Boolean(c.env.BOAT_OAUTH_CLIENT_ID?.trim() && c.env.BOAT_OAUTH_CLIENT_SECRET?.trim()),
+    openaiKeyConfigured: Boolean(c.env.OPENAI_API_KEY?.trim()),
+    stripeConfigured: isStripeConfigured(c.env),
+    flyConfigured: isPlatformFlyConfigured(c.env),
     onePasswordOAuthConfigured: onePasswordOAuthConfigured(c.env),
     emailFrom: c.env.EMAIL_FROM ?? 'sign-in@eevee.work',
   });
 });
+
+app.route('/', opsRoutes);
 
 app.get('/signin', (c) => c.redirect(`/login${c.req.query('next') ? `?next=${encodeURIComponent(c.req.query('next')!)}` : ''}`));
 
@@ -326,7 +403,7 @@ app.get('/v1/bootstrap', async (c) => {
   const rawTaskLimit = Number(c.req.query('taskLimit') ?? 30);
   const taskLimit = Number.isFinite(rawTaskLimit) ? Math.min(Math.max(Math.trunc(rawTaskLimit), 1), 100) : 30;
 
-  const [chatPage, tasks, inputs, mcpConnections] = await Promise.all([
+  const [chatPage, tasks, inputs, mcpConnections, billing] = await Promise.all([
     fetchChatMessagesPage(c.env.DB, session.user.id, { limit: msgLimit }).catch(() => ({
       messages: [],
       hasMore: false,
@@ -334,6 +411,7 @@ app.get('/v1/bootstrap', async (c) => {
     fetchTaskList(c.env, session.user.id, { limit: taskLimit, summary: true }).catch(() => []),
     listInputRequests(c.env, session.user.id, { limit: 30 }).catch(() => [] as InputRequestView[]),
     listMcpConnections(c.env, session.user.id).catch(() => []),
+    getBillingSummary(c.env.DB, session.user.id).catch(() => null),
   ]);
 
   return c.json({
@@ -343,6 +421,11 @@ app.get('/v1/bootstrap', async (c) => {
     tasks,
     inputs,
     mcpConnections,
+    billing,
+    hostedProviders: {
+      gemini: Boolean(c.env.GEMINI_API_KEY?.trim()),
+      openai: Boolean(c.env.OPENAI_API_KEY?.trim()),
+    },
   });
 });
 
@@ -510,6 +593,121 @@ app.use('/v1/mcp/connections', requireUser);
 app.use('/v1/push/*', requireUser);
 app.use('/v1/tools/*', requireUser);
 app.use('/v1/agent/*', requireUser);
+app.use('/v1/billing/summary', requireUser);
+app.use('/v1/billing/checkout', requireUser);
+app.use('/v1/billing/portal', requireUser);
+app.use('/v1/billing/legacy-keys', requireUser);
+app.use('/v1/billing/machine/*', requireUser);
+
+// ---------------------------------------------------------------- SaaS Billing & Stripe Metering
+
+app.get('/v1/billing/summary', async (c) => {
+  const user = c.get('user');
+  const summary = await getBillingSummary(c.env.DB, user.id);
+  return c.json({ billing: summary });
+});
+
+app.delete('/v1/billing/legacy-keys', async (c) => {
+  const user = c.get('user');
+  const cleared = await clearLegacyUserSecrets(c.env.DB, user.id);
+  const summary = await getBillingSummary(c.env.DB, user.id);
+  return c.json({ ok: true, cleared, billing: summary });
+});
+
+app.post('/v1/billing/checkout', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ successUrl?: string; cancelUrl?: string }>(c);
+  const origin = (c.env.BETTER_AUTH_URL?.trim() || new URL(c.req.url).origin).replace(/\/+$/, '');
+  const successUrl =
+    typeof body.successUrl === 'string' && body.successUrl.startsWith('http')
+      ? body.successUrl
+      : `${origin}/settings?billing=success`;
+  const cancelUrl =
+    typeof body.cancelUrl === 'string' && body.cancelUrl.startsWith('http')
+      ? body.cancelUrl
+      : `${origin}/settings?billing=canceled`;
+
+  const result = await startSubscriptionCheckout(c.env, {
+    userId: user.id,
+    email: user.email,
+    name: user.name,
+    successUrl,
+    cancelUrl,
+  });
+  return c.json(result);
+});
+
+app.post('/v1/billing/portal', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ returnUrl?: string }>(c);
+  const origin = (c.env.BETTER_AUTH_URL?.trim() || new URL(c.req.url).origin).replace(/\/+$/, '');
+  const returnUrl =
+    typeof body.returnUrl === 'string' && body.returnUrl.startsWith('http')
+      ? body.returnUrl
+      : `${origin}/settings`;
+
+  const result = await startBillingPortal(c.env, {
+    userId: user.id,
+    returnUrl,
+  });
+  return c.json(result);
+});
+
+app.post('/v1/billing/webhook', async (c) => {
+  const rawBody = await c.req.text();
+  const signature = c.req.header('stripe-signature');
+  const result = await processStripeWebhook(c.env, rawBody, signature);
+
+  if (!result.duplicate && result.userId) {
+    if (result.shouldProvisionMachine) {
+      scheduleWaitUntil(
+        c,
+        ensureUserFlyMachine(c.env, result.userId, {
+          createWorkerToken: createWorkerSessionToken,
+        }),
+      );
+    } else if (result.shouldSuspendMachine) {
+      scheduleWaitUntil(
+        c,
+        Promise.all([
+          flushPendingUsageToStripe(c.env, { userId: result.userId }).catch(() => {}),
+          suspendUserFlyMachine(c.env, result.userId).catch(() => {}),
+        ]),
+      );
+    }
+  }
+
+  return c.json(result);
+});
+
+app.post('/v1/billing/meter/flush', async (c) => {
+  const cronSecret = c.env.BILLING_CRON_SECRET?.trim();
+  const providedSecret = c.req.header('x-billing-cron-secret')?.trim();
+  if (cronSecret && providedSecret && providedSecret === cronSecret) {
+    const body = await readBody<{ userId?: string; batchSize?: number }>(c);
+    const res = await flushPendingUsageToStripe(c.env, {
+      ...(typeof body.userId === 'string' && body.userId.trim() ? { userId: body.userId.trim() } : {}),
+      ...(typeof body.batchSize === 'number' ? { batchSize: body.batchSize } : {}),
+    });
+    return c.json(res);
+  }
+
+  const session = await checkSession(c.req.raw, c.env);
+  if (!session.ok) {
+    return c.json({ error: 'unauthorized', message: 'Sign in or provide valid cron secret.' }, 401);
+  }
+  const res = await flushPendingUsageToStripe(c.env, { userId: session.user.id });
+  return c.json(res);
+});
+
+app.post('/v1/billing/machine/provision', async (c) => {
+  const user = c.get('user');
+  await assertHostedEntitlement(c.env.DB, user.id, 1);
+  const result = await ensureUserFlyMachine(c.env, user.id, {
+    createWorkerToken: createWorkerSessionToken,
+  });
+  return c.json(result, result.provisioned ? 200 : 503);
+});
 
 // --- Tasks (delegated through per-user TaskCoordinator Durable Object) ---
 
@@ -826,6 +1024,9 @@ app.post('/v1/tasks', async (c) => {
     return c.json({ error: 'invalid_request', message: 'description is required' }, 400);
   }
   const target: 'cloud' | 'computer' = body.target === 'computer' ? 'computer' : 'cloud';
+  if (target === 'cloud') {
+    await assertHostedEntitlement(c.env.DB, user.id, EEVEE_PLAN.rates.flyMachinePerMinute);
+  }
   const serverOrigin = new URL(c.req.url).origin;
   return taskStub(c.env, user.id).fetch('https://task-coordinator/tasks', {
     method: 'POST',
@@ -1402,7 +1603,7 @@ async function loadAccountSettings(env: Env, userId: string): Promise<AccountSet
   const row = await env.DB.prepare('select settings_json as settingsJson from user_settings where user_id = ?')
     .bind(userId)
     .first<{ settingsJson: string }>();
-  return normalizeAccountSettings(parseSettingsJson(row?.settingsJson));
+  return enforceHostedSettings(env, normalizeAccountSettings(parseSettingsJson(row?.settingsJson)));
 }
 
 let voiceProfilesTableEnsured = false;
@@ -1608,17 +1809,16 @@ app.get('/v1/settings/overview', async (c) => {
   const [
     settings,
     antigravity,
-    chatgpt,
     codex,
     claude,
     onePassword,
     secretNames,
     devicesPayload,
     voiceProfile,
+    billing,
   ] = await Promise.all([
     loadAccountSettings(c.env, user.id).catch(() => normalizeAccountSettings(undefined)),
     getAntigravityStatus(c.env, user.id).catch(() => ({ connected: false })),
-    getChatGptStatus(c.env, user.id).catch(() => ({ connected: false })),
     getCodexStatus(c.env, user.id).catch(() => ({ connected: false })),
     getClaudeStatus(c.env, user.id).catch(() => ({ connected: false })),
     getOnePasswordStatus(c.env, user.id).catch(() => ({
@@ -1629,12 +1829,13 @@ app.get('/v1/settings/overview', async (c) => {
     listSecretNames(c.env, user.id).catch(() => [] as Array<{ name: string; updatedAt: number }>),
     loadUserComputers(c.env, user.id).catch(() => ({ computers: [], autoWakeConfigured: false })),
     loadVoiceProfile(c.env, user.id).catch(() => null),
+    getBillingSummary(c.env.DB, user.id).catch(() => null),
   ]);
 
   return c.json({
     settings,
     antigravity,
-    chatgpt,
+    chatgpt: { connected: false },
     codex,
     claude,
     onePassword,
@@ -1642,6 +1843,15 @@ app.get('/v1/settings/overview', async (c) => {
     computers: devicesPayload.computers,
     autoWakeConfigured: devicesPayload.autoWakeConfigured,
     voiceProfile: summarizeVoiceProfile(voiceProfile),
+    billing,
+    hostedProviders: {
+      gemini: Boolean(c.env.GEMINI_API_KEY?.trim()),
+      openai: Boolean(c.env.OPENAI_API_KEY?.trim()),
+    },
+    hostedModels: {
+      chat: hostedChatModel(c.env),
+      voice: hostedVoiceModel(c.env),
+    },
   });
 });
 
@@ -1677,13 +1887,15 @@ function warmAmbientFromRequest(
 
 app.patch('/v1/settings', async (c) => {
   const user = c.get('user');
-  const body = await readBody<Partial<AccountSettings>>(c);
+  const rawBody = await readBody<Partial<AccountSettings>>(c);
+  // Chat and voice models are controlled by Eevee; users cannot override them.
+  const { model: _ignoredModel, chatEngine: _ignoredChatEngine, chatgptModel: _ignoredChatGptModel, ...body } = rawBody;
   const existingRow = await c.env.DB.prepare('select settings_json as settingsJson from user_settings where user_id = ?')
     .bind(user.id)
     .first<{ settingsJson: string }>();
   const existingParsed = parseSettingsJson(existingRow?.settingsJson);
-  const current = normalizeAccountSettings(existingParsed);
-  const next = normalizeAccountSettings(body, current);
+  const current = enforceHostedSettings(c.env, normalizeAccountSettings(existingParsed));
+  const next = enforceHostedSettings(c.env, normalizeAccountSettings(body, current));
   const mergedJson = JSON.stringify({
     ...(existingParsed.lastLocation ? { lastLocation: existingParsed.lastLocation } : {}),
     ...next,
@@ -2377,10 +2589,10 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   // Saved before the status moves, so a client that sees the task stop finds the frame to freeze on.
   await saveFinalScreen(c.env, user.id, taskId, body.finalFrame).catch(() => {});
   const existing = await c.env.DB.prepare(
-    'select status, started_at as startedAt, description from tasks where id = ? and user_id = ?',
+    'select status, target, started_at as startedAt, description from tasks where id = ? and user_id = ?',
   )
     .bind(taskId, user.id)
-    .first<{ status: string; startedAt: number | null; description: string }>()
+    .first<{ status: string; target: string | null; startedAt: number | null; description: string }>()
     .catch(() => null);
   const currentRuntime = await getTaskRuntimeState(c.env, user.id, taskId).catch(() => null);
 
@@ -2502,6 +2714,22 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
       }).catch(() => {});
     }
     return c.json({ ok: true, taskId, status: 'paused' });
+  }
+
+  if (existing?.target !== 'computer' && (status === 'completed' || status === 'failed')) {
+    const flyCredits = computeFlyTaskCredits(durationMs ?? 60_000);
+    const runSeq = currentRuntime?.resumeCount ?? 0;
+    const metered = await recordUsageEvent(c.env.DB, {
+      userId: user.id,
+      idempotencyKey: `fly_task:${taskId}:${runSeq}`,
+      kind: 'fly_task',
+      credits: flyCredits,
+      rawQuantity: Math.max(0, durationMs ?? 60_000),
+      meta: { taskId, runSeq, status, durationMs },
+    }).catch(() => null);
+    if (metered) {
+      maybeScheduleBulkFlush(c.env, user.id, metered.pendingCount, (p) => scheduleWaitUntil(c, p));
+    }
   }
 
   try {
@@ -2678,49 +2906,34 @@ app.delete('/v1/antigravity', async (c) => {
   return c.json({ ok: true });
 });
 
-// --- Sign in with ChatGPT (ChatGPT subscription -> Responses API, zero API keys) ---
+// --- ChatGPT Chat OAuth (deprecated: chat is hosted by Eevee; Codex handles OpenAI task subscriptions) ---
 
 app.get('/v1/chatgpt/status', async (c) => {
-  const user = c.get('user');
-  return c.json(await getChatGptStatus(c.env, user.id));
+  return c.json({ connected: false, hostedByEevee: true });
 });
 
 app.post('/v1/chatgpt/sign-in', async (c) => {
-  const user = c.get('user');
-  return c.json(await startChatGptSignIn(c.env, user.id, c.req.url));
+  return c.json(
+    {
+      error: 'hosted_by_eevee',
+      message: 'Chat is hosted by Eevee. Connect OpenAI Codex in Settings → Tasks for cloud tasks.',
+    },
+    410,
+  );
 });
 
 app.post('/v1/chatgpt/sign-in/finish', async (c) => {
-  const user = c.get('user');
-  const body = await readBody<{ url?: string; code?: string; state?: string; clientId?: string }>(c);
-  const parsed =
-    typeof body.url === 'string' && body.url.trim()
-      ? parseChatGptCallbackInput(body.url)
-      : {
-          code: typeof body.code === 'string' ? body.code.trim() : '',
-          state: typeof body.state === 'string' ? body.state.trim() : '',
-          ...(typeof body.clientId === 'string' && body.clientId.trim() ? { clientId: body.clientId.trim() } : {}),
-        };
-  if (!parsed.code || !parsed.state) {
-    throw new ChatGptAuthError(400, 'invalid_callback', 'Paste the full callback URL from your browser address bar.');
-  }
-  return c.json(await completeChatGptSignIn(c.env, user.id, parsed));
+  return c.json(
+    {
+      error: 'hosted_by_eevee',
+      message: 'Chat is hosted by Eevee. Connect OpenAI Codex in Settings → Tasks for cloud tasks.',
+    },
+    410,
+  );
 });
 
 app.get('/v1/chatgpt/callback', async (c) => {
-  const user = c.get('user');
-  const code = c.req.query('code')?.trim() ?? '';
-  const state = c.req.query('state')?.trim() ?? '';
-  const clientId = c.req.query('client_id')?.trim() || undefined;
-  const err = c.req.query('error');
-  if (err) {
-    return c.redirect(`/settings?tab=connections&chatgpt_error=${encodeURIComponent(err)}`);
-  }
-  if (!code || !state) {
-    return c.redirect('/settings?tab=connections&chatgpt_error=missing_code');
-  }
-  await completeChatGptSignIn(c.env, user.id, { code, state, ...(clientId ? { clientId } : {}) });
-  return c.redirect('/settings?tab=connections');
+  return c.redirect('/settings');
 });
 
 app.delete('/v1/chatgpt', async (c) => {
@@ -3346,6 +3559,10 @@ app.put('/v1/secrets', async (c) => {
   const body = await readBody<{ name: string; value: string }>(c);
   const name = body.name?.trim() ?? '';
   const value = body.value?.trim() ?? '';
+  const hostedMsg = hostedSecretRejectedMessage(name);
+  if (hostedMsg) {
+    return c.json({ error: 'hosted_by_eevee', message: hostedMsg }, 400);
+  }
   if (!(ALLOWED_USER_SECRETS as readonly string[]).includes(name) || !value) {
     return c.json({ error: 'invalid_request', message: 'Valid secret name and non-empty value are required' }, 400);
   }
@@ -3361,23 +3578,39 @@ app.delete('/v1/secrets/:name', async (c) => {
   return c.json({ ok: true, deleted });
 });
 
-// --- Gemini Live Ephemeral Token & Cloud Voice Interactions ---
+// --- Hosted Gemini Live Ephemeral Token & Cloud Voice Interactions ---
 
 const handleToken = async (c: { get: (k: 'user') => AuthedUser; env: Env; json: (d: unknown, s?: number) => Response }) => {
   const user = c.get('user');
-  const userKey = await getSecret(c.env, user.id, 'GEMINI_API_KEY').catch(() => undefined);
-  return c.json(await mintEphemeralToken(c.env, userKey));
+  await assertHostedEntitlement(c.env.DB, user.id, EEVEE_PLAN.rates.voiceGeminiPerMinute);
+  return c.json(await mintEphemeralToken(c.env));
 };
 app.post('/token', handleToken);
 app.post('/v1/live/token', handleToken);
 
 app.post('/v1/dictation/session', async (c) => {
   const user = c.get('user');
-  const body = await readBody<{ languages?: unknown }>(c);
+  await assertHostedEntitlement(c.env.DB, user.id, EEVEE_PLAN.rates.dictationPerMinute);
+  const body = await readBody<{ languages?: unknown; idempotencyKey?: string }>(c);
   const languages = Array.isArray(body.languages) ? body.languages : [];
-  const userKey = await getSecret(c.env, user.id, 'GEMINI_API_KEY').catch(() => undefined);
   try {
-    const grant = await mintDictationGrant(c.env, { userKey, languages });
+    const grant = await mintDictationGrant(c.env, { userId: user.id, languages });
+    const reqKey =
+      (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) ||
+      c.req.header('x-idempotency-key')?.trim() ||
+      grant.token;
+    const metered = await recordUsageEvent(c.env.DB, {
+      userId: user.id,
+      idempotencyKey: `dictation:${reqKey}`,
+      kind: 'dictation',
+      credits: computeDictationCredits(60),
+      rawQuantity: 60,
+      model: grant.model,
+      meta: { languages: grant.languages },
+    }).catch(() => null);
+    if (metered) {
+      maybeScheduleBulkFlush(c.env, user.id, metered.pendingCount, (p) => scheduleWaitUntil(c, p));
+    }
     return c.json(grant);
   } catch (err) {
     if (err instanceof DictationError) {
@@ -3388,12 +3621,28 @@ app.post('/v1/dictation/session', async (c) => {
 });
 
 app.get('/v1/live/status', async (c) => {
-  return c.json(await getCloudVoiceStatus(c.env, c.get('user').id));
+  const user = c.get('user');
+  const [status, billing] = await Promise.all([
+    getCloudVoiceStatus(c.env, user.id),
+    getBillingSummary(c.env.DB, user.id).catch(() => null),
+  ]);
+  return c.json({
+    ...status,
+    ready: status.ready && (billing ? billing.canUseHosted : true),
+    ...(billing ? { billing } : {}),
+  });
 });
 
 app.post('/v1/live/interactions', async (c) => {
   const user = c.get('user');
   const body = await readBody<CloudLiveInteractionInput & Record<string, unknown>>(c);
+  // Voice model is platform-controlled (GPT-Live); client model overrides are ignored.
+  const voiceModel = hostedVoiceModel(c.env);
+  const minVoiceCredits = isOpenAiLiveModel(voiceModel)
+    ? EEVEE_PLAN.rates.voiceOpenAiPerMinute
+    : EEVEE_PLAN.rates.voiceGeminiPerMinute;
+  await assertHostedEntitlement(c.env.DB, user.id, minVoiceCredits);
+
   const location = extractLocationFromRequest(c.req.raw);
   if (location) {
     scheduleWaitUntil(c, saveUserLocation(c.env.DB, user.id, location));
@@ -3408,40 +3657,75 @@ app.post('/v1/live/interactions', async (c) => {
       protectSensitiveTools: voiceProfile ? voiceProfile.requireVoiceAuth : false,
     };
   }
-  return c.json(
-    await createCloudLiveInteraction(c.env, user.id, {
-      ...body,
-      speakerRecognition,
-      ...(location ? { location } : {}),
-      waitUntil: (p) => scheduleWaitUntil(c, p),
-    }),
-  );
+  const grant = await createCloudLiveInteraction(c.env, user.id, {
+    ...body,
+    model: voiceModel,
+    speakerRecognition,
+    ...(location ? { location } : {}),
+    waitUntil: (p) => scheduleWaitUntil(c, p),
+  });
+
+  await recordVoiceSessionStart(c.env, {
+    interactionId: grant.interactionId,
+    userId: user.id,
+    provider: grant.provider,
+    model: grant.model,
+    waitUntil: (p) => scheduleWaitUntil(c, p),
+  }).catch(() => {});
+
+  return c.json(grant);
 });
 
 app.post('/v1/live/interactions/:id/revoke', async (c) => {
-  const body = await readBody<{ authToken: string }>(c);
+  const user = c.get('user');
+  const interactionId = c.req.param('id');
+  const body = await readBody<{ authToken?: string; durationSeconds?: number }>(c);
   if (typeof body.authToken === 'string' && body.authToken.trim()) {
-    await revokeCloudLiveToken(c.env, c.get('user').id, c.req.param('id'), body.authToken);
+    await revokeCloudLiveToken(c.env, user.id, interactionId, body.authToken);
   }
-  return c.json({ ok: true });
+  const settled = await settleVoiceSessionUsage(c.env, {
+    interactionId,
+    userId: user.id,
+    ...(typeof body.durationSeconds === 'number' ? { durationSeconds: body.durationSeconds } : {}),
+    waitUntil: (p) => scheduleWaitUntil(c, p),
+  }).catch(() => null);
+  return c.json({ ok: true, ...(settled ? { usage: settled } : {}) });
+});
+
+app.post('/v1/live/interactions/:id/end', async (c) => {
+  const user = c.get('user');
+  const interactionId = c.req.param('id');
+  const body = await readBody<{ durationSeconds?: number; authToken?: string }>(c);
+  if (typeof body.authToken === 'string' && body.authToken.trim()) {
+    await revokeCloudLiveToken(c.env, user.id, interactionId, body.authToken);
+  }
+  const settled = await settleVoiceSessionUsage(c.env, {
+    interactionId,
+    userId: user.id,
+    ...(typeof body.durationSeconds === 'number' ? { durationSeconds: body.durationSeconds } : {}),
+    waitUntil: (p) => scheduleWaitUntil(c, p),
+  });
+  return c.json({ ok: true, usage: settled });
 });
 
 app.post('/v1/agent/generate', async (c) => {
   const user = c.get('user');
+  await assertHostedEntitlement(c.env.DB, user.id, EEVEE_PLAN.rates.chatMinCredits);
   const body = await readBody<{
     model?: string;
     contents?: unknown[];
     systemInstruction?: unknown;
     tools?: unknown[];
     generationConfig?: Record<string, unknown>;
+    idempotencyKey?: string;
   }>(c);
 
   if (!Array.isArray(body.contents) || body.contents.length === 0) {
     return c.json({ error: 'invalid_request', message: 'contents array is required' }, 400);
   }
 
-  const requestedModel = typeof body.model === 'string' ? body.model.trim() : '';
-  const model = ALLOWED_AGENT_MODELS.has(requestedModel) ? requestedModel : 'gemini-helium';
+  // Chat/agent model is platform-controlled (Gemini Helium); client overrides are ignored.
+  const model = hostedChatModel(c.env);
   const apiKey = await resolveVoiceKey(c.env, user.id);
 
   const payload: Record<string, unknown> = {
@@ -3491,6 +3775,28 @@ app.post('/v1/agent/generate', async (c) => {
     );
   }
 
+  const usageMeta = parsed?.usageMetadata as { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number } | undefined;
+  const credits = computeChatTurnCredits({
+    inputTokens: usageMeta?.promptTokenCount ?? 0,
+    outputTokens: (usageMeta?.candidatesTokenCount ?? 0) + (usageMeta?.thoughtsTokenCount ?? 0),
+    roundsUsed: 1,
+  });
+  const reqKey =
+    (typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()) ||
+    c.req.header('x-idempotency-key')?.trim() ||
+    crypto.randomUUID();
+  const metered = await recordUsageEvent(c.env.DB, {
+    userId: user.id,
+    idempotencyKey: `agent:${reqKey}`,
+    kind: 'chat',
+    credits,
+    rawQuantity: (usageMeta?.promptTokenCount ?? 0) + (usageMeta?.candidatesTokenCount ?? 0),
+    model,
+  }).catch(() => null);
+  if (metered) {
+    maybeScheduleBulkFlush(c.env, user.id, metered.pendingCount, (p) => scheduleWaitUntil(c, p));
+  }
+
   return c.json(parsed ?? {});
 });
 
@@ -3509,6 +3815,7 @@ app.post('/v1/chat/stream', async (c) => {
     systemInstruction?: string;
     timeZone?: string;
     sessionId?: string;
+    turnId?: string;
     desktopContext?: unknown;
   }>(c);
 
@@ -3518,43 +3825,34 @@ app.post('/v1/chat/stream', async (c) => {
     return c.json({ error: 'invalid_request', message: 'messages array is required' }, 400);
   }
 
+  // Enforce active Eevee subscription & remaining usage allowance before invoking hosted chat.
+  await assertHostedEntitlement(c.env.DB, user.id, EEVEE_PLAN.rates.chatMinCredits);
+
   const cfLocation = extractLocationFromRequest(c.req.raw);
   if (cfLocation) {
     scheduleWaitUntil(c, saveUserLocation(c.env.DB, user.id, cfLocation));
   }
 
-  // Resolve settings + provider credentials in one parallel wave (no sequential resolveVoiceKey RTT).
-  const [settingsRow, chatgptOAuthToken, openAiApiKey, resolvedGeminiKey] = await Promise.all([
+  // Hosted chat uses Eevee's server GEMINI_API_KEY only (no user API keys or ChatGPT chat OAuth).
+  const [settingsRow, apiKey] = await Promise.all([
     c.env.DB.prepare('select settings_json from user_settings where user_id = ?')
       .bind(user.id)
       .first<{ settings_json: string }>()
       .catch(() => null),
-    userChatGptAccessToken(c.env, user.id).catch(() => undefined),
-    resolveOpenAiApiKey(c.env, user.id).catch(() => undefined),
     resolveVoiceKey(c.env, user.id).catch(() => undefined),
   ]);
   const parsedSettings = parseSettingsJson(settingsRow?.settings_json);
-  const accountSettings = normalizeAccountSettings(parsedSettings);
-  // In `auto` mode, prefer ChatGPT OAuth (subscription), then Gemini API key, and only fall back
-  // to paid OPENAI_API_KEY when no Gemini key is configured (so adding OPENAI_API_KEY for GPT-Live
-  // voice does not silently bill text chat to gpt-5.4).
-  const chatgptAccessToken =
-    accountSettings.chatEngine === 'chatgpt'
-      ? chatgptOAuthToken || openAiApiKey
-      : chatgptOAuthToken || (!resolvedGeminiKey ? openAiApiKey : undefined);
-  const useChatGpt =
-    Boolean(chatgptAccessToken) &&
-    (accountSettings.chatEngine === 'chatgpt' || accountSettings.chatEngine === 'auto');
 
-  const apiKey = useChatGpt
-    ? undefined
-    : accountSettings.chatEngine === 'chatgpt'
-      ? undefined
-      : resolvedGeminiKey;
-
-  if (!useChatGpt && accountSettings.chatEngine !== 'chatgpt' && !apiKey) {
-    throw new TokenNotConfiguredError();
+  if (!apiKey) {
+    throw new TokenNotConfiguredError('Hosted chat is temporarily unavailable on this server.');
   }
+
+  const lastUserMsgId = [...rawMessages].reverse().find((m) => m.role === 'user' && typeof m.id === 'string' && m.id.trim())?.id?.trim();
+  const chatTurnId =
+    (typeof body.turnId === 'string' && body.turnId.trim()) ||
+    c.req.header('x-idempotency-key')?.trim() ||
+    lastUserMsgId ||
+    crypto.randomUUID();
 
   const mode = body.mode === 'deep' ? 'deep' : body.mode === 'fast' ? 'fast' : 'auto';
   const resolvedLocation = cfLocation ?? parseStoredLocation(parsedSettings.lastLocation);
@@ -3573,9 +3871,7 @@ app.post('/v1/chat/stream', async (c) => {
         const result = await runUnifiedChatTurn({
           env: c.env,
           userId: user.id,
-          ...(apiKey ? { apiKey } : {}),
-          ...(useChatGpt && chatgptAccessToken ? { chatgptAccessToken } : {}),
-          ...(accountSettings.chatgptModel ? { chatgptModel: accountSettings.chatgptModel } : {}),
+          apiKey,
           messages: await withStoredChatImages(c.env, user.id, rawMessages).catch(() => rawMessages),
           mode,
           location: resolvedLocation,
@@ -3642,6 +3938,30 @@ app.post('/v1/chat/stream', async (c) => {
           controller.close();
           return;
         }
+
+        const chatCredits = computeChatTurnCredits({
+          inputTokens: result.usage?.inputTokens ?? 0,
+          outputTokens: result.usage?.outputTokens ?? 0,
+          roundsUsed: result.roundsUsed,
+        });
+        const metered = await recordUsageEvent(c.env.DB, {
+          userId: user.id,
+          idempotencyKey: `chat:${chatTurnId}`,
+          kind: 'chat',
+          credits: chatCredits,
+          rawQuantity: (result.usage?.inputTokens ?? 0) + (result.usage?.outputTokens ?? 0),
+          model: result.modelUsed,
+          meta: {
+            turnId: chatTurnId,
+            roundsUsed: result.roundsUsed,
+            toolCallsUsed: result.toolCallsUsed,
+            ...(result.usage ? { usage: result.usage } : {}),
+          },
+        }).catch(() => null);
+        if (metered) {
+          maybeScheduleBulkFlush(c.env, user.id, metered.pendingCount, (p) => scheduleWaitUntil(c, p));
+        }
+
         console.info('[chat/stream] done', JSON.stringify(telemetry));
 
         const finalPayload: Record<string, unknown> = {

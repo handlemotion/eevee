@@ -1,4 +1,5 @@
 import type {
+  BillingSummary,
   ChatFileAttachment,
   ChatLinkAttachment,
   InputRequestView,
@@ -12,7 +13,7 @@ import type {
   VoiceProfileSummary,
 } from '@eevee/shared';
 
-export type { ChatFileAttachment, ChatLinkAttachment, InputRequestView, McpConnectRequestView, VoiceProfileSummary };
+export type { BillingSummary, ChatFileAttachment, ChatLinkAttachment, InputRequestView, McpConnectRequestView, VoiceProfileSummary };
 
 export interface SessionUser {
   id?: string;
@@ -107,6 +108,7 @@ export interface Bootstrap {
   tasks: CloudTask[];
   inputs: InputRequestView[];
   mcpConnections?: McpConnection[];
+  billing?: BillingSummary | null;
 }
 
 export interface AccountSettings {
@@ -166,6 +168,7 @@ export interface SettingsOverview {
   computers: Computer[];
   autoWakeConfigured?: boolean;
   voiceProfile: VoiceProfileSummary | null;
+  billing?: BillingSummary | null;
 }
 
 export type VaultKind = 'login' | 'card' | 'secret' | 'note';

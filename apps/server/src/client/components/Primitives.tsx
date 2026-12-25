@@ -45,10 +45,12 @@ export function Button({
 export function SettingsSection({
   title,
   action,
+  footer,
   children,
 }: {
   title?: string;
   action?: ReactNode;
+  footer?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -60,6 +62,9 @@ export function SettingsSection({
         </div>
       ) : null}
       {children}
+      {footer ? (
+        <p className="m-0 px-1 text-[12px] leading-relaxed text-[var(--muted)]">{footer}</p>
+      ) : null}
     </section>
   );
 }

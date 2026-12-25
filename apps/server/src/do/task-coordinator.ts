@@ -328,11 +328,12 @@ export class TaskCoordinator extends DurableObject<Env> {
       };
     }
 
-    // Target === 'cloud': route to the user's persistent Fly.io / VPS cloud worker.
-    const [cloudWorker, claudeToken, codexAuthJson, settingsRow, taskMcp, vaultItems] = await Promise.all([
+    // Target === 'cloud': route to the user's persistent Fly.io cloud worker (or wake their SaaS Fly Machine).
+    const [cloudWorker, claudeToken, codexAuthJson, agyToken, settingsRow, taskMcp, vaultItems, flyWakeRes] = await Promise.all([
       resolveCloudWorkerForUser(this.env.DB, input.userId, now).catch(() => null),
       getSecret(this.env, input.userId, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
       getSecret(this.env, input.userId, CODEX_AUTH_SECRET).catch(() => undefined),
+      getSecret(this.env, input.userId, 'ANTIGRAVITY_OAUTH_TOKEN').catch(() => undefined),
       this.env.DB.prepare('select settings_json from user_settings where user_id = ?')
         .bind(input.userId)
         .first<{ settings_json: string }>()
@@ -342,19 +343,21 @@ export class TaskCoordinator extends DurableObject<Env> {
         serverNames: [] as string[],
       })),
       openVaultForTask(this.env, input.userId).catch(() => []),
+      flyWaking ?? Promise.resolve({ configured: false, woke: false }),
     ]);
+    const flyWake = flyWakeRes ?? { configured: false, woke: false };
 
-    if (!cloudWorker) {
+    if (!cloudWorker && !flyWake.woke) {
       await this.failTask(
         taskId,
-        'No cloud worker is connected. Start your Fly.io / VPS worker in Settings first.',
+        "Eevee's Machine is not ready yet. Open Settings → Plan to provision your cloud machine.",
       );
       return {
         status: 400,
         body: {
           error: 'cloud_worker_not_configured',
           taskId,
-          message: 'Connect your persistent Fly.io / VPS cloud worker in Settings before delegating cloud tasks.',
+          message: "Eevee's Machine is not ready yet. Open Settings → Plan to provision your cloud machine.",
         },
       };
     }
@@ -367,24 +370,35 @@ export class TaskCoordinator extends DurableObject<Env> {
     });
 
     if (runner === 'claude' && !claudeToken) {
-      await this.failTask(taskId, 'Claude Code is not connected. Connect Claude Code in Settings first.');
+      await this.failTask(taskId, 'Claude Code is not connected. Connect Claude Code in Settings → Tasks first.');
       return {
         status: 400,
         body: {
           error: 'claude_not_configured',
           taskId,
-          message: 'Connect Claude Code in Eevee Settings before running cloud tasks.',
+          message: 'Connect Claude Code (subscription) in Eevee Settings → Tasks before running cloud tasks.',
         },
       };
     }
     if (runner === 'codex' && !codexAuthJson) {
-      await this.failTask(taskId, 'Codex is not connected. Sign in to Codex in Settings first.');
+      await this.failTask(taskId, 'OpenAI Codex is not connected. Sign in to Codex in Settings → Tasks first.');
       return {
         status: 400,
         body: {
           error: 'codex_not_configured',
           taskId,
-          message: 'Connect Codex in Eevee Settings before running Codex tasks.',
+          message: 'Connect OpenAI Codex (subscription) in Eevee Settings → Tasks before running Codex tasks.',
+        },
+      };
+    }
+    if (runner === 'agy' && !agyToken) {
+      await this.failTask(taskId, 'Google Antigravity is not connected. Sign in to Antigravity in Settings → Tasks first.');
+      return {
+        status: 400,
+        body: {
+          error: 'agy_not_configured',
+          taskId,
+          message: 'Connect Google Antigravity (subscription) in Eevee Settings → Tasks before running Antigravity tasks.',
         },
       };
     }
@@ -400,10 +414,8 @@ export class TaskCoordinator extends DurableObject<Env> {
     await this.env.DB.prepare(
       "update tasks set status = 'queued', computer_id = ?, runner = ?, model = ?, updated_at = ? where id = ?",
     )
-      .bind(cloudWorker.id, runner, effectiveModel, Date.now(), taskId)
+      .bind(cloudWorker?.id ?? null, runner, effectiveModel, Date.now(), taskId)
       .run();
-
-    const flyWake = (await flyWaking) ?? { configured: false, woke: false };
 
     this.ctx.storage.sql.exec(
       "insert or replace into coordinator_meta (k, v) values ('user_id', ?)",
@@ -423,9 +435,9 @@ export class TaskCoordinator extends DurableObject<Env> {
         status: 'queued',
         target: 'cloud',
         workerMode: 'vps',
-        computerId: cloudWorker.id,
-        computerName: cloudWorker.name,
-        workerOnline: cloudWorker.online,
+        computerId: cloudWorker?.id ?? null,
+        computerName: cloudWorker?.name ?? "Eevee's Machine",
+        workerOnline: cloudWorker?.online ?? false,
         ...(flyWake.configured && !cloudWorker?.online ? { flyWoke: flyWake.woke } : {}),
         runner,
         mcpServers: sandboxMcpNames,

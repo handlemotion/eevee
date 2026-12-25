@@ -88,6 +88,10 @@ export interface EdgeChatTurnResult {
   roundsUsed: number;
   toolCallsUsed: number;
   modelUsed: string;
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+  };
   error?: string;
 }
 
@@ -469,6 +473,12 @@ interface GenerateContentResponse {
     blockReason?: string;
     blockReasonMessage?: string;
   };
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    thoughtsTokenCount?: number;
+    totalTokenCount?: number;
+  };
   error?: { message?: string; status?: string; code?: number };
 }
 
@@ -623,6 +633,7 @@ async function callGenerateContentStream(opts: {
   const accumulatedParts: GeminiContentPart[] = [];
   let finishReason: string | undefined;
   let promptFeedback: GenerateContentResponse['promptFeedback'];
+  let usageMetadata: GenerateContentResponse['usageMetadata'];
   let streamError: { status: number; message: string } | undefined;
   let sseChunkCount = 0;
   let sawFunctionCall = false;
@@ -644,6 +655,9 @@ async function callGenerateContentStream(opts: {
     }
     if (chunk.promptFeedback) {
       promptFeedback = chunk.promptFeedback;
+    }
+    if (chunk.usageMetadata) {
+      usageMetadata = chunk.usageMetadata;
     }
     const candidate = chunk.candidates?.[0];
     if (candidate?.finishReason) finishReason = candidate.finishReason;
@@ -730,6 +744,7 @@ async function callGenerateContentStream(opts: {
         },
       ],
       ...(promptFeedback ? { promptFeedback } : {}),
+      ...(usageMetadata ? { usageMetadata } : {}),
     },
   };
 }
@@ -774,6 +789,18 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
 
   let roundsUsed = 0;
   let toolCallsUsed = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  const recordUsage = (data: GenerateContentResponse | undefined) => {
+    const u = data?.usageMetadata;
+    if (!u) return;
+    if (typeof u.promptTokenCount === 'number' && Number.isFinite(u.promptTokenCount)) {
+      totalInputTokens += Math.max(0, Math.trunc(u.promptTokenCount));
+    }
+    const cand = typeof u.candidatesTokenCount === 'number' && Number.isFinite(u.candidatesTokenCount) ? u.candidatesTokenCount : 0;
+    const thought = typeof u.thoughtsTokenCount === 'number' && Number.isFinite(u.thoughtsTokenCount) ? u.thoughtsTokenCount : 0;
+    totalOutputTokens += Math.max(0, Math.trunc(cand + thought));
+  };
   const executedToolCalls = new Set<string>();
 
   const invokeModel = (
@@ -839,10 +866,14 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           roundsUsed,
           toolCallsUsed,
           modelUsed: activeModel,
+          ...(totalInputTokens > 0 || totalOutputTokens > 0
+            ? { usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens } }
+            : {}),
           error: `Gemini error (${apiRes.status}): ${apiRes.message}`,
         };
       }
 
+      recordUsage(apiRes.data);
       let candidate = apiRes.data.candidates?.[0];
       let modelParts = candidate?.content?.parts ?? [];
       let functionCalls = modelParts
@@ -1016,6 +1047,9 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           roundsUsed,
           toolCallsUsed,
           modelUsed: activeModel,
+          ...(totalInputTokens > 0 || totalOutputTokens > 0
+            ? { usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens } }
+            : {}),
         };
       }
 
@@ -1082,6 +1116,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
     });
 
     if (finalRes.ok) {
+      recordUsage(finalRes.data);
       const parts = finalRes.data.candidates?.[0]?.content?.parts ?? [];
       const reply = extractVisibleText(parts);
       if (reply) {
@@ -1092,6 +1127,9 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           roundsUsed: roundsUsed + 1,
           toolCallsUsed,
           modelUsed: activeModel,
+          ...(totalInputTokens > 0 || totalOutputTokens > 0
+            ? { usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens } }
+            : {}),
         };
       }
     }

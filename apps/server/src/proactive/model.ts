@@ -279,47 +279,19 @@ export class ChatGptProactiveAdapter implements ProactiveModelAdapter {
 export { ChatGptProactiveAdapter as OpenAiResponsesProactiveAdapter };
 
 /**
- * Resolves the active proactive model adapter for a user based on `chatEngine`:
- * supports ChatGPT subscription (`openai-sub:*`), Gemini (`google:gemini-helium`),
- * and OpenAI API key (`openai-api:*`) behind one `ProactiveModelAdapter` contract.
- * (Claude Code OAuth stays strictly for unmodified `claude -p` sandbox tasks.)
+ * Resolves the hosted proactive model adapter for Eevee SaaS.
+ * Uses only the server's hosted `GEMINI_API_KEY` (no user API keys or ChatGPT chat OAuth).
  */
 export async function resolveProactiveModelAdapter(
   env: Env,
-  userId: string,
+  _userId: string,
   opts?: {
     settings?: Pick<AccountSettings, 'chatEngine' | 'chatgptModel'>;
     fetchImpl?: typeof fetch;
   },
 ): Promise<ProactiveModelAdapter | null> {
-  const engine = opts?.settings?.chatEngine ?? 'auto';
   const fetchOpt = opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {};
-
-  if (engine === 'chatgpt' || engine === 'auto') {
-    const accessToken = await userChatGptAccessToken(env, userId).catch(() => undefined);
-    if (accessToken) {
-      return new ChatGptProactiveAdapter({
-        accessToken,
-        authKind: 'sub',
-        ...(opts?.settings?.chatgptModel ? { model: opts.settings.chatgptModel } : {}),
-        ...fetchOpt,
-      });
-    }
-    if (engine === 'chatgpt') {
-      const openAiKey = await resolveOpenAiApiKey(env, userId).catch(() => undefined);
-      if (openAiKey) {
-        return new ChatGptProactiveAdapter({
-          accessToken: openAiKey,
-          authKind: 'api',
-          ...(opts?.settings?.chatgptModel ? { model: opts.settings.chatgptModel } : {}),
-          ...fetchOpt,
-        });
-      }
-      return null;
-    }
-  }
-
-  const geminiKey = await resolveVoiceKey(env, userId).catch(() => undefined);
+  const geminiKey = env.GEMINI_API_KEY?.trim() || '';
   if (geminiKey) {
     const preferredModel = env.CHAT_MODEL?.trim() || DEFAULT_EDGE_CHAT_MODEL;
     return new GeminiProactiveAdapter({
@@ -328,16 +300,5 @@ export async function resolveProactiveModelAdapter(
       ...fetchOpt,
     });
   }
-
-  const openAiKey = await resolveOpenAiApiKey(env, userId).catch(() => undefined);
-  if (openAiKey) {
-    return new ChatGptProactiveAdapter({
-      accessToken: openAiKey,
-      authKind: 'api',
-      ...(opts?.settings?.chatgptModel ? { model: opts.settings.chatgptModel } : {}),
-      ...fetchOpt,
-    });
-  }
-
   return null;
 }

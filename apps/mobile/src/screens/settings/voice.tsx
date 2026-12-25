@@ -1,13 +1,11 @@
+import { DEFAULT_OPENAI_VOICE, HOSTED_VOICE_MODEL } from '@eevee/shared';
 import { api, errorMessage } from '@/api/client';
 import type { SettingsOverview, VoiceProfileSummary } from '@/api/types';
-import { KeyIcon } from '@/components/icons';
 import { Button, Row, Section, SelectRow, Toggle } from '@/components/kit';
-import { useApiKeyRow } from '@/hooks/use-api-key';
 import { useSettings } from '@/providers/settings';
 import { useToast } from '@/providers/toast';
-import { useTheme } from '@/theme';
 import { confirmDestructive } from '@/utils/prompt';
-import { isOpenAiVoice, VOICE_MODELS, voiceOptions, withModel } from '@/utils/voice-options';
+import { voiceOptions } from '@/utils/voice-options';
 import { SettingsGate } from './settings-gate';
 
 const SILENCE = [
@@ -21,23 +19,18 @@ export function VoiceSettings() {
   return <SettingsGate>{(overview) => <Content overview={overview} />}</SettingsGate>;
 }
 
-function Content({ overview: { settings, voiceProfile } }: { overview: SettingsOverview }) {
-  const { colors } = useTheme();
+function Content({ overview: { settings, voiceProfile, billing } }: { overview: SettingsOverview }) {
   const { update } = useSettings();
-  const key = useApiKeyRow(isOpenAiVoice(settings.model) ? 'OPENAI_API_KEY' : 'GEMINI_API_KEY');
+  const active = Boolean(billing?.active);
+  const options = voiceOptions(HOSTED_VOICE_MODEL);
+  const currentVoice = options.some((o) => o.value === settings.voice) ? settings.voice : DEFAULT_OPENAI_VOICE;
   return (
     <>
-      <Section title="Calls">
-        <SelectRow
-          title="Engine"
-          value={settings.model}
-          options={VOICE_MODELS}
-          onChange={(model) => void update(withModel(settings, model))}
-        />
+      <Section title="Calls" footer="Hosted live voice is included in your Eevee plan — no API keys needed.">
         <SelectRow
           title="Spoken voice"
-          value={settings.voice}
-          options={voiceOptions(settings.model)}
+          value={currentVoice}
+          options={options}
           onChange={(voice) => void update({ voice })}
         />
         <SelectRow
@@ -46,7 +39,12 @@ function Content({ overview: { settings, voiceProfile } }: { overview: SettingsO
           options={SILENCE}
           onChange={(idleTimeoutMs) => void update({ idleTimeoutMs })}
         />
-        <Row {...key} icon={<KeyIcon size={18} color={colors.muted} />} />
+        <Row
+          title="Hosted voice"
+          tone={active ? 'ok' : 'idle'}
+          toneLabel={active ? (billing?.legacyGrace ? 'Migrating' : 'Active') : 'Subscription required'}
+          value={active ? (billing?.legacyGrace ? 'Migration' : 'Included') : 'Plan required'}
+        />
       </Section>
       <Recognition profile={voiceProfile} />
     </>

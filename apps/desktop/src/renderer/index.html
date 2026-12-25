@@ -191,33 +191,32 @@
         <div class="settings-scroll">
           <!-- GENERAL TAB -->
           <div id="panel-general" class="tab-panel" role="tabpanel" aria-labelledby="tab-general">
-            <!-- Voice & Model Card -->
+            <!-- Voice Card -->
             <section class="card settings-card">
               <div class="settings-card-header">
-                <span class="settings-title">Voice &amp; Model</span>
+                <span class="settings-title">Voice</span>
               </div>
 
-              <div class="setting-row">
+              <div class="setting-row" hidden>
                 <label class="setting-label" for="select-model">Model</label>
-                <select id="select-model" class="field-select">
-                  <option value="gemini-live-duplex-1">Gemini Live Duplex 1</option>
-                  <option value="gemini-live-1">Gemini Live 1 (Turn-based)</option>
-                  <option value="gpt-live-1.2">GPT-Live 1.2 (OpenAI Duplex)</option>
-                  <option value="gpt-live-1">GPT-Live 1 (OpenAI Duplex)</option>
-                  <option value="gpt-realtime">GPT-Realtime (OpenAI)</option>
+                <select id="select-model" class="field-select" disabled>
+                  <option value="gpt-live-1.2">Hosted by Eevee</option>
                 </select>
               </div>
 
               <div class="setting-row">
                 <label class="setting-label" for="select-voice">Voice</label>
                 <select id="select-voice" class="field-select">
-                  <option value="Fola">Fola (Default)</option>
-                  <option value="Aoede">Aoede</option>
-                  <option value="Charon">Charon</option>
-                  <option value="Cleo">Cleo</option>
-                  <option value="Fenrir">Fenrir</option>
-                  <option value="Kore">Kore</option>
-                  <option value="Puck">Puck</option>
+                  <option value="marin">Marin (Default)</option>
+                  <option value="cedar">Cedar</option>
+                  <option value="coral">Coral</option>
+                  <option value="sage">Sage</option>
+                  <option value="alloy">Alloy</option>
+                  <option value="ash">Ash</option>
+                  <option value="ballad">Ballad</option>
+                  <option value="echo">Echo</option>
+                  <option value="shimmer">Shimmer</option>
+                  <option value="verse">Verse</option>
                 </select>
               </div>
 

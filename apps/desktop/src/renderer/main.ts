@@ -237,8 +237,8 @@ function parseEnvInput(raw: string): Record<string, string> | undefined {
 
 function createPreviewBridge(mode: string): GranolaBridge {
   let settings: UserSettings = {
-    model: 'gemini-live-duplex-1',
-    voice: 'Fola',
+    model: 'gpt-live-1.2',
+    voice: 'marin',
     thinkingLevel: 'low',
     idleTimeoutMs: 25_000,
     soundEffects: true,
@@ -683,8 +683,7 @@ async function boot(): Promise<void> {
 
     setSegmentedValue(dom.segThinking, settings.thinkingLevel);
 
-    const shortModel = settings.model === 'gemini-live-duplex-1' ? 'duplex-1' : 'live-1';
-    dom.modelMeta.textContent = `${shortModel} · ${settings.voice}`;
+    dom.modelMeta.textContent = `Hosted voice · ${settings.voice}`;
   }
 
   function setSettingsTab(tab: SettingsTab): void {
@@ -1815,8 +1814,7 @@ async function boot(): Promise<void> {
   });
 
   dom.selectModel.addEventListener('change', async () => {
-    const value = dom.selectModel.value === 'gemini-live-1' ? 'gemini-live-1' : 'gemini-live-duplex-1';
-    settings = await bridge.updateSettings({ model: value });
+    settings = await bridge.updateSettings({ model: 'gpt-live-1.2' });
     updateSettingsUi();
   });
 

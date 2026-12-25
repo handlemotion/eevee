@@ -128,6 +128,8 @@ export async function startWebVoiceCall(opts: {
   const idleTimeoutMs = Math.max(10_000, Math.min(120_000, opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS));
   let closed = false;
   let interactionId = `web_${Date.now()}`;
+  let serverInteractionId: string | null = null;
+  let callStartedAt = Date.now();
   let lastActivityAt = Date.now();
   let activeToolCalls = 0;
   let idleInterval: number | undefined;
@@ -147,6 +149,16 @@ export async function startWebVoiceCall(opts: {
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    if (serverInteractionId) {
+      const durationSeconds = Math.max(1, Math.round((Date.now() - callStartedAt) / 1000));
+      void fetch(`/v1/live/interactions/${encodeURIComponent(serverInteractionId)}/end`, {
+        method: 'POST',
+        credentials: 'include',
+        keepalive: true,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ durationSeconds }),
+      }).catch(() => {});
+    }
     clearAutoClose();
     if (idleInterval !== undefined) {
       window.clearInterval(idleInterval);
@@ -416,6 +428,8 @@ export async function startWebVoiceCall(opts: {
 
     if (grant.interactionId) {
       interactionId = grant.interactionId;
+      serverInteractionId = grant.interactionId;
+      callStartedAt = Date.now();
     }
 
     let sdpAnswer = grant.sdpAnswer ?? '';
