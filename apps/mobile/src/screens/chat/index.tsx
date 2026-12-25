@@ -7,6 +7,7 @@ import Animated, { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MessageBubble, ReplyThreadContext, TimelineRowView } from '@/components/bubbles';
 import { PausedTaskCard } from '@/components/cards/paused-task-card';
+import { GlassSurface } from '@/components/glass';
 import { HEADER, HEADER_BUTTON, HeaderButton } from '@/components/header';
 import { ArrowDownIcon, CallIcon } from '@/components/icons';
 import { Avatar, Notice, Txt } from '@/components/kit';
@@ -205,16 +206,21 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
                 onPress={scrollToEnd}
                 hitSlop={8}
                 accessibilityLabel="Scroll to latest"
-                style={{
-                  width: 34,
-                  height: 34,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  borderRadius: 17,
-                  backgroundColor: colors.sendDisabledBg,
-                }}
+                style={{ width: 34, height: 34, borderRadius: 17 }}
               >
-                <ArrowDownIcon size={17} color={colors.text} />
+                <GlassSurface
+                  interactive
+                  fallbackBg={colors.sendDisabledBg}
+                  style={{
+                    width: 34,
+                    height: 34,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    borderRadius: 17,
+                  }}
+                >
+                  <ArrowDownIcon size={17} color={colors.text} />
+                </GlassSurface>
               </PressableScale>
             </Animated.View>
           ) : null}
