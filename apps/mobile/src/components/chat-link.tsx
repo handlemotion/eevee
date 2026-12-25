@@ -11,6 +11,9 @@ import { openLink } from './rich-text';
 const OG_IMAGE_INSET = 6;
 const OG_IMAGE_RADIUS = MESSAGE_BUBBLE.borderRadius - OG_IMAGE_INSET;
 
+/** The touch area needs a width of its own: without one it grows with the picture, past the screen's edge. */
+const CARD_TOUCH_AREA = { width: '100%', maxWidth: CHAT_CARD_PHONE_MAX_WIDTH } as const;
+
 function isSafeLinkImage(src: string | undefined): src is string {
   return Boolean(src && (src.startsWith('data:image/') || /^https?:\/\//i.test(src)));
 }
@@ -49,6 +52,7 @@ function ChatLink({ link, grouped = false }: { link: ChatLinkAttachment; grouped
         onPress={() => openLink(link.url)}
         accessibilityRole="link"
         accessibilityLabel={`Open ${link.title}`}
+        containerStyle={grouped ? undefined : CARD_TOUCH_AREA}
         style={{
           width: '100%',
           flexDirection: 'row',
@@ -56,7 +60,6 @@ function ChatLink({ link, grouped = false }: { link: ChatLinkAttachment; grouped
           ...(grouped
             ? { gap: LINK_GROUP.gap, paddingHorizontal: LINK_GROUP.paddingX, paddingVertical: LINK_GROUP.paddingY }
             : {
-                maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
                 borderRadius: MESSAGE_BUBBLE.borderRadius,
                 borderCurve: 'continuous',
                 borderWidth: 1,
@@ -142,9 +145,9 @@ function ChatLink({ link, grouped = false }: { link: ChatLinkAttachment; grouped
       onPress={() => openLink(link.url)}
       accessibilityRole="link"
       accessibilityLabel={`Open ${link.title}`}
+      containerStyle={CARD_TOUCH_AREA}
       style={{
         width: '100%',
-        maxWidth: CHAT_CARD_PHONE_MAX_WIDTH,
         borderRadius: MESSAGE_BUBBLE.borderRadius,
         borderCurve: 'continuous',
         borderWidth: 1,

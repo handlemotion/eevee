@@ -244,6 +244,18 @@ export async function executeSendChatFromVoice(
         };
       }
 
+      // A task shows itself in the chat, so Eevee may have nothing to add in words.
+      if (result.ok && result.startedTasks.length > 0) {
+        return {
+          ok: true,
+          delivered: true,
+          status: 'sent',
+          mode: 'chat_eevee',
+          startedTasksCount: result.startedTasks.length,
+          note: 'Started, and it shows in chat. Confirm briefly in 2-5 words.',
+        };
+      }
+
       if (result.ok && result.inputRequests.length > 0) {
         return {
           ok: true,

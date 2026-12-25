@@ -518,19 +518,9 @@ const MESSAGES: SeedMessage[] = [
     ago: 6 * MIN,
   },
   {
-    role: 'assistant',
-    text: 'on it, checking that account.',
-    ago: 6 * MIN - 5_000,
-  },
-  {
     role: 'user',
     text: 'grab f5, f6, f7 for the 9:45 pm dune show at cinemex manacar',
     ago: 4 * MIN,
-  },
-  {
-    role: 'assistant',
-    text: 'on it, grabbing those seats.',
-    ago: 3 * MIN,
   },
 ];
 

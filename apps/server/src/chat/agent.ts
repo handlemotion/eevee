@@ -77,7 +77,8 @@ import {
   type GeminiFunctionDeclaration,
   type ThinkingLevel,
 } from './edge-chat.js';
-import { resolveChatLinkAttachments } from './link-preview.js';
+import { resolveChatLinkAttachments, wordsMissingFromPage } from './link-preview.js';
+import { TaskAckFilter, withoutTaskAck } from './task-ack.js';
 import { isAllowedRemoteUrl } from '../mcp/oauth.js';
 import { createMcpTurnExecutor, listMcpConnections } from '../mcp/store.js';
 import { maybeConsolidateChatTurns } from '../memory/chat-consolidation.js';
@@ -375,6 +376,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     availableInputs,
     vaultItems,
     planAwarenessContext,
+    taskSetupContext,
   } = turnContext;
 
   const hasMcpTvTool = mcpToolset.declarations.some(
@@ -460,6 +462,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       timeContext,
       ambientContext,
       planAwarenessContext,
+      taskSetupContext,
       formatDesktopContextHint(input.desktopContext),
       memorySeed.enabled && memorySeed.context.trim() ? `Relevant user memory:\n${memorySeed.context.trim()}` : '',
       crossChannelContinuity,
@@ -743,10 +746,10 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
               type: 'object',
               properties: {
                 url: { type: 'string', description: 'Exact verified https:// URL.' },
-                title: { type: 'string', description: 'Short product or page title (used if the page blocks OG scraping).' },
+                title: { type: 'string', description: 'What this page must be, with the exact place, product or event the user asked for, e.g. "Cinemex Manacar showtimes". Checked against the real page.' },
                 description: { type: 'string', description: 'Optional brief 1-line note such as price or store (used if OG description is unavailable).' },
               },
-              required: ['url'],
+              required: ['url', 'title'],
             },
           },
         },
@@ -859,6 +862,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const availableToolNames = declarations.map((d) => d.name);
   const toolNamesUsed = new Set<string>();
   let delegationRedirectedOnce = false;
+  const questionedLinks = new Set<string>();
   const mcpExecutor = createMcpTurnExecutor(env, userId, {
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
     ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
@@ -1132,9 +1136,21 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         if (resolvedLinks.length === 0) {
           return { error: 'No valid public http(s) URLs were provided.' };
         }
+        // One link per page is questioned once: a translated title can be right, and the model may insist.
+        const userText = input.messages.filter((m) => m.role === 'user').slice(-3).map((m) => m.text).join(' ');
+        const wrongPages: Array<{ url: string; pageTitle: string; missing: string[] }> = [];
+        const matchingLinks = resolvedLinks.filter((link) => {
+          const key = link.url.toLowerCase();
+          const claimed = inputs.length === 1 ? inputs[0] : inputs.find((i) => i.url.trim().toLowerCase() === key);
+          const missing = claimed?.title ? wordsMissingFromPage(claimed.title, link, userText) : [];
+          if (missing.length === 0 || questionedLinks.has(key)) return true;
+          questionedLinks.add(key);
+          wrongPages.push({ url: link.url, pageTitle: link.title, missing });
+          return false;
+        });
         const seen = new Set(attachedLinks.map((l) => l.url.toLowerCase()));
         const added: ChatLinkAttachment[] = [];
-        for (const link of resolvedLinks) {
+        for (const link of matchingLinks) {
           if (attachedLinks.length >= MAX_CHAT_LINKS) break;
           const key = link.url.toLowerCase();
           if (seen.has(key)) continue;
@@ -1142,8 +1158,15 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           attachedLinks.push(link);
           added.push(link);
         }
+        const wrongPageNote = {
+          notAttached: wrongPages,
+          warning:
+            'The notAttached pages do not mention what the user asked for, so they may be about another place or product. Find the right page, or answer without a link. Call attach_links again with the same url only if you are sure it is the right page.',
+        };
+        if (wrongPages.length > 0 && added.length === 0) return { ok: false, ...wrongPageNote };
         return {
           ok: true,
+          ...(wrongPages.length > 0 ? wrongPageNote : {}),
           count: added.length,
           links: added.map((l) => ({ title: l.title, url: l.url, siteName: l.siteName ?? null })),
           note: 'Attached as link preview cards below your message. Do NOT paste these URLs or markdown links inline in your reply text.',
@@ -1178,6 +1201,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           }
         }
 
+        ackFilter?.taskRequested();
         const requestedTarget: 'cloud' | 'computer' = rawTarget === 'computer' ? 'computer' : 'cloud';
         const computerId = requestedTarget === 'computer' ? desktopComputer?.id : undefined;
 
@@ -1200,7 +1224,10 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         });
         const data = (await taskRes.json().catch(() => ({}))) as Record<string, unknown>;
         if (!taskRes.ok) {
-          return { error: typeof data.message === 'string' ? data.message : 'Could not start agent work.' };
+          return {
+            error: typeof data.message === 'string' ? data.message : 'Could not start agent work.',
+            note: 'Nothing is running. Tell the user in one short line what is missing. Do not send a link or tell them to look themselves instead.',
+          };
         }
         const taskId = typeof data.taskId === 'string' ? data.taskId : '';
         const status = typeof data.status === 'string' ? data.status : 'provisioning';
@@ -1218,7 +1245,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           taskId,
           status,
           inputNames: Array.isArray(data.inputNames) ? data.inputNames : [],
-          note: 'Started in the background on the user\'s agent. Give a concise, natural acknowledgement without citing internal task IDs or sandbox jargon.',
+          note: 'Started. The chat already shows this work live with its title, so do not announce it. If the user asked nothing else, reply with exactly [NO_REPLY]. Otherwise answer only the other things, without mentioning this one.',
         };
       }
 
@@ -1389,14 +1416,18 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   };
 
   const markdownCleaner = input.onTextDelta ? new StreamingMarkdownCleaner() : null;
-  const emitStreamDelta = input.onTextDelta
-    ? (rawDelta: string) => {
+  const ackFilter = input.onTextDelta
+    ? new TaskAckFilter((rawDelta) => {
         const cleaned = markdownCleaner!.push(rawDelta);
         if (cleaned) input.onTextDelta!(cleaned);
-      }
-    : undefined;
+      })
+    : null;
+  const emitStreamDelta = ackFilter ? (rawDelta: string) => ackFilter.push(rawDelta) : undefined;
+  const visibleReply = (raw: string) =>
+    stripChatMarkdown(startedTasks.length > 0 ? withoutTaskAck(raw) : raw, { preserveLinks: true });
 
   const flushStreamCleaner = () => {
+    ackFilter?.flush(startedTasks.length > 0);
     if (markdownCleaner && input.onTextDelta) {
       const tail = markdownCleaner.flush();
       if (tail) input.onTextDelta(tail);
@@ -1460,7 +1491,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
       });
       flushStreamCleaner();
-      const cleanCgReply = stripChatMarkdown(cgResult.reply, { preserveLinks: true });
+      const cleanCgReply = visibleReply(cgResult.reply);
       if (cgResult.ok) {
         schedulePostTurnTasks(cleanCgReply, cgModel);
       }
@@ -1613,7 +1644,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         },
       });
     }
-    const cleanReply = stripChatMarkdown(result.reply, { preserveLinks: true });
+    const cleanReply = visibleReply(result.reply);
     if (result.ok) {
       schedulePostTurnTasks(cleanReply);
     }
