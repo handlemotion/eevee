@@ -9,7 +9,7 @@
 
 import { LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
 import type { Env } from '../env.js';
-import { DEFAULT_EDGE_CHAT_MODEL } from '../chat/constants.js';
+import { FAST_AGENT_MODEL, LIGHT_UTILITY_MODEL } from '../chat/constants.js';
 import {
   resolveEdgeGeminiModel,
   runEdgeChatTurn,
@@ -17,8 +17,15 @@ import {
   toGeminiRestSchema,
   type ThinkingLevel,
 } from '../chat/edge-chat.js';
-import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
-import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
+import {
+  addLlmUsage,
+  emptyLlmUsage,
+  extractGeminiUsage,
+  logLlmUsage,
+  type GeminiUsageMetadata,
+  type LlmUsageMetrics,
+} from '../telemetry/llm-usage.js';
+import { runGeminiDecision } from './decision-model.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
 import type { AccountSettings } from '../settings.js';
 import type { ProactiveEffort, ProactiveModelAdapter } from './types.js';
@@ -42,21 +49,103 @@ function supportsThinking(model: string): boolean {
   return lower.includes('helium') || lower.includes('gemini-3') || lower.includes('gemini-2.5');
 }
 
+export const PROACTIVE_DECISION_NOTIFY_THRESHOLD = 0.3;
+
 export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   readonly id: string;
   private readonly model: string;
   private readonly apiKey: string;
+  private readonly userId?: string;
   private readonly fetchImpl?: typeof fetch;
+  private usage: LlmUsageMetrics = emptyLlmUsage();
 
-  constructor(opts: { apiKey: string; model?: string; fetchImpl?: typeof fetch }) {
+  constructor(opts: { apiKey: string; model?: string; userId?: string; fetchImpl?: typeof fetch }) {
     const resolved = resolveEdgeGeminiModel(
-      opts.model?.trim() || DEFAULT_EDGE_CHAT_MODEL,
-      DEFAULT_EDGE_CHAT_MODEL,
+      opts.model?.trim() || FAST_AGENT_MODEL,
+      FAST_AGENT_MODEL,
     );
     this.model = resolved.model;
     this.id = `google:${this.model}`;
     this.apiKey = opts.apiKey;
+    this.userId = opts.userId;
     this.fetchImpl = opts.fetchImpl;
+  }
+
+  getUsageSummary(): LlmUsageMetrics {
+    return { ...this.usage };
+  }
+
+  async shouldNotify(input: {
+    prompt: string;
+    deltas?: ReadonlyArray<{ index: number; summary: string }>;
+  }): Promise<{
+    notify: boolean;
+    probability: number;
+    confidence?: number;
+    keepDeltaIndices?: number[];
+  } | null> {
+    const questions: Record<
+      string,
+      {
+        type: 'noul';
+        instructions: string;
+        criteria?: { true_description?: string; false_description?: string };
+      }
+    > = {
+      worth_notifying: {
+        type: 'noul',
+        instructions:
+          'Do any of these updates contain a genuinely urgent, time-sensitive, or actionable change worth interrupting the user right now (urgent personal message/email, schedule conflict, weather impacting an upcoming plan, expiring deadline/bill/cancel window, flight/delivery/CI/security alert, or update tied to active user memory)?',
+        criteria: {
+          true_description:
+            'Concrete, actionable, time-sensitive change or urgent message from a real person that has real consequences if missed.',
+          false_description:
+            'Newsletters, marketing, promotions, routine receipts with no issue, automated FYI notifications, spam, already-handled items, or normal chatter the user can safely ignore.',
+        },
+      },
+    };
+
+    const deltas = input.deltas?.slice(0, 24) ?? [];
+    for (const d of deltas) {
+      questions[`delta_${d.index}`] = {
+        type: 'noul',
+        instructions: `Is update #${d.index + 1} (${d.summary.slice(0, 140)}) genuinely urgent, time-sensitive, or actionable enough to notify the user (not a newsletter, promo, routine receipt, or spam)?`,
+      };
+    }
+
+    const res = await runGeminiDecision({
+      apiKey: this.apiKey,
+      inputText: input.prompt,
+      feature: 'proactive_gate',
+      ...(this.userId ? { userId: this.userId } : {}),
+      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+      questions,
+    });
+    if (!res) return null;
+    this.usage = addLlmUsage(this.usage, res.usage);
+    const ans = res.answers.worth_notifying;
+    if (!ans || typeof ans.noul !== 'number' || !Number.isFinite(ans.noul)) return null;
+
+    let keepDeltaIndices: number[] | undefined;
+    if (deltas.length > 0) {
+      keepDeltaIndices = deltas
+        .filter((d) => {
+          const score = res.answers[`delta_${d.index}`]?.noul;
+          return typeof score === 'number' && Number.isFinite(score) && score >= PROACTIVE_DECISION_NOTIFY_THRESHOLD;
+        })
+        .map((d) => d.index);
+    }
+
+    const notify =
+      ans.noul >= PROACTIVE_DECISION_NOTIFY_THRESHOLD ||
+      (keepDeltaIndices !== undefined && keepDeltaIndices.length > 0);
+
+    return {
+      notify,
+      probability: ans.noul,
+      ...(typeof ans.confidence === 'number' ? { confidence: ans.confidence } : {}),
+      ...(keepDeltaIndices !== undefined ? { keepDeltaIndices } : {}),
+    };
   }
 
   async generateJson<T>(input: {
@@ -78,6 +167,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20_000);
+    const startedAt = Date.now();
     try {
       const res = await doFetch(
         `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(this.model)}:generateContent`,
@@ -98,7 +188,19 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
       if (!res.ok) return null;
       const payload = (await res.json().catch(() => null)) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+        usageMetadata?: GeminiUsageMetadata;
       } | null;
+      if (payload?.usageMetadata) {
+        const u = extractGeminiUsage(payload.usageMetadata, this.model);
+        this.usage = addLlmUsage(this.usage, u);
+        logLlmUsage({
+          feature: 'proactive_triage',
+          model: this.model,
+          usage: u,
+          ...(this.userId ? { userId: this.userId } : {}),
+          latencyMs: Date.now() - startedAt,
+        });
+      }
       const parts = payload?.candidates?.[0]?.content?.parts ?? [];
       const text = parts
         .filter((p) => p.thought !== true && typeof p.text === 'string')
@@ -116,7 +218,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     return runEdgeWebSearch(this.apiKey, query, {
       model: this.model,
       thinkingLevel: 'low',
-      fallbackModel: this.model,
+      fallbackModel: LIGHT_UTILITY_MODEL,
       ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
     });
   }
@@ -137,10 +239,11 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     error?: string;
   }> {
     const thinkingLevel: ThinkingLevel = input.effort === 'medium' ? 'medium' : 'low';
+    const startedAt = Date.now();
     const result = await runEdgeChatTurn({
       apiKey: this.apiKey,
       model: this.model,
-      fallbackModel: this.model,
+      fallbackModel: LIGHT_UTILITY_MODEL,
       thinkingLevel,
       systemInstruction: input.systemInstruction,
       contents: [{ role: 'user', parts: [{ text: input.prompt }] }],
@@ -154,6 +257,19 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
       timeoutMs: input.timeoutMs ?? 30_000,
       ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
     });
+
+    if (result.usage) {
+      this.usage = addLlmUsage(this.usage, result.usage);
+      logLlmUsage({
+        feature: 'proactive_verify',
+        model: result.modelUsed,
+        usage: result.usage,
+        ...(this.userId ? { userId: this.userId } : {}),
+        latencyMs: Date.now() - startedAt,
+        rounds: result.roundsUsed,
+        toolCalls: result.toolCallsUsed,
+      });
+    }
 
     return {
       ok: result.ok,
@@ -284,7 +400,7 @@ export { ChatGptProactiveAdapter as OpenAiResponsesProactiveAdapter };
  */
 export async function resolveProactiveModelAdapter(
   env: Env,
-  _userId: string,
+  userId: string,
   opts?: {
     settings?: Pick<AccountSettings, 'chatEngine' | 'chatgptModel'>;
     fetchImpl?: typeof fetch;
@@ -293,10 +409,10 @@ export async function resolveProactiveModelAdapter(
   const fetchOpt = opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {};
   const geminiKey = env.GEMINI_API_KEY?.trim() || '';
   if (geminiKey) {
-    const preferredModel = env.CHAT_MODEL?.trim() || DEFAULT_EDGE_CHAT_MODEL;
     return new GeminiProactiveAdapter({
       apiKey: geminiKey,
-      model: preferredModel,
+      model: FAST_AGENT_MODEL,
+      userId,
       ...fetchOpt,
     });
   }

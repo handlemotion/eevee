@@ -15,8 +15,17 @@ import {
   DEFAULT_EDGE_CHAT_MODEL,
   DEFAULT_EDGE_THINKING_LEVEL,
   FALLBACK_EDGE_CHAT_MODEL,
+  FAST_AGENT_MODEL,
+  LIGHT_UTILITY_MODEL,
   isNoReplySentinel,
 } from './constants.js';
+import {
+  addLlmUsage,
+  emptyLlmUsage,
+  extractGeminiUsage,
+  logLlmUsage,
+  type LlmUsageMetrics,
+} from '../telemetry/llm-usage.js';
 
 export type ThinkingLevel = 'low' | 'medium' | 'high';
 
@@ -88,10 +97,7 @@ export interface EdgeChatTurnResult {
   roundsUsed: number;
   toolCallsUsed: number;
   modelUsed: string;
-  usage?: {
-    inputTokens: number;
-    outputTokens: number;
-  };
+  usage?: LlmUsageMetrics;
   error?: string;
 }
 
@@ -475,6 +481,7 @@ interface GenerateContentResponse {
   };
   usageMetadata?: {
     promptTokenCount?: number;
+    cachedContentTokenCount?: number;
     candidatesTokenCount?: number;
     thoughtsTokenCount?: number;
     totalTokenCount?: number;
@@ -789,18 +796,16 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
 
   let roundsUsed = 0;
   let toolCallsUsed = 0;
-  let totalInputTokens = 0;
-  let totalOutputTokens = 0;
-  const recordUsage = (data: GenerateContentResponse | undefined) => {
+  let cumulativeUsage: LlmUsageMetrics = emptyLlmUsage();
+  const recordUsage = (data: GenerateContentResponse | undefined, modelName = activeModel) => {
     const u = data?.usageMetadata;
     if (!u) return;
-    if (typeof u.promptTokenCount === 'number' && Number.isFinite(u.promptTokenCount)) {
-      totalInputTokens += Math.max(0, Math.trunc(u.promptTokenCount));
-    }
-    const cand = typeof u.candidatesTokenCount === 'number' && Number.isFinite(u.candidatesTokenCount) ? u.candidatesTokenCount : 0;
-    const thought = typeof u.thoughtsTokenCount === 'number' && Number.isFinite(u.thoughtsTokenCount) ? u.thoughtsTokenCount : 0;
-    totalOutputTokens += Math.max(0, Math.trunc(cand + thought));
+    cumulativeUsage = addLlmUsage(cumulativeUsage, extractGeminiUsage(u, modelName));
   };
+  const usageSnapshot = (): { usage: LlmUsageMetrics } | Record<string, never> =>
+    cumulativeUsage.inputTokens > 0 || cumulativeUsage.outputTokens > 0
+      ? { usage: cumulativeUsage }
+      : {};
   const executedToolCalls = new Set<string>();
 
   const invokeModel = (
@@ -866,9 +871,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           roundsUsed,
           toolCallsUsed,
           modelUsed: activeModel,
-          ...(totalInputTokens > 0 || totalOutputTokens > 0
-            ? { usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens } }
-            : {}),
+          ...usageSnapshot(),
           error: `Gemini error (${apiRes.status}): ${apiRes.message}`,
         };
       }
@@ -1047,9 +1050,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           roundsUsed,
           toolCallsUsed,
           modelUsed: activeModel,
-          ...(totalInputTokens > 0 || totalOutputTokens > 0
-            ? { usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens } }
-            : {}),
+          ...usageSnapshot(),
         };
       }
 
@@ -1127,9 +1128,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           roundsUsed: roundsUsed + 1,
           toolCallsUsed,
           modelUsed: activeModel,
-          ...(totalInputTokens > 0 || totalOutputTokens > 0
-            ? { usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens } }
-            : {}),
+          ...usageSnapshot(),
         };
       }
     }
@@ -1191,13 +1190,14 @@ export async function runEdgeWebSearch(
   }
 
   const fetchImpl = opts?.fetchImpl;
-  const fallbackModel = opts?.fallbackModel ?? FALLBACK_EDGE_CHAT_MODEL;
-  let activeModel = opts?.model?.trim() || DEFAULT_EDGE_CHAT_MODEL;
+  const fallbackModel = opts?.fallbackModel ?? LIGHT_UTILITY_MODEL;
+  let activeModel = opts?.model?.trim() || FAST_AGENT_MODEL;
   // Grounded lookup summaries should always stay fast (`low` thinking unless explicitly overridden).
   let activeThinkingLevel: ThinkingLevel | undefined = opts?.thinkingLevel ?? 'low';
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? WEB_SEARCH_TIMEOUT_MS);
+  const startedAt = Date.now();
 
   try {
     let res = await callGenerateContent({
@@ -1231,6 +1231,15 @@ export async function runEdgeWebSearch(
 
     if (!res.ok) {
       return { error: `Web search failed (${res.status}): ${res.message}` };
+    }
+
+    if (res.data.usageMetadata) {
+      logLlmUsage({
+        feature: 'web_search',
+        model: activeModel,
+        usage: extractGeminiUsage(res.data.usageMetadata, activeModel),
+        latencyMs: Date.now() - startedAt,
+      });
     }
 
     const candidate = res.data.candidates?.[0];

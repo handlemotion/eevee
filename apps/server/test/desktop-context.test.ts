@@ -96,17 +96,20 @@ test('desktop local tools and client actions are well-formed', () => {
 });
 
 test('runUnifiedChatTurn adds desktop context to the prompt and turns set_clipboard into a client action', async () => {
-  let capturedSystem = '';
+  let capturedPromptText = '';
   let declaredNames: string[] = [];
   let round = 0;
   const mockFetch: typeof fetch = async (_url, init) => {
     round += 1;
     const body = JSON.parse(String(init?.body ?? '{}')) as {
       systemInstruction?: { parts?: Array<{ text?: string }> };
+      contents?: Array<{ role?: string; parts?: Array<{ text?: string }> }>;
       tools?: Array<{ functionDeclarations?: Array<{ name: string }> }>;
     };
     if (round === 1) {
-      capturedSystem = body.systemInstruction?.parts?.[0]?.text ?? '';
+      const sys = body.systemInstruction?.parts?.[0]?.text ?? '';
+      const contentTexts = (body.contents ?? []).flatMap((c) => (c.parts ?? []).map((p) => p.text ?? '')).join('\n');
+      capturedPromptText = `${sys}\n${contentTexts}`;
       declaredNames = (body.tools ?? []).flatMap((t) => (t.functionDeclarations ?? []).map((d) => d.name));
       return Response.json({
         candidates: [
@@ -134,8 +137,8 @@ test('runUnifiedChatTurn adds desktop context to the prompt and turns set_clipbo
   });
 
   assert.equal(result.ok, true);
-  assert.match(capturedSystem, /- App: Slack/);
-  assert.match(capturedSystem, /- Window: Alex Rivera \(DM\)/);
+  assert.match(capturedPromptText, /- App: Slack/);
+  assert.match(capturedPromptText, /- Window: Alex Rivera \(DM\)/);
   assert.ok(declaredNames.includes('set_clipboard'));
   assert.deepEqual(result.clientActions, [{ type: 'set_clipboard', text: 'Thursday at 3 works for me.' }]);
 });

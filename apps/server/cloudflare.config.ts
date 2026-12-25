@@ -53,7 +53,7 @@ export default defineConfig({
       ALLOWED_ORIGIN: bindings.text('https://eevee.work,http://127.0.0.1:5173,http://localhost:5173'),
       LIVE_MODEL: bindings.text(process.env.LIVE_MODEL ?? 'gpt-live-1.2'),
       CHAT_MODEL: bindings.text(process.env.CHAT_MODEL ?? 'gemini-helium'),
-      MEMORY_MODEL: bindings.text('gemini-helium'),
+      MEMORY_MODEL: bindings.text('gemini-3.5-flash-lite'),
       TOKEN_TTL_SECONDS: bindings.text('300'),
       SESSION_IDLE_TIMEOUT_SECONDS: bindings.text('60'),
       EMBEDDING_DIMENSIONS: bindings.text('768'),

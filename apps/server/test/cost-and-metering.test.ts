@@ -1,0 +1,634 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { getUserUsageTelemetry, recordUsageEvent } from '../src/billing/store.js';
+import {
+  buildMultimodalGeminiContents,
+  MAX_RETAINED_CHAT_IMAGE_TURNS,
+} from '../src/chat/agent.js';
+import {
+  DECISION_MODEL,
+  DEFAULT_EDGE_CHAT_MODEL,
+  FAST_AGENT_MODEL,
+  LIGHT_UTILITY_MODEL,
+} from '../src/chat/constants.js';
+import { routeChatTurnWithDecision } from '../src/chat/decision-router.js';
+import { runGeminiDecision } from '../src/proactive/decision-model.js';
+import { runProactiveCheck } from '../src/proactive/engine.js';
+import { GeminiProactiveAdapter } from '../src/proactive/model.js';
+import {
+  DEFAULT_PROACTIVE_SETTINGS,
+  type ProactiveAlertRecord,
+  type ProactiveModelAdapter,
+  type ProactiveSourceCursor,
+  type ProactiveSourcePlan,
+  type ProactiveStorage,
+  type ProactiveWatchRecord,
+} from '../src/proactive/types.js';
+import {
+  addLlmUsage,
+  estimateLlmCostUsd,
+  extractGeminiUsage,
+} from '../src/telemetry/llm-usage.js';
+
+function createMemoryUsageD1(): { db: D1Database; close: () => void } {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(`
+    create table billing_subscriptions (
+      user_id text primary key,
+      stripe_customer_id text,
+      stripe_subscription_id text,
+      stripe_price_id text,
+      plan_id text not null default 'eevee_monthly',
+      status text not null default 'active',
+      current_period_start integer,
+      current_period_end integer,
+      cancel_at_period_end integer not null default 0,
+      canceled_at integer,
+      created_at integer not null,
+      updated_at integer not null
+    );
+    create table usage_events (
+      id text primary key,
+      user_id text not null,
+      idempotency_key text not null unique,
+      kind text not null,
+      credits integer not null,
+      raw_quantity real not null default 0,
+      model text,
+      meta_json text,
+      period_start integer not null,
+      period_end integer not null,
+      stripe_status text not null default 'pending',
+      stripe_batch_id text,
+      stripe_event_identifier text,
+      reported_at integer,
+      created_at integer not null
+    );
+  `);
+
+  const wrap = (sql: string, params: unknown[] = []) => ({
+    bind: (...next: unknown[]) => wrap(sql, next),
+    first: async <T = Record<string, unknown>>() => {
+      const row = sqlite.prepare(sql).get(...(params as never[])) as T | undefined;
+      return row ?? null;
+    },
+    all: async <T = Record<string, unknown>>() => {
+      const rows = sqlite.prepare(sql).all(...(params as never[])) as T[];
+      return { results: rows };
+    },
+    run: async () => {
+      const info = sqlite.prepare(sql).run(...(params as never[]));
+      return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+    },
+  });
+
+  const db = {
+    prepare: (sql: string) => wrap(sql),
+  } as unknown as D1Database;
+
+  return { db, close: () => sqlite.close() };
+}
+
+function createInMemoryProactiveStorage(): ProactiveStorage {
+  const plans = new Map<string, ProactiveSourcePlan>();
+  const cursors = new Map<string, ProactiveSourceCursor>();
+  const seen = new Set<string>();
+  const watches = new Map<string, ProactiveWatchRecord>();
+  const alerts: ProactiveAlertRecord[] = [];
+  return {
+    getSourcePlan: (id) => plans.get(id) ?? null,
+    saveSourcePlan: (plan) => {
+      plans.set(plan.connectionId, plan);
+    },
+    listSourcePlans: () => [...plans.values()],
+    getCursor: (key) => cursors.get(key) ?? null,
+    saveCursor: (cursor) => {
+      cursors.set(cursor.sourceKey, cursor);
+    },
+    hasSeenItem: (key, fp) => seen.has(`${key}:${fp}`),
+    markItemsSeen: (key, fps) => {
+      for (const fp of fps) seen.add(`${key}:${fp}`);
+    },
+    listActiveWatches: () => [...watches.values()].filter((w) => w.state === 'active'),
+    upsertWatch: (w) => {
+      watches.set(w.id, w);
+    },
+    deleteWatch: (id) => watches.delete(id),
+    markWatchState: (id, state) => {
+      const existing = watches.get(id);
+      if (existing) watches.set(id, { ...existing, state });
+    },
+    listRecentAlerts: (sinceMs, limit = 20) => alerts.filter((a) => a.sentAt >= sinceMs).slice(-limit),
+    findAlertByFingerprint: (fp) => alerts.find((a) => a.fingerprint === fp) ?? null,
+    saveAlert: (a) => {
+      alerts.push(a);
+    },
+    updateAlertStatus: (id, status) => {
+      const found = alerts.find((a) => a.id === id);
+      if (!found) return false;
+      found.status = status;
+      return true;
+    },
+    countSentAlertsSince: (sinceMs) => alerts.filter((a) => a.sentAt >= sinceMs).length,
+  };
+}
+
+test('extractGeminiUsage and estimateLlmCostUsd apply cached input discount and model tiers', () => {
+  // Helium: 10,000 input (8,000 cached + 2,000 uncached) + 1,000 output (300 thoughts + 700 candidates)
+  // Cost = (2k * $1.50 + 8k * $0.375 + 1k * $7.50) / 1M = ($0.003 + $0.003 + $0.0075) = $0.0135
+  const heliumUsage = extractGeminiUsage(
+    {
+      promptTokenCount: 10_000,
+      cachedContentTokenCount: 8_000,
+      candidatesTokenCount: 700,
+      thoughtsTokenCount: 300,
+      totalTokenCount: 11_000,
+    },
+    'gemini-helium',
+  );
+  assert.equal(heliumUsage.inputTokens, 10_000);
+  assert.equal(heliumUsage.cachedInputTokens, 8_000);
+  assert.equal(heliumUsage.outputTokens, 1_000);
+  assert.equal(heliumUsage.thoughtTokens, 300);
+  assert.equal(heliumUsage.estimatedCostUsd, 0.0135);
+
+  // Flash 3.8 is half the price of Helium ($0.75 / $3.75)
+  const flashCost = estimateLlmCostUsd(FAST_AGENT_MODEL, {
+    inputTokens: 10_000,
+    cachedInputTokens: 0,
+    outputTokens: 1_000,
+  });
+  assert.equal(flashCost, 0.01125);
+
+  // Flash Lite is 5x cheaper on input ($0.30 / $2.50)
+  const liteCost = estimateLlmCostUsd(LIGHT_UTILITY_MODEL, {
+    inputTokens: 10_000,
+    cachedInputTokens: 0,
+    outputTokens: 1_000,
+  });
+  assert.equal(liteCost, 0.0055);
+
+  // Decision 2 is $0.10/1M input and $0 output
+  const decisionCost = estimateLlmCostUsd(DECISION_MODEL, {
+    inputTokens: 10_000,
+    outputTokens: 0,
+  });
+  assert.equal(decisionCost, 0.001);
+
+  const combined = addLlmUsage(heliumUsage, {
+    inputTokens: 2_000,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    thoughtTokens: 0,
+    totalTokens: 2_000,
+    estimatedCostUsd: 0.0002,
+  });
+  assert.equal(combined.inputTokens, 12_000);
+  assert.equal(combined.estimatedCostUsd, 0.0137);
+});
+
+test('buildMultimodalGeminiContents retains inline images only on the last 2 image-bearing messages', () => {
+  const messages = [
+    { role: 'user' as const, text: 'pic 1', attachments: [{ mimeType: 'image/png', dataBase64: 'AAA' }] },
+    { role: 'model' as const, text: 'nice pic 1' },
+    { role: 'user' as const, text: 'pic 2', attachments: [{ mimeType: 'image/png', dataBase64: 'BBB' }] },
+    { role: 'model' as const, text: 'nice pic 2' },
+    { role: 'user' as const, text: 'pic 3', attachments: [{ mimeType: 'image/png', dataBase64: 'CCC' }] },
+    { role: 'model' as const, text: 'nice pic 3' },
+    { role: 'user' as const, text: 'pic 4', attachments: [{ mimeType: 'image/png', dataBase64: 'DDD' }] },
+  ];
+
+  assert.equal(MAX_RETAINED_CHAT_IMAGE_TURNS, 2);
+  const contents = buildMultimodalGeminiContents(messages);
+  const inlinePayloads = contents.flatMap((c) => c.parts.filter((p) => p.inlineData).map((p) => p.inlineData!.data));
+  assert.deepEqual(inlinePayloads, ['CCC', 'DDD']);
+
+  // Older image turns should carry a lightweight placeholder stub so context isn't silently lost.
+  const firstUserText = contents[0]!.parts.map((p) => p.text ?? '').join(' ');
+  assert.match(firstUserText, /Earlier image attachment omitted/);
+});
+
+test('runGeminiDecision posts to /v1beta/decisions with gemini-decision-2 and returns calibrated noul score', async () => {
+  let capturedUrl = '';
+  let capturedBody: Record<string, unknown> = {};
+  const mockFetch: typeof fetch = async (url, init) => {
+    capturedUrl = String(url);
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return Response.json({
+      answers: {
+        worth_notifying: { noul: 0.08, confidence: 0.94 },
+      },
+      usageMetadata: { promptTokenCount: 420 },
+    });
+  };
+
+  const res = await runGeminiDecision({
+    apiKey: 'test-key',
+    inputText: 'Newsletter: 20% off winter jackets',
+    questions: {
+      worth_notifying: { type: 'noul', instructions: 'Worth interrupting user?' },
+    },
+    fetchImpl: mockFetch,
+  });
+
+  assert.ok(res);
+  assert.match(capturedUrl, /\/v1beta\/decisions$/);
+  assert.equal(capturedBody.model, 'gemini-decision-2');
+  assert.equal(res.answers.worth_notifying?.noul, 0.08);
+  assert.equal(res.usage.inputTokens, 420);
+  assert.equal(res.usage.outputTokens, 0);
+  assert.equal(res.usage.estimatedCostUsd, 0.000042);
+});
+
+test('runProactiveCheck Stage 0 decision gate skips generative Stage 1 triage for routine noise', async () => {
+  const storage = createInMemoryProactiveStorage();
+  const now = Date.now();
+  const gmailTool = {
+    name: 'gmail_list',
+    qualifiedName: 'mcp_gmail_list',
+    originalName: 'gmail_list',
+    description: 'List emails',
+    inputSchema: { type: 'object', properties: {} },
+    readOnlyHint: true,
+    destructiveHint: false,
+    enabled: true,
+  };
+
+  let generateJsonCalls = 0;
+  let decisionGateCalls = 0;
+  const mockFetch: typeof fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/decisions')) {
+      decisionGateCalls += 1;
+      return Response.json({
+        answers: { worth_notifying: { noul: 0.05, confidence: 0.96 }, delta_0: { noul: 0.04, confidence: 0.97 } },
+        usageMetadata: { promptTokenCount: 300 },
+      });
+    }
+    generateJsonCalls += 1;
+    // First call is source planner; return one read-only polling call.
+    if (generateJsonCalls === 1) {
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ calls: [{ toolName: 'mcp_gmail_list', args: {}, description: 'List recent emails' }] }) }] } }],
+      });
+    }
+    return Response.json({
+      candidates: [{ content: { parts: [{ text: '{"decision":"silent","candidates":[]}' }] } }],
+    });
+  };
+
+  const adapter = new GeminiProactiveAdapter({ apiKey: 'test-key', fetchImpl: mockFetch });
+  assert.equal(adapter.id, `google:${FAST_AGENT_MODEL}`);
+
+  const sources = [{ id: 'conn-gmail', name: 'Gmail', enabledTools: [gmailTool], readOnlyTools: [gmailTool] }];
+  let pollCount = 0;
+  const callMcpTool = async () => {
+    pollCount += 1;
+    return {
+      result: {
+        items:
+          pollCount === 1
+            ? [{ id: 'msg-old-1', subject: 'Earlier email' }]
+            : [
+                { id: 'msg-old-1', subject: 'Earlier email' },
+                { id: 'msg-promo-1', subject: 'Weekly marketing newsletter: 10% off!' },
+              ],
+      },
+    };
+  };
+
+  // Poll 1 seeds the baseline cursor.
+  await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool,
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Current local time: Friday 12:30 PM',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    force: true,
+    now: now - 60_000,
+  });
+  const planCalls = generateJsonCalls;
+
+  // Poll 2 sees the new newsletter delta -> Decision 2 gates it silent without calling Stage 1 generateJson!
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool,
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Current local time: Friday 12:31 PM',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    force: true,
+    now,
+  });
+
+  assert.equal(decisionGateCalls, 2);
+  assert.equal(generateJsonCalls, planCalls, 'Stage 1 generateJson must be skipped when Decision 2 gates noise');
+  assert.equal(summary.gatedSilent, true);
+  assert.equal(summary.triaged, false);
+  assert.equal(summary.sent, 0);
+  assert.ok(summary.usage);
+  assert.equal(summary.usage.inputTokens, 600);
+});
+
+test('runProactiveCheck fails open to Stage 1 triage when Decision 2 gate returns null', async () => {
+  const storage = createInMemoryProactiveStorage();
+  const now = Date.now();
+  let stage1Calls = 0;
+  let planned = false;
+
+  const adapter: ProactiveModelAdapter = {
+    id: 'test:fail-open',
+    shouldNotify: async () => null,
+    generateJson: async () => {
+      if (!planned) {
+        planned = true;
+        return { calls: [{ toolName: 'mcp_cal_list', args: {}, description: 'List events' }] } as never;
+      }
+      stage1Calls += 1;
+      return { decision: 'silent', candidates: [] } as never;
+    },
+    runWithTools: async () => ({ ok: true, text: '[NO_REPLY]', suppressed: true, toolCallsUsed: 0 }),
+  };
+
+  const calTool = {
+    name: 'cal_list',
+    qualifiedName: 'mcp_cal_list',
+    originalName: 'cal_list',
+    description: 'List events',
+    inputSchema: { type: 'object', properties: {} },
+    readOnlyHint: true,
+    destructiveHint: false,
+    enabled: true,
+  };
+  const sources = [{ id: 'conn-cal', name: 'Calendar', enabledTools: [calTool], readOnlyTools: [calTool] }];
+  let pollCount = 0;
+  const callMcpTool = async () => {
+    pollCount += 1;
+    return {
+      result: {
+        items:
+          pollCount === 1
+            ? [{ id: 'evt-0', summary: 'Standup' }]
+            : [
+                { id: 'evt-0', summary: 'Standup' },
+                { id: 'evt-1', summary: 'Flight gate changed to B14' },
+              ],
+      },
+    };
+  };
+
+  await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool,
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Current local time: Friday 12:30 PM',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    force: true,
+    now: now - 60_000,
+  });
+
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool,
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Current local time: Friday 12:31 PM',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    force: true,
+    now,
+  });
+
+  assert.equal(stage1Calls, 2);
+  assert.equal(summary.triaged, true);
+  assert.equal(summary.gatedSilent, undefined);
+});
+
+test('getUserUsageTelemetry aggregates tokens, cache hit rate, and estimated USD cost by kind and model', async () => {
+  const { db, close } = createMemoryUsageD1();
+  try {
+    const now = Date.now();
+    await recordUsageEvent(db, {
+      userId: 'u-telemetry',
+      idempotencyKey: 'chat:t1',
+      kind: 'chat',
+      credits: 8,
+      rawQuantity: 11_000,
+      model: 'gemini-helium',
+      meta: {
+        usage: {
+          inputTokens: 10_000,
+          cachedInputTokens: 7_500,
+          outputTokens: 1_000,
+          thoughtTokens: 400,
+          totalTokens: 11_000,
+          estimatedCostUsd: 0.014063,
+        },
+      },
+      now: now - 1_000,
+    });
+
+    await recordUsageEvent(db, {
+      userId: 'u-telemetry',
+      idempotencyKey: 'proactive:p1',
+      kind: 'proactive',
+      credits: 2,
+      rawQuantity: 2_500,
+      model: 'gemini-3.8-flash',
+      meta: {
+        usage: {
+          inputTokens: 2_000,
+          cachedInputTokens: 0,
+          outputTokens: 500,
+          thoughtTokens: 100,
+          totalTokens: 2_500,
+          estimatedCostUsd: 0.003375,
+        },
+      },
+      now,
+    });
+
+    const telemetry = await getUserUsageTelemetry(db, 'u-telemetry', { days: 7, now });
+    assert.equal(telemetry.totals.calls, 2);
+    assert.equal(telemetry.totals.credits, 10);
+    assert.equal(telemetry.totals.inputTokens, 12_000);
+    assert.equal(telemetry.totals.cachedInputTokens, 7_500);
+    assert.equal(telemetry.totals.cacheHitRate, 0.625);
+    assert.equal(telemetry.totals.outputTokens, 1_500);
+    assert.equal(telemetry.totals.thoughtTokens, 500);
+    assert.equal(telemetry.totals.estimatedCostUsd, 0.017438);
+    assert.equal(telemetry.byKind.length, 2);
+    assert.equal(telemetry.byKind[0]?.key, 'chat');
+    assert.equal(telemetry.byModel.length, 2);
+    assert.equal(telemetry.byModel[0]?.key, 'gemini-helium');
+  } finally {
+    close();
+  }
+});
+
+test('routeChatTurnWithDecision canonically routes simple/standard turns to gemini-3.8-flash and complex turns to gemini-helium', async () => {
+  // Simple turn -> gemini-3.8-flash low
+  const simpleRoute = await routeChatTurnWithDecision({
+    apiKey: 'test-key',
+    fallbackThinkingLevel: 'medium',
+    messages: [{ role: 'user', text: 'set a 5 minute timer' }],
+    fetchImpl: async () =>
+      Response.json({
+        answers: {
+          tier: { choice: 'simple', confidence: 0.95 },
+          needs_deep_thinking: { noul: 0.05 },
+        },
+        usageMetadata: { promptTokenCount: 40 },
+      }),
+  });
+  assert.equal(simpleRoute.model, FAST_AGENT_MODEL);
+  assert.equal(simpleRoute.thinkingLevel, 'low');
+  assert.equal(simpleRoute.tier, 'simple');
+  assert.equal(simpleRoute.source, 'decision_model');
+
+  // Complex turn -> gemini-helium high
+  const complexRoute = await routeChatTurnWithDecision({
+    apiKey: 'test-key',
+    fallbackThinkingLevel: 'medium',
+    messages: [{ role: 'user', text: 'design a multi-region failover strategy for our Postgres cluster with RPO < 5s' }],
+    fetchImpl: async () =>
+      Response.json({
+        answers: {
+          tier: { choice: 'complex', confidence: 0.91 },
+          needs_deep_thinking: { noul: 0.9 },
+        },
+        usageMetadata: { promptTokenCount: 60 },
+      }),
+  });
+  assert.equal(complexRoute.model, DEFAULT_EDGE_CHAT_MODEL);
+  assert.equal(complexRoute.thinkingLevel, 'high');
+  assert.equal(complexRoute.tier, 'complex');
+  assert.equal(complexRoute.source, 'decision_model');
+});
+
+test('runProactiveCheck filters out noisy deltas per-item using Decision 2 before Stage 1 triage', async () => {
+  const storage = createInMemoryProactiveStorage();
+  const now = Date.now();
+  const gmailTool = {
+    name: 'gmail_list',
+    qualifiedName: 'mcp_gmail_list',
+    originalName: 'gmail_list',
+    description: 'List emails',
+    inputSchema: { type: 'object', properties: {} },
+    readOnlyHint: true,
+    destructiveHint: false,
+    enabled: true,
+  };
+
+  let stage1Prompt = '';
+  let planned = false;
+  const mockFetch: typeof fetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith('/decisions')) {
+      const reqBody = JSON.parse(String(init?.body ?? '{}')) as {
+        questions?: Record<string, { instructions?: string }>;
+      };
+      const answers: Record<string, { noul: number; confidence: number }> = {
+        worth_notifying: { noul: 0.88, confidence: 0.92 },
+      };
+      for (const [k, q] of Object.entries(reqBody.questions ?? {})) {
+        if (!k.startsWith('delta_')) continue;
+        const isUrgent = Boolean(q.instructions?.includes('UA123'));
+        answers[k] = { noul: isUrgent ? 0.91 : 0.04, confidence: 0.96 };
+      }
+      return Response.json({
+        answers,
+        usageMetadata: { promptTokenCount: 350 },
+      });
+    }
+    if (!planned) {
+      planned = true;
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ calls: [{ toolName: 'mcp_gmail_list', args: {}, description: 'List recent emails' }] }) }] } }],
+      });
+    }
+    const body = JSON.parse(String(init?.body ?? '{}')) as { contents?: Array<{ parts?: Array<{ text?: string }> }> };
+    stage1Prompt = body.contents?.[0]?.parts?.[0]?.text ?? '';
+    return Response.json({
+      candidates: [{ content: { parts: [{ text: '{"decision":"silent","candidates":[]}' }] } }],
+      usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 12 },
+    });
+  };
+
+  const adapter = new GeminiProactiveAdapter({ apiKey: 'test-key', fetchImpl: mockFetch });
+  const sources = [{ id: 'conn-gmail', name: 'Gmail', enabledTools: [gmailTool], readOnlyTools: [gmailTool] }];
+  let pollCount = 0;
+  const callMcpTool = async () => {
+    pollCount += 1;
+    return {
+      result: {
+        items:
+          pollCount === 1
+            ? [{ id: 'msg-0', subject: 'Baseline email' }]
+            : [
+                { id: 'msg-0', subject: 'Baseline email' },
+                { id: 'msg-1', subject: 'Promo: 50% off socks' },
+                { id: 'msg-2', subject: 'United Flight UA123 delayed 2 hours' },
+              ],
+      },
+    };
+  };
+
+  await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool,
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Current local time: Friday 12:30 PM',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    force: true,
+    now: now - 60_000,
+  });
+
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool,
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Current local time: Friday 12:31 PM',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    force: true,
+    now,
+  });
+
+  assert.equal(summary.triaged, true);
+  assert.match(stage1Prompt, /UA123 delayed/);
+  assert.doesNotMatch(stage1Prompt, /50% off socks/, 'Noisy delta must be stripped before Stage 1 sees it');
+});

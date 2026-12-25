@@ -7,10 +7,12 @@
  */
 
 import { MemoryEngine } from './engine.js';
+import { runGeminiDecision } from '../proactive/decision-model.js';
 import type { MemoryItem, SessionTranscriptTurn } from './types.js';
 
 export const DEFAULT_CHAT_CONSOLIDATION_MIN_TURNS = 6;
 export const DEFAULT_CHAT_CONSOLIDATION_MIN_INTERVAL_MS = 10 * 60_000;
+const MEMORY_DECISION_THRESHOLD = 0.3;
 
 export interface ChatConsolidationOptions {
   db: D1Database;
@@ -25,6 +27,8 @@ export interface ChatConsolidationOptions {
   minTurns?: number;
   minIntervalMs?: number;
   nowMs?: number;
+  /** Override whether canonical Decision 2 memory gating runs (defaults to true in production). */
+  enableDecisionGate?: boolean;
   fetchImpl?: typeof fetch;
 }
 
@@ -76,6 +80,42 @@ export async function maybeConsolidateChatTurns(
     const chatgptAccessToken = opts.chatgptAccessToken?.trim() || undefined;
     if (!apiKey && !openaiApiKey && !chatgptAccessToken) {
       return { ran: false, reason: 'no_provider' };
+    }
+
+    // Canonical Decision 2 gate ($0.10/1M input, $0 output): skip generative memory extraction
+    // when the recent turns are purely transient chatter with no durable personal facts/preferences.
+    if (apiKey && !chatgptAccessToken && (opts.enableDecisionGate ?? opts.fetchImpl === undefined)) {
+      const snippet = validTurns
+        .slice(-16)
+        .map((t) => `${t.source === 'model' ? 'Assistant' : 'User'}: ${t.text.slice(0, 300)}`)
+        .join('\n')
+        .slice(0, 3_000);
+      const gate = await runGeminiDecision({
+        apiKey,
+        inputText: snippet,
+        feature: 'memory_gate',
+        userId: opts.userId,
+        ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+        timeoutMs: 4_000,
+        questions: {
+          has_durable_memory: {
+            type: 'noul',
+            instructions:
+              'Does this conversation reveal any new durable personal fact, preference, habit, relationship, contact info, or ongoing multi-day project/thread worth remembering long-term?',
+            criteria: {
+              true_description:
+                'User states a personal preference, life detail, contact/relationship, recurring habit, or important ongoing plan.',
+              false_description:
+                'Pure small talk, one-off factual lookups, weather/timer checks, transient tool outputs, or acknowledgements with no lasting personal info.',
+            },
+          },
+        },
+      }).catch(() => null);
+      const prob = gate?.answers.has_durable_memory?.noul;
+      if (typeof prob === 'number' && Number.isFinite(prob) && prob < MEMORY_DECISION_THRESHOLD) {
+        await memoryEngine.updateProfile({ lastConsolidatedAt: nowMs });
+        return { ran: false, reason: 'skipped' };
+      }
     }
 
     const res = await memoryEngine.ingestSession({

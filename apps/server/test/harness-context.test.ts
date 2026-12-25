@@ -225,11 +225,15 @@ test('runUnifiedChatTurn places static rules and CLARIFICATION_GUIDANCE_INSTRUCT
       DB: db,
     } as unknown as Env;
 
+    let capturedLastUserText = '';
     const mockFetch: typeof fetch = async (_url, init) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as {
         systemInstruction?: { parts?: Array<{ text?: string }> };
+        contents?: Array<{ role?: string; parts?: Array<{ text?: string }> }>;
       };
       capturedSystem = body.systemInstruction?.parts?.[0]?.text ?? '';
+      const lastUser = [...(body.contents ?? [])].reverse().find((c) => c.role === 'user');
+      capturedLastUserText = (lastUser?.parts ?? []).map((p) => p.text ?? '').join('\n');
       return Response.json({
         candidates: [
           {
@@ -255,9 +259,9 @@ test('runUnifiedChatTurn places static rules and CLARIFICATION_GUIDANCE_INSTRUCT
 
     assert.equal(result.ok, true);
     const idxClarify = capturedSystem.indexOf(CLARIFICATION_GUIDANCE_INSTRUCTION);
-    const idxTime = capturedSystem.indexOf('Current ');
     assert.ok(idxClarify >= 0, 'CLARIFICATION_GUIDANCE_INSTRUCTION must be present in chat system prompt');
-    assert.ok(idxTime > idxClarify, 'volatile timeContext must appear after CLARIFICATION_GUIDANCE_INSTRUCTION');
+    assert.equal(capturedSystem.includes('Current '), false, 'volatile timeContext must stay out of systemInstruction for prompt-cache stability');
+    assert.ok(capturedLastUserText.includes('Current '), 'volatile timeContext must be attached to the final user turn');
 
     // Deterministic fallback should have saved mom's number via waitUntil since the mock model didn't call save_person.
     const hits = await lookupPeople(db, 'user-cache-order', 'mom');

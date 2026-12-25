@@ -159,7 +159,7 @@ test('runUnifiedChatTurn uses gemini-helium medium by default and delegates heav
   );
 });
 
-test('runUnifiedChatTurn falls back cleanly to gemini-3.5-flash-lite if helium returns 404', async () => {
+test('runUnifiedChatTurn falls back cleanly to gemini-3.8-flash if helium returns 404', async () => {
   const env = makeStubEnv();
   const urls: string[] = [];
   let attempt = 0;
@@ -185,11 +185,11 @@ test('runUnifiedChatTurn falls back cleanly to gemini-3.5-flash-lite if helium r
   });
 
   assert.equal(result.ok, true);
-  assert.equal(result.modelUsed, 'gemini-3.5-flash-lite');
+  assert.equal(result.modelUsed, 'gemini-3.8-flash');
   assert.equal(result.thinkingLevel, 'high');
   assert.equal(result.reply, 'Fallback reply works.');
   assert.match(urls[0]!, /gemini-helium:generateContent/);
-  assert.match(urls[1]!, /gemini-3\.5-flash-lite:generateContent/);
+  assert.match(urls[1]!, /gemini-3\.8-flash:generateContent/);
 });
 
 test('runUnifiedChatTurn invokes fetch without binding `this` to an options object (Workers Illegal invocation guard)', async () => {
@@ -356,15 +356,18 @@ test('runUnifiedChatTurn forwards conditional watch fields to schedule_check_in 
     },
   } as unknown as Env;
 
-  let capturedSystem = '';
+  let capturedPromptText = '';
   let round = 0;
   const mockFetch: typeof fetch = async (_url, init) => {
     round += 1;
     const body = JSON.parse(String(init?.body ?? '{}')) as {
       systemInstruction?: { parts?: Array<{ text?: string }> };
+      contents?: Array<{ role?: string; parts?: Array<{ text?: string }> }>;
     };
     if (round === 1) {
-      capturedSystem = body.systemInstruction?.parts?.[0]?.text ?? '';
+      const sys = body.systemInstruction?.parts?.[0]?.text ?? '';
+      const contentTexts = (body.contents ?? []).flatMap((c) => (c.parts ?? []).map((p) => p.text ?? '')).join('\n');
+      capturedPromptText = `${sys}\n${contentTexts}`;
       return Response.json({
         candidates: [
           {
@@ -423,9 +426,9 @@ test('runUnifiedChatTurn forwards conditional watch fields to schedule_check_in 
   assert.equal(createdWatches[0]!.repeatEveryMinutes, 60);
   assert.equal(createdWatches[0]!.resolveOnTrigger, true);
   assert.equal(createdWatches[0]!.notifyOnExpiry, true);
-  assert.match(capturedSystem, /Recent message you just sent the user/);
-  assert.match(capturedSystem, /Alex just replied on the Q4 deck thread/);
-  assert.match(capturedSystem, /UA123 status/);
+  assert.match(capturedPromptText, /Recent message you just sent the user/);
+  assert.match(capturedPromptText, /Alex just replied on the Q4 deck thread/);
+  assert.match(capturedPromptText, /UA123 status/);
 });
 
 test('runUnifiedChatTurn keeps delegate_task target=auto on cloud even when a desktop is connected', async () => {
