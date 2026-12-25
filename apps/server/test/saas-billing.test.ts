@@ -732,3 +732,159 @@ test('legacy BYOK user is prompted to subscribe after the 14-day grace expires w
   assert.equal(day15.summary.active, false);
   assert.equal(day15.summary.legacyGrace, undefined);
 });
+
+test('Stripe 2026-12-16.endive checkout.session.completed + invoice.paid + subscription.updated never double-grant (even across UTC midnight)', async () => {
+  const db = createTestD1();
+  const env = makeEnv(db);
+
+  // Midnight UTC boundary: checkout arrives at 23:59:59 UTC (without period fields),
+  // invoice.paid arrives 2s later at 00:00:01 UTC with parent.subscription_details!
+  const midnightUtcMs = Date.UTC(2026, 11, 26, 0, 0, 0);
+  const checkoutNowMs = midnightUtcMs - 1_000; // 23:59:59 UTC Dec 25
+  const invoicePeriodStartSec = Math.floor((midnightUtcMs + 1_000) / 1000); // 00:00:01 UTC Dec 26
+  const invoicePeriodEndSec = invoicePeriodStartSec + 30 * 86_400;
+
+  const signAndProcess = async (evt: Record<string, unknown>, atMs: number) => {
+    const raw = JSON.stringify(evt);
+    const sig = await computeStripeWebhookSignature(raw, env.STRIPE_WEBHOOK_SECRET!, Math.floor(atMs / 1000));
+    return processStripeWebhook(env, raw, sig, atMs);
+  };
+
+  // 1. checkout.session.completed (real Stripe payload: NO current_period_start / current_period_end)
+  const rCheckout = await signAndProcess(
+    {
+      id: 'evt_endive_checkout',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_live_endive_1',
+          customer: 'cus_endive_1',
+          subscription: 'sub_endive_1',
+          client_reference_id: 'user-endive',
+          metadata: { userId: 'user-endive' },
+        },
+      },
+    },
+    checkoutNowMs,
+  );
+  assert.equal(rCheckout.action, 'checkout_activated');
+  assert.equal(rCheckout.granted, true);
+
+  // 2. invoice.paid (Stripe 2026-12-16.endive: NO top-level `subscription`; nested under `parent.subscription_details`)
+  const rInvoice = await signAndProcess(
+    {
+      id: 'evt_endive_invoice_1',
+      type: 'invoice.paid',
+      data: {
+        object: {
+          id: 'in_endive_1',
+          customer: 'cus_endive_1',
+          parent: {
+            type: 'subscription_details',
+            subscription_details: {
+              subscription: 'sub_endive_1',
+              metadata: { userId: 'user-endive' },
+            },
+          },
+          lines: {
+            data: [
+              {
+                period: { start: invoicePeriodStartSec, end: invoicePeriodEndSec },
+                pricing: { price_details: { price: 'price_eevee_29_usd' } },
+              },
+            ],
+          },
+        },
+      },
+    },
+    midnightUtcMs + 2_000,
+  );
+  assert.equal(rInvoice.action, 'invoice_granted');
+  assert.equal(rInvoice.granted, false, 'invoice.paid must NOT double-grant after checkout.session.completed');
+
+  // 3. customer.subscription.updated (Stripe 2026-12-16.endive: period lives on `items.data[0]`, not top-level)
+  const rSub = await signAndProcess(
+    {
+      id: 'evt_endive_sub_1',
+      type: 'customer.subscription.updated',
+      data: {
+        object: {
+          id: 'sub_endive_1',
+          customer: 'cus_endive_1',
+          status: 'active',
+          cancel_at_period_end: false,
+          items: {
+            data: [
+              {
+                price: { id: 'price_eevee_29_usd' },
+                current_period_start: invoicePeriodStartSec,
+                current_period_end: invoicePeriodEndSec,
+              },
+            ],
+          },
+        },
+      },
+    },
+    midnightUtcMs + 3_000,
+  );
+  assert.equal(rSub.action, 'subscription_synced');
+  assert.equal(rSub.granted, false, 'subscription.updated must NOT double-grant for the same cycle');
+
+  // Total credits granted for period 1 MUST be exactly 10,000 (not 20,000 or 30,000!)
+  const summary1 = await getBillingSummary(db, 'user-endive', midnightUtcMs + 10_000);
+  assert.equal(summary1.creditsGranted, EEVEE_PLAN.monthlyCredits);
+  assert.equal(summary1.currentPeriodStart, invoicePeriodStartSec * 1000);
+  assert.equal(summary1.currentPeriodEnd, invoicePeriodEndSec * 1000);
+
+  // 4. Month 2 renewal invoice (30 days later) DOES grant a fresh 10,000 credits.
+  const nextPeriodStartSec = invoicePeriodEndSec;
+  const nextPeriodEndSec = nextPeriodStartSec + 30 * 86_400;
+  const rRenewal = await signAndProcess(
+    {
+      id: 'evt_endive_invoice_2',
+      type: 'invoice.paid',
+      data: {
+        object: {
+          id: 'in_endive_2',
+          customer: 'cus_endive_1',
+          parent: {
+            type: 'subscription_details',
+            subscription_details: {
+              subscription: 'sub_endive_1',
+              metadata: { userId: 'user-endive' },
+            },
+          },
+          lines: {
+            data: [
+              {
+                period: { start: nextPeriodStartSec, end: nextPeriodEndSec },
+                pricing: { price_details: { price: 'price_eevee_29_usd' } },
+              },
+            ],
+          },
+        },
+      },
+    },
+    nextPeriodStartSec * 1000 + 1_000,
+  );
+  assert.equal(rRenewal.granted, true);
+  const summary2 = await getBillingSummary(db, 'user-endive', nextPeriodStartSec * 1000 + 5_000);
+  assert.equal(summary2.creditsGranted, EEVEE_PLAN.monthlyCredits);
+});
+
+test('ops /v1/ops/secret-fingerprints returns deterministic 32-char HMAC fingerprints for pinned secrets', async () => {
+  const { FINGERPRINT_MESSAGE, opsRoutes, secretFingerprint } = await import('../src/ops/secrets.js');
+  const db = createTestD1();
+  const env = makeEnv(db, {
+    SECRETS_KEK: 'test-kek-value',
+    BETTER_AUTH_SECRET: 'test-auth-secret',
+  });
+  const res = await opsRoutes.request('/v1/ops/secret-fingerprints', {}, env);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const body = (await res.json()) as { message: string; fingerprints: Record<string, string | null> };
+  assert.equal(body.message, FINGERPRINT_MESSAGE);
+  assert.equal(body.fingerprints.SECRETS_KEK, await secretFingerprint('test-kek-value'));
+  assert.equal(body.fingerprints.BETTER_AUTH_SECRET, await secretFingerprint('test-auth-secret'));
+  assert.equal(body.fingerprints.SECRETS_KEK?.length, 32);
+});

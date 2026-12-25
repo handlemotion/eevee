@@ -73,7 +73,7 @@ export default defineConfig({
       FLY_API_TOKEN: bindings.secret(),
       FLY_APP_NAME: bindings.text(process.env.FLY_APP_NAME ?? 'eevee-worker'),
       FLY_REGION: bindings.text(process.env.FLY_REGION ?? 'iad'),
-      FLY_WORKER_IMAGE: bindings.text(process.env.FLY_WORKER_IMAGE ?? ''),
+      FLY_WORKER_IMAGE: bindings.secret(),
       FLY_API_BASE_URL: bindings.text(process.env.FLY_API_BASE_URL ?? ''),
       STRIPE_SECRET_KEY: bindings.secret(),
       STRIPE_WEBHOOK_SECRET: bindings.secret(),

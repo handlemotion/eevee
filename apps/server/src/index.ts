@@ -243,6 +243,7 @@ import { mintEphemeralToken, TokenNotConfiguredError } from './token.js';
 import { DictationError, mintDictationGrant } from './dictation.js';
 import { IS_LOCAL_DEV } from './dev/local-dev.js';
 import { devRoutes } from './dev/routes.js';
+import { opsRoutes } from './ops/secrets.js';
 
 export { ConfirmationStoreObject } from './do/confirmation-object.js';
 export { TaskCoordinator } from './do/task-coordinator.js';
@@ -371,6 +372,8 @@ app.get('/health', (c) => {
     emailFrom: c.env.EMAIL_FROM ?? 'sign-in@eevee.work',
   });
 });
+
+app.route('/', opsRoutes);
 
 app.get('/signin', (c) => c.redirect(`/login${c.req.query('next') ? `?next=${encodeURIComponent(c.req.query('next')!)}` : ''}`));
 

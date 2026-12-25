@@ -141,8 +141,11 @@ function normalizeStatus(raw: string | null | undefined): SubscriptionStatus {
   }
 }
 
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
 export function periodGrantIdempotencyKey(subscriptionId: string, periodStartMs: number): string {
-  return `grant:${subscriptionId}:${Math.trunc(periodStartMs)}`;
+  const utcDay = Math.floor(Math.trunc(periodStartMs) / ONE_DAY_MS);
+  return `grant:${subscriptionId}:day:${utcDay}`;
 }
 
 export async function getSubscriptionRow(db: D1Database, userId: string): Promise<SubscriptionRow | null> {
@@ -288,7 +291,8 @@ export async function upsertSubscription(
 
 /**
  * Idempotently grants usage credits for a billing period.
- * Repeated calls with the same `idempotencyKey` are strict no-ops.
+ * Repeated calls with the same `idempotencyKey` (or overlapping within 24h for the
+ * same subscription cycle across `checkout.session.completed` + `invoice.paid`) are strict no-ops.
  */
 export async function grantSubscriptionCredits(
   db: D1Database,
@@ -297,6 +301,46 @@ export async function grantSubscriptionCredits(
   const now = input.now ?? Date.now();
   const credits = Math.max(0, Math.trunc(input.credits));
   const grantId = crypto.randomUUID();
+
+  // Cross-midnight guard: if checkout.session.completed ran at 23:59:59 UTC and invoice.paid
+  // carries 00:00:01 UTC (or vice versa) for the same subscription, treat as the same cycle.
+  const subKeyMatch = /^grant:([^:]+):day:\d+$/.exec(input.idempotencyKey);
+  if (subKeyMatch && (input.source === 'checkout' || input.source === 'subscription_cycle')) {
+    const subPrefix = `grant:${subKeyMatch[1]}:day:%`;
+    const nearby = await db
+      .prepare(
+        `select id, credits_granted as creditsGranted
+         from billing_grants
+         where user_id = ?
+           and idempotency_key like ?
+           and abs(period_start - ?) <= ?
+         limit 1`,
+      )
+      .bind(input.userId, subPrefix, input.periodStart, ONE_DAY_MS)
+      .first<{ id: string; creditsGranted: number }>();
+
+    if (nearby) {
+      if (input.source === 'subscription_cycle') {
+        await db
+          .prepare(
+            `update billing_grants
+             set period_start = ?,
+                 period_end = ?,
+                 stripe_invoice_id = coalesce(?, stripe_invoice_id)
+             where id = ?`,
+          )
+          .bind(input.periodStart, input.periodEnd, input.stripeInvoiceId ?? null, nearby.id)
+          .run();
+      }
+      return {
+        granted: false,
+        duplicate: true,
+        grantId: nearby.id,
+        creditsGranted: nearby.creditsGranted,
+      };
+    }
+  }
+
   const res = await db
     .prepare(
       `insert or ignore into billing_grants (
@@ -332,6 +376,19 @@ export async function grantSubscriptionCredits(
     .prepare('select id, credits_granted as creditsGranted from billing_grants where idempotency_key = ?')
     .bind(input.idempotencyKey)
     .first<{ id: string; creditsGranted: number }>();
+
+  if (existing && input.source === 'subscription_cycle') {
+    await db
+      .prepare(
+        `update billing_grants
+         set period_start = ?,
+             period_end = ?,
+             stripe_invoice_id = coalesce(?, stripe_invoice_id)
+         where id = ?`,
+      )
+      .bind(input.periodStart, input.periodEnd, input.stripeInvoiceId ?? null, existing.id)
+      .run();
+  }
 
   return {
     granted: false,
@@ -1334,41 +1391,64 @@ export async function processStripeWebhook(
     return { ok: true, eventId, eventType, duplicate: true };
   }
 
-  const metadata = (obj.metadata && typeof obj.metadata === 'object' ? obj.metadata : {}) as Record<string, unknown>;
-  const customerId = typeof obj.customer === 'string' ? obj.customer : null;
-  const subscriptionId =
-    eventType.startsWith('customer.subscription.') && typeof obj.id === 'string'
-      ? obj.id
-      : typeof obj.subscription === 'string'
-        ? obj.subscription
-        : null;
+  const asRecord = (v: unknown): Record<string, unknown> | null =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  const asId = (v: unknown): string | null => {
+    if (typeof v === 'string' && v.trim()) return v.trim();
+    const rec = asRecord(v);
+    return rec && typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : null;
+  };
 
-  let userId: string | null =
+  const metadata = asRecord(obj.metadata) ?? {};
+  const customerId = asId(obj.customer);
+  const parentSubDetails = asRecord(asRecord(obj.parent)?.subscription_details);
+  const legacySubDetails = asRecord(obj.subscription_details);
+  const linesData = Array.isArray(asRecord(obj.lines)?.data)
+    ? ((asRecord(obj.lines)!.data as unknown[]).map(asRecord).filter(Boolean) as Record<string, unknown>[])
+    : [];
+  const firstLine = linesData[0] ?? null;
+  const firstLineSubId = asId(asRecord(asRecord(firstLine?.parent)?.subscription_item_details)?.subscription);
+
+  // Stripe API 2026-12-16.endive places invoice subscription ID under `parent.subscription_details.subscription`
+  // (and line items under `parent.subscription_item_details.subscription`), while older API versions set `obj.subscription`.
+  const subscriptionId = eventType.startsWith('customer.subscription.')
+    ? asId(obj.id)
+    : (asId(obj.subscription) ?? asId(parentSubDetails?.subscription) ?? firstLineSubId);
+
+  const parentSubMeta = asRecord(parentSubDetails?.metadata);
+  const legacySubMeta = asRecord(legacySubDetails?.metadata);
+  const userId: string | null =
     (typeof metadata.userId === 'string' && metadata.userId.trim()) ||
     (typeof obj.client_reference_id === 'string' && obj.client_reference_id.trim()) ||
+    (typeof parentSubMeta?.userId === 'string' && parentSubMeta.userId.trim()) ||
+    (typeof legacySubMeta?.userId === 'string' && legacySubMeta.userId.trim()) ||
     (await findUserIdByStripeCustomerOrSub(env.DB, { customerId, subscriptionId }));
-
-  if (!userId && obj.subscription_details && typeof obj.subscription_details === 'object') {
-    const subMeta = (obj.subscription_details as { metadata?: Record<string, unknown> }).metadata;
-    if (typeof subMeta?.userId === 'string' && subMeta.userId.trim()) {
-      userId = subMeta.userId.trim();
-    }
-  }
 
   if (!userId) {
     return { ok: true, eventId, eventType, duplicate: false, action: 'ignored_unknown_user' };
   }
 
   if (eventType === 'checkout.session.completed') {
-    const periodStart = toEpochMs(obj.current_period_start) ?? now;
-    const periodEnd = toEpochMs(obj.current_period_end) ?? periodStart + THIRTY_DAYS_MS;
+    const existingSub = await getSubscriptionRow(env.DB, userId);
+    const sameSubExistingPeriod =
+      existingSub &&
+      subscriptionId &&
+      existingSub.stripeSubscriptionId === subscriptionId &&
+      existingSub.currentPeriodStart !== null &&
+      existingSub.currentPeriodEnd !== null;
+    const periodStart =
+      toEpochMs(obj.current_period_start) ??
+      (sameSubExistingPeriod ? existingSub.currentPeriodStart! : now);
+    const periodEnd =
+      toEpochMs(obj.current_period_end) ??
+      (sameSubExistingPeriod ? existingSub.currentPeriodEnd! : periodStart + THIRTY_DAYS_MS);
     const subKey = subscriptionId || `checkout_${String(obj.id ?? eventId)}`;
 
     await upsertSubscription(env.DB, {
       userId,
       stripeCustomerId: customerId,
       stripeSubscriptionId: subscriptionId,
-      stripePriceId: env.STRIPE_PRICE_ID?.trim() ?? null,
+      stripePriceId: existingSub?.stripePriceId ?? env.STRIPE_PRICE_ID?.trim() ?? null,
       status: 'active',
       currentPeriodStart: periodStart,
       currentPeriodEnd: periodEnd,
@@ -1404,14 +1484,17 @@ export async function processStripeWebhook(
   }
 
   if (eventType === 'invoice.paid' || eventType === 'invoice.payment_succeeded') {
-    const lines = obj.lines as { data?: Array<{ period?: { start?: number; end?: number }; price?: { id?: string } }> } | undefined;
-    const firstLine = lines?.data?.[0];
+    const linePeriod = asRecord(firstLine?.period);
     const periodStart =
-      toEpochMs(firstLine?.period?.start) ?? toEpochMs(obj.period_start) ?? now;
+      toEpochMs(linePeriod?.start) ?? toEpochMs(obj.period_start) ?? now;
     const periodEnd =
-      toEpochMs(firstLine?.period?.end) ?? toEpochMs(obj.period_end) ?? periodStart + THIRTY_DAYS_MS;
-    const priceId = firstLine?.price?.id ?? env.STRIPE_PRICE_ID?.trim() ?? null;
-    const invoiceId = typeof obj.id === 'string' ? obj.id : null;
+      toEpochMs(linePeriod?.end) ?? toEpochMs(obj.period_end) ?? periodStart + THIRTY_DAYS_MS;
+    const priceId =
+      asId(asRecord(asRecord(firstLine?.pricing)?.price_details)?.price) ??
+      asId(firstLine?.price) ??
+      env.STRIPE_PRICE_ID?.trim() ??
+      null;
+    const invoiceId = asId(obj.id);
     const subKey = subscriptionId || invoiceId || eventId;
 
     await upsertSubscription(env.DB, {
@@ -1455,12 +1538,16 @@ export async function processStripeWebhook(
 
   if (eventType === 'customer.subscription.created' || eventType === 'customer.subscription.updated') {
     const status = normalizeStatus(typeof obj.status === 'string' ? obj.status : 'none');
-    const periodStart = toEpochMs(obj.current_period_start);
-    const periodEnd = toEpochMs(obj.current_period_end);
+    const itemsData = Array.isArray(asRecord(obj.items)?.data)
+      ? ((asRecord(obj.items)!.data as unknown[]).map(asRecord).filter(Boolean) as Record<string, unknown>[])
+      : [];
+    const firstItem = itemsData[0] ?? null;
+    // Stripe API 2026-12-16.endive stores billing period on subscription items (`items.data[0]`).
+    const periodStart = toEpochMs(firstItem?.current_period_start) ?? toEpochMs(obj.current_period_start);
+    const periodEnd = toEpochMs(firstItem?.current_period_end) ?? toEpochMs(obj.current_period_end);
     const cancelAtPeriodEnd = obj.cancel_at_period_end === true;
     const canceledAt = toEpochMs(obj.canceled_at);
-    const items = obj.items as { data?: Array<{ price?: { id?: string } }> } | undefined;
-    const priceId = items?.data?.[0]?.price?.id ?? null;
+    const priceId = asId(firstItem?.price) ?? asId(firstItem?.plan);
 
     await upsertSubscription(env.DB, {
       userId,
