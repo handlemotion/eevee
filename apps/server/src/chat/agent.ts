@@ -292,6 +292,9 @@ export function buildMultimodalGeminiContents(messages: UnifiedChatInputMessage[
  */
 const MAX_WEB_SEARCHES_PER_TURN = 4;
 
+/** Leaves about 12 of the turn's 45 seconds to write an answer from what the tools found. */
+const ANSWER_BY_MS = 33_000;
+
 export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<UnifiedChatResult> {
   const { env, userId, apiKey } = input;
   const fallbackThinkingLevel = resolveChatThinkingLevel(input.mode, input.messages);
@@ -1501,7 +1504,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     let chatStartedAt = Date.now();
     const runTurn = (
       turnContents: GeminiContent[],
-      extra: Pick<Parameters<typeof runEdgeChatTurn>[0], 'onTextDelta' | 'canRunTool' | 'maxRounds' | 'timeoutMs'> &
+      extra: Pick<Parameters<typeof runEdgeChatTurn>[0], 'onTextDelta' | 'canRunTool' | 'maxRounds' | 'timeoutMs' | 'answerByMs'> &
         Partial<Pick<Parameters<typeof runEdgeChatTurn>[0], 'systemInstruction' | 'functionDeclarations'>>,
       runTool = executeTool,
     ) =>
@@ -1586,7 +1589,11 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       }
     }
     if (!result) {
-      result = await runTurn(finalContents, { ...(emitStreamDelta ? { onTextDelta: emitStreamDelta } : {}) });
+      result = await runTurn(finalContents, {
+        ...(emitStreamDelta ? { onTextDelta: emitStreamDelta } : {}),
+        // Complex turns may think for as long as the turn allows.
+        ...(routeDecision.tier === 'complex' ? {} : { answerByMs: ANSWER_BY_MS }),
+      });
       if (result.ok) rememberWarmRoute(userId, result.modelUsed, thinkingLevel);
     }
     flushStreamCleaner();

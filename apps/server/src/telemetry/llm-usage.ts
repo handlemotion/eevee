@@ -17,6 +17,8 @@ export type LlmFeature =
   | 'proactive_triage'
   | 'proactive_plan'
   | 'proactive_verify'
+  | 'watch_check'
+  | 'watch_gate'
   | 'memory_gate'
   | 'memory_consolidation'
   | 'task_completion'

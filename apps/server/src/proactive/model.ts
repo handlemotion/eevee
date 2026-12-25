@@ -228,6 +228,56 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     });
   }
 
+  async judgeWatch(input: {
+    watch: string;
+    previous?: string | null;
+    timeContext: string;
+    evidence: string;
+  }): Promise<{ happened: number; looked: number } | null> {
+    const res = await runGeminiDecision({
+      apiKey: this.apiKey,
+      inputText: [
+        input.timeContext,
+        `Tracked item:\n${input.watch}`,
+        input.previous ? `Seen at the previous check: ${input.previous}` : '',
+        `Results of this check:\n${input.evidence}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      feature: 'watch_gate',
+      ...(this.userId ? { userId: this.userId } : {}),
+      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+      timeoutMs: 4_000,
+      questions: {
+        something_happened: {
+          type: 'noul',
+          instructions:
+            'Do the results of this check show or hint that what the user is waiting for in the tracked item has now happened, or that something new came up they would need to act on?',
+          criteria: {
+            true_description:
+              'A result points to it happening, even indirectly: from another sender or address, under another subject, in another language, or as a problem or change that affects it.',
+            false_description:
+              'Nothing about it yet, only unrelated items, or the same state as before: still waiting, still on its way, only a request or confirmation from earlier.',
+          },
+        },
+        looked_there: {
+          type: 'noul',
+          instructions:
+            'Did this check look in the place where news about the tracked item would show up, such as the inbox, page or calendar it names? Finding nothing there still counts as having looked.',
+          criteria: {
+            true_description: 'It searched or read the right source for this item and got a normal answer, even an empty one.',
+            false_description: 'It read an unrelated source, searched for something else, or the source failed to answer.',
+          },
+        },
+      },
+    });
+    if (!res) return null;
+    this.usage = addLlmUsage(this.usage, res.usage);
+    const happened = res.answers.something_happened?.noul;
+    const looked = res.answers.looked_there?.noul;
+    return typeof happened === 'number' && typeof looked === 'number' ? { happened, looked } : null;
+  }
+
   async runWithTools(input: {
     systemInstruction: string;
     prompt: string;
@@ -236,6 +286,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     effort: ProactiveEffort;
     maxRounds?: number;
     timeoutMs?: number;
+    light?: boolean;
   }): Promise<{
     ok: boolean;
     text: string;
@@ -247,8 +298,8 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     const startedAt = Date.now();
     const result = await runEdgeChatTurn({
       apiKey: this.apiKey,
-      model: this.model,
-      fallbackModel: LIGHT_UTILITY_MODEL,
+      model: input.light ? LIGHT_UTILITY_MODEL : this.model,
+      fallbackModel: input.light ? this.model : LIGHT_UTILITY_MODEL,
       thinkingLevel,
       systemInstruction: input.systemInstruction,
       contents: [{ role: 'user', parts: [{ text: input.prompt }] }],
@@ -266,7 +317,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     if (result.usage) {
       this.usage = addLlmUsage(this.usage, result.usage);
       logLlmUsage({
-        feature: 'proactive_verify',
+        feature: input.light ? 'watch_check' : 'proactive_verify',
         model: result.modelUsed,
         usage: result.usage,
         ...(this.userId ? { userId: this.userId } : {}),

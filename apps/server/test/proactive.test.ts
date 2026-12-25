@@ -1127,3 +1127,55 @@ test('plain reminder falls back cleanly without double-prefixing if model call f
   assert.deepEqual(delivered, ['meeting with Crossway clients starts at 11:00 am (in 15 minutes).']);
   assert.equal(storage.listActiveWatches(now).length, 0);
 });
+
+/** One due check of a recurring conditional watch, with scripted verdicts. */
+async function runRecurringWatch(verdicts: Array<{ happened: number; looked: number } | null>, reply = 'Alex replied') {
+  const storage = makeInMemoryStorage();
+  const now = Date.parse('2026-12-21T19:00:00Z');
+  const created = buildWatchRecordFromInput(
+    { title: 'Alex reply', details: 'Gmail', condition: 'Alex replies', kind: 'reply', dueAtIso: new Date(now + 60_000).toISOString(), repeatEveryMinutes: 30 },
+    now,
+  );
+  assert.ok(created.ok);
+  storage.upsertWatch(created.watch);
+  const runs: string[] = [];
+  const delivered: string[] = [];
+  const adapter: ProactiveModelAdapter = {
+    id: 'mock',
+    generateJson: async () => null,
+    webSearch: async () => ({ summary: 'inbox' }),
+    async runWithTools(input) {
+      runs.push(input.light ? 'light' : 'full');
+      await input.executeTool('web_search', { query: 'alex' });
+      return { ok: true, text: reply, suppressed: false, toolCallsUsed: 1 };
+    },
+    judgeWatch: async () => verdicts.shift() ?? null,
+  };
+  await runProactiveCheck({
+    adapter, storage, settings: { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false }, sources: [], callMcpTool: async () => null,
+    memoryContext: '', timeContext: '', recentChatMessages: [], onDeliver: async (p) => void delivered.push(p.text), now: now + 120_000,
+  });
+  return { runs, delivered, active: storage.listActiveWatches(now + 120_000).length };
+}
+
+test('a recurring watch with nothing to report ends after the light look and stays active', async () => {
+  const r = await runRecurringWatch([{ happened: 0.01, looked: 0.98 }]);
+  assert.deepEqual(r, { runs: ['light'], delivered: [], active: 1 });
+});
+
+test('a recurring watch runs the full check when it may have happened, or when the verdict is missing', async () => {
+  const hit = await runRecurringWatch([{ happened: 0.99, looked: 0.99 }, { happened: 0.99, looked: 0.99 }]);
+  assert.deepEqual(hit, { runs: ['light', 'full'], delivered: ['Alex replied'], active: 0 });
+  const unknown = await runRecurringWatch([null, null]);
+  assert.deepEqual(unknown, { runs: ['light', 'full'], delivered: ['Alex replied'], active: 0 });
+});
+
+test('a full check does not message that it has not happened yet', async () => {
+  const r = await runRecurringWatch([{ happened: 0.4, looked: 0.9 }, { happened: 0.02, looked: 0.9 }], 'no reply from Alex yet');
+  assert.deepEqual(r, { runs: ['light', 'full'], delivered: [], active: 1 });
+});
+
+test('saying a source could not be read does not close the watch', async () => {
+  const r = await runRecurringWatch([{ happened: 0.9, looked: 0.01 }, { happened: 0.9, looked: 0.01 }], 'your Gmail session expired');
+  assert.deepEqual(r, { runs: ['light', 'full'], delivered: ['your Gmail session expired'], active: 1 });
+});
