@@ -14,6 +14,7 @@
     "test": "node --experimental-sqlite --import tsx --test test/*.test.ts",
     "eval:harness": "node --experimental-sqlite --import tsx --test test/harness-eval.test.ts",
     "eval:routing": "node --import tsx scripts/route-eval.ts",
+    "eval:watches": "node --import tsx scripts/watch-eval.ts",
     "clean": "rm -rf dist .cf"
   },
   "dependencies": {

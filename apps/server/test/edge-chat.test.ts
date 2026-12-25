@@ -175,3 +175,32 @@ test('runEdgeChatTurn marks [NO_REPLY] as suppressed', async () => {
   assert.equal(res.ok, true);
   assert.equal(res.suppressed, true);
 });
+
+test('a turn that runs late after a tool answers from what it found', async () => {
+  let calls = 0;
+  const result = await runEdgeChatTurn({
+    apiKey: 'k',
+    model: 'gemini-helium',
+    thinkingLevel: 'low',
+    systemInstruction: 's',
+    contents: [{ role: 'user', parts: [{ text: 'score?' }] }],
+    functionDeclarations: [{ name: 'web_search', description: 'd', parameters: { type: 'OBJECT' } }],
+    executeTool: async () => ({ summary: '2-1' }),
+    answerByMs: 60,
+    timeoutMs: 5_000,
+    fetchImpl: async (_url, init) => {
+      calls += 1;
+      const reply = (parts: unknown[]) => Response.json({ candidates: [{ content: { role: 'model', parts } }] });
+      if (calls === 1) return reply([{ functionCall: { name: 'web_search', args: { query: 'score' } } }]);
+      if (calls === 2) {
+        // Hangs until the turn gives up on it.
+        return new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => reject(new Error('aborted'))));
+      }
+      assert.match(String(init!.body), /2-1/);
+      return reply([{ text: 'it ended 2-1' }]);
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.reply, 'it ended 2-1');
+  assert.equal(calls, 3);
+});

@@ -74,6 +74,8 @@ export interface ProactiveModelAdapter {
     effort: ProactiveEffort;
     maxRounds?: number;
     timeoutMs?: number;
+    /** Runs on the light model, to gather the results that `judgeWatch` reads. */
+    light?: boolean;
   }): Promise<{
     ok: boolean;
     text: string;
@@ -81,6 +83,14 @@ export interface ProactiveModelAdapter {
     toolCallsUsed: number;
     error?: string;
   }>;
+  /**
+   * Judges raw tool results against what a watch waits for: how likely it happened, and how likely
+   * the check looked in the right place. Null when the check fails.
+   */
+  judgeWatch?(input: { watch: string; previous?: string | null; timeContext: string; evidence: string }): Promise<{
+    happened: number;
+    looked: number;
+  } | null>;
   /** Optional cumulative token/cost usage across all calls made through this adapter instance. */
   getUsageSummary?(): {
     inputTokens: number;

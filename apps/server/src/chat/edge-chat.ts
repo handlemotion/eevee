@@ -85,6 +85,11 @@ export interface EdgeChatTurnInput {
   toolTimeoutMs?: number;
   maxToolResultChars?: number;
   onBeforeRound?: () => Promise<void> | void;
+  /**
+   * Once tools have run, stop starting or waiting on rounds after this many ms and answer from what
+   * was found, so a slow search ends in an answer instead of a timeout.
+   */
+  answerByMs?: number;
   /** When set and a round asks for a tool it refuses, the turn stops before running that round's tools. */
   canRunTool?: (name: string) => boolean;
   /** Optional incremental plain-text delta callback for real-time SSE streaming. */
@@ -797,6 +802,16 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
     controller.abort(new Error('edge_chat_timeout'));
   }, timeoutMs);
 
+  const startedAt = Date.now();
+  let roundSignal = controller.signal;
+  let streamedText = false;
+  const onTextDelta = input.onTextDelta
+    ? (delta: string) => {
+        streamedText = true;
+        input.onTextDelta!(delta);
+      }
+    : undefined;
+
   let roundsUsed = 0;
   let toolCallsUsed = 0;
   let cumulativeUsage: LlmUsageMetrics = emptyLlmUsage();
@@ -817,7 +832,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
     roundContents: GeminiContent[],
     roundTools?: Array<Record<string, unknown>>,
   ) =>
-    input.onTextDelta
+    onTextDelta
       ? callGenerateContentStream({
           fetchImpl,
           apiKey: input.apiKey,
@@ -826,8 +841,8 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           systemInstruction: input.systemInstruction,
           contents: roundContents,
           tools: roundTools,
-          onTextDelta: input.onTextDelta,
-          signal: controller.signal,
+          onTextDelta,
+          signal: roundSignal,
         })
       : callGenerateContent({
           fetchImpl,
@@ -837,8 +852,38 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           systemInstruction: input.systemInstruction,
           contents: roundContents,
           tools: roundTools,
-          signal: controller.signal,
+          signal: roundSignal,
         });
+
+  /** Runs one round, or returns null when it is still silent at `answerByMs` and tools already ran. */
+  const invokeRound = async (): Promise<Awaited<ReturnType<typeof invokeModel>> | null> => {
+    if (input.answerByMs === undefined || toolCallsUsed === 0) {
+      return invokeModel(activeModel, activeThinkingLevel, conversationContents, tools);
+    }
+    const left = input.answerByMs - (Date.now() - startedAt);
+    if (left <= 0) return null;
+    const roundController = new AbortController();
+    const forwardAbort = () => roundController.abort(controller.signal.reason);
+    controller.signal.addEventListener('abort', forwardAbort);
+    streamedText = false;
+    let late = false;
+    const lateTimer = setTimeout(() => {
+      if (streamedText) return;
+      late = true;
+      roundController.abort(new Error('edge_chat_round_late'));
+    }, left);
+    roundSignal = roundController.signal;
+    try {
+      return await invokeModel(activeModel, activeThinkingLevel, conversationContents, tools);
+    } catch (err) {
+      if (late) return null;
+      throw err;
+    } finally {
+      clearTimeout(lateTimer);
+      controller.signal.removeEventListener('abort', forwardAbort);
+      roundSignal = controller.signal;
+    }
+  };
 
   try {
     for (let round = 1; round <= maxRounds; round += 1) {
@@ -847,7 +892,9 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
         await input.onBeforeRound();
       }
 
-      let apiRes = await invokeModel(activeModel, activeThinkingLevel, conversationContents, tools);
+      const roundRes = await invokeRound();
+      if (!roundRes) break;
+      let apiRes = roundRes;
 
       // Bad request, unknown model, rate limit or outage: nothing was streamed yet, so another model can take over.
       if (!apiRes.ok && !triedFallback && fallbackModel !== activeModel && MODEL_FALLBACK_STATUSES.has(apiRes.status)) {
@@ -1116,7 +1163,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
       });
     }
 
-    // If we exhausted tool rounds, ask for one final plain-text answer with no tools.
+    // If we exhausted tool rounds or time, ask for one final plain-text answer with no tools.
     const finalRes = await callGenerateContent({
       fetchImpl,
       apiKey: input.apiKey,

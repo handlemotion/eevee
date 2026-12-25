@@ -21,7 +21,7 @@
  */
 
 import { EEVEE_CORE_STYLE_RULES, stripChatMarkdown } from '@eevee/shared';
-import { isNoReplySentinel } from '../chat/constants.js';
+import { isNoReplySentinel, NO_REPLY_SENTINEL } from '../chat/constants.js';
 import type { CloudMcpDiscoveredTool } from '../mcp/types.js';
 import {
   buildTemplateContext,
@@ -566,6 +566,33 @@ export async function deliverDueDirectReminders(
   return delivered;
 }
 
+const MAX_WATCH_EVIDENCE_CHARS = 12_000;
+/** At or below this, `judgeWatch` sees no sign that what the user waits for has happened. */
+const WATCH_NOT_HAPPENED_MAX = 0.15;
+/** From here up, a first look checked the right place, so finding nothing there means nothing. */
+const WATCH_LOOKED_MIN = 0.6;
+
+type CheckInput = Parameters<ProactiveModelAdapter['runWithTools']>[0];
+
+/** Runs a watch check and keeps the raw tool results, so they can be judged apart from the model's reply. */
+async function runCheckWithEvidence(adapter: ProactiveModelAdapter, input: CheckInput) {
+  const evidence: string[] = [];
+  let toolFailed = false;
+  const res = await adapter.runWithTools({
+    ...input,
+    executeTool: async (name, args) => {
+      const result = await input.executeTool(name, args);
+      if (WATCH_BOOKKEEPING_TOOLS.has(name)) return result;
+      if (result.error || result.isError) toolFailed = true;
+      evidence.push(`${name}(${JSON.stringify(args)}):\n${JSON.stringify(result).slice(0, MAX_WATCH_EVIDENCE_CHARS)}`);
+      return result;
+    },
+  });
+  return { res, evidence: evidence.join('\n\n'), toolFailed };
+}
+
+const WATCH_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set(['resolve_watch', 'track_watch', 'update_watch_note']);
+
 export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<ProactiveRunSummary> {
   const now = input.now ?? Date.now();
   const summary: ProactiveRunSummary = {
@@ -742,7 +769,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     let explicitlyResolved = false;
     let updatedObservation: string | null = watch.lastObservation ?? null;
 
-    const verifyRes = await input.adapter.runWithTools({
+    const checkInput: Parameters<ProactiveModelAdapter['runWithTools']>[0] = {
       effort: isPlainReminder ? 'low' : 'medium',
       maxRounds: isPlainReminder ? 3 : 4,
       timeoutMs: isPlainReminder ? 20_000 : 30_000,
@@ -803,7 +830,49 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
             updatedObservation = obs;
           },
         }),
-    });
+    };
+    const judge = (evidence: string) =>
+      input.adapter.judgeWatch && evidence
+        ? input.adapter
+            .judgeWatch({
+              watch: [watch.title, watch.details, `Waiting for: ${watch.condition}`].join('\n'),
+              previous: watch.lastObservation ?? null,
+              timeContext: input.timeContext,
+              evidence,
+            })
+            .catch(() => null)
+        : Promise.resolve(null);
+    const waitsForCondition = Boolean(watch.condition?.trim()) && !isExpiryCheck;
+
+    let verifyRes: Awaited<ReturnType<ProactiveModelAdapter['runWithTools']>> | undefined;
+    // A message such as "your Gmail session expired" is worth sending, but is not the end of the watch.
+    let couldNotLook = false;
+    // Recurring checks nearly always find nothing. The light model only gathers the results and
+    // the decision model judges them. Unless they clearly show nothing, the full check runs.
+    if (waitsForCondition && repeatMs && input.adapter.judgeWatch) {
+      const look = await runCheckWithEvidence(input.adapter, {
+        ...checkInput,
+        effort: 'low',
+        light: true,
+        tools: baseReadOnlyToolDecls.filter((t) => !WATCH_BOOKKEEPING_TOOLS.has(t.name)),
+      }).catch(() => null);
+      const verdict = look?.res.ok && !look.toolFailed ? await judge(look.evidence) : null;
+      if (verdict && verdict.happened <= WATCH_NOT_HAPPENED_MAX && verdict.looked >= WATCH_LOOKED_MIN) {
+        verifyRes = { ok: true, text: NO_REPLY_SENTINEL, suppressed: true, toolCallsUsed: look!.res.toolCallsUsed };
+      }
+    }
+    if (!verifyRes) {
+      const full = await runCheckWithEvidence(input.adapter, checkInput);
+      verifyRes = full.res;
+      // The user asked to hear about it when it happens, not that it has not happened yet.
+      if (waitsForCondition && full.res.ok && !full.res.suppressed && !full.toolFailed) {
+        const verdict = await judge(full.evidence);
+        couldNotLook = Boolean(verdict && verdict.looked < WATCH_LOOKED_MIN);
+        if (verdict && !couldNotLook && verdict.happened <= WATCH_NOT_HAPPENED_MAX) {
+          verifyRes = { ...full.res, text: NO_REPLY_SENTINEL, suppressed: true };
+        }
+      }
+    }
 
     if (!verifyRes.ok) {
       summary.errors.push(`Check-in failed for ${watch.title}: ${verifyRes.error ?? 'unknown'}`);
@@ -839,7 +908,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
 
     // Decide whether this watch should auto-retire or reschedule cleanly.
     const shouldResolveOnTrigger =
-      watch.resolveOnTrigger !== false && (Boolean(watch.condition) || !repeatMs);
+      watch.resolveOnTrigger !== false && (Boolean(watch.condition) || !repeatMs) && !couldNotLook;
 
     if (explicitlyResolved || isExpiryCheck || (willDeliver && shouldResolveOnTrigger) || !repeatMs) {
       input.storage.upsertWatch({
