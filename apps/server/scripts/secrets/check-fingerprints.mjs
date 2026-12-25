@@ -9,6 +9,18 @@ let input = '';
 for await (const chunk of process.stdin) input += chunk;
 const doppler = JSON.parse(input);
 const res = await fetch(`${base}/v1/ops/secret-fingerprints`, { headers: { 'cache-control': 'no-cache' } });
+if (res.status === 404) {
+  // First-time bootstrap before /v1/ops/secret-fingerprints is live on the Worker:
+  // still require pinned keys to be non-empty in Doppler.
+  const required = ['SECRETS_KEK', 'BETTER_AUTH_SECRET'];
+  const missing = required.filter((k) => typeof doppler[k] !== 'string' || !doppler[k].trim());
+  if (missing.length) {
+    console.error('Refusing to sync; missing required pinned secrets in Doppler:\n' + missing.join('\n'));
+    process.exit(1);
+  }
+  console.warn(`${base}/v1/ops/secret-fingerprints returned 404 (bootstrap); verified pinned secrets exist in Doppler`);
+  process.exit(0);
+}
 if (!res.ok) throw new Error(`${base}/v1/ops/secret-fingerprints answered ${res.status}`);
 const { message, fingerprints } = await res.json();
 const bad = [];
