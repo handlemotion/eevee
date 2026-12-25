@@ -1,7 +1,7 @@
 import { COMPOSER_PLACEHOLDER, MESSAGE_TEXT, type ReplyTo } from '@eevee/shared';
 import { Host } from '@expo/ui';
-import { Button as MenuButton, Image as SymbolImage, Menu } from '@expo/ui/swift-ui';
-import { accessibilityLabel, contentShape, frame, shapes } from '@expo/ui/swift-ui/modifiers';
+import { Button as MenuButton, Image as SymbolImage } from '@expo/ui/swift-ui';
+import { accessibilityLabel, buttonStyle, contentShape, frame, shapes } from '@expo/ui/swift-ui/modifiers';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { useState, type ComponentRef, type Ref } from 'react';
@@ -14,7 +14,7 @@ import { PressableScale } from '@/components/pressable-scale';
 import { ReplyQuote } from '@/components/reply-quote';
 import { useToast } from '@/providers/toast';
 import { fonts, useTheme } from '@/theme';
-import { pickChatImages } from '@/utils/pick-images';
+import { closePhotoTray, hasNativePhotoTray, openPhotoTray, pickChatImages } from '@/utils/pick-images';
 
 const MAX_ATTACHMENTS = 6;
 
@@ -49,8 +49,34 @@ export function Composer({ replyTo = null, onCancelReply, placeholder = COMPOSER
     }
   };
 
+  const openAttach = async () => {
+    if (!hasNativePhotoTray) {
+      await attach('library');
+      return;
+    }
+    try {
+      await openPhotoTray({
+        limit: MAX_ATTACHMENTS,
+        selected: attachments.map((a) => a.id),
+        camera: () => void attach('camera'),
+        pick: () => {},
+        remove: (assetId) => setAttachments((prev) => prev.filter((x) => x.id !== assetId)),
+        load: (_assetId, attachment, err) => {
+          if (err || !attachment) {
+            if (err) toast.error('Could not add that image', err);
+            return;
+          }
+          setAttachments((prev) => [...prev.filter((x) => x.id !== attachment.id), attachment].slice(0, MAX_ATTACHMENTS));
+        },
+      });
+    } catch (err) {
+      toast.error('Could not open photo picker', errorMessage(err));
+    }
+  };
+
   const submit = () => {
     if (!hasPayload) return;
+    closePhotoTray();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     onSend(text, attachments);
     setText('');
@@ -137,20 +163,14 @@ export function Composer({ replyTo = null, onCancelReply, placeholder = COMPOSER
       ) : null}
       <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
         <Host matchContents colorScheme={scheme}>
-          <Menu
-            label={
-              <SymbolImage
-                systemName="plus"
-                size={18}
-                color={colors.muted}
-                modifiers={[frame({ width: 44, height: 40 }), contentShape(shapes.rectangle())]}
-              />
-            }
-            modifiers={[accessibilityLabel('Attach image')]}
-          >
-            <MenuButton label="Photo Library" systemImage="photo.on.rectangle" onPress={() => void attach('library')} />
-            <MenuButton label="Take Photo" systemImage="camera" onPress={() => void attach('camera')} />
-          </Menu>
+          <MenuButton onPress={() => void openAttach()} modifiers={[buttonStyle('plain'), accessibilityLabel('Attach image')]}>
+            <SymbolImage
+              systemName="plus"
+              size={18}
+              color={colors.muted}
+              modifiers={[frame({ width: 44, height: 40 }), contentShape(shapes.rectangle())]}
+            />
+          </MenuButton>
         </Host>
         <TextInput
           ref={inputRef}

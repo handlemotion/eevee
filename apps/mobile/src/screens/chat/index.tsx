@@ -1,9 +1,9 @@
 import { messageCopyText, toReplyTo } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
-import { useCallback, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { ActivityIndicator, FlatList, View, type ScrollView, type ScrollViewProps, type TextInput } from 'react-native';
 import { KeyboardChatScrollView, KeyboardController, KeyboardStickyView } from 'react-native-keyboard-controller';
-import Animated, { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
+import Animated, { Easing, FadeIn, FadeOut, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MessageBubble, ReplyThreadContext, TimelineRowView } from '@/components/bubbles';
 import { PausedTaskCard } from '@/components/cards/paused-task-card';
@@ -19,6 +19,7 @@ import { useAccount, useChat } from '@/providers/eevee';
 import { useSettings } from '@/providers/settings';
 import { useTheme } from '@/theme';
 import { buildTimeline, toRows, type TimelineRow } from '@/utils/chat-timeline';
+import { subscribePhotoTrayHeight } from '@/utils/pick-images';
 import { taskStatus } from '@/utils/tasks';
 import { TopEdgeBlur } from '../../../modules/eevee-blur';
 import { CallControls } from './call-controls';
@@ -55,6 +56,18 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   );
   const isEmpty = chat.load.status === 'ready' && rows.length === 0 && paused.length === 0;
   const bottomInset = Math.max(insets.bottom, GAP);
+  const trayLift = useSharedValue(0);
+
+  useEffect(() => {
+    return subscribePhotoTrayHeight((trayHeight, duration) => {
+      const lift = Math.max(0, trayHeight - (bottomInset - GAP));
+      trayLift.set(withTiming(lift, { duration, easing: Easing.bezier(0.22, 1, 0.36, 1) }));
+    });
+  }, [bottomInset, trayLift]);
+
+  const trayLiftStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: -trayLift.get() }],
+  }));
 
   /** With the keyboard open the list's end sits above it, at a negative offset. */
   const scrollToEnd = () => {
@@ -184,15 +197,18 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }}
         pointerEvents="box-none"
       >
-        <View
+        <Animated.View
           pointerEvents="box-none"
           onLayout={(e) => setFooterHeight(e.nativeEvent.layout.height)}
-          style={{
-            paddingHorizontal: 10,
-            paddingTop: 14,
-            paddingBottom: bottomInset,
-            experimental_backgroundImage: `linear-gradient(to bottom, ${colors.bgClear}, ${colors.bg} 40%)`,
-          }}
+          style={[
+            {
+              paddingHorizontal: 10,
+              paddingTop: 14,
+              paddingBottom: bottomInset,
+              experimental_backgroundImage: `linear-gradient(to bottom, ${colors.bgClear}, ${colors.bg} 40%)`,
+            },
+            trayLiftStyle,
+          ]}
         >
           {!atEnd && !call.active ? (
             <Animated.View
@@ -228,7 +244,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
               scrollToEnd();
             }}
           />
-        </View>
+        </Animated.View>
       </KeyboardStickyView>
 
       {held ? (
