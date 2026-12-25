@@ -8,7 +8,7 @@
  */
 
 import { isMarkdownFile, LIVE_INTERACTIONS_API_BASE, stripChatMarkdown } from '@eevee/shared';
-import { FAST_AGENT_MODEL, LIGHT_UTILITY_MODEL } from '../chat/constants.js';
+import { LIGHT_UTILITY_MODEL, standardAgentModel } from '../chat/constants.js';
 import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from '../telemetry/llm-usage.js';
 import { resolveEdgeGeminiModel, type ThinkingLevel } from '../chat/edge-chat.js';
 import { resolveChatLinkAttachments, type LinkAttachmentInput } from '../chat/link-preview.js';
@@ -448,7 +448,7 @@ export async function reportTaskCompletionToChat(
   }
 
   if (!reply && parsedLinks.length === 0 && geminiKey) {
-    const resolved = resolveEdgeGeminiModel(FAST_AGENT_MODEL, FAST_AGENT_MODEL);
+    const resolved = resolveEdgeGeminiModel(standardAgentModel(), standardAgentModel());
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SYNTHESIS_TIMEOUT_MS);
     try {

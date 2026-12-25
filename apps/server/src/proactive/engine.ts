@@ -1174,6 +1174,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     if (!skipGenerativeTriage) {
       summary.triaged = true;
       triage = await input.adapter.generateJson<ProactiveTriageDecision>({
+      feature: 'proactive_triage',
       effort: 'low',
       temperature: 0.1,
       maxOutputTokens: 1000,

@@ -28,7 +28,8 @@ export type DecisionQuestionSpec =
   | {
       type: 'score';
       instructions: string;
-      criteria?: Record<string, string>;
+      /** Level descriptions, lowest first. */
+      criteria: string[];
     };
 
 export interface DecisionAnswer {
@@ -85,11 +86,12 @@ export async function runGeminiDecision(input: {
     const payload = (await res.json().catch(() => null)) as {
       answers?: Record<string, DecisionAnswer>;
       usageMetadata?: { promptTokenCount?: number; totalTokenCount?: number };
-      usage?: { input_tokens?: number; prompt_tokens?: number; total_tokens?: number };
+      usage?: { total_input_tokens?: number; input_tokens?: number; prompt_tokens?: number; total_tokens?: number };
     } | null;
     if (!payload?.answers || typeof payload.answers !== 'object') return null;
 
     const rawInputTokens =
+      payload.usage?.total_input_tokens ??
       payload.usageMetadata?.promptTokenCount ??
       payload.usageMetadata?.totalTokenCount ??
       payload.usage?.input_tokens ??

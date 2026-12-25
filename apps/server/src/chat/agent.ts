@@ -56,9 +56,14 @@ import {
 import {
   DEFAULT_EDGE_CHAT_MODEL,
   FALLBACK_EDGE_CHAT_MODEL,
-  FAST_AGENT_MODEL,
+  standardAgentModel,
 } from './constants.js';
-import { routeChatTurnWithDecision } from './decision-router.js';
+import {
+  isLightReplyGood,
+  LIGHT_TURN_TOOLS,
+  rememberWarmRoute,
+  routeChatTurnWithDecision,
+} from './decision-router.js';
 import { logLlmUsage, type LlmUsageMetrics } from '../telemetry/llm-usage.js';
 import {
   resolveEdgeGeminiModel,
@@ -342,8 +347,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           source: 'heuristic_fallback' as const,
         }),
   ]);
-  const model = routeDecision.model;
-  const thinkingLevel = routeDecision.thinkingLevel;
+  let model = routeDecision.model;
+  let thinkingLevel = routeDecision.thinkingLevel;
 
   const {
     mcpToolset,
@@ -864,7 +869,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           return { error: 'web_search is handled natively by ChatGPT.' };
         }
         return runEdgeWebSearch(apiKey, query, {
-          model: FAST_AGENT_MODEL,
+          model: standardAgentModel(),
           thinkingLevel: 'low',
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         });
@@ -1321,7 +1326,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         return executePlacesTool(env, userId, name, args, {
           location,
           ...(apiKey ? { geminiApiKey: apiKey } : {}),
-          model,
+          model: standardAgentModel(),
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         });
       }
@@ -1464,19 +1469,90 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       };
     }
 
-    const chatStartedAt = Date.now();
-    const result = await runEdgeChatTurn({
-      apiKey,
-      model,
-      thinkingLevel,
-      fallbackModel: FALLBACK_EDGE_CHAT_MODEL,
-      systemInstruction,
-      contents,
-      functionDeclarations: declarations,
-      ...(emitStreamDelta ? { onTextDelta: emitStreamDelta } : {}),
-      ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-      executeTool,
-    });
+    let chatStartedAt = Date.now();
+    const runTurn = (
+      turnContents: GeminiContent[],
+      extra: Pick<Parameters<typeof runEdgeChatTurn>[0], 'onTextDelta' | 'canRunTool' | 'maxRounds' | 'timeoutMs'>,
+      runTool = executeTool,
+    ) =>
+      runEdgeChatTurn({
+        apiKey,
+        model,
+        thinkingLevel,
+        fallbackModel: model === DEFAULT_EDGE_CHAT_MODEL ? FALLBACK_EDGE_CHAT_MODEL : DEFAULT_EDGE_CHAT_MODEL,
+        systemInstruction,
+        contents: turnContents,
+        functionDeclarations: declarations,
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        executeTool: runTool,
+        ...extra,
+      });
+
+    let result: Awaited<ReturnType<typeof runEdgeChatTurn>> | undefined;
+    let finalContents = contents;
+    if (routeDecision.tier === 'simple' && routeDecision.source === 'decision_model') {
+      // Light turn: nothing is streamed until the reply is known to be good, so a redo is never seen.
+      const done: string[] = [];
+      const light = await runTurn(
+        contents,
+        { canRunTool: (name) => LIGHT_TURN_TOOLS.has(name), maxRounds: 4, timeoutMs: 12_000 },
+        async (name, args) => {
+          const outcome = await executeTool(name, args);
+          done.push(`${name}(${JSON.stringify(args)}) -> ${JSON.stringify(outcome).slice(0, 2_000)}`);
+          return outcome;
+        },
+      );
+      const good =
+        light.ok &&
+        !light.suppressed &&
+        light.reply.trim() !== '' &&
+        (done.length > 0 ||
+          (await isLightReplyGood({
+            apiKey,
+            userId,
+            messages: input.messages,
+            reply: light.reply,
+            ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+          })));
+      if (good) {
+        result = light;
+        emitStreamDelta?.(light.reply);
+      } else {
+        // Logged on its own and left out of the turn's usage: the user does not pay for our second try.
+        if (light.usage) {
+          logLlmUsage({
+            feature: 'chat_light_discarded',
+            model: light.modelUsed,
+            userId,
+            usage: light.usage,
+            latencyMs: Date.now() - chatStartedAt,
+            rounds: light.roundsUsed,
+            toolCalls: light.toolCallsUsed,
+            meta: { reason: light.error ?? 'weak_reply' },
+          });
+        }
+        chatStartedAt = Date.now();
+        model = standardAgentModel();
+        thinkingLevel = 'low';
+        if (done.length > 0) {
+          const lastContent = contents[contents.length - 1]!;
+          finalContents = [
+            ...contents.slice(0, -1),
+            {
+              ...lastContent,
+              parts: [
+                ...lastContent.parts,
+                { text: `[Already done for this message. Use these results, do not repeat them]\n${done.join('\n')}` },
+              ],
+            },
+          ];
+        }
+      }
+    }
+    if (!result) {
+      result = await runTurn(finalContents, { ...(emitStreamDelta ? { onTextDelta: emitStreamDelta } : {}) });
+      if (result.ok) rememberWarmRoute(userId, result.modelUsed, thinkingLevel);
+    }
     flushStreamCleaner();
     if (result.usage) {
       logLlmUsage({

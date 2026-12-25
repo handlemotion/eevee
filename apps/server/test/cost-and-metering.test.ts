@@ -10,6 +10,8 @@ import {
   DECISION_MODEL,
   DEFAULT_EDGE_CHAT_MODEL,
   FAST_AGENT_MODEL,
+  FAST_AGENT_PRICE_CHANGE_AT,
+  standardAgentModel,
   LIGHT_UTILITY_MODEL,
 } from '../src/chat/constants.js';
 import { routeChatTurnWithDecision } from '../src/chat/decision-router.js';
@@ -136,7 +138,7 @@ function createInMemoryProactiveStorage(): ProactiveStorage {
 
 test('extractGeminiUsage and estimateLlmCostUsd apply cached input discount and model tiers', () => {
   // Helium: 10,000 input (8,000 cached + 2,000 uncached) + 1,000 output (300 thoughts + 700 candidates)
-  // Cost = (2k * $1.50 + 8k * $0.375 + 1k * $7.50) / 1M = ($0.003 + $0.003 + $0.0075) = $0.0135
+  // Cost = (2k * $1.50 + 8k * $0.075 + 1k * $7.50) / 1M = ($0.003 + $0.0006 + $0.0075) = $0.0111
   const heliumUsage = extractGeminiUsage(
     {
       promptTokenCount: 10_000,
@@ -151,15 +153,12 @@ test('extractGeminiUsage and estimateLlmCostUsd apply cached input discount and 
   assert.equal(heliumUsage.cachedInputTokens, 8_000);
   assert.equal(heliumUsage.outputTokens, 1_000);
   assert.equal(heliumUsage.thoughtTokens, 300);
-  assert.equal(heliumUsage.estimatedCostUsd, 0.0135);
+  assert.equal(heliumUsage.estimatedCostUsd, 0.0111);
 
-  // Flash 3.8 is half the price of Helium ($0.75 / $3.75)
-  const flashCost = estimateLlmCostUsd(FAST_AGENT_MODEL, {
-    inputTokens: 10_000,
-    cachedInputTokens: 0,
-    outputTokens: 1_000,
-  });
-  assert.equal(flashCost, 0.01125);
+  // Flash 3.8 is half the price of Helium ($0.75 / $3.75), and the same from January 1, 2027.
+  const flashTokens = { inputTokens: 10_000, cachedInputTokens: 0, outputTokens: 1_000 };
+  assert.equal(estimateLlmCostUsd(FAST_AGENT_MODEL, flashTokens, FAST_AGENT_PRICE_CHANGE_AT - 1), 0.01125);
+  assert.equal(estimateLlmCostUsd(FAST_AGENT_MODEL, flashTokens, FAST_AGENT_PRICE_CHANGE_AT), 0.0225);
 
   // Flash Lite is 5x cheaper on input ($0.30 / $2.50)
   const liteCost = estimateLlmCostUsd(LIGHT_UTILITY_MODEL, {
@@ -185,7 +184,7 @@ test('extractGeminiUsage and estimateLlmCostUsd apply cached input discount and 
     estimatedCostUsd: 0.0002,
   });
   assert.equal(combined.inputTokens, 12_000);
-  assert.equal(combined.estimatedCostUsd, 0.0137);
+  assert.equal(combined.estimatedCostUsd, 0.0113);
 });
 
 test('buildMultimodalGeminiContents retains inline images only on the last 2 image-bearing messages', () => {
@@ -219,7 +218,7 @@ test('runGeminiDecision posts to /v1beta/decisions with gemini-decision-2 and re
       answers: {
         worth_notifying: { noul: 0.08, confidence: 0.94 },
       },
-      usageMetadata: { promptTokenCount: 420 },
+      usage: { total_input_tokens: 420, total_output_tokens: 0, total_tokens: 420 },
     });
   };
 
@@ -279,7 +278,7 @@ test('runProactiveCheck Stage 0 decision gate skips generative Stage 1 triage fo
   };
 
   const adapter = new GeminiProactiveAdapter({ apiKey: 'test-key', fetchImpl: mockFetch });
-  assert.equal(adapter.id, `google:${FAST_AGENT_MODEL}`);
+  assert.equal(adapter.id, `google:${standardAgentModel()}`);
 
   const sources = [{ id: 'conn-gmail', name: 'Gmail', enabledTools: [gmailTool], readOnlyTools: [gmailTool] }];
   let pollCount = 0;
@@ -488,8 +487,8 @@ test('getUserUsageTelemetry aggregates tokens, cache hit rate, and estimated USD
   }
 });
 
-test('routeChatTurnWithDecision canonically routes simple/standard turns to gemini-3.8-flash and complex turns to gemini-helium', async () => {
-  // Simple turn -> gemini-3.8-flash low
+test('routeChatTurnWithDecision canonically routes simple turns to flash-lite and complex turns to gemini-helium', async () => {
+  // Simple turn -> gemini-3.5-flash-lite low
   const simpleRoute = await routeChatTurnWithDecision({
     apiKey: 'test-key',
     fallbackThinkingLevel: 'medium',
@@ -498,12 +497,13 @@ test('routeChatTurnWithDecision canonically routes simple/standard turns to gemi
       Response.json({
         answers: {
           tier: { choice: 'simple', confidence: 0.95 },
+          needs_care: { noul: 0.02 },
           needs_deep_thinking: { noul: 0.05 },
         },
         usageMetadata: { promptTokenCount: 40 },
       }),
   });
-  assert.equal(simpleRoute.model, FAST_AGENT_MODEL);
+  assert.equal(simpleRoute.model, LIGHT_UTILITY_MODEL);
   assert.equal(simpleRoute.thinkingLevel, 'low');
   assert.equal(simpleRoute.tier, 'simple');
   assert.equal(simpleRoute.source, 'decision_model');

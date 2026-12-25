@@ -1,16 +1,17 @@
 /**
- * Canonical first-class turn router powered by `gemini-decision-2` ($0.10/1M input, $0 output).
+ * Picks the cheapest model that can answer a chat turn well, using `gemini-decision-2`
+ * ($0.10/1M input, $0 output, one ~120ms forward pass).
  *
- * Evaluates each incoming chat turn in a single ~120ms forward pass to pick the
- * optimal model tier and thinking level:
- * - `simple` / `standard` turns -> `gemini-3.8-flash` ($0.75/$3.75, 2x cheaper than Helium,
- *   engineered for autonomous agents & tool calling)
- * - `complex` turns -> `gemini-helium` ($1.50/$7.50, frontier reasoning reserved for when it matters)
+ * - `simple`: clearly easy and harmless -> 3.5 Flash-Lite. Its reply is checked by
+ *   `isLightReplyGood` before the user sees it, and redone by the standard model if weak.
+ * - `standard`: everything else -> `standardAgentModel()` at low or medium thinking.
+ * - `complex` -> Helium at medium or high thinking.
  *
- * Explicit user overrides (`mode: 'deep'`, custom `CHAT_MODEL` env override) are respected.
+ * When unsure, a turn goes up a tier, never down. Explicit overrides (`mode`, a custom
+ * `CHAT_MODEL`) are respected.
  */
 
-import { DEFAULT_EDGE_CHAT_MODEL, FAST_AGENT_MODEL } from './constants.js';
+import { DEFAULT_EDGE_CHAT_MODEL, LIGHT_UTILITY_MODEL, standardAgentModel } from './constants.js';
 import type { ThinkingLevel } from './edge-chat.js';
 import { runGeminiDecision } from '../proactive/decision-model.js';
 
@@ -26,6 +27,51 @@ export interface ChatTurnRouteDecision {
 }
 
 const MAX_ROUTER_CONTEXT_CHARS = 1_800;
+
+/** Tools a light turn may run. Asking for any other hands the turn to the standard model first. */
+export const LIGHT_TURN_TOOLS: ReadonlySet<string> = new Set([
+  'web_search',
+  'set_timer',
+  'list_timers',
+  'cancel_timer',
+  'find_places',
+  'get_travel_time',
+  'recall_memory',
+  'lookup_person',
+  'list_check_ins',
+  'reply_to_message',
+  'tv_control',
+  'set_clipboard',
+]);
+
+const LIGHT_MIN_CONFIDENCE = 0.7;
+const LIGHT_MAX_DEEP = 0.3;
+const LIGHT_MAX_CARE = 0.3;
+
+/**
+ * The model and thinking level each user's last full-size turn ran on. Switching either throws away
+ * the cached prompt (tools, instructions, history), which costs more than the turn itself, so
+ * follow-ups stay on it while the cache is likely warm. Per isolate: a miss only costs the saving.
+ */
+const warmRoutes = new Map<string, { model: string; thinkingLevel: ThinkingLevel; at: number }>();
+const WARM_ROUTE_TTL_MS = 5 * 60_000;
+const MAX_WARM_ROUTES = 500;
+
+export function rememberWarmRoute(userId: string, model: string, thinkingLevel: ThinkingLevel, now = Date.now()): void {
+  warmRoutes.delete(userId);
+  if (warmRoutes.size >= MAX_WARM_ROUTES) {
+    const oldest = warmRoutes.keys().next().value;
+    if (oldest !== undefined) warmRoutes.delete(oldest);
+  }
+  warmRoutes.set(userId, { model, thinkingLevel, at: now });
+}
+
+/** Only medium Helium is worth staying on: high thinking costs more than the cache saves. */
+function warmStandardRoute(userId: string | undefined, now: number): { model: string; thinkingLevel: ThinkingLevel } | null {
+  const warm = userId ? warmRoutes.get(userId) : undefined;
+  if (!warm || now - warm.at > WARM_ROUTE_TTL_MS) return null;
+  return warm.model === DEFAULT_EDGE_CHAT_MODEL && warm.thinkingLevel === 'medium' ? warm : null;
+}
 
 function buildRouterInput(
   messages: ReadonlyArray<{ role: 'user' | 'model'; text: string; attachments?: unknown[] }>,
@@ -57,7 +103,10 @@ export async function routeChatTurnWithDecision(input: {
   fallbackThinkingLevel: ThinkingLevel;
   messages: ReadonlyArray<{ role: 'user' | 'model'; text: string; attachments?: unknown[] }>;
   fetchImpl?: typeof fetch;
+  now?: number;
 }): Promise<ChatTurnRouteDecision> {
+  const now = input.now ?? Date.now();
+  const standardModel = standardAgentModel(now);
   // Explicit deep mode always uses Helium at high thinking.
   if (input.mode === 'deep') {
     return {
@@ -68,11 +117,11 @@ export async function routeChatTurnWithDecision(input: {
     };
   }
 
-  // Explicit fast mode always uses Gemini 3.8 Flash at low thinking.
+  // Explicit fast mode always uses the standard model at low thinking.
   if (input.mode === 'fast') {
     return {
       tier: 'simple',
-      model: FAST_AGENT_MODEL,
+      model: standardModel,
       thinkingLevel: 'low',
       source: 'explicit_mode',
     };
@@ -93,7 +142,7 @@ export async function routeChatTurnWithDecision(input: {
   if (!input.apiKey?.trim() || !routerInput) {
     return {
       tier: 'standard',
-      model: FAST_AGENT_MODEL,
+      model: standardModel,
       thinkingLevel: input.fallbackThinkingLevel,
       source: 'heuristic_fallback',
     };
@@ -120,6 +169,17 @@ export async function routeChatTurnWithDecision(input: {
             'Hard multi-constraint reasoning, architecture/coding design, nuanced financial/legal/medical analysis, ambiguous high-stakes decisions, or deep synthesis across many constraints.',
         },
       },
+      needs_care: {
+        type: 'noul',
+        instructions:
+          "Does handling the latest User message involve the user's own accounts, files or running work, or an action with consequences?",
+        criteria: {
+          true_description:
+            'Reading or changing email, calendar, documents, tasks or connected apps; sending, buying, booking, cancelling or deleting; saving personal facts or reminders; confirming or continuing such an action; or advice on health, legal, money or safety.',
+          false_description:
+            'Greetings, thanks, small talk, general knowledge, translations, short rewrites of given text, weather, time, countdown timers, nearby places or playing media.',
+        },
+      },
       needs_deep_thinking: {
         type: 'noul',
         instructions:
@@ -142,10 +202,17 @@ export async function routeChatTurnWithDecision(input: {
     };
   }
 
-  if (tierChoice === 'simple') {
+  const last = input.messages[input.messages.length - 1];
+  const isLight =
+    tierChoice === 'simple' &&
+    (decision?.answers.tier?.confidence ?? 0) >= LIGHT_MIN_CONFIDENCE &&
+    deepProb <= LIGHT_MAX_DEEP &&
+    (decision?.answers.needs_care?.noul ?? 1) <= LIGHT_MAX_CARE &&
+    !last?.attachments?.length;
+  if (isLight) {
     return {
       tier: 'simple',
-      model: FAST_AGENT_MODEL,
+      model: LIGHT_UTILITY_MODEL,
       thinkingLevel: 'low',
       source: 'decision_model',
       confidence: decision?.answers.tier?.confidence,
@@ -153,11 +220,12 @@ export async function routeChatTurnWithDecision(input: {
     };
   }
 
-  if (tierChoice === 'standard') {
+  if (tierChoice === 'simple' || tierChoice === 'standard') {
+    const warm = warmStandardRoute(input.userId, now);
     return {
       tier: 'standard',
-      model: FAST_AGENT_MODEL,
-      thinkingLevel: deepProb >= 0.4 ? 'medium' : 'low',
+      model: warm?.model ?? standardModel,
+      thinkingLevel: warm?.thinkingLevel ?? (deepProb >= 0.4 ? 'medium' : 'low'),
       source: 'decision_model',
       confidence: decision?.answers.tier?.confidence,
       probabilities: decision?.answers.tier?.probabilities,
@@ -171,4 +239,40 @@ export async function routeChatTurnWithDecision(input: {
     thinkingLevel: input.fallbackThinkingLevel,
     source: 'heuristic_fallback',
   };
+}
+
+/**
+ * Checks a light model's reply before it is shown. Only for replies written without running a tool,
+ * where the usual failure is claiming, promising or declining something a tool should have done.
+ * If the check itself fails, the reply stands: the router was already confident.
+ */
+export async function isLightReplyGood(input: {
+  apiKey: string;
+  userId?: string;
+  messages: ReadonlyArray<{ role: 'user' | 'model'; text: string; attachments?: unknown[] }>;
+  reply: string;
+  fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+  const decision = await runGeminiDecision({
+    apiKey: input.apiKey,
+    inputText: `${buildRouterInput(input.messages)}\n\nProposed reply: ${input.reply.slice(0, 1_500)}`,
+    feature: 'chat_reply_check',
+    ...(input.userId ? { userId: input.userId } : {}),
+    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    timeoutMs: 1_500,
+    questions: {
+      answers_message: {
+        type: 'noul',
+        instructions: 'Does the Proposed reply fully and sensibly respond to the latest User message, in the same language?',
+      },
+      unbacked_action: {
+        type: 'noul',
+        instructions:
+          'Does the Proposed reply claim an action was done, promise to do or look something up, or say it cannot access or do something?',
+      },
+    },
+  });
+  const answers = decision?.answers.answers_message?.noul;
+  const unbacked = decision?.answers.unbacked_action?.noul;
+  return !(typeof answers === 'number' && answers < 0.5) && !(typeof unbacked === 'number' && unbacked >= 0.5);
 }
