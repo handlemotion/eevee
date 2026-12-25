@@ -1132,8 +1132,48 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     const chatBlock = formatRecentChatBlock(input.recentChatMessages);
     if (chatBlock) triagePromptParts.push(chatBlock);
 
-    summary.triaged = true;
-    const triage = await input.adapter.generateJson<ProactiveTriageDecision>({
+    let triagePrompt = triagePromptParts.join('\n\n');
+
+    // Stage 0: Canonical Decision 2 triage (`gemini-decision-2`, $0.10/1M input, $0 output).
+    // Evaluates overall worthiness AND scores each individual delta in a single forward pass:
+    // - If nothing is worth notifying (and no due deadline watches), skips Stage 1 completely.
+    // - If some deltas pass, strips out noisy deltas BEFORE Stage 1 sees them.
+    let skipGenerativeTriage = false;
+    if (dueDeadlineWatches.length === 0 && input.adapter.shouldNotify) {
+      const slicedDeltas = newDeltas.slice(0, 24);
+      const gate = await input.adapter
+        .shouldNotify({
+          prompt: triagePrompt,
+          deltas: slicedDeltas.map((d, index) => ({
+            index,
+            summary: `[${d.serverName} / ${d.toolName}] ${d.snippet}`,
+          })),
+        })
+        .catch(() => null);
+      if (gate && !gate.notify) {
+        skipGenerativeTriage = true;
+        summary.gatedSilent = true;
+      } else if (gate && Array.isArray(gate.keepDeltaIndices) && slicedDeltas.length > 0) {
+        const kept = gate.keepDeltaIndices
+          .map((idx) => slicedDeltas[idx])
+          .filter((d): d is ProactiveItemDelta => Boolean(d));
+        if (kept.length > 0 && kept.length < slicedDeltas.length) {
+          const filteredParts = triagePromptParts.map((part) =>
+            part.startsWith('New updates across connected services:\n')
+              ? `New updates across connected services:\n${kept
+                  .map((d) => `- [${d.serverName} / ${d.toolName}] ${d.snippet}`)
+                  .join('\n')}`
+              : part,
+          );
+          triagePrompt = filteredParts.join('\n\n');
+        }
+      }
+    }
+
+    let triage: ProactiveTriageDecision | null = null;
+    if (!skipGenerativeTriage) {
+      summary.triaged = true;
+      triage = await input.adapter.generateJson<ProactiveTriageDecision>({
       effort: 'low',
       temperature: 0.1,
       maxOutputTokens: 1000,
@@ -1155,8 +1195,9 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
         'Respond strictly with JSON:',
         '{"decision": "silent" | "notify", "candidates": [{"fingerprint": "stable-short-key", "urgency": "critical" | "timely", "category": "travel|calendar|email|weather|billing|dev|security|other", "title": "short title", "summary": "1 sentence why it matters", "sourceHints": ["what to double-check"], "dueAt": "ISO timestamp or null", "watchId": "matching deadline watch id or null"}]}',
       ].join('\n'),
-      prompt: triagePromptParts.join('\n\n'),
+      prompt: triagePrompt,
     });
+    }
 
     if (triage && triage.decision === 'notify' && Array.isArray(triage.candidates) && triage.candidates.length > 0) {
       // Dedupe candidates (no quiet-hours or daily-cap blocks — if it matters, let Eevee chat).
@@ -1392,6 +1433,11 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
         }
       }
     }
+  }
+
+  const adapterUsage = input.adapter.getUsageSummary?.();
+  if (adapterUsage && (adapterUsage.inputTokens > 0 || adapterUsage.outputTokens > 0)) {
+    summary.usage = adapterUsage;
   }
 
   return summary;

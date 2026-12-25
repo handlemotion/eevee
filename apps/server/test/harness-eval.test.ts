@@ -577,11 +577,15 @@ test('eval[continuity]: <recent_cross_channel> sits in the volatile tail of runU
     );
 
     let capturedSystem = '';
+    let capturedLastUserText = '';
     const mockFetch: typeof fetch = async (_url, init) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as {
         systemInstruction?: { parts?: Array<{ text?: string }> };
+        contents?: Array<{ role?: string; parts?: Array<{ text?: string }> }>;
       };
       capturedSystem = body.systemInstruction?.parts?.[0]?.text ?? '';
+      const lastUser = [...(body.contents ?? [])].reverse().find((c) => c.role === 'user');
+      capturedLastUserText = (lastUser?.parts ?? []).map((p) => p.text ?? '').join('\n');
       return makeGeminiResponse([{ text: 'Sure, let us check March flights to Tokyo.' }]);
     };
 
@@ -596,13 +600,14 @@ test('eval[continuity]: <recent_cross_channel> sits in the volatile tail of runU
 
     assert.equal(result.ok, true);
     const idxClarify = capturedSystem.indexOf(CLARIFICATION_GUIDANCE_INSTRUCTION);
-    const idxTime = capturedSystem.indexOf('Current ');
-    const idxContinuity = capturedSystem.indexOf('<recent_cross_channel>');
+    const idxTime = capturedLastUserText.indexOf('Current ');
+    const idxContinuity = capturedLastUserText.indexOf('<recent_cross_channel>');
 
     assert.ok(idxClarify >= 0, 'CLARIFICATION_GUIDANCE_INSTRUCTION must be present');
-    assert.ok(idxTime > idxClarify, 'timeContext must follow static rules');
+    assert.equal(capturedSystem.includes('Current '), false, 'volatile timeContext stays out of static systemInstruction');
+    assert.ok(idxTime >= 0, 'timeContext must be attached to the final user turn');
     assert.ok(idxContinuity > idxTime, '<recent_cross_channel> must sit in volatile tail after timeContext');
-    assert.match(capturedSystem, /booking flights to Tokyo in March/);
+    assert.match(capturedLastUserText, /booking flights to Tokyo in March/);
   } finally {
     db.close();
   }
@@ -685,10 +690,8 @@ test('eval[prompt-cache]: sequential runUnifiedChatTurn calls keep an identical 
     });
 
     assert.equal(prompts.length, 2);
-    const p1Idx = prompts[0]!.indexOf('Current ');
-    const p2Idx = prompts[1]!.indexOf('Current ');
-    assert.ok(p1Idx > 0 && p2Idx > 0);
-    assert.equal(prompts[0]!.slice(0, p1Idx), prompts[1]!.slice(0, p2Idx));
+    assert.equal(prompts[0], prompts[1], 'Sequential turns must share a byte-for-byte identical static systemInstruction for Gemini implicit caching');
+    assert.equal(prompts[0]!.includes('Current '), false);
   } finally {
     db.close();
   }

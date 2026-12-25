@@ -213,6 +213,7 @@ import {
   clearLegacyUserSecrets,
   flushPendingUsageToStripe,
   getBillingSummary,
+  getUserUsageTelemetry,
   maybeScheduleBulkFlush,
   processStripeWebhook,
   recordUsageEvent,
@@ -221,6 +222,7 @@ import {
   startBillingPortal,
   startSubscriptionCheckout,
 } from './billing/store.js';
+import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from './telemetry/llm-usage.js';
 import { BillingError, isStripeConfigured } from './billing/stripe.js';
 import { ensureUserFlyMachine, isPlatformFlyConfigured, suspendUserFlyMachine } from './tasks/fly-machines.js';
 import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, hostedSecretRejectedMessage, listSecretNames, SecretsUnavailable, setSecret, wrongProviderKeyMessage } from './secrets.js';
@@ -594,6 +596,7 @@ app.use('/v1/push/*', requireUser);
 app.use('/v1/tools/*', requireUser);
 app.use('/v1/agent/*', requireUser);
 app.use('/v1/billing/summary', requireUser);
+app.use('/v1/billing/telemetry', requireUser);
 app.use('/v1/billing/checkout', requireUser);
 app.use('/v1/billing/portal', requireUser);
 app.use('/v1/billing/legacy-keys', requireUser);
@@ -605,6 +608,14 @@ app.get('/v1/billing/summary', async (c) => {
   const user = c.get('user');
   const summary = await getBillingSummary(c.env.DB, user.id);
   return c.json({ billing: summary });
+});
+
+app.get('/v1/billing/telemetry', async (c) => {
+  const user = c.get('user');
+  const daysParam = Number(c.req.query('days') ?? '7');
+  const days = Number.isFinite(daysParam) ? daysParam : 7;
+  const telemetry = await getUserUsageTelemetry(c.env.DB, user.id, { days });
+  return c.json({ telemetry });
 });
 
 app.delete('/v1/billing/legacy-keys', async (c) => {
@@ -2554,7 +2565,9 @@ async function resolveDesktopComputerForTask(
 
 const ALLOWED_AGENT_MODELS = new Set([
   'gemini-helium',
+  'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
+  'gemini-decision-2',
   'gemini-2.5-flash',
   'gemini-2.5-pro',
   'gemini-2.5-flash-lite',
@@ -3775,10 +3788,19 @@ app.post('/v1/agent/generate', async (c) => {
     );
   }
 
-  const usageMeta = parsed?.usageMetadata as { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number } | undefined;
+  const usageMeta = parsed?.usageMetadata as GeminiUsageMetadata | undefined;
+  const agentUsage = extractGeminiUsage(usageMeta, model);
+  if (agentUsage.inputTokens > 0 || agentUsage.outputTokens > 0) {
+    logLlmUsage({
+      feature: 'agent_turn',
+      model,
+      userId: user.id,
+      usage: agentUsage,
+    });
+  }
   const credits = computeChatTurnCredits({
-    inputTokens: usageMeta?.promptTokenCount ?? 0,
-    outputTokens: (usageMeta?.candidatesTokenCount ?? 0) + (usageMeta?.thoughtsTokenCount ?? 0),
+    inputTokens: agentUsage.inputTokens,
+    outputTokens: agentUsage.outputTokens,
     roundsUsed: 1,
   });
   const reqKey =
@@ -3790,8 +3812,9 @@ app.post('/v1/agent/generate', async (c) => {
     idempotencyKey: `agent:${reqKey}`,
     kind: 'chat',
     credits,
-    rawQuantity: (usageMeta?.promptTokenCount ?? 0) + (usageMeta?.candidatesTokenCount ?? 0),
+    rawQuantity: agentUsage.totalTokens,
     model,
+    meta: { source: 'agent_turn', usage: agentUsage },
   }).catch(() => null);
   if (metered) {
     maybeScheduleBulkFlush(c.env, user.id, metered.pendingCount, (p) => scheduleWaitUntil(c, p));

@@ -56,7 +56,10 @@ import {
 import {
   DEFAULT_EDGE_CHAT_MODEL,
   FALLBACK_EDGE_CHAT_MODEL,
+  FAST_AGENT_MODEL,
 } from './constants.js';
+import { routeChatTurnWithDecision } from './decision-router.js';
+import { logLlmUsage, type LlmUsageMetrics } from '../telemetry/llm-usage.js';
 import {
   resolveEdgeGeminiModel,
   runEdgeChatTurn,
@@ -139,6 +142,8 @@ export interface UnifiedChatInput {
   /** Optional incremental plain-text delta callback for live SSE streaming. */
   onTextDelta?: (delta: string) => void;
   waitUntil?: (promise: Promise<unknown>) => void;
+  /** Override whether canonical Decision 2 turn routing runs (defaults to true in production). */
+  enableDecisionRouting?: boolean;
   fetchImpl?: typeof fetch;
 }
 
@@ -167,10 +172,7 @@ export interface UnifiedChatResult {
   clientActions?: DesktopClientAction[];
   roundsUsed: number;
   toolCallsUsed: number;
-  usage?: {
-    inputTokens: number;
-    outputTokens: number;
-  };
+  usage?: LlmUsageMetrics;
   error?: string;
 }
 
@@ -190,32 +192,74 @@ export function resolveChatThinkingLevel(
 }
 
 /**
+ * Keep inline image bytes only for the N most recent image-bearing messages so
+ * older screenshots aren't re-billed on every subsequent turn and tool round.
+ */
+export const MAX_RETAINED_CHAT_IMAGE_TURNS = 2;
+
+/**
  * Converts incoming web/desktop chat history into strictly alternating Gemini `contents`,
- * preserving multimodal inline image/screen attachments.
+ * preserving multimodal inline image/screen attachments on recent turns while replacing
+ * older inline images with a lightweight stub to bound input token spend.
  */
 export function buildMultimodalGeminiContents(messages: UnifiedChatInputMessage[]): GeminiContent[] {
   const sliced = messages.slice(-24);
+
+  // Identify indices of the last MAX_RETAINED_CHAT_IMAGE_TURNS messages that carry valid inline media.
+  const retainedImageIndices = new Set<number>();
+  for (let i = sliced.length - 1; i >= 0 && retainedImageIndices.size < MAX_RETAINED_CHAT_IMAGE_TURNS; i -= 1) {
+    const atts = sliced[i]?.attachments;
+    if (
+      Array.isArray(atts) &&
+      atts.some(
+        (att) =>
+          att &&
+          typeof att.mimeType === 'string' &&
+          typeof att.dataBase64 === 'string' &&
+          att.dataBase64.length > 0,
+      )
+    ) {
+      retainedImageIndices.add(i);
+    }
+  }
+
   const normalized: GeminiContent[] = [];
 
-  for (const m of sliced) {
+  for (let i = 0; i < sliced.length; i += 1) {
+    const m = sliced[i]!;
     const role: 'user' | 'model' = m.role === 'model' ? 'model' : 'user';
     const parts: GeminiContentPart[] = [];
     if (typeof m.text === 'string' && m.text.trim()) {
       parts.push({ text: m.text });
     }
     if (Array.isArray(m.attachments)) {
-      for (const att of m.attachments.slice(0, 6)) {
-        if (
-          att &&
-          typeof att.mimeType === 'string' &&
-          typeof att.dataBase64 === 'string' &&
-          att.dataBase64.length > 0
-        ) {
+      const validAtts = m.attachments
+        .slice(0, 6)
+        .filter(
+          (att): att is { mimeType: string; dataBase64: string } =>
+            Boolean(
+              att &&
+                typeof att.mimeType === 'string' &&
+                typeof att.dataBase64 === 'string' &&
+                att.dataBase64.length > 0,
+            ),
+        );
+      if (validAtts.length > 0) {
+        if (retainedImageIndices.has(i)) {
+          for (const att of validAtts) {
+            parts.push({
+              inlineData: {
+                mimeType: att.mimeType,
+                data: att.dataBase64,
+              },
+            });
+          }
+        } else {
           parts.push({
-            inlineData: {
-              mimeType: att.mimeType,
-              data: att.dataBase64,
-            },
+            text:
+              validAtts.length === 1
+                ? '[Earlier image attachment omitted]'
+                : `[${validAtts.length} earlier image attachments omitted]`,
           });
         }
       }
@@ -238,9 +282,8 @@ export function buildMultimodalGeminiContents(messages: UnifiedChatInputMessage[
 
 export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<UnifiedChatResult> {
   const { env, userId, apiKey } = input;
-  const thinkingLevel = resolveChatThinkingLevel(input.mode, input.messages);
+  const fallbackThinkingLevel = resolveChatThinkingLevel(input.mode, input.messages);
   const resolved = resolveEdgeGeminiModel(env.CHAT_MODEL ?? DEFAULT_EDGE_CHAT_MODEL, DEFAULT_EDGE_CHAT_MODEL);
-  const model = resolved.model;
   const memoryEngine = new MemoryEngine(env.DB, userId, {
     ...(apiKey
       ? {
@@ -254,8 +297,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const latestUserQuery =
     [...input.messages].reverse().find((m) => m.role === 'user' && m.text.trim())?.text.trim() ?? '';
 
-  // Single-wave parallel context fetch via shared turn-context builder + proactive DO context.
-  const [turnContext, proactiveCtx] = await Promise.all([
+  // Single-wave parallel context fetch + canonical Decision 2 turn routing (~120ms hidden behind D1/MCP).
+  const [turnContext, proactiveCtx, routeDecision] = await Promise.all([
     buildEeveeTurnContext({
       env,
       userId,
@@ -282,7 +325,25 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           ),
         ])
       : Promise.resolve({ watches: [] as ProactiveWatchRecord[], recentAlerts: [] as ProactiveAlertRecord[] }),
+    (input.enableDecisionRouting ?? input.fetchImpl === undefined)
+      ? routeChatTurnWithDecision({
+          ...(apiKey ? { apiKey } : {}),
+          userId,
+          mode: input.mode,
+          envModel: env.CHAT_MODEL?.trim() ? resolved.model : undefined,
+          fallbackThinkingLevel,
+          messages: input.messages,
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        })
+      : Promise.resolve({
+          tier: 'standard' as const,
+          model: resolved.model,
+          thinkingLevel: fallbackThinkingLevel,
+          source: 'heuristic_fallback' as const,
+        }),
   ]);
+  const model = routeDecision.model;
+  const thinkingLevel = routeDecision.thinkingLevel;
 
   const {
     mcpToolset,
@@ -336,6 +397,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     return `Recent message IDs you can reference with reply_to_message (your choice, and usually no: ONLY when several topics are open and the user could not tell which message you mean):\n${lines.join('\n')}`;
   })();
 
+  // Keep systemInstruction strictly static + semi-static so Gemini's implicit prefix cache
+  // (tools -> systemInstruction -> contents[0..N-2]) stays warm across turns and tool rounds.
   const systemInstruction = assemblePromptSections({
     staticSections: [
       resolveUnifiedChatSystemInstruction(input.systemInstruction),
@@ -359,6 +422,12 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         ? `Sealed secure inputs already provided by the user (pass via delegate_task inputNames or resume_task; raw values are never in chat): ${availableInputs.map((i) => i.name).join(', ')}.`
         : '',
     ],
+  });
+
+  // Volatile per-turn context is attached to the final user turn instead of systemInstruction
+  // so changing timestamps, message IDs, or active tasks never bust the cached conversation prefix.
+  const volatileTurnContext = assemblePromptSections({
+    staticSections: [],
     volatileSections: [
       timeContext,
       ambientContext,
@@ -734,6 +803,15 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     };
   }
 
+  if (volatileTurnContext) {
+    for (let i = contents.length - 1; i >= 0; i -= 1) {
+      if (contents[i]!.role === 'user') {
+        contents[i]!.parts.unshift({ text: `[Current context]\n${volatileTurnContext}\n[/Current context]` });
+        break;
+      }
+    }
+  }
+
   const searchQueries: string[] = [];
   const startedTasks: StartedTaskNotice[] = [];
   const inputRequests: InputRequestView[] = [];
@@ -786,7 +864,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           return { error: 'web_search is handled natively by ChatGPT.' };
         }
         return runEdgeWebSearch(apiKey, query, {
-          model,
+          model: FAST_AGENT_MODEL,
           thinkingLevel: 'low',
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         });
@@ -1386,6 +1464,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       };
     }
 
+    const chatStartedAt = Date.now();
     const result = await runEdgeChatTurn({
       apiKey,
       model,
@@ -1399,6 +1478,22 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       executeTool,
     });
     flushStreamCleaner();
+    if (result.usage) {
+      logLlmUsage({
+        feature: 'chat',
+        model: result.modelUsed,
+        userId,
+        usage: result.usage,
+        latencyMs: Date.now() - chatStartedAt,
+        rounds: result.roundsUsed,
+        toolCalls: result.toolCallsUsed,
+        meta: {
+          thinkingLevel,
+          routeTier: routeDecision.tier,
+          routeSource: routeDecision.source,
+        },
+      });
+    }
     const cleanReply = stripChatMarkdown(result.reply, { preserveLinks: true });
     if (result.ok) {
       schedulePostTurnTasks(cleanReply);

@@ -822,18 +822,25 @@ export class TextSession extends DurableObject<Env> {
         now,
       });
 
-      if (summary.triaged) {
+      if (summary.triaged || summary.gatedSilent) {
         const minuteBucket = Math.floor(now / 60_000);
+        const credits = summary.triaged ? EEVEE_PLAN.rates.proactiveCheckCredits : 0;
         const metered = await recordUsageEvent(this.env.DB, {
           userId,
           idempotencyKey: `proactive:${userId}:${minuteBucket}`,
           kind: 'proactive',
-          credits: EEVEE_PLAN.rates.proactiveCheckCredits,
-          rawQuantity: 1,
-          meta: { dueWatches: summary.dueWatches, sent: summary.sent },
+          credits,
+          rawQuantity: summary.usage ? summary.usage.totalTokens : 1,
+          model: summary.modelId?.replace(/^google:/, '') ?? undefined,
+          meta: {
+            dueWatches: summary.dueWatches,
+            sent: summary.sent,
+            ...(summary.gatedSilent ? { gatedSilent: true } : {}),
+            ...(summary.usage ? { usage: summary.usage } : {}),
+          },
           now,
         }).catch(() => null);
-        if (metered) {
+        if (metered && credits > 0) {
           maybeScheduleBulkFlush(this.env, userId, metered.pendingCount, (p) => this.ctx.waitUntil(p));
         }
       }

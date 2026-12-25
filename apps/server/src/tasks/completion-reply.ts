@@ -8,7 +8,8 @@
  */
 
 import { isMarkdownFile, LIVE_INTERACTIONS_API_BASE, stripChatMarkdown } from '@eevee/shared';
-import { DEFAULT_EDGE_CHAT_MODEL, FALLBACK_EDGE_CHAT_MODEL } from '../chat/constants.js';
+import { FAST_AGENT_MODEL, LIGHT_UTILITY_MODEL } from '../chat/constants.js';
+import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from '../telemetry/llm-usage.js';
 import { resolveEdgeGeminiModel, type ThinkingLevel } from '../chat/edge-chat.js';
 import { resolveChatLinkAttachments, type LinkAttachmentInput } from '../chat/link-preview.js';
 import type { Env } from '../env.js';
@@ -307,6 +308,7 @@ async function callGeminiCompletion(input: {
     generationConfig.thinkingConfig = { thinkingLevel: input.thinkingLevel };
   }
 
+  const startedAt = Date.now();
   const res = await doFetch(
     `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(input.model)}:generateContent`,
     {
@@ -328,7 +330,16 @@ async function callGeminiCompletion(input: {
   }
   const payload = (await res.json().catch(() => null)) as {
     candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+    usageMetadata?: GeminiUsageMetadata;
   } | null;
+  if (payload?.usageMetadata) {
+    logLlmUsage({
+      feature: 'task_completion',
+      model: input.model,
+      usage: extractGeminiUsage(payload.usageMetadata, input.model),
+      latencyMs: Date.now() - startedAt,
+    });
+  }
   // A reply that hit the limit stops mid-sentence: never send it, let the caller fall back.
   if (payload?.candidates?.[0]?.finishReason === 'MAX_TOKENS') return { ok: true, status: res.status, text: '' };
   const parts = payload?.candidates?.[0]?.content?.parts ?? [];
@@ -437,7 +448,7 @@ export async function reportTaskCompletionToChat(
   }
 
   if (!reply && parsedLinks.length === 0 && geminiKey) {
-    const resolved = resolveEdgeGeminiModel(DEFAULT_EDGE_CHAT_MODEL, DEFAULT_EDGE_CHAT_MODEL);
+    const resolved = resolveEdgeGeminiModel(FAST_AGENT_MODEL, FAST_AGENT_MODEL);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SYNTHESIS_TIMEOUT_MS);
     try {
@@ -450,10 +461,10 @@ export async function reportTaskCompletionToChat(
         signal: controller.signal,
         fetchImpl: doFetch,
       });
-      if (!res.ok && resolved.model !== FALLBACK_EDGE_CHAT_MODEL && (res.status === 400 || res.status === 404)) {
+      if (!res.ok && resolved.model !== LIGHT_UTILITY_MODEL && (res.status === 400 || res.status === 404)) {
         res = await callGeminiCompletion({
           apiKey: geminiKey,
-          model: FALLBACK_EDGE_CHAT_MODEL,
+          model: LIGHT_UTILITY_MODEL,
           systemInstruction,
           userPrompt,
           signal: controller.signal,

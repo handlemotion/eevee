@@ -1637,3 +1637,149 @@ export async function processStripeWebhook(
 
   return { ok: true, eventId, eventType, duplicate: false, action: 'ignored_event_type', userId };
 }
+
+export interface UsageTelemetryBucket {
+  key: string;
+  calls: number;
+  credits: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  cacheHitRate: number;
+  outputTokens: number;
+  thoughtTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface UserUsageTelemetry {
+  windowDays: number;
+  sinceMs: number;
+  totals: Omit<UsageTelemetryBucket, 'key'>;
+  byKind: UsageTelemetryBucket[];
+  byModel: UsageTelemetryBucket[];
+}
+
+function makeEmptyBucket(key: string): UsageTelemetryBucket {
+  return {
+    key,
+    calls: 0,
+    credits: 0,
+    inputTokens: 0,
+    cachedInputTokens: 0,
+    cacheHitRate: 0,
+    outputTokens: 0,
+    thoughtTokens: 0,
+    estimatedCostUsd: 0,
+  };
+}
+
+function finalizeBucket(b: UsageTelemetryBucket): UsageTelemetryBucket {
+  return {
+    ...b,
+    cacheHitRate: b.inputTokens > 0 ? Math.round((b.cachedInputTokens / b.inputTokens) * 1000) / 1000 : 0,
+    estimatedCostUsd: Math.round(b.estimatedCostUsd * 1_000_000) / 1_000_000,
+  };
+}
+
+/**
+ * Aggregates a user's recent metered usage events by kind and by model, including
+ * input/cached/output/thought tokens and estimated USD cost for spend observability.
+ */
+export async function getUserUsageTelemetry(
+  db: D1Database,
+  userId: string,
+  opts?: { days?: number; now?: number },
+): Promise<UserUsageTelemetry> {
+  const now = opts?.now ?? Date.now();
+  const windowDays = Math.max(1, Math.min(90, Math.trunc(opts?.days ?? 7)));
+  const sinceMs = now - windowDays * 24 * 60 * 60 * 1000;
+
+  const res = await db
+    .prepare(
+      `select kind, model, credits, meta_json as metaJson
+       from usage_events
+       where user_id = ? and created_at >= ?
+       order by created_at desc
+       limit 2000`,
+    )
+    .bind(userId, sinceMs)
+    .all<{ kind: string; model: string | null; credits: number; metaJson: string | null }>();
+
+  const totals = makeEmptyBucket('total');
+  const byKindMap = new Map<string, UsageTelemetryBucket>();
+  const byModelMap = new Map<string, UsageTelemetryBucket>();
+
+  const addInto = (
+    bucket: UsageTelemetryBucket,
+    credits: number,
+    u: { inputTokens: number; cachedInputTokens: number; outputTokens: number; thoughtTokens: number; estimatedCostUsd: number },
+  ) => {
+    bucket.calls += 1;
+    bucket.credits += credits;
+    bucket.inputTokens += u.inputTokens;
+    bucket.cachedInputTokens += u.cachedInputTokens;
+    bucket.outputTokens += u.outputTokens;
+    bucket.thoughtTokens += u.thoughtTokens;
+    bucket.estimatedCostUsd += u.estimatedCostUsd;
+  };
+
+  for (const row of res.results ?? []) {
+    let inputTokens = 0;
+    let cachedInputTokens = 0;
+    let outputTokens = 0;
+    let thoughtTokens = 0;
+    let estimatedCostUsd = 0;
+
+    if (row.metaJson) {
+      try {
+        const parsed = JSON.parse(row.metaJson) as {
+          usage?: {
+            inputTokens?: unknown;
+            cachedInputTokens?: unknown;
+            outputTokens?: unknown;
+            thoughtTokens?: unknown;
+            estimatedCostUsd?: unknown;
+          };
+        };
+        const u = parsed?.usage;
+        if (u && typeof u === 'object') {
+          if (typeof u.inputTokens === 'number' && Number.isFinite(u.inputTokens)) inputTokens = Math.max(0, Math.trunc(u.inputTokens));
+          if (typeof u.cachedInputTokens === 'number' && Number.isFinite(u.cachedInputTokens)) cachedInputTokens = Math.max(0, Math.trunc(u.cachedInputTokens));
+          if (typeof u.outputTokens === 'number' && Number.isFinite(u.outputTokens)) outputTokens = Math.max(0, Math.trunc(u.outputTokens));
+          if (typeof u.thoughtTokens === 'number' && Number.isFinite(u.thoughtTokens)) thoughtTokens = Math.max(0, Math.trunc(u.thoughtTokens));
+          if (typeof u.estimatedCostUsd === 'number' && Number.isFinite(u.estimatedCostUsd)) estimatedCostUsd = Math.max(0, u.estimatedCostUsd);
+        }
+      } catch {
+        // ignore malformed meta_json
+      }
+    }
+
+    const credits = typeof row.credits === 'number' && Number.isFinite(row.credits) ? row.credits : 0;
+    const delta = { inputTokens, cachedInputTokens, outputTokens, thoughtTokens, estimatedCostUsd };
+    addInto(totals, credits, delta);
+
+    const kindKey = row.kind || 'unknown';
+    const kindBucket = byKindMap.get(kindKey) ?? makeEmptyBucket(kindKey);
+    addInto(kindBucket, credits, delta);
+    byKindMap.set(kindKey, kindBucket);
+
+    const modelKey = row.model?.trim() || 'unattributed';
+    const modelBucket = byModelMap.get(modelKey) ?? makeEmptyBucket(modelKey);
+    addInto(modelBucket, credits, delta);
+    byModelMap.set(modelKey, modelBucket);
+  }
+
+  const finalTotals = finalizeBucket(totals);
+  const { key: _omit, ...totalsWithoutKey } = finalTotals;
+
+  return {
+    windowDays,
+    sinceMs,
+    totals: totalsWithoutKey,
+    byKind: Array.from(byKindMap.values())
+      .map(finalizeBucket)
+      .sort((a, b) => b.estimatedCostUsd - a.estimatedCostUsd || b.credits - a.credits),
+    byModel: Array.from(byModelMap.values())
+      .map(finalizeBucket)
+      .sort((a, b) => b.estimatedCostUsd - a.estimatedCostUsd || b.inputTokens - a.inputTokens),
+  };
+}

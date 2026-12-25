@@ -1,4 +1,6 @@
 import { runChatGptTextCompletion } from '../openai/responses-chat.js';
+import { LIGHT_UTILITY_MODEL } from '../chat/constants.js';
+import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from '../telemetry/llm-usage.js';
 import {
   cosineSimilarity,
   deleteMemoryEmbedding,
@@ -27,7 +29,7 @@ import {
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const OPENAI_API_BASE = 'https://api.openai.com/v1';
-const DEFAULT_CONSOLIDATION_MODEL = 'gemini-helium';
+const DEFAULT_CONSOLIDATION_MODEL = LIGHT_UTILITY_MODEL;
 const DEFAULT_OPENAI_CONSOLIDATION_MODEL = 'gpt-4o-mini';
 const SEMANTIC_DEDUP_THRESHOLD = 0.88;
 const SEMANTIC_MATCH_THRESHOLD = 0.38;
@@ -893,6 +895,7 @@ export class MemoryEngine {
 
     if (input.apiKey) {
       const model = input.model?.trim() || DEFAULT_CONSOLIDATION_MODEL;
+      const startedAt = Date.now();
       const res = await fetchImpl(
         `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
         {
@@ -920,7 +923,17 @@ export class MemoryEngine {
 
       const payload = (await res.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        usageMetadata?: GeminiUsageMetadata;
       };
+      if (payload.usageMetadata) {
+        logLlmUsage({
+          feature: 'memory_consolidation',
+          model,
+          userId: this.userId,
+          usage: extractGeminiUsage(payload.usageMetadata, model),
+          latencyMs: Date.now() - startedAt,
+        });
+      }
       return payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
     }
 

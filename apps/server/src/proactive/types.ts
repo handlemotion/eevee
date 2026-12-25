@@ -37,6 +37,22 @@ export interface ProactiveModelToolDecl {
 export interface ProactiveModelAdapter {
   /** Human-readable provider/model identifier for logs and status UI. */
   readonly id: string;
+  /**
+   * Canonical Stage 0 decision engine (`gemini-decision-2`, $0.10/1M input, $0 output)
+   * that evaluates overall worthiness AND scores each individual MCP delta in a single
+   * forward pass, filtering out routine noise before any generative model runs.
+   * Returns `null` on error/unsupported so callers fail open to Stage 1.
+   */
+  shouldNotify?(input: {
+    prompt: string;
+    deltas?: ReadonlyArray<{ index: number; summary: string }>;
+  }): Promise<{
+    notify: boolean;
+    probability: number;
+    confidence?: number;
+    /** Indices of deltas that scored above threshold when `deltas` were supplied. */
+    keepDeltaIndices?: number[];
+  } | null>;
   /** Structured JSON call (used for one-time MCP source planning & cheap Stage 1 triage). */
   generateJson<T>(input: {
     systemInstruction: string;
@@ -63,6 +79,15 @@ export interface ProactiveModelAdapter {
     toolCallsUsed: number;
     error?: string;
   }>;
+  /** Optional cumulative token/cost usage across all calls made through this adapter instance. */
+  getUsageSummary?(): {
+    inputTokens: number;
+    cachedInputTokens: number;
+    outputTokens: number;
+    thoughtTokens: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+  };
 }
 
 export interface ProactivePlannedCall {
@@ -190,8 +215,18 @@ export interface ProactiveRunSummary {
   dueWatches: number;
   ambientPulse?: 'morning' | 'evening' | null;
   triaged: boolean;
+  /** True when Stage 0 decision gate (`gemini-decision-2`) filtered out noise without calling Stage 1. */
+  gatedSilent?: boolean;
   candidates: number;
   sent: number;
   alerts: ProactiveAlertRecord[];
   errors: string[];
+  usage?: {
+    inputTokens: number;
+    cachedInputTokens: number;
+    outputTokens: number;
+    thoughtTokens: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+  };
 }
