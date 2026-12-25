@@ -160,6 +160,7 @@ export async function planSourcePolling(input: {
     enabled?: boolean;
     calls?: Array<{ toolName?: string; args?: Record<string, unknown>; description?: string }>;
   }>({
+    feature: 'proactive_plan',
     effort: 'low',
     temperature: 0,
     maxOutputTokens: 900,

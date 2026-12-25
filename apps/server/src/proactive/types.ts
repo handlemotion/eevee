@@ -60,6 +60,8 @@ export interface ProactiveModelAdapter {
     effort: ProactiveEffort;
     maxOutputTokens?: number;
     temperature?: number;
+    /** What the call is for. Triage and titles run on the light model first. */
+    feature: 'proactive_plan' | 'proactive_triage' | 'task_title';
   }): Promise<T | null>;
   /** Optional provider-backed web search used for price/availability/status check-ins. */
   webSearch?(query: string): Promise<Record<string, unknown>>;

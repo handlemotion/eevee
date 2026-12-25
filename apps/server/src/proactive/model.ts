@@ -9,7 +9,7 @@
 
 import { LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
 import type { Env } from '../env.js';
-import { FAST_AGENT_MODEL, LIGHT_UTILITY_MODEL } from '../chat/constants.js';
+import { LIGHT_UTILITY_MODEL, standardAgentModel } from '../chat/constants.js';
 import {
   resolveEdgeGeminiModel,
   runEdgeChatTurn,
@@ -61,8 +61,8 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
 
   constructor(opts: { apiKey: string; model?: string; userId?: string; fetchImpl?: typeof fetch }) {
     const resolved = resolveEdgeGeminiModel(
-      opts.model?.trim() || FAST_AGENT_MODEL,
-      FAST_AGENT_MODEL,
+      opts.model?.trim() || standardAgentModel(),
+      standardAgentModel(),
     );
     this.model = resolved.model;
     this.id = `google:${this.model}`;
@@ -148,20 +148,25 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     };
   }
 
-  async generateJson<T>(input: {
-    systemInstruction: string;
-    prompt: string;
-    effort: ProactiveEffort;
-    maxOutputTokens?: number;
-    temperature?: number;
-  }): Promise<T | null> {
+  async generateJson<T>(input: Parameters<ProactiveModelAdapter['generateJson']>[0]): Promise<T | null> {
+    if (input.feature === 'proactive_plan') return this.generateJsonWith<T>(this.model, input);
+    // An unusable light answer is retried once, so an update that matters is not lost to it.
+    return (
+      (await this.generateJsonWith<T>(LIGHT_UTILITY_MODEL, input)) ?? (await this.generateJsonWith<T>(this.model, input))
+    );
+  }
+
+  private async generateJsonWith<T>(
+    model: string,
+    input: Parameters<ProactiveModelAdapter['generateJson']>[0],
+  ): Promise<T | null> {
     const doFetch = this.fetchImpl ?? globalThis.fetch;
     const generationConfig: Record<string, unknown> = {
       responseMimeType: 'application/json',
       temperature: input.temperature ?? 0.1,
       maxOutputTokens: input.maxOutputTokens ?? 1200,
     };
-    if (supportsThinking(this.model)) {
+    if (supportsThinking(model)) {
       generationConfig.thinkingConfig = { thinkingLevel: input.effort };
     }
 
@@ -170,7 +175,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     const startedAt = Date.now();
     try {
       const res = await doFetch(
-        `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(this.model)}:generateContent`,
+        `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
         {
           method: 'POST',
           headers: {
@@ -191,11 +196,11 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
         usageMetadata?: GeminiUsageMetadata;
       } | null;
       if (payload?.usageMetadata) {
-        const u = extractGeminiUsage(payload.usageMetadata, this.model);
+        const u = extractGeminiUsage(payload.usageMetadata, model);
         this.usage = addLlmUsage(this.usage, u);
         logLlmUsage({
-          feature: 'proactive_triage',
-          model: this.model,
+          feature: input.feature,
+          model,
           usage: u,
           ...(this.userId ? { userId: this.userId } : {}),
           latencyMs: Date.now() - startedAt,
@@ -411,7 +416,7 @@ export async function resolveProactiveModelAdapter(
   if (geminiKey) {
     return new GeminiProactiveAdapter({
       apiKey: geminiKey,
-      model: FAST_AGENT_MODEL,
+      model: standardAgentModel(),
       userId,
       ...fetchOpt,
     });

@@ -5,9 +5,13 @@
  * and Node unit tests can share exact metering and cost accounting.
  */
 
+import { FAST_AGENT_PRICE_CHANGE_AT } from '../chat/constants.js';
+
 export type LlmFeature =
   | 'chat'
   | 'chat_route'
+  | 'chat_reply_check'
+  | 'chat_light_discarded'
   | 'web_search'
   | 'proactive_gate'
   | 'proactive_triage'
@@ -45,12 +49,13 @@ export interface ModelPricingPer1M {
 
 /**
  * Per-1M-token USD pricing table for hosted Gemini models.
- * Cached input reflects Google's 75% implicit/explicit context caching discount.
+ * Cached input is 95% off on Gemini 4 and 90% off on Gemini 3 (ai.google.dev/gemini-api/docs/pricing).
+ * Not modeled: from January 12, 2027 Gemini 4 bills cache writes at 1.25x input.
  */
 const MODEL_PRICING_PER_1M: Record<string, ModelPricingPer1M> = {
-  'gemini-helium': { inputUsd: 1.5, cachedInputUsd: 0.375, outputUsd: 7.5 },
-  'gemini-3.8-flash': { inputUsd: 0.75, cachedInputUsd: 0.1875, outputUsd: 3.75 },
-  'gemini-3.5-flash-lite': { inputUsd: 0.3, cachedInputUsd: 0.075, outputUsd: 2.5 },
+  'gemini-helium': { inputUsd: 1.5, cachedInputUsd: 0.075, outputUsd: 7.5 },
+  'gemini-3.8-flash': { inputUsd: 0.75, cachedInputUsd: 0.075, outputUsd: 3.75 },
+  'gemini-3.5-flash-lite': { inputUsd: 0.3, cachedInputUsd: 0.03, outputUsd: 2.5 },
   'gemini-decision-2': { inputUsd: 0.1, cachedInputUsd: 0.1, outputUsd: 0 },
   'gemini-2.5-pro': { inputUsd: 1.25, cachedInputUsd: 0.3125, outputUsd: 10.0 },
   'gemini-2.5-flash': { inputUsd: 0.3, cachedInputUsd: 0.075, outputUsd: 2.5 },
@@ -58,9 +63,19 @@ const MODEL_PRICING_PER_1M: Record<string, ModelPricingPer1M> = {
   'gemini-embedding-1': { inputUsd: 0.15, cachedInputUsd: 0.15, outputUsd: 0 },
 };
 
+/** 3.8 Flash from `FAST_AGENT_PRICE_CHANGE_AT`. */
+const FAST_AGENT_PRICING_2027: ModelPricingPer1M = { inputUsd: 1.5, cachedInputUsd: 0.15, outputUsd: 7.5 };
+
 const DEFAULT_PRICING: ModelPricingPer1M = MODEL_PRICING_PER_1M['gemini-helium']!;
 
-export function getModelPricing(model: string): ModelPricingPer1M {
+export function getModelPricing(model: string, now = Date.now()): ModelPricingPer1M {
+  const pricing = lookupModelPricing(model);
+  return pricing === MODEL_PRICING_PER_1M['gemini-3.8-flash'] && now >= FAST_AGENT_PRICE_CHANGE_AT
+    ? FAST_AGENT_PRICING_2027
+    : pricing;
+}
+
+function lookupModelPricing(model: string): ModelPricingPer1M {
   const key = model.trim().toLowerCase().replace(/-(low|medium|high)$/, '');
   if (MODEL_PRICING_PER_1M[key]) return MODEL_PRICING_PER_1M[key]!;
   if (key.includes('decision')) return MODEL_PRICING_PER_1M['gemini-decision-2']!;
@@ -87,8 +102,9 @@ export function estimateLlmCostUsd(
     cachedInputTokens?: number;
     outputTokens: number;
   },
+  now = Date.now(),
 ): number {
-  const pricing = getModelPricing(model);
+  const pricing = getModelPricing(model, now);
   const input = Math.max(0, usage.inputTokens);
   const cached = Math.min(input, Math.max(0, usage.cachedInputTokens ?? 0));
   const uncached = Math.max(0, input - cached);

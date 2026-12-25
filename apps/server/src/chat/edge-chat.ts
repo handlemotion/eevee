@@ -15,7 +15,7 @@ import {
   DEFAULT_EDGE_CHAT_MODEL,
   DEFAULT_EDGE_THINKING_LEVEL,
   FALLBACK_EDGE_CHAT_MODEL,
-  FAST_AGENT_MODEL,
+  standardAgentModel,
   LIGHT_UTILITY_MODEL,
   isNoReplySentinel,
 } from './constants.js';
@@ -85,6 +85,8 @@ export interface EdgeChatTurnInput {
   toolTimeoutMs?: number;
   maxToolResultChars?: number;
   onBeforeRound?: () => Promise<void> | void;
+  /** When set and a round asks for a tool it refuses, the turn stops before running that round's tools. */
+  canRunTool?: (name: string) => boolean;
   /** Optional incremental plain-text delta callback for real-time SSE streaming. */
   onTextDelta?: (delta: string) => void;
   fetchImpl?: typeof fetch;
@@ -101,6 +103,7 @@ export interface EdgeChatTurnResult {
   error?: string;
 }
 
+const MODEL_FALLBACK_STATUSES: ReadonlySet<number> = new Set([400, 404, 429, 500, 502, 503, 504]);
 const DEFAULT_MAX_ROUNDS = 8;
 const DEFAULT_TIMEOUT_MS = 45_000;
 const DEFAULT_TOOL_TIMEOUT_MS = 10_000;
@@ -846,10 +849,12 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
 
       let apiRes = await invokeModel(activeModel, activeThinkingLevel, conversationContents, tools);
 
-      if (!apiRes.ok && !triedFallback && (apiRes.status === 400 || apiRes.status === 404)) {
+      // Bad request, unknown model, rate limit or outage: nothing was streamed yet, so another model can take over.
+      if (!apiRes.ok && !triedFallback && fallbackModel !== activeModel && MODEL_FALLBACK_STATUSES.has(apiRes.status)) {
         triedFallback = true;
         activeModel = fallbackModel;
-        activeThinkingLevel = undefined;
+        // Helium thinks at `high` when no level is sent.
+        activeThinkingLevel = fallbackModel === DEFAULT_EDGE_CHAT_MODEL ? 'low' : undefined;
         apiRes = await invokeModel(activeModel, activeThinkingLevel, conversationContents, tools);
       }
 
@@ -918,6 +923,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           usedThinking: ThinkingLevel | undefined,
         ): boolean => {
           if (!res.ok) return false;
+          recordUsage(res.data, usedModel);
           const nextCandidate = res.data.candidates?.[0];
           const nextParts = nextCandidate?.content?.parts ?? [];
           const nextFcs = nextParts
@@ -1051,6 +1057,19 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           toolCallsUsed,
           modelUsed: activeModel,
           ...usageSnapshot(),
+        };
+      }
+
+      if (input.canRunTool && functionCalls.some((fc) => !input.canRunTool!(fc.name))) {
+        return {
+          ok: false,
+          reply: '',
+          suppressed: false,
+          roundsUsed,
+          toolCallsUsed,
+          modelUsed: activeModel,
+          ...usageSnapshot(),
+          error: 'tool_not_allowed',
         };
       }
 
@@ -1191,7 +1210,7 @@ export async function runEdgeWebSearch(
 
   const fetchImpl = opts?.fetchImpl;
   const fallbackModel = opts?.fallbackModel ?? LIGHT_UTILITY_MODEL;
-  let activeModel = opts?.model?.trim() || FAST_AGENT_MODEL;
+  let activeModel = opts?.model?.trim() || standardAgentModel(now);
   // Grounded lookup summaries should always stay fast (`low` thinking unless explicitly overridden).
   let activeThinkingLevel: ThinkingLevel | undefined = opts?.thinkingLevel ?? 'low';
 
