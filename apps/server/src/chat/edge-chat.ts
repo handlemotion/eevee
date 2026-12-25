@@ -141,7 +141,7 @@ const ALLOWED_REST_SCHEMA_KEYS = new Set([
   'anyOf',
 ]);
 
-function supportsThinkingLevel(model: string): boolean {
+export function supportsThinkingLevel(model: string): boolean {
   const lower = model.toLowerCase();
   return lower.includes('helium') || lower.includes('gemini-3');
 }
@@ -1015,6 +1015,8 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
             fetchImpl,
             apiKey: input.apiKey,
             model: fallbackModel,
+            // Helium thinks at `high` when no level is sent.
+            ...(fallbackModel === DEFAULT_EDGE_CHAT_MODEL ? { thinkingLevel: 'low' as const } : {}),
             systemInstruction: firstBlock
               ? 'You are Eevee, a concise, casual, helpful personal assistant texting 1-on-1. Reply in plain text only, 1 to 2 short lines.'
               : input.systemInstruction,
@@ -1210,6 +1212,8 @@ export async function runEdgeWebSearch(
 
   const fetchImpl = opts?.fetchImpl;
   const fallbackModel = opts?.fallbackModel ?? LIGHT_UTILITY_MODEL;
+  const today = new Date(now).toISOString().slice(0, 10);
+  const systemInstruction = `Search the web and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Today is ${today}: "last", "latest" and "current" mean as of today. Plain text only.`;
   let activeModel = opts?.model?.trim() || standardAgentModel(now);
   // Grounded lookup summaries should always stay fast (`low` thinking unless explicitly overridden).
   let activeThinkingLevel: ThinkingLevel | undefined = opts?.thinkingLevel ?? 'low';
@@ -1224,8 +1228,7 @@ export async function runEdgeWebSearch(
       apiKey,
       model: activeModel,
       thinkingLevel: activeThinkingLevel,
-      systemInstruction:
-        'Search the web and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Plain text only.',
+      systemInstruction,
       contents: [{ role: 'user', parts: [{ text: cleaned }] }],
       tools: [{ google_search: {} }],
       maxOutputTokens: 2_048,
@@ -1239,8 +1242,7 @@ export async function runEdgeWebSearch(
         fetchImpl,
         apiKey,
         model: activeModel,
-        systemInstruction:
-          'Search the web and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Plain text only.',
+        systemInstruction,
         contents: [{ role: 'user', parts: [{ text: cleaned }] }],
         tools: [{ google_search: {} }],
         maxOutputTokens: 2_048,
@@ -1278,6 +1280,8 @@ export async function runEdgeWebSearch(
     }
     const payload: Record<string, unknown> = {
       query: cleaned,
+      // Without this, models doubt anything newer than their training data and search again for older facts.
+      asOf: `${today}, live results. Trust them over what you remember, even when they are newer.`,
       summary: summary || 'No results found.',
       ...(sources.length > 0 ? { sources } : {}),
     };
