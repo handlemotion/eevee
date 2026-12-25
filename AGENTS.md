@@ -16,6 +16,7 @@
 - Several images in one message are one album (`IMAGE_ALBUM`, `albumLayout` in `packages/shared/src/ui.ts`): small squares, narrower than a single image, each with its own rounded corners, three in a row or two columns, "+N" on the fourth, one gallery when opened. Several links share one card with a row each (`LINK_GROUP`). One image or link alone keeps its full size.
 - A card is the whole message: Eevee never posts a bubble that repeats what a secure input or payment card says (the phone gets a push instead).
 - Secure cards are only for secrets (passwords, card numbers, keys, one-time codes). Emails, phone numbers, addresses and CAPTCHA letters are asked for in a normal chat message (`plainChatInputReason` in `packages/shared/src/inputs.ts` rejects them), and only real secrets offer Save to Vault.
+- A started task is the whole answer: its pill says what Eevee is doing, so she never adds "on it, checking..." (`apps/server/src/chat/task-ack.ts`). When the account that runs tasks is not connected, no task is created: she says what to connect.
 - A question Eevee asks mid-task is one plain message, answered in the chat: no paused-task card under it.
 - Eevee tries a CAPTCHA herself first. If she cannot read it, its picture goes in the chat; never send the user to the task's screen for it.
 - Eevee is a person you message, not a prompt box: the composer has no Stop button while a reply is on its way, only Send.

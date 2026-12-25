@@ -147,6 +147,47 @@ export function resolveCloudTaskRunner(
   return 'agy';
 }
 
+const RUNNER_SETUP = {
+  claude: { name: 'Claude Code', error: 'claude_not_configured' },
+  codex: { name: 'OpenAI Codex', error: 'codex_not_configured' },
+  agy: { name: 'Google Antigravity', error: 'agy_not_configured' },
+} as const;
+
+export interface CloudTaskSetup {
+  runner: CloudTaskRunner;
+  accountSettings: AccountSettings;
+  /** Set when the account that runs tasks is not connected, so no cloud task can start. */
+  missing: { name: string; error: string; message: string } | null;
+}
+
+/** Which account runs this user's cloud tasks, and whether it is connected. Throws when it cannot tell. */
+export async function getCloudTaskSetup(env: Env, userId: string): Promise<CloudTaskSetup> {
+  const [claudeToken, codexAuthJson, agyToken, settingsRow] = await Promise.all([
+    getSecret(env, userId, CLAUDE_CODE_TOKEN_SECRET),
+    getSecret(env, userId, CODEX_AUTH_SECRET),
+    getSecret(env, userId, ANTIGRAVITY_TOKEN),
+    env.DB.prepare('select settings_json from user_settings where user_id = ?')
+      .bind(userId)
+      .first<{ settings_json: string }>(),
+  ]);
+  const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
+  // On "auto", whichever account is connected does the work; Claude Code is the one to ask for when none is.
+  const runner = resolveCloudTaskRunner(accountSettings, {
+    claudeToken,
+    codexAuthJson,
+    preferClaude: !codexAuthJson && !agyToken,
+  });
+  const connected = { claude: claudeToken, codex: codexAuthJson, agy: agyToken }[runner];
+  const { name, error } = RUNNER_SETUP[runner];
+  return {
+    runner,
+    accountSettings,
+    missing: connected
+      ? null
+      : { name, error, message: `${name} is not connected, so nothing was started. The user connects it in Settings.` },
+  };
+}
+
 export function buildCloudTaskPrompt(opts: {
   description: string;
   sessionId?: string | null;

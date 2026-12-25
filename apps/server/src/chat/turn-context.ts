@@ -16,6 +16,7 @@ import { buildCrossChannelContinuityContext, formatRelativeAge } from '../memory
 import { MemoryEngine } from '../memory/engine.js';
 import { upsertPerson, type PersonRecord } from '../memory/people.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
+import { getCloudTaskSetup } from '../tasks/cloud-worker.js';
 import { listVault } from '../vault/store.js';
 
 export type EeveeTurnChannel = 'chat' | 'voice';
@@ -99,6 +100,8 @@ export interface EeveeTurnContext {
   vaultItems: VaultItemList;
   billingSummary: BillingSummary | null;
   planAwarenessContext: string;
+  /** Says what to connect when no browser work can start; empty when it can. */
+  taskSetupContext: string;
 }
 
 export interface AssemblePromptSectionsInput {
@@ -157,6 +160,12 @@ export function formatActiveTasksContext(
     .join('\n');
 
   return `Active/paused background work (internal only — never cite raw IDs or sandbox jargon to the user; if a task is PAUSED and the user says they completed the action or answers what it is waiting on, call resume_task immediately and put their answer word for word in message):\n${taskLines}`;
+}
+
+/** So Eevee knows before she promises anything that the account that does browser work is not connected. */
+export function formatTaskSetupContext(missingName: string | undefined): string {
+  if (!missingName) return '';
+  return `Browser and shell work cannot run right now: ${missingName} is not connected. If a request needs delegate_task (unless target is "computer"), do not call it, do not say you are checking, and never send a link or tell the user to look themselves instead. Say in one short line that you need ${missingName} connected in Settings to do it. This is live: when it is connected, this note is gone, whatever was said earlier in the chat.`;
 }
 
 const RECENT_COMPLETED_TASK_WINDOW_MS = 2 * 60 * 60 * 1000;
@@ -380,6 +389,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     availableInputs,
     vaultItems,
     billingSummary,
+    taskSetup,
   ] = await Promise.all([
     getCloudMcpLiveToolset(env, userId).catch(
       (): CloudMcpToolset => ({
@@ -411,6 +421,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     includeAvailableInputs ? listAvailableInputNames(env, userId).catch(() => []) : Promise.resolve([]),
     includeVault ? listVault(env, userId).catch(() => []) : Promise.resolve([]),
     getBillingSummary(env.DB, userId).catch(() => null),
+    getCloudTaskSetup(env, userId).catch(() => null),
   ]);
 
   const { timeContext, ambientContext } = buildAmbientContextStrings({
@@ -442,6 +453,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     vaultItems,
     billingSummary,
     planAwarenessContext,
+    taskSetupContext: formatTaskSetupContext(taskSetup?.missing?.name),
   };
 }
 

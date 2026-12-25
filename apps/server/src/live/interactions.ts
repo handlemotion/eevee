@@ -325,6 +325,7 @@ export async function createCloudLiveInteraction(
     desktopComputer: onlineDesktopCua,
     tvDevices,
     planAwarenessContext,
+    taskSetupContext,
   } = turnContext;
 
   const openAiKey = useOpenAi ? providerKey : undefined;
@@ -436,7 +437,7 @@ export async function createCloudLiveInteraction(
     planAwarenessContext ? EEVEE_PLAN_AWARENESS_GUIDANCE : '',
   ];
   const semiStaticSections = [baseToolContextHint, desktopCuaHint, tvDevicesHint, desktopLocalToolsHint];
-  const volatileSections = [timeContext, ambientContext, desktopContextHint, planAwarenessContext];
+  const volatileSections = [timeContext, ambientContext, desktopContextHint, planAwarenessContext, taskSetupContext];
 
   const effectiveSystemInstruction = assemblePromptSections({
     staticSections,

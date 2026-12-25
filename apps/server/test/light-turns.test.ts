@@ -139,7 +139,7 @@ test('a light turn that asks for a consequential tool hands over before the tool
     light: [[call]],
     standard: [[call], [{ text: 'on it' }]],
   });
-  assert.equal(result.reply, 'on it');
+  assert.equal(result.reply, '', 'the started task speaks for itself');
   assert.equal(models[1], standardAgentModel());
   assert.equal(tasks, 1);
 });

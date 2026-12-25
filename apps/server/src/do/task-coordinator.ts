@@ -16,7 +16,6 @@ import {
   parseTaskStream,
   type TaskPauseKind,
 } from '@eevee/shared';
-import { CLAUDE_CODE_TOKEN_SECRET } from '../claude/auth.js';
 import type { Env } from '../env.js';
 import {
   attachChatInputsToTask,
@@ -25,16 +24,14 @@ import {
   listAvailableInputNames,
 } from '../inputs/store.js';
 import { buildTaskMcpConfig } from '../mcp/store.js';
-import { CODEX_AUTH_SECRET } from '../openai/codex-sign-in.js';
 import { resolveProactiveModelAdapter } from '../proactive/model.js';
-import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { sendPush } from '../push/apns.js';
 import { encodeBytesToBase64 } from '../tasks/artifacts.js';
 import {
   CLOUD_WORKER_CAPABILITY,
   parseCapabilitiesList,
-  resolveCloudTaskRunner,
+  getCloudTaskSetup,
   resolveCloudWorkerForUser,
   wakeFlyMachineIfConfigured,
 } from '../tasks/cloud-worker.js';
@@ -231,9 +228,31 @@ export class TaskCoordinator extends DurableObject<Env> {
       };
     }
 
-    // Boot the machine while the task is prepared. Sent even when it looks online: `last_seen_at` stays
+    // Checked before anything is saved, so the chat never gets a task that could not start.
+    const setup = target === 'cloud' ? await getCloudTaskSetup(this.env, input.userId) : null;
+    if (setup?.missing) {
+      return { status: 400, body: { error: setup.missing.error, message: setup.missing.message } };
+    }
+
+    // Boot the machine first. Sent even when it looks online: `last_seen_at` stays
     // fresh for two minutes after it sleeps, and starting a running machine changes nothing.
-    const flyWaking = target === 'cloud' ? wakeFlyMachineIfConfigured(this.env, input.userId) : null;
+    const [cloudWorker, flyWakeRes] =
+      target === 'cloud'
+        ? await Promise.all([
+            resolveCloudWorkerForUser(this.env.DB, input.userId, now).catch(() => null),
+            wakeFlyMachineIfConfigured(this.env, input.userId),
+          ])
+        : [null, null];
+    const flyWake = flyWakeRes ?? { configured: false, woke: false };
+    if (target === 'cloud' && !cloudWorker && !flyWake.woke) {
+      return {
+        status: 400,
+        body: {
+          error: 'cloud_worker_not_configured',
+          message: "Eevee's Machine is not ready yet. Open Settings → Plan to provision your cloud machine.",
+        },
+      };
+    }
 
     const taskId = crypto.randomUUID();
     const sessionId = input.sessionId?.trim() || 'browser';
@@ -329,79 +348,14 @@ export class TaskCoordinator extends DurableObject<Env> {
     }
 
     // Target === 'cloud': route to the user's persistent Fly.io cloud worker (or wake their SaaS Fly Machine).
-    const [cloudWorker, claudeToken, codexAuthJson, agyToken, settingsRow, taskMcp, vaultItems, flyWakeRes] = await Promise.all([
-      resolveCloudWorkerForUser(this.env.DB, input.userId, now).catch(() => null),
-      getSecret(this.env, input.userId, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
-      getSecret(this.env, input.userId, CODEX_AUTH_SECRET).catch(() => undefined),
-      getSecret(this.env, input.userId, 'ANTIGRAVITY_OAUTH_TOKEN').catch(() => undefined),
-      this.env.DB.prepare('select settings_json from user_settings where user_id = ?')
-        .bind(input.userId)
-        .first<{ settings_json: string }>()
-        .catch(() => null),
+    const { runner, accountSettings } = setup!;
+    const [taskMcp, vaultItems] = await Promise.all([
       buildTaskMcpConfig(this.env, input.userId).catch(() => ({
         config: { mcpServers: {} },
         serverNames: [] as string[],
       })),
       openVaultForTask(this.env, input.userId).catch(() => []),
-      flyWaking ?? Promise.resolve({ configured: false, woke: false }),
     ]);
-    const flyWake = flyWakeRes ?? { configured: false, woke: false };
-
-    if (!cloudWorker && !flyWake.woke) {
-      await this.failTask(
-        taskId,
-        "Eevee's Machine is not ready yet. Open Settings → Plan to provision your cloud machine.",
-      );
-      return {
-        status: 400,
-        body: {
-          error: 'cloud_worker_not_configured',
-          taskId,
-          message: "Eevee's Machine is not ready yet. Open Settings → Plan to provision your cloud machine.",
-        },
-      };
-    }
-
-    const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
-    const runner = resolveCloudTaskRunner(accountSettings, {
-      claudeToken,
-      codexAuthJson,
-      preferClaude: true,
-    });
-
-    if (runner === 'claude' && !claudeToken) {
-      await this.failTask(taskId, 'Claude Code is not connected. Connect Claude Code in Settings → Tasks first.');
-      return {
-        status: 400,
-        body: {
-          error: 'claude_not_configured',
-          taskId,
-          message: 'Connect Claude Code (subscription) in Eevee Settings → Tasks before running cloud tasks.',
-        },
-      };
-    }
-    if (runner === 'codex' && !codexAuthJson) {
-      await this.failTask(taskId, 'OpenAI Codex is not connected. Sign in to Codex in Settings → Tasks first.');
-      return {
-        status: 400,
-        body: {
-          error: 'codex_not_configured',
-          taskId,
-          message: 'Connect OpenAI Codex (subscription) in Eevee Settings → Tasks before running Codex tasks.',
-        },
-      };
-    }
-    if (runner === 'agy' && !agyToken) {
-      await this.failTask(taskId, 'Google Antigravity is not connected. Sign in to Antigravity in Settings → Tasks first.');
-      return {
-        status: 400,
-        body: {
-          error: 'agy_not_configured',
-          taskId,
-          message: 'Connect Google Antigravity (subscription) in Eevee Settings → Tasks before running Antigravity tasks.',
-        },
-      };
-    }
 
     const effectiveModel =
       model ||

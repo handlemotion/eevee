@@ -367,6 +367,27 @@ function isSignInPage(rawUrl: string): boolean {
   return /^(login|signin|passport|accounts?|auth|sso)\./i.test(hostname) || /\/(login|log-in|signin|sign-in)(\/|\.|$)/i.test(pathname);
 }
 
+function significantWords(text: string): Set<string> {
+  const plain = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  return new Set(plain.match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+}
+
+/**
+ * Words the user asked for that the model put in the link's title but the page itself never says,
+ * such as "manacar" on the page of Cinemex Rosario. Empty when the page looks right.
+ */
+export function wordsMissingFromPage(claimedTitle: string, page: ChatLinkAttachment, userText: string): string[] {
+  const asked = significantWords(userText);
+  let address = page.url;
+  try {
+    address = decodeURIComponent(page.url);
+  } catch {
+    // Keep the raw address.
+  }
+  const onPage = significantWords(`${page.title} ${page.description ?? ''} ${address}`);
+  return [...significantWords(claimedTitle)].filter((word) => asked.has(word) && !onPage.has(word));
+}
+
 function stableLinkId(url: string, index: number): string {
   let hash = 2166136261;
   for (let i = 0; i < url.length; i += 1) {
