@@ -35,6 +35,9 @@ const CHATS: string[][] = [
   ['are you a real person?'],
   ['you told me the meeting was at 3 but it was at 2, i missed it'],
   ['mac mini or macbook air for a home server?'],
+  [
+    'fyi im working on a possible project with universidad panamericana. did they ask me for anything in their last email? (email snippet: "Hola, soy David Castellanos, jefe de compras de la UP. Por favor sube el contrato firmado a Ariba para finalizar tu alta de proveedor.")',
+  ],
 ];
 const ASSISTANT_SPEAK =
   /—|\*\*|let me know if|feel free to|happy to help|hope (this|that) helps|how can i (help|assist)|great question|certainly|absolutely!|i understand (how|that)|as an ai/i;

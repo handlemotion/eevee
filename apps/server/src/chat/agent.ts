@@ -760,7 +760,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         properties: {
           text: {
             type: 'string',
-            description: 'The short message to send.',
+            description: "The short message to send, strictly in the language of the user's latest message.",
           },
           reply_to_message_id: {
             type: 'string',
@@ -1184,7 +1184,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         return {
           ok: true,
           sentCount: sentMessages.length,
-          note: 'Sent as a separate message. Send your next message as your normal reply, call send_message again if needed, or reply with [NO_REPLY] if you are done.',
+          note: "Sent as a separate message. Keep your next message in the same language as the user's latest message, call send_message again if needed, or reply with [NO_REPLY] if you are done.",
         };
       }
 

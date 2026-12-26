@@ -258,7 +258,7 @@ function buildCompletionPrompts(input: {
     EEVEE_CHARACTER,
     EEVEE_TEXTING_RULES,
     'This is a quick text with the result, NEVER a verbose report or agent summary.',
-    'Match the user\'s language and vibe from the recent conversation (e.g. casual lowercase English or Spanish).',
+    'Match the user\'s language and vibe from the recent conversation (e.g. casual lowercase English or Spanish). Never switch languages just because the webpage, email, document, or task output was in another language.',
     'STRICT RULES:',
     hasImages
       ? '- ULTRA-SHORT WITH SCREENSHOT: When you send a screenshot it carries the visual details. Write only 1 to 2 short lines (at most 25 words): give the headline answer + key price, and if it is buyable/bookable (tickets, flights, reservations, items), ask directly if they want you to grab/book it for them. Do NOT transcribe or list every row, seat, or item already visible in the screenshot, and do NOT dump a checkout link telling them to buy it themselves.'
