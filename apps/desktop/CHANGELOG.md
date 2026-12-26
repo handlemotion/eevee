@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.1](https://github.com/handlemotion/eevee/compare/desktop-v0.18.0...desktop-v0.18.1) (2026-12-26)
+
+
+### Fixes
+
+* **chat:** make messaging and voice durable with persistent outbox and delivery receipts ([c7810ee](https://github.com/handlemotion/eevee/commit/c7810eee2eac6a7a7eb7737d9eb94edd10a8efb2))
+
 ## [0.18.0](https://github.com/handlemotion/eevee/compare/desktop-v0.17.0...desktop-v0.18.0) (2026-12-25)
 
 
