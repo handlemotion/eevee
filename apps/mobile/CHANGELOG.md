@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.5.0](https://github.com/handlemotion/eevee/compare/mobile-v1.4.0...mobile-v1.5.0) (2026-12-26)
+
+
+### Features
+
+* **mobile:** move iOS settings to native sheet drawer and enable two-way swipe to reply ([#127](https://github.com/handlemotion/eevee/issues/127)) ([c8aa467](https://github.com/handlemotion/eevee/commit/c8aa467bad3cad79f3f61ac6f4c5054c20108909))
+* **mobile:** port keyboard-linked composer dock and smooth chat lift ([#130](https://github.com/handlemotion/eevee/issues/130)) ([6835847](https://github.com/handlemotion/eevee/commit/6835847edf0355bf81eda325c36176d2854fb787))
+* **voice:** floating call orb, full-screen drag stage, and composer end-call button ([#133](https://github.com/handlemotion/eevee/issues/133)) ([9433f23](https://github.com/handlemotion/eevee/commit/9433f23fe8464a07bab14135fac2c4d77504fdd6))
+
+
+### Fixes
+
+* **mobile:** smooth iOS blur, tap-and-hold, and reply thread slide animations ([#129](https://github.com/handlemotion/eevee/issues/129)) ([48b175c](https://github.com/handlemotion/eevee/commit/48b175c7302cf43eb83b0ecb70eeb310b7233b6e))
+
 ## [1.4.0](https://github.com/handlemotion/eevee/compare/mobile-v1.3.0...mobile-v1.4.0) (2026-12-26)
 
 
