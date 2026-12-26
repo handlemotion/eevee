@@ -60,8 +60,8 @@ RUN tmp_op="$(mktemp -d)" \
 # Claude Code CLI (primary task engine)
 RUN npm install -g @anthropic-ai/claude-code
 
-# OpenAI Codex CLI & Google Antigravity CLI (optional task engines; avoids downloading on every sign-in)
-RUN npm install -g @openai/codex \
+# OpenAI Codex CLI, Google Antigravity CLI, and Playwright MCP (DOM/CDP browser control over live Chrome)
+RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @openai/codex @playwright/mcp \
   && curl -fsSL https://antigravity.google/cli/install.sh | bash \
   && if [ -f /root/.local/bin/agy ] && [ ! -f /usr/local/bin/agy ]; then \
        install -m 0755 /root/.local/bin/agy /usr/local/bin/agy; \
@@ -97,7 +97,7 @@ RUN chmod 0755 /usr/local/bin/eevee-fly-entrypoint
 
 # Verify every prebuilt CLI and worker artifact is present and executable before shipping the image.
 RUN set -eu; \
-  for bin in node pnpm git gh op rg uv sqlite3 python3 google-chrome Xtigervnc claude codex agy cua-driver; do \
+  for bin in node pnpm git gh op rg uv sqlite3 python3 google-chrome Xtigervnc claude codex agy cua-driver playwright-mcp; do \
     command -v "$bin" >/dev/null 2>&1 || { echo "Missing required binary: $bin" >&2; exit 1; }; \
   done; \
   test -f /app/services/vps-worker/dist/src/index.js; \

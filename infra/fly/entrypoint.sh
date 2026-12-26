@@ -13,9 +13,10 @@ if [ "$(id -u)" -eq 0 ]; then
   find /tmp -maxdepth 1 -name 'eevee-task-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
   find /data/task-sessions -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null || true
   chown -R eevee:eevee /data /home/eevee
-  # Leftovers of a crashed X server would pass for a ready one below.
+  # Leftovers of a crashed X server or Chrome profile lock would block clean startup below.
   X_NUM="${EEVEE_DISPLAY:-:99}"
   rm -f "/tmp/.X11-unix/X${X_NUM#:}" "/tmp/.X11-unix/X${X_NUM#:}-lock" "/tmp/.X${X_NUM#:}-lock"
+  rm -f /data/chrome-config/SingletonLock /data/chrome-config/SingletonSocket /data/chrome-config/SingletonCookie
 
   # Browser access to the screen over `fly proxy`, started by hand when needed.
   cat <<'VNC' >/usr/local/bin/eevee-start-vnc
@@ -105,8 +106,25 @@ if command -v xprop >/dev/null 2>&1 && command -v xdotool >/dev/null 2>&1; then
   WATCHER_PID=$!
 fi
 
+# Start Chrome warm & full-screen with local CDP (127.0.0.1:9222) so Playwright MCP (`browser`) drives
+# the exact visible browser on DISPLAY=:99 at DOM speed instead of slow pixel-by-pixel clicking.
+if command -v google-chrome >/dev/null 2>&1; then
+  google-chrome \
+    --no-first-run \
+    --no-default-browser-check \
+    --disable-dev-shm-usage \
+    --remote-debugging-address=127.0.0.1 \
+    --remote-debugging-port=9222 \
+    --user-data-dir=/home/eevee/.config/google-chrome \
+    --window-position=0,0 \
+    --window-size="${SCREEN_W},${SCREEN_H}" \
+    --start-maximized \
+    about:blank >/tmp/chrome.log 2>&1 &
+  CHROME_PID=$!
+fi
+
 cleanup() {
-  kill "${WATCHER_PID:-}" "${X_PID}" 2>/dev/null || true
+  kill "${CHROME_PID:-}" "${WATCHER_PID:-}" "${X_PID}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
