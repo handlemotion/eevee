@@ -39,6 +39,7 @@ const dark = {
   sendFg: '#141416',
   sendDisabledFg: 'rgba(255,255,255,0.42)',
   link: '#8aabff',
+  replyCount: '#4da3ff',
   authBg: '#0a0a0a',
   authFieldBg: '#171717',
   authFieldBorder: 'rgba(255,255,255,0.1)',
@@ -47,7 +48,7 @@ const dark = {
 export type UiColors = typeof dark;
 
 const light: UiColors = {
-  bg: '#fafafa',
+  bg: '#f4f4f4',
   cardBg: '#ffffff',
   cardBorder: 'rgba(0,0,0,0.075)',
   rowDivider: 'rgba(0,0,0,0.07)',
@@ -58,7 +59,7 @@ const light: UiColors = {
   inputBg: 'rgba(0,0,0,0.055)',
   surfaceElevated: '#ffffff',
   surfaceMuted: '#f0f0f2',
-  backdropBg: 'rgba(250,250,250,0.82)',
+  backdropBg: 'rgba(244,244,244,0.82)',
   text: 'rgba(0,0,0,0.88)',
   ink: '#000000',
   muted: 'rgba(0,0,0,0.52)',
@@ -67,11 +68,11 @@ const light: UiColors = {
   ok: '#28a745',
   warn: '#d97706',
   err: '#d70015',
-  composerBg: '#f0f0f2',
+  composerBg: '#e7e7ea',
   composerBorder: 'rgba(0,0,0,0.08)',
-  userBubble: '#171717',
-  userBubbleText: '#ffffff',
-  eeveeBubble: '#f0f0f2',
+  userBubble: '#ffffff',
+  userBubbleText: '#141416',
+  eeveeBubble: '#e7e7ea',
   eeveeBubbleText: '#141416',
   errorBubble: '#fff0f0',
   receiptRead: 'rgba(0,0,0,0.72)',
@@ -79,6 +80,7 @@ const light: UiColors = {
   sendFg: '#ffffff',
   sendDisabledFg: 'rgba(255,255,255,0.85)',
   link: '#2f5fd6',
+  replyCount: '#0a84ff',
   authBg: '#ffffff',
   authFieldBg: '#ffffff',
   authFieldBorder: '#e8e8e8',
@@ -233,11 +235,11 @@ export function menuPosition(input: {
  * iMessage-style replies: the quote is an outline, and one line of the same stroke and color joins it
  * (or the parent bubble) to the reply. Same side: straight down across `gap`. Other side: down, then
  * around `cornerRadius` into the reply at the height of its first line. `edgeInset` is where the line
- * leaves the parent, on the flat part of the smallest bubble. Its tip is round and stops `endGap` short
- * of the reply. Also holds the swipe-to-reply distances.
+ * leaves the parent, on the flat part of the smallest bubble. A straight line touches both messages; a curved
+ * one has round tips and stops `endGap` short of both. Also holds the swipe-to-reply distances.
  */
 export const REPLY_THREAD = {
-  strokeWidth: 2,
+  strokeWidth: 1.5,
   cornerRadius: 16,
   edgeInset: 18,
   gap: 16,

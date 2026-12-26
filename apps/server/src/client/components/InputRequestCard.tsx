@@ -308,7 +308,7 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
           {statusInFooter ? (
             <>
               <RowDivider />
-              <div className="flex items-center justify-between gap-3 rounded-b-[23px] bg-[var(--card-footer-bg)] py-3.5 pl-5 pr-3.5">
+              <div className="flex items-center justify-between gap-3 rounded-b-[17px] bg-[var(--card-footer-bg)] py-3.5 pl-5 pr-3.5">
                 <div className="flex h-[30px] min-w-0 items-center gap-2 text-[13px] leading-none">
                   {view.chargedCard ? (
                     <>
@@ -330,7 +330,7 @@ export function InputRequestCard({ request, onResolved, onOpenExternal }: InputR
               <form
                 autoComplete="off"
                 onSubmit={(e) => void handleSubmit(e)}
-                className="flex flex-col gap-3 rounded-b-[23px] bg-[var(--card-footer-bg)] py-3.5 pl-5 pr-3.5"
+                className="flex flex-col gap-3 rounded-b-[17px] bg-[var(--card-footer-bg)] py-3.5 pl-5 pr-3.5"
               >
                 {!isSavedCardPayment ? (
                   <div className="flex flex-col gap-2.5">

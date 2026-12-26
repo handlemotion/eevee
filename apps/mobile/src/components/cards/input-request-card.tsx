@@ -271,7 +271,7 @@ export function InputRequestCard({ request }: { request: InputRequestView }) {
                 gap: 8,
                 borderTopWidth: 1,
                 borderTopColor: colors.rowDivider,
-                backgroundColor: scheme === 'light' ? '#fafafa' : 'rgba(255,255,255,0.025)',
+                backgroundColor: scheme === 'light' ? colors.bg : 'rgba(255,255,255,0.025)',
                 marginHorizontal: -CHAT_CARD_PADDING,
                 marginBottom: -CHAT_CARD_PADDING,
                 paddingLeft: CHAT_CARD_PADDING,
