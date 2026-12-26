@@ -56,6 +56,13 @@ RUN tmp_op="$(mktemp -d)" \
 # Claude Code CLI (primary task engine)
 RUN npm install -g @anthropic-ai/claude-code
 
+# OpenAI Codex CLI & Google Antigravity CLI (optional task engines; avoids downloading on every sign-in)
+RUN npm install -g @openai/codex \
+  && curl -fsSL https://antigravity.google/cli/install.sh | bash \
+  && if [ -f /root/.local/bin/agy ] && [ ! -f /usr/local/bin/agy ]; then \
+       install -m 0755 /root/.local/bin/agy /usr/local/bin/agy; \
+     fi
+
 # cua-driver (computer-use MCP server)
 RUN tmp_cua="$(mktemp)" \
   && curl -fsSL https://cua.ai/driver/install.sh -o "$tmp_cua" \

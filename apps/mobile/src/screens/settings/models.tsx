@@ -159,13 +159,14 @@ function Content({ overview: { settings, claude, codex, antigravity, billing } }
   }) => {
     const { name, status, check } = options;
     const signingIn = !status?.connected && status?.state === 'signing_in';
-    const tone: Tone = status?.connected ? 'ok' : signingIn ? 'warn' : 'idle';
+    const starting = !status?.connected && !signingIn && busy === name && name !== 'Claude Code';
+    const tone: Tone = status?.connected ? 'ok' : signingIn || starting ? 'warn' : 'idle';
     return (
       <Row
         title={name}
-        subtitle={options.detail}
+        subtitle={starting ? 'Starting sign-in machine… (~1 min)' : options.detail}
         tone={tone}
-        toneLabel={status?.connected ? 'Connected' : signingIn ? 'Signing in' : 'Not connected'}
+        toneLabel={status?.connected ? 'Connected' : signingIn || starting ? 'Signing in' : 'Not connected'}
         icon={<Favicon url={options.site} name={name} />}
         trailing={
           status?.connected ? (
