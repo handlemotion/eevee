@@ -2,8 +2,8 @@ import { messageCopyText, toReplyTo } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
 import { useCallback, useEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { ActivityIndicator, FlatList, View, type ScrollView, type ScrollViewProps, type TextInput } from 'react-native';
-import { KeyboardChatScrollView, KeyboardController, KeyboardStickyView } from 'react-native-keyboard-controller';
-import Animated, { Easing, FadeIn, FadeOut, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { KeyboardChatScrollView, KeyboardController } from 'react-native-keyboard-controller';
+import Animated, { FadeIn, FadeOut, ReduceMotion, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MessageBubble, ReplyThreadContext, TimelineRowView } from '@/components/bubbles';
 import { PausedTaskCard } from '@/components/cards/paused-task-card';
@@ -11,6 +11,7 @@ import { FocusBackdrop, type BackdropMode } from '@/components/focus-backdrop';
 import { GlassSurface } from '@/components/glass';
 import { HEADER, HEADER_BUTTON, HeaderButton } from '@/components/header';
 import { ArrowDownIcon, CallIcon } from '@/components/icons';
+import { KeyboardDock, useKeyboardDock, useSettledHeight } from '@/components/keyboard-dock';
 import { Avatar, Notice, Txt } from '@/components/kit';
 import { HoldMessageContext, MessageMenu, type HeldMessage } from '@/components/message-menu';
 import { Orb } from '@/components/orb';
@@ -21,14 +22,11 @@ import { useAccount, useChat } from '@/providers/eevee';
 import { useSettings } from '@/providers/settings';
 import { useTheme } from '@/theme';
 import { buildTimeline, toRows, type TimelineRow } from '@/utils/chat-timeline';
-import { subscribePhotoTrayHeight } from '@/utils/pick-images';
+import { COMPOSER_GAP, dockTargetLift, restingInset } from '@/utils/keyboard-dock';
 import { taskStatus } from '@/utils/tasks';
 import { TopEdgeBlur } from '../../../modules/eevee-blur';
 import { CallControls } from './call-controls';
 import { Composer } from './composer';
-
-/** Gap between the composer and the keyboard, or the bottom of the screen. */
-const GAP = 8;
 
 export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { colors } = useTheme();
@@ -37,7 +35,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { user, tasks, inputs, connections } = useAccount();
   const { overview } = useSettings();
   const list = useRef<FlatList<TimelineRow>>(null);
-  const [footerHeight, setFooterHeight] = useState(70 + insets.bottom);
+  const { height: footerHeight, onLayout: onFooterLayout } = useSettledHeight(70 + insets.bottom);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [activeThread, setActiveThread] = useState<ActiveReplyThread | null>(null);
   const [held, setHeld] = useState<HeldMessage | null>(null);
@@ -71,25 +69,16 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
     (t) => taskStatus(t) === 'paused' && t.pauseKind !== 'action' && !askedTaskIds.has(t.id),
   );
   const isEmpty = chat.load.status === 'ready' && rows.length === 0 && paused.length === 0;
-  const bottomInset = Math.max(insets.bottom, GAP);
-  const trayLift = useSharedValue(0);
+  const bottomInset = Math.max(insets.bottom, COMPOSER_GAP);
+  const rest = restingInset(bottomInset, COMPOSER_GAP);
+  const dock = useKeyboardDock(rest);
 
-  useEffect(() => {
-    return subscribePhotoTrayHeight((trayHeight, duration) => {
-      const lift = Math.max(0, trayHeight - (bottomInset - GAP));
-      trayLift.set(withTiming(lift, { duration, easing: Easing.bezier(0.22, 1, 0.36, 1) }));
-    });
-  }, [bottomInset, trayLift]);
-
-  const trayLiftStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: -trayLift.get() }],
-  }));
-
-  /** With the keyboard open the list's end sits above it, at a negative offset. */
+  /** With the keyboard or photo tray open the list's end sits above it, at a negative offset. */
   const scrollToEnd = () => {
     setAtEnd(true);
-    const keyboard = KeyboardController.isVisible() ? KeyboardController.state().height - (bottomInset - GAP) : 0;
-    list.current?.scrollToOffset({ offset: -Math.max(0, keyboard), animated: true });
+    const keyboard = KeyboardController.isVisible() ? KeyboardController.state().height : 0;
+    const lift = dockTargetLift(keyboard, dock.trayTargetRef.current, rest);
+    list.current?.scrollToOffset({ offset: -lift, animated: true });
   };
 
   const closeMenu = () => {
@@ -108,7 +97,12 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
           keyExtractor={(row) => row.item.id}
           renderItem={({ item }) => <TimelineRowView row={item} freshAfter={mountedAt} />}
           renderScrollComponent={(props) => (
-            <ChatScrollView {...props} offset={bottomInset - GAP} onEndVisible={setAtEnd} />
+            <ChatScrollView
+              {...props}
+              offset={rest}
+              extraContentPadding={dock.extraContentPadding}
+              onEndVisible={setAtEnd}
+            />
           )}
           ListHeaderComponent={
             paused.length > 0 ? (
@@ -208,30 +202,17 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         </PressableScale>
       </View>
 
-      <KeyboardStickyView
-        offset={{ closed: 0, opened: bottomInset - GAP }}
-        style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }}
-        pointerEvents="box-none"
-      >
-        <Animated.View
-          pointerEvents="box-none"
-          onLayout={(e) => setFooterHeight(e.nativeEvent.layout.height)}
-          style={[
-            {
-              paddingHorizontal: 10,
-              paddingTop: 14,
-              paddingBottom: bottomInset,
-              experimental_backgroundImage: `linear-gradient(to bottom, ${colors.bgClear}, ${colors.bg} 40%)`,
-            },
-            trayLiftStyle,
-          ]}
-        >
-          {!atEnd && !call.active ? (
+      <KeyboardDock
+        controller={dock}
+        paddingBottom={bottomInset}
+        onLayout={onFooterLayout}
+        above={
+          !atEnd && !call.active ? (
             <Animated.View
               entering={FadeIn.duration(150).reduceMotion(ReduceMotion.System)}
               exiting={FadeOut.duration(120).reduceMotion(ReduceMotion.System)}
               pointerEvents="box-none"
-              style={{ position: 'absolute', top: -30, left: 0, right: 0, alignItems: 'center' }}
+              style={{ alignItems: 'center', marginBottom: 10 }}
             >
               <PressableScale
                 onPress={scrollToEnd}
@@ -254,19 +235,20 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
                 </GlassSurface>
               </PressableScale>
             </Animated.View>
-          ) : null}
-          {call.active ? (
-            <CallControls phase={call.phase} muted={call.muted} onToggleMute={call.toggleMute} onEnd={call.end} />
-          ) : null}
-          <Composer
-            inputRef={input}
-            onSend={(text, attachments) => {
-              chat.send(text, attachments);
-              scrollToEnd();
-            }}
-          />
-        </Animated.View>
-      </KeyboardStickyView>
+          ) : null
+        }
+      >
+        {call.active ? (
+          <CallControls phase={call.phase} muted={call.muted} onToggleMute={call.toggleMute} onEnd={call.end} />
+        ) : null}
+        <Composer
+          inputRef={input}
+          onSend={(text, attachments) => {
+            chat.send(text, attachments);
+            scrollToEnd();
+          }}
+        />
+      </KeyboardDock>
 
       <FocusBackdrop active={backdropActive} mode={backdropMode} />
 
@@ -324,6 +306,14 @@ function TopFade({ height }: { height: number }) {
   );
 }
 
-function ChatScrollView({ ref, ...props }: ScrollViewProps & { ref?: Ref<ComponentRef<typeof ScrollView>>; offset: number; onEndVisible: (visible: boolean) => void }) {
+function ChatScrollView({
+  ref,
+  ...props
+}: ScrollViewProps & {
+  ref?: Ref<ComponentRef<typeof ScrollView>>;
+  offset: number;
+  extraContentPadding?: SharedValue<number>;
+  onEndVisible: (visible: boolean) => void;
+}) {
   return <KeyboardChatScrollView ref={ref} inverted keyboardLiftBehavior="always" {...props} />;
 }
