@@ -154,9 +154,9 @@
     --user-avatar-bg: #ffffff;
     --user-bubble: #ffffff;
     --user-bubble-fg: #141416;
-    --dork-bubble: rgba(20, 20, 24, 0.075);
-    --dork-bubble-fill: transparent;
-    --dork-bubble-backdrop: brightness(0.93) saturate(1.3);
+    --dork-bubble: rgba(20, 20, 24, 0.11);
+    --dork-bubble-fill: var(--dork-bubble);
+    --dork-bubble-backdrop: blur(12px) saturate(1.15);
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
     --receipt-read: rgba(0, 0, 0, 0.72);
@@ -238,9 +238,9 @@
   --user-avatar-bg: #ffffff;
   --user-bubble: #ffffff;
   --user-bubble-fg: #141416;
-  --dork-bubble: rgba(20, 20, 24, 0.075);
-  --dork-bubble-fill: transparent;
-  --dork-bubble-backdrop: brightness(0.93) saturate(1.3);
+  --dork-bubble: rgba(20, 20, 24, 0.11);
+  --dork-bubble-fill: var(--dork-bubble);
+  --dork-bubble-backdrop: blur(12px) saturate(1.15);
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
   --receipt-read: rgba(0, 0, 0, 0.72);

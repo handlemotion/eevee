@@ -43,10 +43,8 @@ export function Composer({
   const { height: windowHeight } = useWindowDimensions();
   const toast = useToast();
   const [text, setText] = useState('');
-  const [inputHeight, setInputHeight] = useState(MIN_INPUT_HEIGHT);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
-  const textRef = useRef('');
   const localInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const maxHeight = Math.min(
     COMPOSER_MAX_HEIGHT.phone,
@@ -64,12 +62,6 @@ export function Composer({
     },
     [inputRef],
   );
-
-  const handleChangeText = (next: string) => {
-    textRef.current = next;
-    setText(next);
-    if (next === '') setInputHeight(MIN_INPUT_HEIGHT);
-  };
 
   const attach = async (source: 'library' | 'camera') => {
     const left = MAX_ATTACHMENTS - attachments.length;
@@ -115,10 +107,8 @@ export function Composer({
     closePhotoTray();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     onSend(text, attachments);
-    textRef.current = '';
     setText('');
     setAttachments([]);
-    setInputHeight(MIN_INPUT_HEIGHT);
     // Clear UIKit's text storage and scroll offset directly so a grown UITextView always snaps back to one line.
     localInputRef.current?.clear();
   };
@@ -238,23 +228,13 @@ export function Composer({
           ref={setInputRef}
           autoFocus={autoFocus}
           multiline
-          scrollEnabled={inputHeight >= maxHeight}
           value={text}
-          onChangeText={handleChangeText}
-          onContentSizeChange={(e) => {
-            if (textRef.current === '') {
-              setInputHeight(MIN_INPUT_HEIGHT);
-              return;
-            }
-            const next = Math.ceil(e.nativeEvent.contentSize.height);
-            setInputHeight(Math.min(maxHeight, Math.max(MIN_INPUT_HEIGHT, next)));
-          }}
+          onChangeText={setText}
           placeholder={placeholder}
           accessibilityLabel={placeholder}
           placeholderTextColor={colors.muted}
           selectionColor={colors.link}
           style={{
-            height: inputHeight,
             minHeight: MIN_INPUT_HEIGHT,
             maxHeight,
             paddingHorizontal: 16,
