@@ -66,7 +66,6 @@ export function ReplyThreadOverlay({
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [closing, setClosing] = useState(false);
-  const backdropRef = useRef<HTMLDivElement | null>(null);
   const veilRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
@@ -84,6 +83,10 @@ export function ReplyThreadOverlay({
     return [rootEntry, ...replies];
   }, [entries, thread.root]);
 
+  /** Direct visual children of a message wrapper (never animate the wrapper itself, or it creates a backdrop root that hides light-mode optical glass bubbles). */
+  const messageTargets = (el: HTMLDivElement) =>
+    Array.from(el.children).filter((child): child is HTMLElement => child instanceof HTMLElement);
+
   const dismiss = useCallback(() => {
     if (closing) return;
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -92,10 +95,14 @@ export function ReplyThreadOverlay({
       return;
     }
     setClosing(true);
-    const anim = backdropRef.current?.animate([{ opacity: 1 }, { opacity: 0 }], {
-      duration: 220,
-      easing: EASE_OUT,
-      fill: 'forwards',
+    const timing: KeyframeAnimationOptions = { duration: 220, easing: EASE_OUT, fill: 'forwards' };
+    const anim = veilRef.current?.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+    closeBtnRef.current?.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+    composerRef.current?.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+    msgRefs.current.forEach((el) => {
+      messageTargets(el).forEach((child) => {
+        child.animate([{ opacity: 1 }, { opacity: 0 }], timing);
+      });
     });
     if (anim) {
       anim.onfinish = () => onClose();
@@ -114,17 +121,14 @@ export function ReplyThreadOverlay({
 
   // iOS-style shared-element FLIP entry: the clicked message glides from its main-chat position
   // into its new thread spot while the other messages and composer smoothly settle around it.
+  // Animate `veilRef` opacity only (keeping blur fixed) and animate each bubble element directly
+  // rather than its parent wrapper so no ancestor establishes a backdrop root that clears
+  // light-mode `backdrop-filter` bubble fills during the transition.
   useLayoutEffect(() => {
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (reduced) return;
 
-    veilRef.current?.animate(
-      [
-        { opacity: 0, backdropFilter: 'blur(0px)' },
-        { opacity: 1, backdropFilter: 'blur(18px)' },
-      ],
-      { duration: 360, easing: EASE_OUT },
-    );
+    veilRef.current?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 360, easing: EASE_OUT });
     closeBtnRef.current?.animate(
       [
         { opacity: 0, transform: 'scale(0.82)' },
@@ -147,26 +151,31 @@ export function ReplyThreadOverlay({
     messages.forEach((m, idx) => {
       const el = msgRefs.current.get(m.id);
       if (!el) return;
+      const targets = messageTargets(el);
       if (sourceRect && m.id === sourceId) {
         const bubble = el.querySelector<HTMLElement>('[data-thread-bubble]') ?? el;
         const targetRect = bubble.getBoundingClientRect();
         const dy = sourceRect.top - targetRect.top;
-        el.animate(
-          [
-            { transform: `translate3d(0, ${dy}px, 0)` },
-            { transform: 'translate3d(0, 0, 0)' },
-          ],
-          { duration: 340, easing: EASE_OUT },
-        );
+        targets.forEach((child) => {
+          child.animate(
+            [
+              { transform: `translate3d(0, ${dy}px, 0)` },
+              { transform: 'translate3d(0, 0, 0)' },
+            ],
+            { duration: 340, easing: EASE_OUT },
+          );
+        });
       } else {
         const direction = sourceIdx !== -1 && idx < sourceIdx ? -14 : 14;
-        el.animate(
-          [
-            { opacity: 0, transform: `translate3d(0, ${direction}px, 0) scale(0.98)` },
-            { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
-          ],
-          { duration: 300, easing: EASE_OUT },
-        );
+        targets.forEach((child) => {
+          child.animate(
+            [
+              { opacity: 0, transform: `translate3d(0, ${direction}px, 0) scale(0.98)` },
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+            ],
+            { duration: 300, easing: EASE_OUT },
+          );
+        });
       }
     });
     // Only run on mount for the opened thread.
@@ -215,7 +224,6 @@ export function ReplyThreadOverlay({
 
   return createPortal(
     <div
-      ref={backdropRef}
       role="dialog"
       aria-modal="true"
       aria-label="Reply thread"
