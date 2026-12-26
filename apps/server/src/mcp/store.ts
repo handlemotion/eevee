@@ -1539,20 +1539,22 @@ export async function buildTaskMcpConfig(
 }
 
 /**
- * Ensures cloud sandbox `mcp_config.json` exposes Boat's preinstalled
- * `cua-driver mcp` server as `computer`, without overriding an explicit user entry.
+ * Ensures cloud sandbox `mcp_config.json` exposes Playwright MCP (`browser`, attached over local CDP
+ * to the visible Chrome on DISPLAY=:99) and `cua-driver mcp` (`computer`), without overriding explicit user entries.
  */
 export function withSandboxComputerMcp(config: TaskMcpConfig): TaskMcpConfig {
-  if ('computer' in config.mcpServers) {
-    return config;
+  const mcpServers = { ...config.mcpServers };
+  if (!('browser' in mcpServers)) {
+    mcpServers.browser = {
+      command: 'playwright-mcp',
+      args: ['--cdp-endpoint', 'http://127.0.0.1:9222'],
+    };
   }
-  return {
-    mcpServers: {
-      computer: {
-        command: 'cua-driver',
-        args: ['mcp'],
-      },
-      ...config.mcpServers,
-    },
-  };
+  if (!('computer' in mcpServers)) {
+    mcpServers.computer = {
+      command: 'cua-driver',
+      args: ['mcp'],
+    };
+  }
+  return { mcpServers };
 }

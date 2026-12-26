@@ -207,7 +207,9 @@ export function buildCloudTaskPrompt(opts: {
   const interactiveSection = buildSecureInputsAndPausePromptSection(opts.inputNames ?? []);
   const machineHint =
     '\n\nEnvironment (Eevee\'s Machine):\n' +
-    '- You are running on a persistent Linux machine (`DISPLAY=:99`) with Google Chrome (persistent cookies/profile), `git`, `gh`, `op`, `rg`, `uv`, `sqlite3`, `node`/`pnpm`, and `cua-driver` exposed as the `computer` MCP server for real browser/GUI interaction.\n' +
+    '- You are running on a persistent Linux machine (`DISPLAY=:99`) with Google Chrome already open (persistent cookies/profile, CDP on `http://127.0.0.1:9222`), `git`, `gh`, `op`, `rg`, `uv`, `sqlite3`, `node`/`pnpm`, and two local MCP servers:\n' +
+    '  - **`browser` (Playwright MCP over CDP — USE THIS FIRST for all web tasks):** navigates, reads DOM/accessibility snapshots, clicks/fills by element ref, and extracts prices/direct product URLs in seconds while driving the exact visible Chrome window on screen. Always prefer `browser` over taking repeated full-screen screenshots.\n' +
+    '  - **`computer` (`cua-driver` — fallback only):** use for OS/desktop dialogs, non-browser/canvas apps, CAPTCHAs, or capturing visual screenshots.\n' +
     '- Persistent files and cloned repos live in your working directory (`/data/workspace` or `~/eevee-workspace`). Any user-level tools or packages you install (`npm i -g`, `uv tool install`, `pip install --user`, or binaries in `~/.local/bin`) persist under `/data/local` across sleeps and image updates. Always verify builds/tests pass before finishing code or setup changes.\n' +
     '- The user watches this screen live, and it freezes on its last frame when you finish. Leave Chrome open and in front on the page that shows the outcome, scrolled to it with popups dismissed (do not close the tab/browser), so if the user replies to buy, book, or continue, this exact task can re-wake right on the same page without starting over.' +
     (opts.accountEmail
@@ -331,9 +333,11 @@ export async function buildCloudWorkerTaskPayload(
         : accountSettings.agyModel || env.AGY_MODEL?.trim() || null);
 
   const mcpConfig = withSandboxComputerMcp(taskMcp.config);
-  const mcpServerNames = taskMcp.serverNames.includes('computer')
-    ? taskMcp.serverNames
-    : ['computer', ...taskMcp.serverNames];
+  const mcpServerNames = [
+    ...(taskMcp.serverNames.includes('browser') ? [] : ['browser']),
+    ...(taskMcp.serverNames.includes('computer') ? [] : ['computer']),
+    ...taskMcp.serverNames,
+  ];
 
   const workerEnv: Record<string, string> = {};
   if (runner === 'claude' && claudeToken) {
