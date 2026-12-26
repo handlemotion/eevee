@@ -119,10 +119,13 @@ interface FlyMachineListItem {
   id?: string;
   region?: string;
   state?: string;
+  updated_at?: string;
+  created_at?: string;
   config?: {
     image?: string;
     mounts?: Array<{ volume?: string; path?: string }>;
     metadata?: Record<string, string>;
+    [key: string]: unknown;
   };
 }
 
@@ -165,7 +168,7 @@ function findExistingUserMachine(
   return null;
 }
 
-async function resolveWorkerImage(
+export async function resolveWorkerImage(
   env: Env,
   appName: string,
   apiToken: string,
@@ -176,12 +179,99 @@ async function resolveWorkerImage(
   if (explicit) return explicit;
 
   const list = prefetchedMachines ?? (await listAppMachines(env, appName, apiToken, fetchImpl));
-  for (const item of list) {
-    if (typeof item?.config?.image === 'string' && item.config.image.trim()) {
-      return item.config.image.trim();
+  const withImage = list.filter(
+    (item) =>
+      item &&
+      item.state !== 'destroyed' &&
+      item.state !== 'destroying' &&
+      typeof item.config?.image === 'string' &&
+      item.config.image.trim().length > 0,
+  );
+  if (withImage.length === 0) return null;
+
+  const tsOf = (item: FlyMachineListItem) => {
+    const raw = item.updated_at || item.created_at || '';
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  // Prefer the platform app machine updated by `fly deploy` over older per-user or ephemeral sign-in machines.
+  const platformMachines = withImage.filter((item) => {
+    const meta = item.config?.metadata;
+    if (meta?.managed_by === 'eevee-saas') return false;
+    if (meta?.purpose === 'codex-sign-in' || meta?.purpose === 'agy-sign-in') return false;
+    return true;
+  });
+
+  const candidates = (platformMachines.length > 0 ? platformMachines : withImage).sort((a, b) => tsOf(b) - tsOf(a));
+  return candidates[0]?.config?.image?.trim() || null;
+}
+
+/**
+ * Upgrades a stopped per-user Fly Machine to the latest deployed worker image before waking it,
+ * preserving its persistent `/data` volume and env. Never touches a `started` machine so active tasks
+ * are never interrupted.
+ */
+export async function upgradeStoppedUserFlyMachineIfNeeded(
+  env: Env,
+  record: UserMachineRecord,
+  fetchImpl?: typeof fetch,
+): Promise<{ upgraded: boolean; image?: string }> {
+  const apiToken = env.FLY_API_TOKEN?.trim() || '';
+  const appName = (record.appName || env.FLY_APP_NAME || '').trim();
+  if (!apiToken || !appName || !record.machineId) return { upgraded: false };
+
+  const latestImage = await resolveWorkerImage(env, appName, apiToken, fetchImpl);
+  if (!latestImage || latestImage === record.image) return { upgraded: false };
+
+  const base = flyApiBase(env);
+  const machineUrl = `${base}/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(record.machineId)}`;
+
+  try {
+    const getRes = await invokeFetch(fetchImpl, machineUrl, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${apiToken}` },
+    });
+    if (!getRes.ok) return { upgraded: false };
+    const machine = (await getRes.json().catch(() => null)) as FlyMachineListItem | null;
+    if (!machine?.config) return { upgraded: false };
+
+    // Only upgrade while stopped/created — never restart a machine that is actively running a task.
+    if (machine.state !== 'stopped' && machine.state !== 'created') {
+      return { upgraded: false };
     }
+    if (machine.config.image === latestImage) {
+      await env.DB.prepare('update user_machines set image = ?, updated_at = ? where user_id = ?')
+        .bind(latestImage, Date.now(), record.userId)
+        .run()
+        .catch(() => {});
+      return { upgraded: false, image: latestImage };
+    }
+
+    const updateRes = await invokeFetch(fetchImpl, machineUrl, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${apiToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        config: {
+          ...machine.config,
+          image: latestImage,
+        },
+      }),
+    });
+    if (!updateRes.ok) return { upgraded: false };
+
+    const now = Date.now();
+    await env.DB.prepare('update user_machines set image = ?, last_woken_at = ?, updated_at = ? where user_id = ?')
+      .bind(latestImage, now, now, record.userId)
+      .run()
+      .catch(() => {});
+    return { upgraded: true, image: latestImage };
+  } catch {
+    return { upgraded: false };
   }
-  return null;
 }
 
 async function releaseProvisionClaim(db: D1Database, userId: string, reason?: string): Promise<void> {

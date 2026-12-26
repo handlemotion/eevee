@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Env } from '../src/env.js';
-import { createFlyEphemeralClient } from '../src/tasks/fly-machines.js';
+import {
+  createFlyEphemeralClient,
+  resolveWorkerImage,
+  upgradeStoppedUserFlyMachineIfNeeded,
+  type UserMachineRecord,
+} from '../src/tasks/fly-machines.js';
 
 test('createFlyEphemeralClient returns null when Fly is not configured', async () => {
   const client = await createFlyEphemeralClient({} as Env);
@@ -119,4 +124,94 @@ test('FlyEphemeralClient invokes globalThis.fetch with globalThis receiver', asy
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('resolveWorkerImage prefers the newest platform machine over older user machines', async () => {
+  const mockFetch = (async () =>
+    new Response(
+      JSON.stringify([
+        {
+          id: 'user-mach-1',
+          state: 'stopped',
+          updated_at: '2026-12-26T20:00:00Z',
+          config: { image: 'registry.fly.io/eevee-worker:old-user', metadata: { managed_by: 'eevee-saas' } },
+        },
+        {
+          id: 'platform-mach-1',
+          state: 'stopped',
+          updated_at: '2026-12-26T22:00:00Z',
+          config: { image: 'registry.fly.io/eevee-worker:newest-platform', metadata: {} },
+        },
+      ]),
+      { status: 200 },
+    )) as unknown as typeof fetch;
+
+  const image = await resolveWorkerImage({} as Env, 'eevee-worker', 'fly-token', mockFetch);
+  assert.equal(image, 'registry.fly.io/eevee-worker:newest-platform');
+});
+
+test('upgradeStoppedUserFlyMachineIfNeeded updates stopped machines and skips running machines', async () => {
+  let machineState: 'stopped' | 'started' = 'stopped';
+  const updates: Array<{ config?: { image?: string; env?: Record<string, string> } }> = [];
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (method === 'GET' && url.endsWith('/apps/eevee-worker/machines')) {
+      return new Response(
+        JSON.stringify([{ id: 'plat', state: 'stopped', config: { image: 'registry.fly.io/eevee-worker:v2' } }]),
+        { status: 200 },
+      );
+    }
+    if (method === 'GET' && url.endsWith('/apps/eevee-worker/machines/mach_u1')) {
+      return new Response(
+        JSON.stringify({
+          id: 'mach_u1',
+          state: machineState,
+          config: { image: 'registry.fly.io/eevee-worker:v1', env: { EEVEE_TOKEN: 'keep-me' } },
+        }),
+        { status: 200 },
+      );
+    }
+    if (method === 'POST' && url.endsWith('/apps/eevee-worker/machines/mach_u1')) {
+      updates.push(JSON.parse(String(init?.body ?? '{}')));
+      return new Response(JSON.stringify({ id: 'mach_u1' }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const db = {
+    prepare: () => ({ bind: () => ({ run: async () => ({ success: true }) }) }),
+  } as unknown as D1Database;
+
+  const env = { DB: db, FLY_API_TOKEN: 'fly-token', FLY_APP_NAME: 'eevee-worker' } as Env;
+  const record: UserMachineRecord = {
+    userId: 'u1',
+    provider: 'fly',
+    appName: 'eevee-worker',
+    machineId: 'mach_u1',
+    volumeId: 'vol_1',
+    region: 'iad',
+    image: 'registry.fly.io/eevee-worker:v1',
+    workerSessionId: 'ws_1',
+    status: 'ready',
+    lastWokenAt: null,
+    lastError: null,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+
+  // Running machine must never be interrupted.
+  machineState = 'started';
+  const skipped = await upgradeStoppedUserFlyMachineIfNeeded(env, record, mockFetch);
+  assert.equal(skipped.upgraded, false);
+  assert.equal(updates.length, 0);
+
+  // Stopped machine upgrades in place while preserving env/volume.
+  machineState = 'stopped';
+  const upgraded = await upgradeStoppedUserFlyMachineIfNeeded(env, record, mockFetch);
+  assert.equal(upgraded.upgraded, true);
+  assert.equal(upgraded.image, 'registry.fly.io/eevee-worker:v2');
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0]?.config?.image, 'registry.fly.io/eevee-worker:v2');
+  assert.equal(updates[0]?.config?.env?.EEVEE_TOKEN, 'keep-me');
 });
