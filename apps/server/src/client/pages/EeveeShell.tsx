@@ -2589,7 +2589,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
           {/* Chat view */}
           {activeSection === 'chat' ? (
-            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div className="relative flex min-h-0 flex-1 flex-col [background:var(--chat-backdrop)_bottom/100%_100dvh_no-repeat]">
               <div ref={topFadeRef} className="chat-top-fade" aria-hidden="true">
                 <FadeLayers />
               </div>

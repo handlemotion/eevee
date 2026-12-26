@@ -124,7 +124,7 @@ export function UserAvatar({
   return (
     <span
       aria-hidden="true"
-      className={`inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 select-none font-medium text-[var(--ink)] bg-[var(--user-avatar-bg)] ${sizeClass} ${className}`}
+      className={`inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 select-none font-medium text-[var(--ink)] bg-[var(--btn-bg)] ${sizeClass} ${className}`}
     >
       {hasImage ? (
         <img

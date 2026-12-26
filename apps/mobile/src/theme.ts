@@ -20,8 +20,9 @@ const light: Colors = {
   ...UI_COLORS.light,
   bgClear: 'rgba(244,244,244,0)',
   dangerBg: '#ff4b41',
-  userAvatarBg: '#e6e6e8',
-  sendDisabledBg: '#b5b5ba',
+  userAvatarBg: '#ffffff',
+  sendDisabledBg: '#ffffff',
+  sendDisabledFg: 'rgba(0,0,0,0.28)',
   shadow: '0 6px 24px rgba(0,0,0,0.12)',
 };
 

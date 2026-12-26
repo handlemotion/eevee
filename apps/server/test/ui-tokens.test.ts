@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { CHAT_MOTION, TASK_PILL, TASK_SHIMMER, UI_COLORS, VOICE_CALL_UI, type UiColors } from '@eevee/shared';
+import { CHAT_MOTION, TASK_PILL, TASK_SHIMMER, UI_COLORS, VOICE_CALL_UI, chatBackdropGradient, type UiColors } from '@eevee/shared';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const web = read('../src/client/styles.css');
@@ -42,6 +42,13 @@ test('web colors match the shared ones the iPhone app uses', () => {
     for (const key of Object.keys(colors) as (keyof UiColors)[]) {
       assert.equal(vars.get(cssName(key)), squash(colors[key]), `--${cssName(key)} in ${selector}`);
     }
+  }
+});
+
+test('the chat backdrop matches the shared one', () => {
+  for (const [selector, colors] of RULES) {
+    const scheme = colors === UI_COLORS.dark ? 'dark' : 'light';
+    assert.equal(variables(web, selector).get('chat-backdrop'), squash(chatBackdropGradient(scheme)), selector);
   }
 });
 

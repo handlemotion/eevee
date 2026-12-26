@@ -69,7 +69,7 @@ export function AppNav({
             inChat ? 'hover:opacity-90' : 'ring-2 ring-[var(--composer-border-focus)]'
           }`}
         >
-          <UserAvatar src={user?.image} name={user?.name} email={user?.email} size="xs" className="!h-8 !w-8 !text-[13px]" />
+          <UserAvatar src={user?.image} name={user?.name} email={user?.email} size="xs" className="!h-8 !w-8 !bg-[var(--user-avatar-bg)] !text-[13px]" />
         </span>
         {connectionsAttention && inChat ? (
           <span

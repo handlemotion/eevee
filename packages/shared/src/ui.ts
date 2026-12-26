@@ -31,7 +31,7 @@ const dark = {
   composerBorder: 'rgba(255,255,255,0.08)',
   userBubble: '#ededf0',
   userBubbleText: '#141416',
-  eeveeBubble: '#2c2c31',
+  eeveeBubble: 'rgba(255,255,255,0.11)',
   eeveeBubbleText: 'rgba(255,255,255,0.92)',
   errorBubble: 'rgba(255,69,58,0.14)',
   receiptRead: 'rgba(255,255,255,0.78)',
@@ -68,11 +68,11 @@ const light: UiColors = {
   ok: '#28a745',
   warn: '#d97706',
   err: '#d70015',
-  composerBg: '#e7e7ea',
+  composerBg: '#ffffff',
   composerBorder: 'rgba(0,0,0,0.08)',
   userBubble: '#ffffff',
   userBubbleText: '#141416',
-  eeveeBubble: '#e7e7ea',
+  eeveeBubble: 'rgba(20,20,24,0.075)',
   eeveeBubbleText: '#141416',
   errorBubble: '#fff0f0',
   receiptRead: 'rgba(0,0,0,0.72)',
@@ -87,6 +87,58 @@ const light: UiColors = {
 };
 
 export const UI_COLORS = { dark, light } as const;
+
+/**
+ * What the chat sits on: the plain background, then the orb's light blue, then its orange, softened, toward the composer. `at` is the distance
+ * down the window (0 to 1). Only the chat has it; Settings stays plain. The web's copy is `--chat-backdrop`.
+ */
+const CHAT_BACKDROP = {
+  light: [
+    { at: 0.36, color: light.bg },
+    { at: 0.48, color: '#eef1f2' },
+    { at: 0.56, color: '#e6eff3' },
+    { at: 0.65, color: '#f2ece6' },
+    { at: 0.76, color: '#f9e1d2' },
+    { at: 0.88, color: '#fccbb2' },
+    { at: 1, color: '#f8b59c' },
+  ],
+  dark: [
+    { at: 0.36, color: dark.bg },
+    { at: 0.48, color: '#1c1f22' },
+    { at: 0.56, color: '#1c2328' },
+    { at: 0.65, color: '#242223' },
+    { at: 0.76, color: '#2f2321' },
+    { at: 0.88, color: '#3b241f' },
+    { at: 1, color: '#472820' },
+  ],
+} as const;
+
+const CHAT_BACKDROP_ARCH = {
+  light: 'radial-gradient(120% 55% at 50% 0%, #f4f4f4 0%, rgba(244,244,244,0.85) 55%, rgba(244,244,244,0) 100%)',
+  dark: 'radial-gradient(120% 55% at 50% 0%, #1c1c1f 0%, rgba(28,28,31,0.85) 55%, rgba(28,28,31,0) 100%)',
+} as const;
+
+/** The chat's background as a CSS gradient, which React Native reads too. */
+export function chatBackdropGradient(scheme: keyof typeof CHAT_BACKDROP): string {
+  const linear = `linear-gradient(to bottom, ${CHAT_BACKDROP[scheme].map((s) => `${s.color} ${Math.round(s.at * 100)}%`).join(', ')})`;
+  return `${CHAT_BACKDROP_ARCH[scheme]}, ${linear}`;
+}
+
+/** The backdrop's color at one height, as "r,g,b", so a fade over the chat can melt into it. */
+export function chatBackdropRgb(scheme: keyof typeof CHAT_BACKDROP, at: number): string {
+  const stops = CHAT_BACKDROP[scheme];
+  const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const next = stops.findIndex((s) => s.at >= at);
+  if (next === 0) return channels(stops[0].color).join(',');
+  if (next === -1) return channels(stops[stops.length - 1]!.color).join(',');
+  const from = stops[next - 1]!;
+  const to = stops[next]!;
+  const mix = (at - from.at) / (to.at - from.at);
+  const end = channels(to.color);
+  return channels(from.color)
+    .map((c, i) => Math.round(c + (end[i]! - c) * mix))
+    .join(',');
+}
 
 /** Message text is a step larger on the phone, which is read at arm's length and has no zoom. */
 export const MESSAGE_TEXT = {
