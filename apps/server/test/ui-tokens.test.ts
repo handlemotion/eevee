@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { TASK_PILL, TASK_SHIMMER, UI_COLORS, type UiColors } from '@eevee/shared';
+import { TASK_PILL, TASK_SHIMMER, UI_COLORS, VOICE_CALL_UI, type UiColors } from '@eevee/shared';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const web = read('../src/client/styles.css');
@@ -72,4 +72,9 @@ test('the pill mark has even space around it', () => {
   for (const mark of [TASK_PILL.orb, TASK_PILL.icon]) {
     assert.ok(Math.abs((TASK_PILL.height - mark.size) / 2 - mark.inset) <= 0.5);
   }
+});
+
+test('voice call UI tokens define valid orb and end-button proportions', () => {
+  assert.ok(VOICE_CALL_UI.floatingSize.phone > 0 && VOICE_CALL_UI.expandedSize.phone > VOICE_CALL_UI.floatingSize.phone);
+  assert.ok(VOICE_CALL_UI.endButtonSize.phone >= 44 && VOICE_CALL_UI.endButtonSize.desktop >= 44);
 });

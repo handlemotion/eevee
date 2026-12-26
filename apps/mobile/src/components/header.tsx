@@ -12,7 +12,19 @@ export const HEADER_BUTTON = 44;
 /** Header height below the status bar. */
 export const HEADER = 60;
 
-export function HeaderButton({ label, background, onPress, children }: { label: string; background?: string; onPress: () => void; children: ReactNode }) {
+export function HeaderButton({
+  label,
+  background,
+  disabled,
+  onPress,
+  children,
+}: {
+  label: string;
+  background?: string;
+  disabled?: boolean;
+  onPress: () => void;
+  children: ReactNode;
+}) {
   const { colors } = useTheme();
   const circle = {
     width: HEADER_BUTTON,
@@ -22,7 +34,7 @@ export function HeaderButton({ label, background, onPress, children }: { label: 
     borderRadius: HEADER_BUTTON / 2,
   };
   return (
-    <PressableScale onPress={onPress} hitSlop={8} accessibilityLabel={label} style={circle}>
+    <PressableScale onPress={onPress} disabled={disabled} hitSlop={8} accessibilityLabel={label} style={[circle, { opacity: disabled ? 0.5 : 1 }]}>
       <GlassSurface interactive tintColor={background} fallbackBg={background ?? colors.sendDisabledBg} style={circle}>
         {children}
       </GlassSurface>

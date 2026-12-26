@@ -27,7 +27,13 @@ export function Orb({ size, live = false }: { size: number; live?: boolean }) {
           width: size,
           height: size,
           borderRadius: size / 2,
-          ...(live ? { boxShadow: '0 10px 28px rgba(255,115,15,0.32), 0 6px 20px rgba(56,194,250,0.3)' } : {}),
+          ...(live
+            ? {
+                boxShadow: isLight
+                  ? '0 4px 14px rgba(0,0,0,0.12)'
+                  : '0 6px 18px rgba(0,0,0,0.38)',
+              }
+            : {}),
         },
         live && !reduced
           ? {

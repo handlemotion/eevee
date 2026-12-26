@@ -26,6 +26,7 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import { useTheme } from '@/theme';
 import { closePhotoTray, subscribePhotoTrayHeight } from '@/utils/pick-images';
+import { TopEdgeBlur } from '../../modules/eevee-blur';
 
 /** Matches UIKit's native iOS keyboard animation curve (`UIView.AnimationOptions.curveKeyboard`). */
 export const IOS_KEYBOARD_EASING = Easing.bezier(0.38, 0.7, 0.125, 1);
@@ -87,6 +88,8 @@ export function useSettledHeight(initial: number) {
 export interface KeyboardDockController {
   /** Animated style applied to the floating composer dock wrapper. */
   dockLiftStyle: ReturnType<typeof useAnimatedStyle>;
+  /** UI-thread vertical lift in pixels above the closed resting position. */
+  dockLift: SharedValue<number>;
   /** UI-thread 0..1 progress of whichever dock (keyboard or photo tray) is active. */
   dockProgress: SharedValue<number>;
   /** Extra scroll-view bottom padding for the photo tray beyond any native keyboard lift. */
@@ -118,16 +121,18 @@ export function useKeyboardDock(rest: number, options?: { listenPhotoTray?: bool
 
   const dockProgress = useDerivedValue(() => Math.max(kbProgress.get(), trayProgress.get(), handoffHold.get()));
 
-  const dockLiftStyle = useAnimatedStyle(() => {
+  const dockLift = useDerivedValue(() => {
     const kbH = Math.max(0, -kbNegHeight.get());
     const tH = Math.max(0, trayHeight.get());
     const p = dockProgress.get();
     const offset = interpolate(p, [0, 1], [0, rest], Extrapolation.CLAMP);
     const h = Math.max(kbH, tH);
-    return {
-      transform: [{ translateY: -(h - offset) }],
-    };
+    return Math.max(0, h - offset);
   }, [rest]);
+
+  const dockLiftStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: -dockLift.get() }],
+  }));
 
   const extraContentPadding = useDerivedValue(() => {
     const kbH = Math.max(0, -kbNegHeight.get());
@@ -243,6 +248,7 @@ export function useKeyboardDock(rest: number, options?: { listenPhotoTray?: bool
 
   return {
     dockLiftStyle,
+    dockLift,
     dockProgress,
     extraContentPadding,
     dockOpenListeners,
@@ -262,6 +268,7 @@ export function KeyboardDock({
   paddingTop = 14,
   paddingHorizontal = 10,
   bottomFade = true,
+  bottomFadeLift = 0,
   above,
   contentStyle,
   onLayout,
@@ -272,6 +279,8 @@ export function KeyboardDock({
   paddingTop?: number;
   paddingHorizontal?: number;
   bottomFade?: boolean;
+  /** Extra height (px) to lift the bottom blur and fade upward, e.g. behind a floating call orb. */
+  bottomFadeLift?: number;
   /** Optional floating overlays (jump button, call controls) riding immediately above the composer. */
   above?: ReactNode;
   /** Optional animated style applied to the composer slot inside the dock. */
@@ -293,7 +302,7 @@ export function KeyboardDock({
             onLayout={onLayout}
             style={[{ paddingHorizontal, paddingTop, paddingBottom }, contentStyle]}
           >
-            {bottomFade ? <BottomFade /> : null}
+            {bottomFade ? <BottomFade lift={bottomFadeLift} /> : null}
             {children}
           </Animated.View>
         </KeyboardOpenScope>
@@ -354,20 +363,30 @@ function KeyboardOpenScope({
  * Uses a multi-stop gradient (never a hard cut line) that rides in lockstep with the composer
  * and reaches opaque background fill behind the lower composer area.
  */
-export function BottomFade() {
+export function BottomFade({ lift = 0 }: { lift?: number }) {
   const { colors } = useTheme();
   const tint = (opacity: number) => colors.bgClear.replace(/0\)$/, `${opacity})`);
+  const rampHeight = BOTTOM_FADE_RAMP + Math.round(lift * 0.75);
   return (
-    <View pointerEvents="none" style={s.fadeRoot}>
+    <View
+      pointerEvents="none"
+      style={[s.fadeRoot, lift > 0 ? { top: -(BOTTOM_FADE_ABOVE + lift) } : undefined]}
+    >
+      {lift > 0 ? (
+        <View style={{ position: 'absolute', inset: 0, transform: [{ rotate: '180deg' }] }}>
+          <TopEdgeBlur style={{ position: 'absolute', inset: 0 }} />
+        </View>
+      ) : null}
       <View
         style={[
           s.fadeRamp,
           {
+            height: rampHeight,
             experimental_backgroundImage: `linear-gradient(to bottom, ${tint(0)} 0%, ${tint(0.06)} 20%, ${tint(0.24)} 40%, ${tint(0.58)} 64%, ${tint(0.86)} 84%, ${tint(1)} 100%)`,
           },
         ]}
       />
-      <View style={[s.fadeSolid, { backgroundColor: colors.bg }]} />
+      <View style={[s.fadeSolid, { top: rampHeight - 1, backgroundColor: colors.bg }]} />
     </View>
   );
 }
