@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.6.0](https://github.com/handlemotion/eevee/compare/mobile-v1.5.0...mobile-v1.6.0) (2026-12-26)
+
+
+### Features
+
+* **chat:** give Eevee a coworker-friend voice and split replies into bubbles ([#135](https://github.com/handlemotion/eevee/issues/135)) ([98ba177](https://github.com/handlemotion/eevee/commit/98ba177c4f0987fb6d2165ce90062631af00c83b))
+* **chat:** slide new messages in and grow typing dots into the reply ([#140](https://github.com/handlemotion/eevee/issues/140)) ([05e8fdb](https://github.com/handlemotion/eevee/commit/05e8fdb2043def69f2682c7d35777d095ea5f9cd))
+
+
+### Fixes
+
+* **chat:** short recaps, and lists no longer force one bubble ([#139](https://github.com/handlemotion/eevee/issues/139)) ([311c153](https://github.com/handlemotion/eevee/commit/311c153914afb57501697972ee4d7ad1f54913f0))
+* **mobile:** composer follows the photo tray while swiping it down ([#145](https://github.com/handlemotion/eevee/issues/145)) ([8d84304](https://github.com/handlemotion/eevee/commit/8d843043a1de0fbbc10f66ca15829d810dc5dcca))
+
 ## [1.5.0](https://github.com/handlemotion/eevee/compare/mobile-v1.4.0...mobile-v1.5.0) (2026-12-26)
 
 
