@@ -29,7 +29,7 @@
   /* Message bubble fills and border */
   --user-bubble: #ededf0;
   --user-bubble-fg: #141416;
-  --dork-bubble: #2c2c31;
+  --dork-bubble: rgba(255, 255, 255, 0.11);
   --dork-bubble-fg: rgba(255, 255, 255, 0.92);
   --error-bubble-bg: rgba(255, 69, 58, 0.14);
 
@@ -67,7 +67,7 @@
     --user-avatar-bg: #ffffff;
     --user-bubble: #ffffff;
     --user-bubble-fg: #141416;
-    --dork-bubble: #e7e7ea;
+    --dork-bubble: rgba(20, 20, 24, 0.075);
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
     --frosted-bg: var(--composer-bg);
@@ -104,7 +104,7 @@
   --user-avatar-bg: #ffffff;
   --user-bubble: #ffffff;
   --user-bubble-fg: #141416;
-  --dork-bubble: #e7e7ea;
+  --dork-bubble: rgba(20, 20, 24, 0.075);
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
   --frosted-bg: var(--composer-bg);

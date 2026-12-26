@@ -54,7 +54,7 @@
   /* Unified app shell (greyish sidebar + inset canvas + flat fills) */
   --shell-bg: #1b1b1e;
   --canvas-bg: #1c1c1f;
-  --chat-backdrop: linear-gradient(to bottom, #1c1c1f 28%, #1b2024 40%, #1b252b 50%, #1c262b 58%, #212426 68%, #272223 78%, #312421 89%, #3d2823 100%);
+  --chat-backdrop: radial-gradient(120% 55% at 50% 0%, #1c1c1f 0%, rgba(28, 28, 31, 0.85) 55%, rgba(28, 28, 31, 0) 100%), linear-gradient(to bottom, #1c1c1f 36%, #1c1f22 48%, #1c2328 56%, #242223 65%, #2f2321 76%, #3b241f 88%, #472820 100%);
   --canvas-border: rgba(255, 255, 255, 0.08);
   --sidebar-item-active: #3d3d41;
   --sidebar-item-hover: #303034;
@@ -67,7 +67,7 @@
   --user-avatar-bg: rgba(255, 255, 255, 0.11);
   --user-bubble: #ededf0;
   --user-bubble-fg: #141416;
-  --dork-bubble: #2c2c31;
+  --dork-bubble: rgba(255, 255, 255, 0.11);
   --dork-bubble-fg: rgba(255, 255, 255, 0.92);
   --error-bubble-bg: rgba(255, 69, 58, 0.14);
   --receipt-read: rgba(255, 255, 255, 0.78);
@@ -138,7 +138,7 @@
     --err: #d70015;
     --shell-bg: #f3f3f3;
     --canvas-bg: #f4f4f4;
-    --chat-backdrop: linear-gradient(to bottom, #f4f4f4 28%, #edf2f4 40%, #e1eff5 50%, #dfeef4 58%, #ebece9 68%, #f7ebe2 78%, #fcdac8 89%, #fac8b8 100%);
+    --chat-backdrop: radial-gradient(120% 55% at 50% 0%, #f4f4f4 0%, rgba(244, 244, 244, 0.85) 55%, rgba(244, 244, 244, 0) 100%), linear-gradient(to bottom, #f4f4f4 36%, #eef1f2 48%, #e6eff3 56%, #f2ece6 65%, #f9e1d2 76%, #fccbb2 88%, #f8b59c 100%);
     --canvas-border: #e4e4e4;
     --sidebar-item-active: #e3e3e3;
     --sidebar-item-hover: #ebebeb;
@@ -151,7 +151,7 @@
     --user-avatar-bg: #ffffff;
     --user-bubble: #ffffff;
     --user-bubble-fg: #141416;
-    --dork-bubble: #e7e7ea;
+    --dork-bubble: rgba(20, 20, 24, 0.075);
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
     --receipt-read: rgba(0, 0, 0, 0.72);
@@ -220,7 +220,7 @@
   --err: #d70015;
   --shell-bg: #f3f3f3;
   --canvas-bg: #f4f4f4;
-  --chat-backdrop: linear-gradient(to bottom, #f4f4f4 28%, #edf2f4 40%, #e1eff5 50%, #dfeef4 58%, #ebece9 68%, #f7ebe2 78%, #fcdac8 89%, #fac8b8 100%);
+  --chat-backdrop: radial-gradient(120% 55% at 50% 0%, #f4f4f4 0%, rgba(244, 244, 244, 0.85) 55%, rgba(244, 244, 244, 0) 100%), linear-gradient(to bottom, #f4f4f4 36%, #eef1f2 48%, #e6eff3 56%, #f2ece6 65%, #f9e1d2 76%, #fccbb2 88%, #f8b59c 100%);
   --canvas-border: #e4e4e4;
   --sidebar-item-active: #e3e3e3;
   --sidebar-item-hover: #ebebeb;
@@ -233,7 +233,7 @@
   --user-avatar-bg: #ffffff;
   --user-bubble: #ffffff;
   --user-bubble-fg: #141416;
-  --dork-bubble: #e7e7ea;
+  --dork-bubble: rgba(20, 20, 24, 0.075);
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
   --receipt-read: rgba(0, 0, 0, 0.72);
