@@ -64,6 +64,11 @@ test('FlyEphemeralClient creates, waits, execs, and deletes a Fly machine', asyn
   assert.equal(createConfig.auto_destroy, true);
   assert.deepEqual(createConfig.init.entrypoint, ['/bin/sh']);
   assert.deepEqual(createConfig.init.cmd, ['-c', 'sleep 600']);
+
+  const execBody = calls[2]!.body as { command?: string[]; cmd?: unknown; timeout?: number };
+  assert.deepEqual(execBody.command?.slice(0, 2), ['/bin/bash', '-lc']);
+  assert.equal(execBody.cmd, undefined);
+  assert.equal(execBody.timeout, 15);
 });
 
 test('FlyEphemeralClient invokes globalThis.fetch with globalThis receiver', async () => {
