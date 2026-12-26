@@ -157,6 +157,28 @@ export async function getSecret(env: Env, userId: string, name: string): Promise
   return row ? decrypt(await ringFor(env, userId), row.value_enc, aad(userId, name)) : undefined;
 }
 
+/**
+ * Reads a saved sign-in that may have been sealed with an encryption key we no longer have. That one comes back
+ * as `unreadable` so it cannot take the others down with it; a missing key or a database error still throws.
+ */
+export async function readSecret(
+  env: Env,
+  userId: string,
+  name: string,
+): Promise<{ value?: string; unreadable: boolean }> {
+  const row = await env.DB.prepare('select value_enc from user_secrets where user_id = ? and name = ?')
+    .bind(userId, name)
+    .first<{ value_enc: string }>();
+  if (!row) return { unreadable: false };
+  const ring = await ringFor(env, userId);
+  try {
+    return { value: await decrypt(ring, row.value_enc, aad(userId, name)), unreadable: false };
+  } catch {
+    console.error('[secrets] saved secret cannot be decrypted', { name });
+    return { unreadable: true };
+  }
+}
+
 export async function getSecretRow(
   env: Env,
   userId: string,

@@ -5,6 +5,7 @@ import {
   buildCloudTaskPrompt,
   CLOUD_WORKER_CAPABILITY,
   createWorkerSessionToken,
+  getCloudTaskSetup,
   isCloudWorkerDevice,
   resolveCloudTaskRunner,
   resolveCloudWorkerForUser,
@@ -12,6 +13,7 @@ import {
   wakeFlyMachineIfConfigured,
 } from '../src/tasks/cloud-worker.js';
 import type { Env } from '../src/env.js';
+import { encryptForUser } from '../src/secrets.js';
 
 function makeMockDb(rows: Array<Record<string, unknown>>, onInsert?: (sql: string, args: unknown[]) => void): D1Database {
   return {
@@ -189,4 +191,50 @@ test('sortDevicesCloudFirst always places Eevee cloud machine first even when sl
   );
   assert.equal(isCloudWorkerDevice(sorted[0]!), true);
   assert.equal(isCloudWorkerDevice(sorted[1]!), false);
+});
+
+const OLD_KEK = btoa('o'.repeat(32));
+const NEW_KEK = btoa('n'.repeat(32));
+
+/** An account whose sign-ins were each sealed with the given key, on a server that runs with NEW_KEK. */
+async function envWithSignIns(signIns: Record<string, string>, kek: string | undefined = NEW_KEK): Promise<Env> {
+  const sealed = new Map<string, string>();
+  for (const [name, sealedWith] of Object.entries(signIns)) {
+    const sealEnv = { SECRETS_KEK: sealedWith } as Env;
+    sealed.set(name, await encryptForUser(sealEnv, 'u-1', `user-secret|u-1|${name}`, `${name}-value`));
+  }
+  const DB = {
+    prepare: (sql: string) => ({
+      bind: (_userId: string, name?: string) => ({
+        first: async () =>
+          sql.includes('from user_secrets') && name && sealed.has(name) ? { value_enc: sealed.get(name) } : null,
+      }),
+    }),
+  };
+  return { DB, SECRETS_KEK: kek } as unknown as Env;
+}
+
+test('one sign-in sealed with a lost key does not stop tasks that run on another', async () => {
+  const env = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: NEW_KEK, ANTIGRAVITY_OAUTH_TOKEN: OLD_KEK });
+  const setup = await getCloudTaskSetup(env, 'u-1');
+  assert.equal(setup.runner, 'claude');
+  assert.equal(setup.missing, null);
+
+  const fallback = await getCloudTaskSetup(
+    await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK, CODEX_AUTH_JSON: NEW_KEK }),
+    'u-1',
+  );
+  assert.equal(fallback.runner, 'codex');
+  assert.equal(fallback.missing, null);
+});
+
+test('when the only sign-in cannot be read, the user is asked to connect that one again', async () => {
+  const { missing } = await getCloudTaskSetup(await envWithSignIns({ CODEX_AUTH_JSON: OLD_KEK }), 'u-1');
+  assert.equal(missing?.error, 'codex_not_configured');
+  assert.match(missing?.message ?? '', /OpenAI Codex's saved sign-in no longer works.*connects OpenAI Codex again/);
+});
+
+test('a server without its encryption key still fails loudly instead of blaming the sign-in', async () => {
+  const env = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK }, '');
+  await assert.rejects(getCloudTaskSetup(env, 'u-1'), /SECRETS_KEK is not set/);
 });
