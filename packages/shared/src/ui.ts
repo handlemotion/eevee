@@ -27,7 +27,7 @@ const dark = {
   ok: '#30d158',
   warn: '#ff9f0a',
   err: '#ff453a',
-  composerBg: '#4c3935',
+  composerBg: '#5b4039',
   composerBorder: 'rgba(255,255,255,0.08)',
   userBubble: '#ededf0',
   userBubbleText: '#141416',
@@ -335,6 +335,17 @@ export const RECEIPT = { fontSize: 12, height: 16, icon: 15, gap: 4, marginTop: 
 
 /** The empty composer. Eevee is someone you message, not a prompt box. */
 export const COMPOSER_PLACEHOLDER = 'Message Eevee';
+
+/**
+ * Composer text input grows comfortably (~10-13 lines) before scrolling, capped as a fraction
+ * of the viewport so short screens and open phone keyboards keep the conversation visible.
+ */
+export const COMPOSER_MAX_HEIGHT = {
+  desktop: 308,
+  desktopViewportFraction: 0.4,
+  phone: 280,
+  phoneViewportFraction: 0.3,
+} as const;
 
 /**
  * Active voice call orb & stage sizing across phone (iOS/mobile web) and desktop.

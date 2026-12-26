@@ -27,8 +27,7 @@
     0 4px 12px rgba(0, 0, 0, 0.28),
     0 14px 36px rgba(0, 0, 0, 0.42);
   --toast-shadow:
-    0 0 0 1px var(--surface-ring),
-    0 4px 16px rgba(0, 0, 0, 0.18);
+    0 2px 10px rgba(0, 0, 0, 0.16);
   --popup-shadow:
     0 0 0 1px var(--surface-ring),
     0 3px 6px -2px rgba(0, 0, 0, 0.24),
@@ -61,7 +60,7 @@
   --sidebar-nav-icon: rgba(255, 255, 255, 0.36);
   --sidebar-nav-icon-active: rgba(255, 255, 255, 0.64);
   --sidebar-search: rgba(255, 255, 255, 0.42);
-  --composer-bg: #4c3935;
+  --composer-bg: #5b4039;
   --composer-border: rgba(255, 255, 255, 0.08);
   --composer-border-focus: rgba(255, 255, 255, 0.18);
   --user-avatar-bg: rgba(255, 255, 255, 0.11);
@@ -114,9 +113,7 @@
       0 4px 12px rgba(0, 0, 0, 0.06),
       0 14px 36px rgba(0, 0, 0, 0.12);
     --toast-shadow:
-      0 0 0 1px var(--surface-ring),
-      0 2px 8px rgba(0, 0, 0, 0.035),
-      0 6px 18px rgba(0, 0, 0, 0.03);
+      0 2px 10px rgba(0, 0, 0, 0.045);
     --popup-shadow:
       0 0 0 1px var(--surface-ring),
       0 3px 6px -2px rgba(0, 0, 0, 0.045),
@@ -196,9 +193,7 @@
     0 4px 12px rgba(0, 0, 0, 0.06),
     0 14px 36px rgba(0, 0, 0, 0.12);
   --toast-shadow:
-    0 0 0 1px var(--surface-ring),
-    0 2px 8px rgba(0, 0, 0, 0.035),
-    0 6px 18px rgba(0, 0, 0, 0.03);
+    0 2px 10px rgba(0, 0, 0, 0.045);
   --popup-shadow:
     0 0 0 1px var(--surface-ring),
     0 3px 6px -2px rgba(0, 0, 0, 0.045),
@@ -661,16 +656,21 @@
   height: 108px;
 }
 
-/* Starts at the composer's midpoint and blurs/fades only the area under the composer to the
-   bottom edge — zero fade or crop above the composer pill. During a call, lifts smoothly behind
-   the floating orb so messages blur and soften cleanly beneath the ball. */
+/* Starts at the single-line composer's midpoint and blurs/fades only that bottom edge — stays
+   pinned there as the composer grows or resets so the blur never shifts or lags. During a call,
+   lifts smoothly behind the floating orb so messages blur and soften cleanly beneath the ball. */
 .chat-bottom-fade {
   bottom: 0;
-  height: calc(100% - 16px);
-  transition: height 240ms var(--ease-out);
+  height: calc(max(0.75rem, env(safe-area-inset-bottom)) + 28px);
+}
+@media (min-width: 640px) {
+  .chat-bottom-fade {
+    height: 48px;
+  }
 }
 .chat-bottom-fade.chat-bottom-fade-call {
   height: calc(100% + 88px);
+  transition: height 240ms var(--ease-out);
 }
 .chat-bottom-fade.chat-bottom-fade-call::after {
   --fade: linear-gradient(to top, rgb(0 0 0 / 0.94) 0%, rgb(0 0 0 / 0.76) 42%, rgb(0 0 0 / 0.34) 68%, transparent 100%);
