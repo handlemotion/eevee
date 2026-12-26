@@ -27,7 +27,7 @@ const dark = {
   ok: '#30d158',
   warn: '#ff9f0a',
   err: '#ff453a',
-  composerBg: '#2a2a2f',
+  composerBg: 'rgba(255,255,255,0.11)',
   composerBorder: 'rgba(255,255,255,0.08)',
   userBubble: '#ededf0',
   userBubbleText: '#141416',
