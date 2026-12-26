@@ -21,6 +21,8 @@ import type {
 import { OPENAI_API_BASE } from './chatgpt-auth.js';
 
 export const DEFAULT_CHATGPT_MODEL = 'gpt-5.4';
+/** Ultra-low-cost OpenAI utility model ($0.10/1M in, $0.01/1M cached, $0.50/1M out) for background JSON & summaries. */
+export const LIGHT_OPENAI_UTILITY_MODEL = 'gpt-6-luna';
 const DEFAULT_MAX_ROUNDS = 8;
 const DEFAULT_TIMEOUT_MS = 60_000;
 
@@ -486,4 +488,95 @@ export async function runChatGptTextCompletion(input: {
     throw new Error(parsed.error);
   }
   return parsed.text.trim();
+}
+
+/**
+ * Lightweight non-streaming OpenAI Responses call on `gpt-6-luna` ($0.10/$0.50 per 1M,
+ * `reasoning.effort: 'none'`) for background JSON extraction and task-completion replies.
+ * Returns `null` on HTTP error/timeout so callers fall back cleanly to Gemini Flash-Lite.
+ */
+export async function runOpenAiLunaCompletion(input: {
+  apiKey: string;
+  systemInstruction: string;
+  prompt: string;
+  model?: string;
+  maxOutputTokens?: number;
+  jsonMode?: boolean;
+  feature: 'memory_consolidation' | 'task_completion';
+  userId?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<string | null> {
+  const apiKey = input.apiKey.trim();
+  if (!apiKey) return null;
+  const model = input.model?.trim() || LIGHT_OPENAI_UTILITY_MODEL;
+  const doFetch = input.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 12_000);
+  const startedAt = Date.now();
+  try {
+    const res = await doFetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        reasoning: { effort: 'none' },
+        instructions: input.systemInstruction,
+        input: input.prompt,
+        max_output_tokens: input.maxOutputTokens ?? 600,
+        store: false,
+        ...(input.jsonMode ? { text: { format: { type: 'json_object' } } } : {}),
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const payload = (await res.json().catch(() => null)) as {
+      output?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        input_tokens_details?: { cached_tokens?: number };
+        output_tokens_details?: { reasoning_tokens?: number };
+      };
+      incomplete_details?: { reason?: string } | null;
+    } | null;
+    if (!payload || payload.incomplete_details?.reason === 'max_output_tokens') return null;
+
+    const inputTokens = Math.max(0, Math.trunc(payload.usage?.input_tokens ?? 0));
+    const cachedInputTokens = Math.min(inputTokens, Math.max(0, Math.trunc(payload.usage?.input_tokens_details?.cached_tokens ?? 0)));
+    const outputTokens = Math.max(0, Math.trunc(payload.usage?.output_tokens ?? 0));
+    const thoughtTokens = Math.max(0, Math.trunc(payload.usage?.output_tokens_details?.reasoning_tokens ?? 0));
+    if (inputTokens > 0 || outputTokens > 0) {
+      const { estimateLlmCostUsd, logLlmUsage } = await import('../telemetry/llm-usage.js');
+      logLlmUsage({
+        feature: input.feature,
+        model,
+        ...(input.userId ? { userId: input.userId } : {}),
+        usage: {
+          inputTokens,
+          cachedInputTokens,
+          outputTokens,
+          thoughtTokens,
+          totalTokens: inputTokens + outputTokens,
+          estimatedCostUsd: estimateLlmCostUsd(model, { inputTokens, cachedInputTokens, outputTokens }),
+        },
+        latencyMs: Date.now() - startedAt,
+      });
+    }
+
+    const text = (payload.output ?? [])
+      .flatMap((o) => o.content ?? [])
+      .filter((c) => c.type === 'output_text' && typeof c.text === 'string')
+      .map((c) => c.text ?? '')
+      .join('')
+      .trim();
+    return text || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }

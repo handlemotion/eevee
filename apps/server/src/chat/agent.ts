@@ -104,6 +104,7 @@ import {
   PROACTIVE_LIVE_TOOLS,
 } from '../proactive/tools.js';
 import { executeCheckInTool, isCheckInToolName } from '../proactive/check-in-tools.js';
+import { runGeminiDecision } from '../proactive/decision-model.js';
 import type { ProactiveAlertRecord, ProactiveWatchRecord } from '../proactive/types.js';
 import { executePlacesTool } from '../reflex/places.js';
 import { executeServerTimerTool } from '../reflex/timers.js';
@@ -1305,6 +1306,45 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
               hint: guard.hint,
             };
           }
+          // Secondary conservative Decision 2 check ($0.10/1M input, $0 output) before booting a cloud VM:
+          // only redirects once when very confident the inline tools can handle it.
+          if (
+            apiKey &&
+            rawTarget !== 'computer' &&
+            (!inputNames || inputNames.length === 0) &&
+            (input.enableDecisionRouting ?? input.fetchImpl === undefined)
+          ) {
+            const gate = await runGeminiDecision({
+              apiKey,
+              inputText: `Task requested: ${description.slice(0, 600)}\nAvailable inline tools: ${availableToolNames.slice(0, 40).join(', ')}`,
+              feature: 'chat_route',
+              userId,
+              timeoutMs: 2_000,
+              ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+              questions: {
+                can_handle_inline: {
+                  type: 'noul',
+                  instructions:
+                    'Can this task be answered completely using the available inline tools (web search, email/calendar/MCP reads, timers, reminders, places, travel time, memory) without needing a headless browser, shell, coding environment, login portal, seat map, checkout, or form submission?',
+                },
+                needs_browser_vm: {
+                  type: 'noul',
+                  instructions:
+                    'Does this task genuinely require a real browser, shell, coding/git, interactive seat map/inventory, live checkout/booking, logged-in portal, or deep multi-site scraping?',
+                },
+              },
+            }).catch(() => null);
+            const inlineProb = gate?.answers.can_handle_inline?.noul ?? 0;
+            const vmProb = gate?.answers.needs_browser_vm?.noul ?? 1;
+            if (inlineProb >= 0.85 && vmProb <= 0.15) {
+              delegationRedirectedOnce = true;
+              return {
+                ok: false,
+                redirected: true,
+                hint: 'This looks doable directly with your inline tools — try those first before starting background work.',
+              };
+            }
+          }
         }
 
         ackFilter?.taskRequested();
@@ -1554,6 +1594,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           channel: 'chat',
           turns: consolidationTurns,
           ...(apiKey ? { apiKey } : {}),
+          ...(env.OPENAI_API_KEY?.trim() ? { openaiApiKey: env.OPENAI_API_KEY.trim() } : {}),
           ...(input.chatgptAccessToken ? { chatgptAccessToken: input.chatgptAccessToken } : {}),
           ...(effectiveChatGptModel
             ? { chatgptModel: effectiveChatGptModel }
