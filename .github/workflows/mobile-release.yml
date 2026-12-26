@@ -36,6 +36,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: write # pushes the mobile-native-vX.Y.Z fingerprint tag
+      actions: write # starts mobile.yml once the build is recorded
     defaults:
       run:
         working-directory: apps/mobile
@@ -175,3 +176,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag --force --annotate "$TAG" --message "$NATIVE"
           git push --force origin "refs/tags/$TAG"
+
+      # mobile.yml skips every push to main until the tag above exists, so whatever merged during
+      # this build has not reached phones. Publish main now.
+      - name: Publish what merged during the build
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run mobile.yml --ref main --repo "$GITHUB_REPOSITORY"

@@ -70,6 +70,7 @@ jobs:
     if: needs.release-please.outputs.mobile == 'true'
     permissions:
       contents: write
+      actions: write
     uses: ./.github/workflows/mobile-release.yml
     with:
       tag: ${{ needs.release-please.outputs.mobile-tag }}
