@@ -22,7 +22,7 @@ import { resolveChatLinkAttachments, type LinkAttachmentInput } from '../chat/li
 import type { Env } from '../env.js';
 import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
-import { DEFAULT_CHATGPT_MODEL, runChatGptTextCompletion } from '../openai/responses-chat.js';
+import { DEFAULT_CHATGPT_MODEL, runChatGptTextCompletion, runOpenAiLunaCompletion } from '../openai/responses-chat.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import {
   confirmTaskPayment,
@@ -395,12 +395,8 @@ export async function reportTaskCompletionToChat(
   ]);
 
   const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
-  const chatgptToken =
-    accountSettings.chatEngine === 'chatgpt'
-      ? chatgptOAuthToken || openAiApiKey
-      : chatgptOAuthToken || (!geminiKey ? openAiApiKey : undefined);
   const useChatGpt =
-    Boolean(chatgptToken) &&
+    Boolean(chatgptOAuthToken) &&
     (accountSettings.chatEngine === 'chatgpt' || accountSettings.chatEngine === 'auto');
 
   const images = input.images ?? [];
@@ -437,10 +433,10 @@ export async function reportTaskCompletionToChat(
   let reply = '';
   let mode: 'chatgpt' | 'gemini' | 'fallback' = 'fallback';
 
-  if (useChatGpt && chatgptToken) {
+  if (useChatGpt && chatgptOAuthToken) {
     try {
       const synthesized = await runChatGptTextCompletion({
-        accessToken: chatgptToken,
+        accessToken: chatgptOAuthToken,
         model: DEFAULT_CHATGPT_MODEL,
         systemInstruction,
         prompt: userPrompt,
@@ -453,7 +449,29 @@ export async function reportTaskCompletionToChat(
         mode = 'chatgpt';
       }
     } catch {
-      // Fall through to Gemini or deterministic fallback
+      // Fall through to Luna / Gemini or deterministic fallback
+    }
+  }
+
+  // Prefer hosted OpenAI `gpt-6-luna` ($0.10/$0.50 per 1M) over Gemini Flash-Lite ($0.30/$2.50 per 1M)
+  // when an API key is configured and no ChatGPT OAuth session already ran.
+  if (!reply && parsedLinks.length === 0 && openAiApiKey) {
+    const lunaText = await runOpenAiLunaCompletion({
+      apiKey: openAiApiKey,
+      systemInstruction,
+      prompt: userPrompt,
+      maxOutputTokens: MAX_REPLY_TOKENS,
+      feature: 'task_completion',
+      userId: input.userId,
+      timeoutMs: SYNTHESIS_TIMEOUT_MS,
+      fetchImpl: doFetch,
+    });
+    if (lunaText) {
+      const cleaned = readReply(lunaText);
+      if (cleaned || parsedLinks.length > 0) {
+        reply = cleaned;
+        mode = 'chatgpt';
+      }
     }
   }
 

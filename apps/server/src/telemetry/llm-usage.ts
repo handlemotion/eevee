@@ -63,6 +63,7 @@ const MODEL_PRICING_PER_1M: Record<string, ModelPricingPer1M> = {
   'gemini-2.5-flash': { inputUsd: 0.3, cachedInputUsd: 0.075, outputUsd: 2.5 },
   'gemini-2.5-flash-lite': { inputUsd: 0.1, cachedInputUsd: 0.025, outputUsd: 0.4 },
   'gemini-embedding-1': { inputUsd: 0.15, cachedInputUsd: 0.15, outputUsd: 0 },
+  'gpt-6-luna': { inputUsd: 0.1, cachedInputUsd: 0.01, outputUsd: 0.5 },
 };
 
 /** 3.8 Flash from `FAST_AGENT_PRICE_CHANGE_AT`. */
@@ -81,6 +82,7 @@ function lookupModelPricing(model: string): ModelPricingPer1M {
   const key = model.trim().toLowerCase().replace(/-(low|medium|high)$/, '');
   if (MODEL_PRICING_PER_1M[key]) return MODEL_PRICING_PER_1M[key]!;
   if (key.includes('decision')) return MODEL_PRICING_PER_1M['gemini-decision-2']!;
+  if (key.includes('gpt-6-luna')) return MODEL_PRICING_PER_1M['gpt-6-luna']!;
   if (key.includes('3.8-flash')) return MODEL_PRICING_PER_1M['gemini-3.8-flash']!;
   if (key.includes('flash-lite')) return MODEL_PRICING_PER_1M['gemini-3.5-flash-lite']!;
   if (key.includes('flash')) return MODEL_PRICING_PER_1M['gemini-3.8-flash']!;

@@ -839,3 +839,42 @@ test('runEdgeWebSearch defaults to flash-lite and disables cache writes on Gemin
   assert.match(seen[1]!.url, /gemini-helium:generateContent/);
   assert.deepEqual(seen[1]!.cacheControl, { mode: 'OFF' });
 });
+
+test('gpt-6-luna pricing and runOpenAiLunaCompletion use /v1/responses with reasoning effort none', async () => {
+  const { estimateLlmCostUsd } = await import('../src/telemetry/llm-usage.js');
+  const { runOpenAiLunaCompletion } = await import('../src/openai/responses-chat.js');
+
+  assert.equal(
+    estimateLlmCostUsd('gpt-6-luna', { inputTokens: 1_000_000, cachedInputTokens: 500_000, outputTokens: 1_000_000 }),
+    0.555,
+  );
+
+  let sentBody: Record<string, unknown> | null = null;
+  const okText = await runOpenAiLunaCompletion({
+    apiKey: 'sk-test',
+    systemInstruction: 'Output JSON',
+    prompt: 'hi',
+    jsonMode: true,
+    feature: 'memory_consolidation',
+    fetchImpl: async (_url, init) => {
+      sentBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return Response.json({
+        output: [{ content: [{ type: 'output_text', text: '{"ops":[]}' }] }],
+        usage: { input_tokens: 100, output_tokens: 20, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+      });
+    },
+  });
+  assert.equal(okText, '{"ops":[]}');
+  assert.equal(sentBody?.['model'], 'gpt-6-luna');
+  assert.deepEqual(sentBody?.['reasoning'], { effort: 'none' });
+  assert.deepEqual(sentBody?.['text'], { format: { type: 'json_object' } });
+
+  const failText = await runOpenAiLunaCompletion({
+    apiKey: 'sk-test',
+    systemInstruction: 'sys',
+    prompt: 'hi',
+    feature: 'task_completion',
+    fetchImpl: async () => new Response('boom', { status: 500 }),
+  });
+  assert.equal(failText, null);
+});

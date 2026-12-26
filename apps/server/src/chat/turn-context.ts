@@ -324,6 +324,16 @@ async function resolveDesktopAndTvDevices(
   return { desktopComputer, tvDevices };
 }
 
+const TRIVIAL_QUERY_RE =
+  /^(?:hi|hey|hello|yo|hola|sup|gm|good\s+(?:morning|afternoon|evening|night)|thanks|thank\s+you|ty|gracias|ok|okay|k|cool|nice|sounds\s+good|yep|yes|yeah|si|sí|no|nope|bye|adios|adiós|jaja+|haha+|lol|lmao)[!?. ]*$/i;
+
+function shouldEmbedQueryForMemory(queryText: string | undefined): string | undefined {
+  const trimmed = queryText?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length <= 28 && TRIVIAL_QUERY_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 /**
  * Fetches all per-turn context for Chat or Voice in a single parallel wave
  * (zero sequential waterfalls) with bounded timeouts on weather and memory seeding.
@@ -421,7 +431,10 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     Promise.race([
       memoryEngine
         .loadSessionMemorySeed({
-          ...(opts.queryText?.trim() ? { queryText: opts.queryText.trim() } : {}),
+          ...(() => {
+            const q = shouldEmbedQueryForMemory(opts.queryText);
+            return q ? { queryText: q } : {};
+          })(),
           ...(typeof opts.maxRecentItems === 'number' ? { maxRecentItems: opts.maxRecentItems } : {}),
         })
         .catch(() => ({ enabled: false, context: '' })),

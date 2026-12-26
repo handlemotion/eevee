@@ -1,4 +1,4 @@
-import { runChatGptTextCompletion } from '../openai/responses-chat.js';
+import { LIGHT_OPENAI_UTILITY_MODEL, runChatGptTextCompletion, runOpenAiLunaCompletion } from '../openai/responses-chat.js';
 import { CACHE_CONTROL_OFF, isGemini4Model, LIGHT_UTILITY_MODEL } from '../chat/constants.js';
 import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from '../telemetry/llm-usage.js';
 import {
@@ -30,7 +30,7 @@ import {
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const OPENAI_API_BASE = 'https://api.openai.com/v1';
 const DEFAULT_CONSOLIDATION_MODEL = LIGHT_UTILITY_MODEL;
-const DEFAULT_OPENAI_CONSOLIDATION_MODEL = 'gpt-4o-mini';
+const DEFAULT_OPENAI_CONSOLIDATION_MODEL = LIGHT_OPENAI_UTILITY_MODEL;
 const SEMANTIC_DEDUP_THRESHOLD = 0.88;
 const SEMANTIC_MATCH_THRESHOLD = 0.38;
 
@@ -893,6 +893,23 @@ export class MemoryEngine {
       });
     }
 
+    // Prefer OpenAI `gpt-6-luna` ($0.10/$0.50 per 1M, reasoning=none) when available:
+    // 3x cheaper input and 5x cheaper output than Gemini Flash-Lite. Falls back to Gemini below.
+    if (input.openaiApiKey) {
+      const lunaText = await runOpenAiLunaCompletion({
+        apiKey: input.openaiApiKey,
+        model: DEFAULT_OPENAI_CONSOLIDATION_MODEL,
+        systemInstruction: 'You are a careful memory consolidation engine. Output strict JSON only.',
+        prompt: input.prompt,
+        maxOutputTokens: 900,
+        jsonMode: true,
+        feature: 'memory_consolidation',
+        userId: this.userId,
+        fetchImpl,
+      });
+      if (lunaText) return lunaText;
+    }
+
     if (input.apiKey) {
       const model = input.model?.trim() || DEFAULT_CONSOLIDATION_MODEL;
       const startedAt = Date.now();
@@ -936,35 +953,6 @@ export class MemoryEngine {
         });
       }
       return payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-    }
-
-    if (input.openaiApiKey) {
-      const model = DEFAULT_OPENAI_CONSOLIDATION_MODEL;
-      const res = await fetchImpl(`${OPENAI_API_BASE}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${input.openaiApiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0.2,
-          max_tokens: 900,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: 'You are a careful memory consolidation engine. Output strict JSON only.' },
-            { role: 'user', content: input.prompt },
-          ],
-        }),
-      });
-      if (!res.ok) {
-        const detail = await res.text().catch(() => '');
-        throw new Error(`OpenAI memory consolidation failed (${res.status}): ${detail.slice(0, 200)}`);
-      }
-      const payload = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      return payload.choices?.[0]?.message?.content ?? '';
     }
 
     return null;
