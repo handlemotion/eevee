@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { Env } from '../src/env.js';
+import { encryptForUser } from '../src/secrets.js';
 import {
   buildAuthHeaders,
   buildMcpServerSlug,
@@ -756,4 +757,31 @@ test('Transient 503 during OAuth token refresh does not wipe tokens or sign out 
   const recovered = await verifyMcpConnections(env, 'u1', { force: true, fetchImpl: mockFetch });
   assert.equal(recovered.newlyAuthRequired.length, 0);
   assert.equal(recovered.connections[0]!.state, 'connected');
+});
+
+test('a connection whose credential was sealed with a retired key asks to sign in again', async () => {
+  const env = createTestEnv();
+  const retired = { ...env, SECRETS_KEK: btoa('r'.repeat(32)) };
+  const add = async (id: string, updatedAt: number) => {
+    const enc = await encryptForUser(retired, 'u1', `mcp-secret|u1|${id}`, JSON.stringify({ authToken: 'tok' }));
+    await env.DB.prepare(
+      "insert into mcp_connections (id, user_id, name, url, transport, auth_mode, enabled, state, tools_json, disabled_tools_json, secret_enc, created_at, updated_at) values (?, 'u1', ?, 'https://mcp.example.com/mcp', 'http', 'auto', 1, 'connected', ?, '[]', ?, 1, ?)",
+    )
+      .bind(id, id, JSON.stringify([{ name: 'list_issues' }]), enc, updatedAt)
+      .run();
+  };
+  const savedOf = (id: string) =>
+    env.DB.prepare('select secret_enc, state from mcp_connections where id = ?').bind(id).first<{ secret_enc: string | null; state: string }>();
+  await add('old', 1);
+  await add('fresh', Date.now());
+
+  assert.equal((await getCloudMcpLiveToolset(env, 'u1')).enabledToolCount, 0);
+  for (const view of await listMcpConnections(env, 'u1')) {
+    assert.equal(view.state, 'auth_required');
+    assert.equal(view.secretConfigured, false);
+  }
+  assert.deepEqual({ ...(await savedOf('old')) }, { secret_enc: null, state: 'auth_required' });
+  // Saved during the rollout: a server still on the old key must leave it alone.
+  assert.equal((await savedOf('fresh'))?.state, 'connected');
+  assert.ok((await savedOf('fresh'))?.secret_enc);
 });

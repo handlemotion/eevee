@@ -21,7 +21,7 @@ import {
   buildOnePasswordTaskPrompt,
   type OnePasswordCredentials,
 } from '../onepassword/helpers.js';
-import { getSecret, readSecret } from '../secrets.js';
+import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson, type AccountSettings } from '../settings.js';
 import { mintTaskRuntimeToken } from './runtime-auth.js';
 import { getTaskRuntimeState } from './runtime-state.js';
@@ -162,39 +162,29 @@ export interface CloudTaskSetup {
 
 /** Which account runs this user's cloud tasks, and whether it is connected. Throws when it cannot tell. */
 export async function getCloudTaskSetup(env: Env, userId: string): Promise<CloudTaskSetup> {
-  const [claude, codex, agy, settingsRow] = await Promise.all([
-    readSecret(env, userId, CLAUDE_CODE_TOKEN_SECRET),
-    readSecret(env, userId, CODEX_AUTH_SECRET),
-    readSecret(env, userId, ANTIGRAVITY_TOKEN),
+  const [claudeToken, codexAuthJson, agyToken, settingsRow] = await Promise.all([
+    getSecret(env, userId, CLAUDE_CODE_TOKEN_SECRET),
+    getSecret(env, userId, CODEX_AUTH_SECRET),
+    getSecret(env, userId, ANTIGRAVITY_TOKEN),
     env.DB.prepare('select settings_json from user_settings where user_id = ?')
       .bind(userId)
       .first<{ settings_json: string }>(),
   ]);
   const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
   // On "auto", whichever account is connected does the work; Claude Code is the one to ask for when none is.
-  // If none works but one was connected before, that is the one to ask for.
-  const anyConnected = Boolean(claude.value || codex.value || agy.value);
-  const usable = (s: { value?: string; unreadable: boolean }) =>
-    s.value || (!anyConnected && s.unreadable ? 'unreadable' : undefined);
   const runner = resolveCloudTaskRunner(accountSettings, {
-    claudeToken: usable(claude),
-    codexAuthJson: usable(codex),
-    preferClaude: !usable(codex) && !usable(agy),
+    claudeToken,
+    codexAuthJson,
+    preferClaude: !codexAuthJson && !agyToken,
   });
-  const saved = { claude, codex, agy }[runner];
+  const connected = { claude: claudeToken, codex: codexAuthJson, agy: agyToken }[runner];
   const { name, error } = RUNNER_SETUP[runner];
   return {
     runner,
     accountSettings,
-    missing: saved.value
+    missing: connected
       ? null
-      : {
-          name,
-          error,
-          message: saved.unreadable
-            ? `${name}'s saved sign-in no longer works, so nothing was started. The user connects ${name} again in Settings.`
-            : `${name} is not connected, so nothing was started. The user connects it in Settings.`,
-        },
+      : { name, error, message: `${name} is not connected, so nothing was started. The user connects it in Settings.` },
   };
 }
 

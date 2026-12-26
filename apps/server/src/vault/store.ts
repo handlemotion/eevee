@@ -270,7 +270,12 @@ export async function updateVaultItem(
   const url = body.url === undefined ? r.url : checkUrl(body.url);
   let enc = r.value_enc;
   if (body.values !== undefined) {
-    const next = { ...(await open(env, r)), ...checkValues(fieldsOf(r), body.values, true) };
+    const saved = await open(env, r).catch((e) => {
+      if (e instanceof VaultError) return null;
+      throw e;
+    });
+    // Nothing to merge with when the saved values cannot be read: the new ones must be complete.
+    const next = { ...saved, ...checkValues(fieldsOf(r), body.values, saved !== null) };
     enc = await seal(env, userId, r.id, next);
   }
 
@@ -346,13 +351,12 @@ export async function listVaultMetadataForTask(
   for (const r of results) {
     const fields = fieldsOf(r);
     const refs = vaultRefs({ name: r.name, kind: r.kind, fields });
-    let last4: string | null | undefined;
-    if (r.kind === 'card') {
-      try {
-        last4 = extractCardLast4(await open(env, r));
-      } catch {
-        last4 = null;
-      }
+    let last4: string | null;
+    try {
+      last4 = extractCardLast4(await open(env, r));
+    } catch (e) {
+      if (e instanceof SecretsUnavailable) throw e;
+      continue; // Nothing a task could use until the user saves it again.
     }
     entries.push({
       id: r.id,
@@ -362,7 +366,7 @@ export async function listVaultMetadataForTask(
       url: r.url,
       fields: fields.map((f) => f.key),
       refs,
-      ...(r.kind === 'card' ? { last4: last4 ?? null } : {}),
+      ...(r.kind === 'card' ? { last4 } : {}),
     });
   }
   return entries;
