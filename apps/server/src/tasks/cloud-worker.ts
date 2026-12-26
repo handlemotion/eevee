@@ -34,6 +34,7 @@ import {
   flyApiBase,
   getUserMachineRecord,
   isPlatformFlyConfigured,
+  upgradeStoppedUserFlyMachineIfNeeded,
 } from './fly-machines.js';
 
 const CODEX_AUTH_SECRET = 'CODEX_AUTH_JSON';
@@ -208,7 +209,7 @@ export function buildCloudTaskPrompt(opts: {
   const machineHint =
     '\n\nEnvironment (Eevee\'s Machine):\n' +
     '- You are running on a persistent Linux machine (`DISPLAY=:99`) with Google Chrome already open (persistent cookies/profile, CDP on `http://127.0.0.1:9222`), `git`, `gh`, `op`, `rg`, `uv`, `sqlite3`, `node`/`pnpm`, and two local MCP servers:\n' +
-    '  - **`browser` (Playwright MCP over CDP — USE THIS FIRST for all web tasks):** navigates, reads DOM/accessibility snapshots, clicks/fills by element ref, and extracts prices/direct product URLs in seconds while driving the exact visible Chrome window on screen. Always prefer `browser` over taking repeated full-screen screenshots.\n' +
+    '  - **`browser` (Playwright MCP over CDP — USE THIS FIRST for all web tasks):** navigates, reads DOM/accessibility snapshots, clicks/fills by element ref, and extracts prices/direct product URLs in seconds while driving the exact visible Chrome window on screen. Always prefer `browser` over taking repeated full-screen screenshots. For multi-item searches (e.g. comparing several products or sites), batch lookups with parallel tabs or a single `browser_evaluate` script instead of slow serial clicking.\n' +
     '  - **`computer` (`cua-driver` — fallback only):** use for OS/desktop dialogs, non-browser/canvas apps, CAPTCHAs, or capturing visual screenshots.\n' +
     '- Persistent files and cloned repos live in your working directory (`/data/workspace` or `~/eevee-workspace`). Any user-level tools or packages you install (`npm i -g`, `uv tool install`, `pip install --user`, or binaries in `~/.local/bin`) persist under `/data/local` across sleeps and image updates. Always verify builds/tests pass before finishing code or setup changes.\n' +
     '- The user watches this screen live, and it freezes on its last frame when you finish. Leave Chrome open and in front on the page that shows the outcome, scrolled to it with popups dismissed (do not close the tab/browser), so if the user replies to buy, book, or continue, this exact task can re-wake right on the same page without starting over.' +
@@ -468,13 +469,15 @@ export interface FlyWakeResult {
 export async function wakeFlyMachineIfConfigured(
   env: Env,
   userId: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
 ): Promise<FlyWakeResult> {
   const apiToken = (env.FLY_API_TOKEN || '').trim();
   const defaultAppName = (env.FLY_APP_NAME || '').trim();
   if (!apiToken || !defaultAppName) {
     return { configured: false, woke: false };
   }
+  const doFetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+    fetchImpl && fetchImpl !== globalThis.fetch ? fetchImpl(input, init) : globalThis.fetch(input, init);
 
   let appName = defaultAppName;
   let machineId = '';
@@ -484,6 +487,18 @@ export async function wakeFlyMachineIfConfigured(
   if (existing?.machineId && existing.status !== 'suspended') {
     appName = existing.appName || defaultAppName;
     machineId = existing.machineId;
+    const upgraded = await upgradeStoppedUserFlyMachineIfNeeded(env, existing, fetchImpl).catch(
+      (): { upgraded: boolean; image?: string } => ({ upgraded: false }),
+    );
+    if (upgraded.upgraded) {
+      console.log(`[fly-wake] upgraded & started ${machineId} -> ${upgraded.image ?? 'latest'}`);
+      return {
+        configured: true,
+        woke: true,
+        machineId,
+        status: 200,
+      };
+    }
   } else if (env.FLY_WORKER_IMAGE?.trim()) {
     const prov = await ensureUserFlyMachine(env, userId, {
       createWorkerToken: createWorkerSessionToken,
@@ -515,7 +530,7 @@ export async function wakeFlyMachineIfConfigured(
 
   const startedAt = Date.now();
   try {
-    const res = await fetchImpl(
+    const res = await doFetch(
       `${flyApiBase(env)}/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(machineId)}/start`,
       {
         method: 'POST',
