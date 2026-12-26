@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { runUnifiedChatTurn } from '../src/chat/agent.js';
+import { fileURLToPath } from 'node:url';
+import {
+  formatChatToolTimeout,
+  runUnifiedChatTurn,
+  TOOL_TIMEOUT_OVERRIDES_MS,
+} from '../src/chat/agent.js';
 import { clearLinkPreviewCache, wordsMissingFromPage } from '../src/chat/link-preview.js';
 import { isTaskAck } from '../src/chat/task-ack.js';
 import { formatTaskSetupContext } from '../src/chat/turn-context.js';
@@ -107,4 +113,30 @@ test('a link to another branch than the one asked for is not attached', async ()
 test('accents and words the user never said do not make a page wrong', () => {
   const page = { id: 'l', url: 'https://x.mx/cafe', title: 'Café Avellaneda' };
   assert.deepEqual(wordsMissingFromPage('Cafe Avellaneda menu', page, 'link for café avellaneda'), []);
+});
+
+test('task start and resume get a longer timeout and never tell the model to relay manual searches', () => {
+  assert.ok(TOOL_TIMEOUT_OVERRIDES_MS.delegate_task! > 10_000);
+  assert.ok(TOOL_TIMEOUT_OVERRIDES_MS.resume_task! > 10_000);
+
+  const taskErr = String(formatChatToolTimeout('delegate_task', 25_000).error);
+  assert.match(taskErr, /may still be starting/i);
+  assert.match(taskErr, /do NOT tell the user it failed/i);
+  assert.match(taskErr, /manual search queries/i);
+  assert.doesNotMatch(taskErr, /Try another approach/i);
+  assert.equal(isTaskAck('starting that now'), true);
+
+  const searchErr = String(formatChatToolTimeout('web_search', 10_000).error);
+  assert.match(searchErr, /Try another approach/);
+});
+
+test('TaskCoordinator queues tasks without blocking on Fly wake, MCP config, or Vault reads', () => {
+  const coordSrc = readFileSync(fileURLToPath(new URL('../src/do/task-coordinator.ts', import.meta.url)), 'utf8');
+  assert.doesNotMatch(coordSrc, /buildTaskMcpConfig/);
+  assert.doesNotMatch(coordSrc, /openVaultForTask/);
+  assert.match(coordSrc, /target === 'cloud' && !cloudWorker\s*\?\s*await wakeFlyMachineIfConfigured/);
+  assert.match(coordSrc, /this\.ctx\.waitUntil\(wakeFlyMachineIfConfigured\(this\.env, input\.userId\)/);
+  const resumeSection = coordSrc.slice(coordSrc.indexOf('private async resumeTask('), coordSrc.indexOf('private async desktopComputerId('));
+  assert.doesNotMatch(resumeSection, /await flyWaking/);
+  assert.match(resumeSection, /this\.ctx\.waitUntil\(wakeFlyMachineIfConfigured\(this\.env, input\.userId\)/);
 });

@@ -204,3 +204,67 @@ test('a turn that runs late after a tool answers from what it found', async () =
   assert.equal(result.reply, 'it ended 2-1');
   assert.equal(calls, 3);
 });
+
+test('per-tool timeout override lets slow delegate_task succeed beyond default toolTimeoutMs', async () => {
+  let calls = 0;
+  const result = await runEdgeChatTurn({
+    apiKey: 'k',
+    model: 'gemini-helium',
+    thinkingLevel: 'low',
+    systemInstruction: 's',
+    contents: [{ role: 'user', parts: [{ text: 'search amazon' }] }],
+    functionDeclarations: [{ name: 'delegate_task', description: 'd', parameters: { type: 'OBJECT' } }],
+    toolTimeoutMs: 25,
+    toolTimeouts: { delegate_task: 500 },
+    executeTool: async () => {
+      await new Promise((r) => setTimeout(r, 80));
+      return { ok: true, taskId: 'task-slow-ok' };
+    },
+    timeoutMs: 5_000,
+    fetchImpl: async (_url, init) => {
+      calls += 1;
+      const reply = (parts: unknown[]) => Response.json({ candidates: [{ content: { role: 'model', parts } }] });
+      if (calls === 1) return reply([{ functionCall: { name: 'delegate_task', args: { task: 'search amazon' } } }]);
+      assert.match(String(init!.body), /task-slow-ok/);
+      assert.doesNotMatch(String(init!.body), /timed out/i);
+      return reply([{ text: '[NO_REPLY]' }]);
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.suppressed, true);
+  assert.equal(calls, 2);
+});
+
+test('onToolTimeout overrides the payload sent back to the model when a tool times out', async () => {
+  let calls = 0;
+  let capturedCustomCall: string | undefined;
+  const result = await runEdgeChatTurn({
+    apiKey: 'k',
+    model: 'gemini-helium',
+    thinkingLevel: 'low',
+    systemInstruction: 's',
+    contents: [{ role: 'user', parts: [{ text: 'search amazon' }] }],
+    functionDeclarations: [{ name: 'delegate_task', description: 'd', parameters: { type: 'OBJECT' } }],
+    toolTimeoutMs: 25,
+    onToolTimeout: (name, ms) => {
+      capturedCustomCall = `${name}:${ms}`;
+      return { error: 'still starting in background — do not relay search queries' };
+    },
+    executeTool: async () => {
+      await new Promise((r) => setTimeout(r, 120));
+      return { ok: true };
+    },
+    timeoutMs: 5_000,
+    fetchImpl: async (_url, init) => {
+      calls += 1;
+      const reply = (parts: unknown[]) => Response.json({ candidates: [{ content: { role: 'model', parts } }] });
+      if (calls === 1) return reply([{ functionCall: { name: 'delegate_task', args: { task: 'search amazon' } } }]);
+      assert.match(String(init!.body), /do not relay search queries/);
+      assert.doesNotMatch(String(init!.body), /Try another approach/);
+      return reply([{ text: 'starting that now' }]);
+    },
+  });
+  assert.equal(capturedCustomCall, 'delegate_task:25');
+  assert.equal(result.ok, true);
+  assert.equal(result.reply, 'starting that now');
+});
