@@ -479,27 +479,41 @@ test('per-user Fly Machine provisioning is idempotent, wakes user machine, and s
     BETTER_AUTH_URL: 'https://eevee.work',
   });
 
-  const flyCalls: Array<{ method: string; url: string }> = [];
+  const flyCalls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
   const fakeFly: typeof fetch = async (input, init) => {
     const url = String(input);
     const method = init?.method ?? 'GET';
-    flyCalls.push({ method, url });
-    if (url.endsWith('/volumes')) return Response.json({ id: 'vol_user_1' });
-    if (url.endsWith('/machines')) return Response.json({ id: 'mach_user_1', region: 'iad' });
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    flyCalls.push({ method, url, body });
+    if (method === 'GET' && url.endsWith('/machines')) return Response.json([]);
+    if (method === 'POST' && url.endsWith('/volumes')) return Response.json({ id: 'vol_user_1' });
+    if (method === 'POST' && url.endsWith('/machines')) return Response.json({ id: 'mach_user_1', region: 'iad' });
     if (url.endsWith('/start')) return Response.json({ ok: true });
     if (url.endsWith('/stop')) return Response.json({ ok: true });
     return Response.json({});
   };
 
-  const p1 = await ensureUserFlyMachine(env, 'user-fly-1', {
-    createWorkerToken: createWorkerSessionToken,
-    fetchImpl: fakeFly,
-  });
-  assert.equal(p1.provisioned, true);
-  assert.equal(p1.created, true);
-  assert.equal(p1.machine?.machineId, 'mach_user_1');
-  assert.equal(p1.machine?.volumeId, 'vol_user_1');
-  assert.equal(flyCalls.length, 2); // 1 volume + 1 machine
+  // Concurrent webhook/task calls only create a single volume and single machine.
+  const [p1, pConcurrent] = await Promise.all([
+    ensureUserFlyMachine(env, 'user-fly-1', {
+      createWorkerToken: createWorkerSessionToken,
+      fetchImpl: fakeFly,
+    }),
+    ensureUserFlyMachine(env, 'user-fly-1', {
+      createWorkerToken: createWorkerSessionToken,
+      fetchImpl: fakeFly,
+    }),
+  ]);
+  const winner = p1.provisioned ? p1 : pConcurrent;
+  const loser = p1.provisioned ? pConcurrent : p1;
+  assert.equal(winner.provisioned, true);
+  assert.equal(winner.created, true);
+  assert.equal(winner.machine?.machineId, 'mach_user_1');
+  assert.equal(winner.machine?.volumeId, 'vol_user_1');
+  assert.equal(loser.created, false);
+  assert.equal(flyCalls.length, 3); // 1 list + 1 volume + 1 machine
+  const machineBody = flyCalls[2]?.body as { config?: { env?: Record<string, string> } } | undefined;
+  assert.equal(machineBody?.config?.env?.EEVEE_WORKER_ID, 'fly-user-fly-1');
 
   // Second call is strictly idempotent -> zero extra Fly API calls!
   const p2 = await ensureUserFlyMachine(env, 'user-fly-1', {
@@ -508,18 +522,61 @@ test('per-user Fly Machine provisioning is idempotent, wakes user machine, and s
   });
   assert.equal(p2.provisioned, true);
   assert.equal(p2.created, false);
-  assert.equal(flyCalls.length, 2);
+  assert.equal(flyCalls.length, 3);
 
   // Auto-wake targets that user's dedicated Fly Machine.
   const wake = await wakeFlyMachineIfConfigured(env, 'user-fly-1', fakeFly);
   assert.equal(wake.woke, true);
   assert.equal(wake.machineId, 'mach_user_1');
-  assert.equal(flyCalls[2]!.url, 'https://api.machines.dev/v1/apps/eevee-worker/machines/mach_user_1/start');
+  assert.equal(flyCalls[3]!.url, 'https://api.machines.dev/v1/apps/eevee-worker/machines/mach_user_1/start');
 
   // Suspending stops the machine cleanly.
   const stop = await suspendUserFlyMachine(env, 'user-fly-1', fakeFly);
   assert.equal(stop.stopped, true);
-  assert.equal(flyCalls[3]!.url, 'https://api.machines.dev/v1/apps/eevee-worker/machines/mach_user_1/stop');
+  assert.equal(flyCalls[4]!.url, 'https://api.machines.dev/v1/apps/eevee-worker/machines/mach_user_1/stop');
+});
+
+test('per-user Fly Machine provisioning adopts an existing machine on Fly instead of creating a duplicate', async () => {
+  const db = createTestD1();
+  const env = makeEnv(db, {
+    FLY_API_TOKEN: 'fly_platform_tok',
+    FLY_APP_NAME: 'eevee-worker',
+    FLY_WORKER_IMAGE: 'registry.fly.io/eevee-worker:v1',
+    FLY_REGION: 'iad',
+    BETTER_AUTH_URL: 'https://eevee.work',
+  });
+
+  const flyCalls: Array<{ method: string; url: string }> = [];
+  const fakeFly: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    flyCalls.push({ method, url });
+    if (method === 'GET' && url.endsWith('/machines')) {
+      return Response.json([
+        {
+          id: 'mach_existing_1',
+          region: 'iad',
+          state: 'stopped',
+          config: {
+            image: 'registry.fly.io/eevee-worker:v1',
+            mounts: [{ volume: 'vol_existing_1', path: '/data' }],
+            metadata: { eevee_user_id: 'user-fly-adopt', managed_by: 'eevee-saas' },
+          },
+        },
+      ]);
+    }
+    throw new Error(`Unexpected Fly call: ${method} ${url}`);
+  };
+
+  const result = await ensureUserFlyMachine(env, 'user-fly-adopt', {
+    createWorkerToken: createWorkerSessionToken,
+    fetchImpl: fakeFly,
+  });
+  assert.equal(result.provisioned, true);
+  assert.equal(result.created, false);
+  assert.equal(result.machine?.machineId, 'mach_existing_1');
+  assert.equal(result.machine?.volumeId, 'vol_existing_1');
+  assert.equal(flyCalls.length, 1);
 });
 
 test('subtle Eevee plan awareness stays ultra-compact and non-spammy across plan states', () => {

@@ -16,6 +16,11 @@ import type { Env } from '../env.js';
 const DEFAULT_FLY_API_BASE = 'https://api.machines.dev/v1';
 const DEFAULT_FLY_REGION = 'iad';
 const DEFAULT_VOLUME_SIZE_GB = 10;
+const PROVISION_LOCK_TTL_MS = 2 * 60_000;
+
+export function cloudWorkerDeviceId(userId: string): string {
+  return `fly-${userId.trim().replace(/[^a-zA-Z0-9._-]/g, '-')}`;
+}
 
 function invokeFetch(
   fetchImpl: typeof fetch | undefined,
@@ -110,36 +115,147 @@ export function toManagedMachineSummary(record: UserMachineRecord | null): Manag
   };
 }
 
-async function resolveWorkerImage(
+interface FlyMachineListItem {
+  id?: string;
+  region?: string;
+  state?: string;
+  config?: {
+    image?: string;
+    mounts?: Array<{ volume?: string; path?: string }>;
+    metadata?: Record<string, string>;
+  };
+}
+
+async function listAppMachines(
   env: Env,
   appName: string,
   apiToken: string,
   fetchImpl?: typeof fetch,
-): Promise<string | null> {
-  const explicit = env.FLY_WORKER_IMAGE?.trim();
-  if (explicit) return explicit;
-
+): Promise<FlyMachineListItem[]> {
   try {
     const res = await invokeFetch(fetchImpl, `${flyApiBase(env)}/apps/${encodeURIComponent(appName)}/machines`, {
       method: 'GET',
       headers: { authorization: `Bearer ${apiToken}` },
     });
-    if (!res.ok) return null;
-    const list = (await res.json().catch(() => [])) as Array<{ config?: { image?: string } }>;
-    for (const item of Array.isArray(list) ? list : []) {
-      if (typeof item?.config?.image === 'string' && item.config.image.trim()) {
-        return item.config.image.trim();
-      }
-    }
+    if (!res.ok) return [];
+    const list = (await res.json().catch(() => [])) as unknown;
+    return Array.isArray(list) ? (list as FlyMachineListItem[]) : [];
   } catch {
-    return null;
+    return [];
+  }
+}
+
+function findExistingUserMachine(
+  machines: readonly FlyMachineListItem[],
+  userId: string,
+): FlyMachineListItem | null {
+  for (const item of machines) {
+    if (
+      item &&
+      typeof item.id === 'string' &&
+      item.id.trim() &&
+      item.state !== 'destroyed' &&
+      item.state !== 'destroying' &&
+      item.config?.metadata?.eevee_user_id === userId &&
+      item.config?.metadata?.managed_by === 'eevee-saas'
+    ) {
+      return item;
+    }
   }
   return null;
 }
 
+async function resolveWorkerImage(
+  env: Env,
+  appName: string,
+  apiToken: string,
+  fetchImpl?: typeof fetch,
+  prefetchedMachines?: readonly FlyMachineListItem[],
+): Promise<string | null> {
+  const explicit = env.FLY_WORKER_IMAGE?.trim();
+  if (explicit) return explicit;
+
+  const list = prefetchedMachines ?? (await listAppMachines(env, appName, apiToken, fetchImpl));
+  for (const item of list) {
+    if (typeof item?.config?.image === 'string' && item.config.image.trim()) {
+      return item.config.image.trim();
+    }
+  }
+  return null;
+}
+
+async function releaseProvisionClaim(db: D1Database, userId: string, reason?: string): Promise<void> {
+  if (!reason) {
+    await db
+      .prepare("delete from user_machines where user_id = ? and machine_id = '' and status = 'provisioning'")
+      .bind(userId)
+      .run()
+      .catch(() => {});
+    return;
+  }
+  await db
+    .prepare(
+      "update user_machines set status = 'error', last_error = ?, updated_at = ? where user_id = ? and machine_id = ''",
+    )
+    .bind(reason.slice(0, 300), Date.now(), userId)
+    .run()
+    .catch(() => {});
+}
+
+async function claimProvisionSlot(
+  db: D1Database,
+  userId: string,
+  appName: string,
+  region: string,
+  now: number,
+): Promise<{ claimed: true } | { claimed: false; existing: UserMachineRecord | null }> {
+  const insertRes = await db
+    .prepare(
+      `insert or ignore into user_machines (
+         user_id, provider, app_name, machine_id, volume_id, region, image,
+         worker_session_id, status, last_woken_at, last_error, created_at, updated_at
+       ) values (?, 'fly', ?, '', null, ?, null, null, 'provisioning', null, null, ?, ?)`,
+    )
+    .bind(userId, appName, region, now, now)
+    .run();
+  if ((insertRes.meta?.changes ?? 0) > 0) {
+    return { claimed: true };
+  }
+
+  const existing = await getUserMachineRecord(db, userId);
+  if (!existing) {
+    return { claimed: false, existing: null };
+  }
+  if (existing.machineId && existing.status !== 'error') {
+    return { claimed: false, existing };
+  }
+
+  const staleBefore = now - PROVISION_LOCK_TTL_MS;
+  const isRetryable =
+    existing.status === 'error' ||
+    (!existing.machineId && existing.status === 'provisioning' && existing.updatedAt < staleBefore);
+  if (!isRetryable) {
+    return { claimed: false, existing };
+  }
+
+  const stealRes = await db
+    .prepare(
+      `update user_machines
+       set app_name = ?, region = ?, status = 'provisioning', last_error = null, updated_at = ?
+       where user_id = ?
+         and (status = 'error' or (machine_id = '' and status = 'provisioning' and updated_at < ?))`,
+    )
+    .bind(appName, region, now, userId, staleBefore)
+    .run();
+  if ((stealRes.meta?.changes ?? 0) > 0) {
+    return { claimed: true };
+  }
+  return { claimed: false, existing: await getUserMachineRecord(db, userId) };
+}
+
 /**
  * Idempotently provisions a dedicated per-user scale-to-zero Fly Machine + 10 GB
- * persistent volume. Safe to call repeatedly or on every webhook/task start.
+ * persistent volume. Safe to call repeatedly or concurrently across webhooks/tasks.
  */
 export async function ensureUserFlyMachine(
   env: Env,
@@ -156,10 +272,14 @@ export async function ensureUserFlyMachine(
     return { provisioned: false, created: false, reason: 'fly_not_configured' };
   }
 
+  const fetchImpl = deps.fetchImpl;
+  const region = env.FLY_REGION?.trim() || DEFAULT_FLY_REGION;
+  const now = deps.now ?? Date.now();
+  const base = flyApiBase(env);
+
   const existing = await getUserMachineRecord(env.DB, userId);
   if (existing && existing.machineId && existing.status !== 'error') {
     if (existing.status === 'suspended') {
-      const now = deps.now ?? Date.now();
       await env.DB.prepare('update user_machines set status = ?, last_error = null, updated_at = ? where user_id = ?')
         .bind('ready', now, userId)
         .run()
@@ -173,168 +293,273 @@ export async function ensureUserFlyMachine(
     return { provisioned: true, created: false, machine: existing };
   }
 
-  const fetchImpl = deps.fetchImpl;
-  const region = env.FLY_REGION?.trim() || DEFAULT_FLY_REGION;
-  const now = deps.now ?? Date.now();
-  const base = flyApiBase(env);
-
-  const image = await resolveWorkerImage(env, appName, apiToken, fetchImpl);
-  if (!image) {
-    // Graceful fallback when the platform is configured with a single shared Fly Machine ID.
-    const fallbackMachineId = env.FLY_MACHINE_ID?.trim();
-    if (fallbackMachineId) {
-      return {
-        provisioned: true,
-        created: false,
-        machine: {
-          userId,
-          provider: 'fly',
-          appName,
-          machineId: fallbackMachineId,
-          volumeId: null,
-          region,
-          image: null,
-          workerSessionId: null,
-          status: 'ready',
-          lastWokenAt: null,
-          lastError: null,
-          createdAt: now,
-          updatedAt: now,
-        },
-        reason: 'shared_machine_fallback',
-      };
+  // Atomically claim provisioning so concurrent Stripe webhooks / task starts never create duplicate Fly machines.
+  const claim = await claimProvisionSlot(env.DB, userId, appName, region, now);
+  if (!claim.claimed) {
+    const current = claim.existing;
+    if (current && current.machineId && current.status !== 'error') {
+      if (current.status === 'suspended') {
+        await env.DB.prepare('update user_machines set status = ?, last_error = null, updated_at = ? where user_id = ?')
+          .bind('ready', now, userId)
+          .run()
+          .catch(() => {});
+        return {
+          provisioned: true,
+          created: false,
+          machine: { ...current, status: 'ready', lastError: null, updatedAt: now },
+        };
+      }
+      return { provisioned: true, created: false, machine: current };
     }
-    return { provisioned: false, created: false, reason: 'worker_image_unavailable' };
+    return { provisioned: false, created: false, reason: 'provisioning_in_progress' };
   }
 
-  // Mint a dedicated long-lived worker session token for this user's machine.
-  const workerAuth = await deps.createWorkerToken(env, userId, "Eevee's Machine");
-  const serverUrl = (env.BETTER_AUTH_URL?.trim() || 'https://eevee.work').replace(/\/+$/, '');
-  const slug = shortUserSlug(userId);
+  let createdVolumeId: string | null = null;
+  try {
+    // Check Fly first so we adopt an already-created machine for this user instead of spawning a duplicate.
+    const appMachines = await listAppMachines(env, appName, apiToken, fetchImpl);
+    const alreadyOnFly = findExistingUserMachine(appMachines, userId);
+    if (alreadyOnFly && alreadyOnFly.id) {
+      const adoptedRecord: UserMachineRecord = {
+        userId,
+        provider: 'fly',
+        appName,
+        machineId: alreadyOnFly.id,
+        volumeId: alreadyOnFly.config?.mounts?.[0]?.volume ?? null,
+        region: alreadyOnFly.region || region,
+        image: alreadyOnFly.config?.image ?? env.FLY_WORKER_IMAGE?.trim() ?? null,
+        workerSessionId: existing?.workerSessionId ?? null,
+        status: 'ready',
+        lastWokenAt: now,
+        lastError: null,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      await env.DB.prepare(
+        `insert into user_machines (
+           user_id, provider, app_name, machine_id, volume_id, region, image,
+           worker_session_id, status, last_woken_at, last_error, created_at, updated_at
+         ) values (?, 'fly', ?, ?, ?, ?, ?, ?, 'ready', ?, null, ?, ?)
+         on conflict(user_id) do update set
+           app_name = excluded.app_name,
+           machine_id = excluded.machine_id,
+           volume_id = excluded.volume_id,
+           region = excluded.region,
+           image = excluded.image,
+           worker_session_id = excluded.worker_session_id,
+           status = 'ready',
+           last_woken_at = excluded.last_woken_at,
+           last_error = null,
+           updated_at = excluded.updated_at`,
+      )
+        .bind(
+          adoptedRecord.userId,
+          adoptedRecord.appName,
+          adoptedRecord.machineId,
+          adoptedRecord.volumeId,
+          adoptedRecord.region,
+          adoptedRecord.image,
+          adoptedRecord.workerSessionId,
+          adoptedRecord.lastWokenAt,
+          adoptedRecord.createdAt,
+          adoptedRecord.updatedAt,
+        )
+        .run();
+      return { provisioned: true, created: false, machine: adoptedRecord };
+    }
 
-  // 1. Provision persistent 10 GB `/data` volume for this user.
-  const volRes = await invokeFetch(fetchImpl, `${base}/apps/${encodeURIComponent(appName)}/volumes`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${apiToken}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      name: 'eevee_data',
+    const image = await resolveWorkerImage(env, appName, apiToken, fetchImpl, appMachines);
+    if (!image) {
+      await releaseProvisionClaim(env.DB, userId);
+      // Graceful fallback when the platform is configured with a single shared Fly Machine ID.
+      const fallbackMachineId = env.FLY_MACHINE_ID?.trim();
+      if (fallbackMachineId) {
+        return {
+          provisioned: true,
+          created: false,
+          machine: {
+            userId,
+            provider: 'fly',
+            appName,
+            machineId: fallbackMachineId,
+            volumeId: null,
+            region,
+            image: null,
+            workerSessionId: null,
+            status: 'ready',
+            lastWokenAt: null,
+            lastError: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+          reason: 'shared_machine_fallback',
+        };
+      }
+      return { provisioned: false, created: false, reason: 'worker_image_unavailable' };
+    }
+
+    // Mint a dedicated long-lived worker session token for this user's machine.
+    const workerAuth = await deps.createWorkerToken(env, userId, "Eevee's Machine");
+    const serverUrl = (env.BETTER_AUTH_URL?.trim() || 'https://eevee.work').replace(/\/+$/, '');
+    const slug = shortUserSlug(userId);
+    const workerId = cloudWorkerDeviceId(userId);
+
+    // 1. Provision persistent 10 GB `/data` volume for this user.
+    const volRes = await invokeFetch(fetchImpl, `${base}/apps/${encodeURIComponent(appName)}/volumes`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${apiToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'eevee_data',
+        region,
+        size_gb: DEFAULT_VOLUME_SIZE_GB,
+      }),
+    });
+    if (!volRes.ok) {
+      const errText = (await volRes.text().catch(() => '')).slice(0, 220);
+      const reason = `fly_volume_failed_${volRes.status}: ${errText}`;
+      await releaseProvisionClaim(env.DB, userId, reason);
+      return { provisioned: false, created: false, reason };
+    }
+    const volData = (await volRes.json().catch(() => ({}))) as { id?: string };
+    const volumeId = typeof volData.id === 'string' && volData.id ? volData.id : null;
+    createdVolumeId = volumeId;
+
+    // 2. Create per-user scale-to-zero Firecracker microVM.
+    const machineBody = {
+      name: `eevee-u-${slug}`,
       region,
-      size_gb: DEFAULT_VOLUME_SIZE_GB,
-    }),
-  });
-  if (!volRes.ok) {
-    const errText = (await volRes.text().catch(() => '')).slice(0, 220);
-    return { provisioned: false, created: false, reason: `fly_volume_failed_${volRes.status}: ${errText}` };
-  }
-  const volData = (await volRes.json().catch(() => ({}))) as { id?: string };
-  const volumeId = typeof volData.id === 'string' && volData.id ? volData.id : null;
+      config: {
+        image,
+        guest: {
+          cpu_kind: 'shared',
+          cpus: 2,
+          memory_mb: 4096,
+        },
+        ...(volumeId ? { mounts: [{ volume: volumeId, path: '/data' }] } : {}),
+        restart: {
+          policy: 'on-failure',
+          max_retries: 3,
+        },
+        env: {
+          EEVEE_SERVER_URL: serverUrl,
+          EEVEE_TOKEN: workerAuth.token,
+          EEVEE_WORKER_ID: workerId,
+          EEVEE_WORKER_NAME: "Eevee's Machine",
+          EEVEE_WORKSPACE: '/data/workspace',
+          EEVEE_WORKER_STATE_DIR: '/data/worker-state',
+          EEVEE_SESSIONS_DIR: '/data/task-sessions',
+          EEVEE_DISPLAY: ':99',
+          EEVEE_WORKER_CONCURRENCY: '2',
+          EEVEE_IDLE_SHUTDOWN_SECONDS: '360',
+          EEVEE_MAX_UPTIME_SECONDS: '3600',
+        },
+        metadata: {
+          eevee_user_id: userId,
+          managed_by: 'eevee-saas',
+        },
+      },
+    };
 
-  // 2. Create per-user scale-to-zero Firecracker microVM.
-  const machineBody = {
-    name: `eevee-u-${slug}`,
-    region,
-    config: {
+    const machRes = await invokeFetch(fetchImpl, `${base}/apps/${encodeURIComponent(appName)}/machines`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${apiToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(machineBody),
+    });
+
+    if (!machRes.ok) {
+      const errText = (await machRes.text().catch(() => '')).slice(0, 220);
+      const reason = `fly_machine_failed_${machRes.status}: ${errText}`;
+      if (createdVolumeId) {
+        await invokeFetch(
+          fetchImpl,
+          `${base}/apps/${encodeURIComponent(appName)}/volumes/${encodeURIComponent(createdVolumeId)}`,
+          {
+            method: 'DELETE',
+            headers: { authorization: `Bearer ${apiToken}` },
+          },
+        ).catch(() => {});
+        createdVolumeId = null;
+      }
+      await releaseProvisionClaim(env.DB, userId, reason);
+      return { provisioned: false, created: false, reason };
+    }
+
+    const machData = (await machRes.json().catch(() => ({}))) as { id?: string; region?: string };
+    const machineId = typeof machData.id === 'string' ? machData.id : '';
+    if (!machineId) {
+      const reason = 'fly_machine_missing_id';
+      await releaseProvisionClaim(env.DB, userId, reason);
+      return { provisioned: false, created: false, reason };
+    }
+
+    const record: UserMachineRecord = {
+      userId,
+      provider: 'fly',
+      appName,
+      machineId,
+      volumeId,
+      region: machData.region || region,
       image,
-      guest: {
-        cpu_kind: 'shared',
-        cpus: 2,
-        memory_mb: 4096,
-      },
-      ...(volumeId ? { mounts: [{ volume: volumeId, path: '/data' }] } : {}),
-      restart: {
-        policy: 'on-failure',
-        max_retries: 3,
-      },
-      env: {
-        EEVEE_SERVER_URL: serverUrl,
-        EEVEE_TOKEN: workerAuth.token,
-        EEVEE_WORKER_NAME: "Eevee's Machine",
-        EEVEE_WORKSPACE: '/data/workspace',
-        EEVEE_WORKER_STATE_DIR: '/data/worker-state',
-        EEVEE_SESSIONS_DIR: '/data/task-sessions',
-        EEVEE_DISPLAY: ':99',
-        EEVEE_WORKER_CONCURRENCY: '2',
-        EEVEE_IDLE_SHUTDOWN_SECONDS: '360',
-        EEVEE_MAX_UPTIME_SECONDS: '3600',
-      },
-      metadata: {
-        eevee_user_id: userId,
-        managed_by: 'eevee-saas',
-      },
-    },
-  };
+      workerSessionId: workerAuth.sessionId,
+      status: 'ready',
+      lastWokenAt: now,
+      lastError: null,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
 
-  const machRes = await invokeFetch(fetchImpl, `${base}/apps/${encodeURIComponent(appName)}/machines`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${apiToken}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify(machineBody),
-  });
-
-  if (!machRes.ok) {
-    const errText = (await machRes.text().catch(() => '')).slice(0, 220);
-    return { provisioned: false, created: false, reason: `fly_machine_failed_${machRes.status}: ${errText}` };
-  }
-
-  const machData = (await machRes.json().catch(() => ({}))) as { id?: string; region?: string };
-  const machineId = typeof machData.id === 'string' ? machData.id : '';
-  if (!machineId) {
-    return { provisioned: false, created: false, reason: 'fly_machine_missing_id' };
-  }
-
-  const record: UserMachineRecord = {
-    userId,
-    provider: 'fly',
-    appName,
-    machineId,
-    volumeId,
-    region: machData.region || region,
-    image,
-    workerSessionId: workerAuth.sessionId,
-    status: 'ready',
-    lastWokenAt: now,
-    lastError: null,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  await env.DB.prepare(
-    `insert into user_machines (
-       user_id, provider, app_name, machine_id, volume_id, region, image,
-       worker_session_id, status, last_woken_at, last_error, created_at, updated_at
-     ) values (?, 'fly', ?, ?, ?, ?, ?, ?, 'ready', ?, null, ?, ?)
-     on conflict(user_id) do update set
-       app_name = excluded.app_name,
-       machine_id = excluded.machine_id,
-       volume_id = excluded.volume_id,
-       region = excluded.region,
-       image = excluded.image,
-       worker_session_id = excluded.worker_session_id,
-       status = 'ready',
-       last_woken_at = excluded.last_woken_at,
-       last_error = null,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(
-      record.userId,
-      record.appName,
-      record.machineId,
-      record.volumeId,
-      record.region,
-      record.image,
-      record.workerSessionId,
-      record.lastWokenAt,
-      record.createdAt,
-      record.updatedAt,
+    await env.DB.prepare(
+      `insert into user_machines (
+         user_id, provider, app_name, machine_id, volume_id, region, image,
+         worker_session_id, status, last_woken_at, last_error, created_at, updated_at
+       ) values (?, 'fly', ?, ?, ?, ?, ?, ?, 'ready', ?, null, ?, ?)
+       on conflict(user_id) do update set
+         app_name = excluded.app_name,
+         machine_id = excluded.machine_id,
+         volume_id = excluded.volume_id,
+         region = excluded.region,
+         image = excluded.image,
+         worker_session_id = excluded.worker_session_id,
+         status = 'ready',
+         last_woken_at = excluded.last_woken_at,
+         last_error = null,
+         updated_at = excluded.updated_at`,
     )
-    .run();
+      .bind(
+        record.userId,
+        record.appName,
+        record.machineId,
+        record.volumeId,
+        record.region,
+        record.image,
+        record.workerSessionId,
+        record.lastWokenAt,
+        record.createdAt,
+        record.updatedAt,
+      )
+      .run();
 
-  return { provisioned: true, created: true, machine: record };
+    return { provisioned: true, created: true, machine: record };
+  } catch (err) {
+    if (createdVolumeId) {
+      await invokeFetch(
+        fetchImpl,
+        `${base}/apps/${encodeURIComponent(appName)}/volumes/${encodeURIComponent(createdVolumeId)}`,
+        {
+          method: 'DELETE',
+          headers: { authorization: `Bearer ${apiToken}` },
+        },
+      ).catch(() => {});
+    }
+    await releaseProvisionClaim(env.DB, userId, err instanceof Error ? err.message : String(err));
+    throw err;
+  }
 }
 
 /**
