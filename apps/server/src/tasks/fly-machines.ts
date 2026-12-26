@@ -710,7 +710,7 @@ export class FlyEphemeralClient {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify({
-          cmd: ['/bin/bash', '-lc', script],
+          command: ['/bin/bash', '-lc', script],
           timeout: clamped,
         }),
       },
@@ -732,7 +732,7 @@ export class FlyEphemeralClient {
   }
 
   async execDetached(machineId: string, script: string): Promise<{ commandId: string }> {
-    const launch = `nohup /bin/bash -lc ${shellQuoteSingle(script)} </dev/null >/dev/null 2>&1 & echo $!`;
+    const launch = `nohup /bin/bash -lc ${shellQuoteSingle(script)} </dev/null >/dev/null 2>&1 & pid=$!; disown "$pid" 2>/dev/null || true; echo "$pid"`;
     const res = await this.execSync(machineId, launch, 15);
     if (res.exitCode !== 0) {
       throw new Error(`Fly detached exec failed (${res.exitCode}): ${res.stderr.slice(0, 200)}`);
