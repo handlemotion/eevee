@@ -304,7 +304,7 @@ export function ReplyThreadOverlay({
                       )}
                     </div>
                   ) : null}
-                  {receipt?.messageId === entry.id ? <MessageReceipt phase={receipt.phase} /> : null}
+                  {receipt?.messageId === entry.id ? <MessageReceipt phase={receipt.phase} at={entry.at} /> : null}
                   {entry.kind === 'assistant' && entry.meta?.links && entry.meta.links.length > 0 ? (
                     <div className={`${entry.text ? 'mt-2 ' : ''}w-full`}>
                       <AssistantLinks links={entry.meta.links} />

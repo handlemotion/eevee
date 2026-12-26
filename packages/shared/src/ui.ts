@@ -28,13 +28,13 @@ const dark = {
   warn: '#ff9f0a',
   err: '#ff453a',
   composerBorder: 'rgba(255,255,255,0.09)',
-  userBubble: '#2d2d32',
+  userBubble: '#36363c',
   userBubbleText: 'rgba(255,255,255,0.92)',
   eeveeBubble: '#232327',
-  eeveeBubbleBorder: 'rgba(255,255,255,0.09)',
+  eeveeBubbleBorder: 'rgba(255,255,255,0.16)',
   eeveeBubbleText: 'rgba(255,255,255,0.92)',
   errorBubble: 'rgba(255,69,58,0.14)',
-  receiptRead: '#0a84ff',
+  receiptRead: 'rgba(255,255,255,0.78)',
   sendBg: '#f4f4f5',
   sendFg: '#141416',
   sendDisabledFg: 'rgba(255,255,255,0.42)',
@@ -68,13 +68,13 @@ const light: UiColors = {
   warn: '#d97706',
   err: '#d70015',
   composerBorder: 'rgba(0,0,0,0.09)',
-  userBubble: '#f2f2f4',
+  userBubble: '#e9e9ec',
   userBubbleText: '#141416',
   eeveeBubble: '#ffffff',
-  eeveeBubbleBorder: 'rgba(0,0,0,0.08)',
+  eeveeBubbleBorder: 'rgba(0,0,0,0.14)',
   eeveeBubbleText: '#141416',
   errorBubble: '#fff0f0',
-  receiptRead: '#0a84ff',
+  receiptRead: 'rgba(0,0,0,0.72)',
   sendBg: '#1c1c1e',
   sendFg: '#ffffff',
   sendDisabledFg: '#717177',
@@ -259,8 +259,8 @@ export const TYPING_DOTS = {
   staggerMs: 150,
 } as const;
 
-/** "Sent" and "Read" under the newest message, with their checks. Sent rolls up and out as Read rolls in from below. */
-export const RECEIPT = { fontSize: 12, height: 16, icon: 16, gap: 3, marginTop: 8, endInset: 6, swapMs: 320, shift: 8 } as const;
+/** "Sent · 9:15 AM" and "Read · 9:15 AM" under the newest message, icon on the left. Sent rolls up and out as Read rolls in from below. */
+export const RECEIPT = { fontSize: 12, height: 16, icon: 15, gap: 4, marginTop: 6, endInset: 8, swapMs: 320, shift: 8 } as const;
 
 /** The empty composer. Eevee is someone you message, not a prompt box. */
 export const COMPOSER_PLACEHOLDER = 'Message Eevee';

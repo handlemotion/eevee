@@ -1131,7 +1131,7 @@ export const UserBubble = memo(function UserBubble({
         </MessageWithTime>
       </div>
 
-      {receipt ? <MessageReceipt phase={receipt} /> : null}
+      {receipt ? <MessageReceipt phase={receipt} at={entry.at} /> : null}
 
       {threadCount > 0 && onOpenThread ? (
         <ReplyCountLink count={threadCount} side="right" onClick={onOpenThread} />

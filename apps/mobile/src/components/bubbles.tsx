@@ -167,7 +167,7 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
           <McpConnectCard request={item.request} />
         )}
 
-        {row.receipt ? <MessageReceipt phase={row.receipt} /> : null}
+        {row.receipt ? <MessageReceipt phase={row.receipt} at={item.at} /> : null}
 
         {row.threadCount > 0 && openExistingThread ? (
           <ReplyCountLink count={row.threadCount} side={side} onPress={openExistingThread} />
