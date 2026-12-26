@@ -67,6 +67,7 @@ export function ReplyThreadOverlay({
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [closing, setClosing] = useState(false);
   const backdropRef = useRef<HTMLDivElement | null>(null);
+  const veilRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -92,14 +93,14 @@ export function ReplyThreadOverlay({
     }
     setClosing(true);
     const anim = backdropRef.current?.animate([{ opacity: 1 }, { opacity: 0 }], {
-      duration: 180,
+      duration: 220,
       easing: EASE_OUT,
       fill: 'forwards',
     });
     if (anim) {
       anim.onfinish = () => onClose();
     } else {
-      window.setTimeout(onClose, 180);
+      window.setTimeout(onClose, 220);
     }
   }, [closing, onClose]);
 
@@ -117,12 +118,12 @@ export function ReplyThreadOverlay({
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (reduced) return;
 
-    backdropRef.current?.animate(
+    veilRef.current?.animate(
       [
         { opacity: 0, backdropFilter: 'blur(0px)' },
-        { opacity: 1, backdropFilter: 'blur(20px)' },
+        { opacity: 1, backdropFilter: 'blur(18px)' },
       ],
-      { duration: 240, easing: EASE_OUT },
+      { duration: 360, easing: EASE_OUT },
     );
     closeBtnRef.current?.animate(
       [
@@ -221,9 +222,15 @@ export function ReplyThreadOverlay({
       onClick={(e) => {
         if (e.target === e.currentTarget) dismiss();
       }}
-      style={{ backgroundColor: 'var(--thread-backdrop)' }}
-      className="fixed inset-0 z-50 flex flex-col backdrop-blur-[20px]"
+      className="fixed inset-0 z-50 flex flex-col"
     >
+      {/* Matching chat gradient veil smoothly blurs and fades out other messages with full contrast */}
+      <div
+        ref={veilRef}
+        aria-hidden="true"
+        style={{ background: 'var(--chat-backdrop)' }}
+        className="pointer-events-none absolute inset-0 backdrop-blur-[18px]"
+      />
       {/* Centered Orb in the exact same header slot as the main chat */}
       <div className="pointer-events-none fixed inset-x-0 top-0 z-10 flex h-[68px] items-center justify-center select-none">
         <MiniOrb size="sm" />
@@ -246,7 +253,7 @@ export function ReplyThreadOverlay({
         onClick={(e) => {
           if (e.target === e.currentTarget) dismiss();
         }}
-        className="min-h-0 flex-1 overflow-y-auto pb-6"
+        className="relative z-10 min-h-0 flex-1 overflow-y-auto pb-6"
       >
         <div
           onClick={(e) => {
@@ -323,7 +330,7 @@ export function ReplyThreadOverlay({
       {/* Bottom Reply composer: exact same width as main chat composer */}
       <div
         ref={composerRef}
-        className="mx-auto w-full max-w-[600px] shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-5"
+        className="relative z-10 mx-auto w-full max-w-[600px] shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-5"
       >
         <ComposerCard
           inputRef={inputRef}

@@ -247,8 +247,8 @@ export function ReplyThreadOverlay({
           contentContainerStyle={{
             flexGrow: 1,
             paddingHorizontal: 14,
-            // Inverted list: paddingTop sits visually at the bottom above the composer.
-            paddingTop: baseFooterHeight + 16,
+            // Inverted list: paddingTop sits visually at the bottom above the composer (matches main chat's 14pt gap).
+            paddingTop: baseFooterHeight + 4,
             paddingBottom: insets.top + HEADER + 18,
           }}
         />
