@@ -64,7 +64,7 @@ function ChatLink({ link, grouped = false }: { link: ChatLinkAttachment; grouped
                 borderCurve: 'continuous',
                 borderWidth: 1,
                 borderColor: colors.cardBorder,
-                backgroundColor: colors.bg,
+                backgroundColor: colors.cardBg,
                 overflow: 'hidden',
                 gap: 12,
                 paddingHorizontal: 14,
@@ -152,7 +152,7 @@ function ChatLink({ link, grouped = false }: { link: ChatLinkAttachment; grouped
         borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: colors.cardBorder,
-        backgroundColor: colors.bg,
+        backgroundColor: colors.cardBg,
         overflow: 'hidden',
       }}
     >
@@ -220,7 +220,7 @@ export function ChatLinks({ links }: { links: ChatLinkAttachment[] }) {
         borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: colors.cardBorder,
-        backgroundColor: colors.bg,
+        backgroundColor: colors.cardBg,
         overflow: 'hidden',
       }}
     >

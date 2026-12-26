@@ -14,7 +14,6 @@ const CSS_NAMES: Partial<Record<keyof UiColors, string>> = {
   btnProminent: 'btn-prominent-bg',
   userBubbleText: 'user-bubble-fg',
   eeveeBubble: 'dork-bubble',
-  eeveeBubbleBorder: 'dork-bubble-border',
   eeveeBubbleText: 'dork-bubble-fg',
   errorBubble: 'error-bubble-bg',
 };

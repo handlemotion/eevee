@@ -2848,7 +2848,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                         } ${
                           chatState.voiceMuted
                             ? 'bg-[var(--send-bg)] text-[var(--send-fg)] hover:bg-[var(--send-hover)]'
-                            : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
+                            : 'bg-[var(--user-avatar-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
                         }`}
                       >
                         {chatState.voiceMuted ? (
@@ -3043,7 +3043,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
                   voiceActive
                     ? 'bg-[var(--danger-bg)] text-[var(--danger-fg)] hover:bg-[var(--danger-hover)]'
-                    : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
+                    : 'bg-[var(--user-avatar-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
                 }`}
               >
                 <IconCall size={15} aria-hidden="true" />

@@ -712,7 +712,7 @@ export const TaskBubble = memo(function TaskBubble({
     </div>
   );
 
-  const surfaceClass = hasScreen ? 'bg-[var(--canvas-bg)]' : 'bg-[#0d0d0f]';
+  const surfaceClass = hasScreen ? 'bg-[var(--card-bg)]' : 'bg-[#0d0d0f]';
 
   const handleExpandInline = () => {
     setKeepSurfaceMounted(true);
@@ -1123,7 +1123,7 @@ export const UserBubble = memo(function UserBubble({
               data-msg-id={entry.id}
               {...handlers}
               style={MESSAGE_BUBBLE_STYLE}
-              className={`${messageBubbleClass(withAttachments)} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
+              className={`${messageBubbleClass(withAttachments)} ${onHold ? HOLDABLE_CLASS : ''} whitespace-pre-wrap border border-[var(--user-bubble-border)] bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]`}
             >
               <div className="mx-auto w-fit">{text}</div>
             </div>
@@ -1180,7 +1180,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   const bubbleClass = `${messageBubbleClass(cardFirst)} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
-      : 'border border-[var(--dork-bubble-border)] bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
+      : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
   }`;
 
   const body = entry.error ? (

@@ -235,7 +235,7 @@ export function ReplyThreadOverlay({
         type="button"
         onClick={dismiss}
         aria-label="Close thread"
-        className={`fixed z-20 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] transition-[background-color,color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)] active:scale-[0.96] ${closePosClass}`}
+        className={`fixed z-20 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--user-avatar-bg)] text-[var(--send-disabled-fg)] transition-[background-color,color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)] active:scale-[0.96] ${closePosClass}`}
       >
         <IconCrossSmall size={17} aria-hidden="true" />
       </button>
@@ -279,7 +279,7 @@ export function ReplyThreadOverlay({
                   {entry.kind === 'assistant' && entry.streaming && !entry.text ? (
                     <div
                       style={BUBBLE_STYLE}
-                      className="border border-[var(--dork-bubble-border)] bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]"
+                      className="bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]"
                     >
                       <TypingDots />
                     </div>
@@ -289,8 +289,8 @@ export function ReplyThreadOverlay({
                       style={BUBBLE_STYLE}
                       className={`max-w-[86%] break-words sm:max-w-[80%] ${
                         mine
-                          ? 'whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]'
-                          : 'border border-[var(--dork-bubble-border)] bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
+                          ? 'whitespace-pre-wrap border border-[var(--user-bubble-border)] bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]'
+                          : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
                       }`}
                     >
                       {mine ? (

@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
 import { View } from 'react-native';
 import Animated, { cubicBezier, FadeOut, ReduceMotion } from 'react-native-reanimated';
-import { GlassSurface } from '@/components/glass';
 import { CallIcon, MicIcon, MicOffIcon } from '@/components/icons';
 import { Orb } from '@/components/orb';
 import { PressableScale } from '@/components/pressable-scale';
@@ -31,8 +30,7 @@ export function CallControls({ phase, muted, onToggleMute, onEnd }: { phase: Cal
     >
       <RoundButton
         label={muted ? 'Unmute' : 'Mute'}
-        background={muted ? colors.sendBg : colors.sendDisabledBg}
-        tintColor={muted ? colors.sendBg : undefined}
+        background={muted ? colors.sendBg : colors.userAvatarBg}
         disabled={!live}
         onPress={onToggleMute}
       >
@@ -41,7 +39,7 @@ export function CallControls({ phase, muted, onToggleMute, onEnd }: { phase: Cal
       <View accessible accessibilityLabel={live ? (muted ? 'On a call, muted' : 'On a call') : 'Connecting'} style={{ opacity: live && !muted ? 1 : 0.6 }}>
         <Orb size={64} live={live && !muted} />
       </View>
-      <RoundButton label="Hang up" background={colors.dangerBg} tintColor={colors.dangerBg} onPress={onEnd}>
+      <RoundButton label="Hang up" background={colors.dangerBg} onPress={onEnd}>
         <View style={{ transform: [{ rotate: '135deg' }] }}>
           <CallIcon size={18} color="#fff" />
         </View>
@@ -53,30 +51,32 @@ export function CallControls({ phase, muted, onToggleMute, onEnd }: { phase: Cal
 function RoundButton({
   label,
   background,
-  tintColor,
   disabled,
   onPress,
   children,
 }: {
   label: string;
   background: string;
-  tintColor?: string;
   disabled?: boolean;
   onPress: () => void;
   children: ReactNode;
 }) {
-  const circle = {
-    width: 44,
-    height: 44,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    borderRadius: 22,
-  };
   return (
-    <PressableScale onPress={onPress} disabled={disabled} accessibilityLabel={label} style={[circle, { opacity: disabled ? 0.5 : 1 }]}>
-      <GlassSurface interactive tintColor={tintColor} fallbackBg={background} style={circle}>
-        {children}
-      </GlassSurface>
+    <PressableScale
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityLabel={label}
+      style={{
+        width: 44,
+        height: 44,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: 22,
+        backgroundColor: background,
+        opacity: disabled ? 0.5 : 1,
+      }}
+    >
+      {children}
     </PressableScale>
   );
 }

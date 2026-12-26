@@ -185,7 +185,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
     borderWidth: 1,
     borderColor: colors.cardBorder,
     // The iPhone's stand-in for the web's hover fill. The page stays white on top of it.
-    backgroundColor: pressed ? (scheme === 'dark' ? 'rgba(255,255,255,0.025)' : '#fafafa') : colors.bg,
+    backgroundColor: pressed ? (scheme === 'dark' ? '#2c2c31' : '#fafafa') : colors.cardBg,
     overflow: 'hidden',
   } as const;
 
