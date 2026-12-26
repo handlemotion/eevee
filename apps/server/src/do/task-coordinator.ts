@@ -159,6 +159,11 @@ export class TaskCoordinator extends DurableObject<Env> {
         const userId = url.searchParams.get('userId') ?? '';
         return this.handleVncViewerWebSocket(request, taskId, userId);
       }
+      if (request.method === 'GET' && url.pathname === '/rtc/viewer') {
+        const taskId = url.searchParams.get('taskId') ?? '';
+        const userId = url.searchParams.get('userId') ?? '';
+        return this.handleRtcViewerWebSocket(request, taskId, userId);
+      }
       if (request.method === 'GET' && url.pathname === '/vnc/worker') {
         const taskId = url.searchParams.get('taskId') ?? '';
         const viewerId = url.searchParams.get('viewerId') ?? '';
@@ -917,7 +922,29 @@ export class TaskCoordinator extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private tellMachine(taskId: string, message: Record<string, string>): boolean {
+  private handleRtcViewerWebSocket(request: Request, taskId: string, userId: string): Response {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return Response.json({ error: 'upgrade_required' }, { status: 426 });
+    }
+    if (!taskId || !userId) {
+      return Response.json({ error: 'missing_params' }, { status: 400 });
+    }
+
+    const viewerId = crypto.randomUUID();
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server, ['rtc-viewer', `rtc-task:${taskId}`, `rtc-pair:${viewerId}`]);
+    server.serializeAttachment({
+      kind: 'rtc-viewer',
+      taskId,
+      viewerId,
+      userId,
+      connectedAt: Date.now(),
+    });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private tellMachine(taskId: string, message: Record<string, unknown>): boolean {
     let sent = false;
     for (const ws of this.ctx.getWebSockets(`screen-machine:${taskId}`)) {
       try {
@@ -973,8 +1000,36 @@ export class TaskCoordinator extends DurableObject<Env> {
     try {
       const att = ws.deserializeAttachment() as { kind?: string; taskId?: string; viewerId?: string } | null;
       if (att?.kind === 'screen-machine') {
-        if (typeof message === 'string') return;
+        if (typeof message === 'string') {
+          try {
+            const parsed = JSON.parse(message) as { type?: unknown; viewerId?: unknown };
+            if (
+              (parsed.type === 'rtc-answer' || parsed.type === 'rtc-ice' || parsed.type === 'rtc-unavailable') &&
+              typeof parsed.viewerId === 'string'
+            ) {
+              for (const viewer of this.ctx.getWebSockets(`rtc-pair:${parsed.viewerId}`)) {
+                try {
+                  viewer.send(message);
+                } catch {}
+              }
+            }
+          } catch {}
+          return;
+        }
         for (const done of [...(this.frameWaiters.get(att.taskId ?? '') ?? [])]) done(message);
+        return;
+      }
+      if (att?.kind === 'rtc-viewer') {
+        if (typeof message !== 'string' || !att.taskId || !att.viewerId) return;
+        try {
+          const parsed = JSON.parse(message) as Record<string, unknown>;
+          if (parsed.type === 'rtc-offer' || parsed.type === 'rtc-ice') {
+            const delivered = this.tellMachine(att.taskId, { ...parsed, viewerId: att.viewerId });
+            if (!delivered && parsed.type === 'rtc-offer') {
+              ws.send(JSON.stringify({ type: 'rtc-unavailable' }));
+            }
+          }
+        } catch {}
         return;
       }
       viewerId = att?.viewerId;
@@ -1012,8 +1067,12 @@ export class TaskCoordinator extends DurableObject<Env> {
 
   private closeVncPeer(ws: WebSocket, code: number, reason: string): void {
     try {
-      const att = ws.deserializeAttachment() as { viewerId?: string } | null;
+      const att = ws.deserializeAttachment() as { kind?: string; taskId?: string; viewerId?: string } | null;
       if (!att?.viewerId) return;
+      if (att.kind === 'rtc-viewer' && att.taskId) {
+        this.tellMachine(att.taskId, { type: 'rtc-close', viewerId: att.viewerId });
+        return;
+      }
       for (const peer of this.ctx.getWebSockets(`vnc-pair:${att.viewerId}`)) {
         if (peer === ws) continue;
         try {

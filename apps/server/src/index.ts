@@ -142,6 +142,7 @@ import {
   saveUserLocation,
 } from './context/ambient.js';
 import { registerPushDevice, removePushDevice } from './push/apns.js';
+import { resolveWebRtcIceServers } from './tasks/webrtc-ice.js';
 import { executePlacesTool } from './reflex/places.js';
 import { executeServerTimerTool } from './reflex/timers.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
@@ -965,9 +966,18 @@ app.post('/v1/tasks/:id/screen/ticket', async (c) => {
   const taskId = c.req.param('id');
   const problem = await findLiveCloudTask(c.env, user.id, taskId);
   if (problem) return c.json({ error: problem.error }, problem.status);
-  const ticket = await mintScreenTicket(c.env, user.id, taskId);
+  const [ticket, iceServers] = await Promise.all([
+    mintScreenTicket(c.env, user.id, taskId),
+    resolveWebRtcIceServers(c.env),
+  ]);
   if (!ticket) return c.json({ error: 'not_configured' }, 503);
-  return c.json({ path: `/v1/screen/ws?ticket=${encodeURIComponent(ticket)}`, serverUrl: new URL(c.req.url).origin });
+  const enc = encodeURIComponent(ticket);
+  return c.json({
+    path: `/v1/screen/ws?ticket=${enc}`,
+    rtcPath: `/v1/screen/rtc?ticket=${enc}`,
+    iceServers,
+    serverUrl: new URL(c.req.url).origin,
+  });
 });
 
 /** Outside `requireUser`: the ticket is the sign-in. */
@@ -975,6 +985,16 @@ app.get('/v1/screen/ws', async (c) => {
   const pass = await verifyScreenTicket(c.env, c.req.query('ticket') ?? '');
   if (!pass) return c.json({ error: 'invalid_ticket' }, 401);
   const doUrl = new URL('https://tasks.internal/vnc/viewer');
+  doUrl.searchParams.set('taskId', pass.taskId);
+  doUrl.searchParams.set('userId', pass.userId);
+  return taskStub(c.env, pass.userId).fetch(new Request(doUrl.toString(), c.req.raw));
+});
+
+/** WebRTC signaling WebSocket for low-latency H.264 live screen (same ticket auth as VNC). */
+app.get('/v1/screen/rtc', async (c) => {
+  const pass = await verifyScreenTicket(c.env, c.req.query('ticket') ?? '');
+  if (!pass) return c.json({ error: 'invalid_ticket' }, 401);
+  const doUrl = new URL('https://tasks.internal/rtc/viewer');
   doUrl.searchParams.set('taskId', pass.taskId);
   doUrl.searchParams.set('userId', pass.userId);
   return taskStub(c.env, pass.userId).fetch(new Request(doUrl.toString(), c.req.raw));

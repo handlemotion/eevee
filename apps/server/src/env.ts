@@ -56,6 +56,8 @@ export interface Env {
   FLY_MACHINE_ID?: string;
   FLY_REGION?: string;
   FLY_WORKER_IMAGE?: string;
+  CLOUDFLARE_TURN_TOKEN_ID?: string;
+  CLOUDFLARE_TURN_API_TOKEN?: string;
   FLY_API_BASE_URL?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;

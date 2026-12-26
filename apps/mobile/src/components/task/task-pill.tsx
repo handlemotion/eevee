@@ -2,12 +2,13 @@ import { deriveTaskTitle, finalScreenOf, isTaskScreenLive, TASK_PILL, taskHasScr
 import { Image } from 'expo-image';
 import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { Pressable, Text, useWindowDimensions, View } from 'react-native';
+import { RTCView } from 'react-native-webrtc';
 import Animated, { interpolate, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { CloudTask } from '@/api/types';
 import { useArtifactImage } from '@/hooks/use-artifact-image';
-import { hasLastFrame, useLiveScreen } from '@/hooks/use-live-screen';
+import { hasLastFrame, useLiveScreen, useLiveScreenRtc } from '@/hooks/use-live-screen';
 import { useTask } from '@/hooks/use-task';
 import { useAccount } from '@/providers/eevee';
 import { fonts, useTheme } from '@/theme';
@@ -287,13 +288,25 @@ function TaskPreview({
   );
 }
 
-/** Eevee's Machine at work, and nothing else: live, then the last frame once the task stops (web: TaskScreen.tsx). */
+/** Eevee's Machine at work, and nothing else: live WebRTC video (or JPEG fallback), then the last frame once stopped. */
 function TaskScreen({ task }: { task: CloudTask }) {
   const status = taskStatus(task);
   const live = isTaskScreenLive(status);
-  const lastFrame = useLiveScreen(task.id, live);
+  const rtcStreamUrl = useLiveScreenRtc(task.id, live);
+  const lastFrame = useLiveScreen(task.id, live && !rtcStreamUrl);
   const { src: finalFrame } = useArtifactImage(task.id, live ? undefined : finalScreenOf(task.artifacts)?.id);
   const src = (live ? null : finalFrame) ?? lastFrame;
+
+  if (live && rtcStreamUrl) {
+    return (
+      <RTCView
+        streamURL={rtcStreamUrl}
+        objectFit="contain"
+        accessibilityLabel="Eevee's Machine, live"
+        style={{ flex: 1 }}
+      />
+    );
+  }
 
   if (src) {
     return (

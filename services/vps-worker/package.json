@@ -15,7 +15,8 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@eevee/shared": "workspace:*"
+    "@eevee/shared": "workspace:*",
+    "werift": "^0.29.4"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
