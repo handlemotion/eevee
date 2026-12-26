@@ -899,12 +899,14 @@ export function TaskEngineDialog({
 
   const agyConnected = Boolean(agy?.connected);
   const agySigningIn = !agyConnected && agy?.state === 'signing_in' && Boolean(agy?.url);
-  const agyTone = agyConnected ? 'connected' : agySigningIn ? 'signing_in' : 'idle';
+  const agyTone = agyConnected ? 'connected' : agySigningIn || agyStarting ? 'signing_in' : 'idle';
   const agySubtitle = agyConnected
     ? `${agy?.models?.length ?? 0} models · Google AI sub`
-    : agySigningIn
-      ? 'Complete Google sign-in'
-      : 'Google AI subscription';
+    : agyStarting
+      ? 'Starting sign-in machine… (~1 min)'
+      : agySigningIn
+        ? 'Complete Google sign-in'
+        : 'Google AI subscription';
 
   const dialogTitle =
     view === 'claude'
@@ -1021,14 +1023,14 @@ export function TaskEngineDialog({
                       tone={
                         codex?.connected
                           ? 'connected'
-                          : codex?.state === 'signing_in'
+                          : codex?.state === 'signing_in' || codexStarting
                             ? 'signing_in'
                             : 'idle'
                       }
                       title={
                         codex?.connected
                           ? 'Connected'
-                          : codex?.state === 'signing_in'
+                          : codex?.state === 'signing_in' || codexStarting
                             ? 'Signing in'
                             : 'Not connected'
                       }
@@ -1037,9 +1039,11 @@ export function TaskEngineDialog({
                   <span className="text-[12px] text-[var(--muted)] truncate">
                     {codex?.connected
                       ? 'Connected · ChatGPT sub'
-                      : codex?.state === 'signing_in' && codex.userCode
-                        ? `Waiting for device code ${codex.userCode}`
-                        : 'ChatGPT subscription'}
+                      : codexStarting
+                        ? 'Starting sign-in machine… (~1 min)'
+                        : codex?.state === 'signing_in' && codex.userCode
+                          ? `Waiting for device code ${codex.userCode}`
+                          : 'ChatGPT subscription'}
                   </span>
                 </div>
               </div>
