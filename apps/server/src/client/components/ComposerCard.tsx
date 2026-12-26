@@ -1,6 +1,6 @@
 import { IconCrossSmall } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCrossSmall';
 import { COMPOSER_PLACEHOLDER, type ReplyTo } from '@eevee/shared';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { ChatAttachment } from '../api.js';
 import { readChatImages } from '../lib/chat-images.js';
 import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
@@ -45,8 +45,6 @@ export function ComposerCard({
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalRef ?? internalRef;
 
-  const [focused, setFocused] = useState(false);
-
   const hasPayload = value.trim().length > 0 || attachments.length > 0;
   const lightboxImages = useMemo<LightboxImage[]>(
     () =>
@@ -85,8 +83,7 @@ export function ComposerCard({
             textareaRef.current?.focus();
           }
         }}
-        style={focused ? { borderColor: 'var(--composer-border-focus)' } : undefined}
-        className="relative flex cursor-text flex-col gap-1.5 rounded-[18px] border border-[var(--composer-border)] bg-[var(--composer-bg)] p-[7px] transition-colors duration-150"
+        className="relative flex cursor-text flex-col gap-1.5 rounded-[18px] bg-[var(--composer-bg)] p-[7px] transition-colors duration-150"
       >
         {replyTo ? (
           <div className="flex items-start gap-1 rounded-[11px] bg-[var(--input-bg)] pl-3">
@@ -165,8 +162,6 @@ export function ComposerCard({
               rows={1}
               value={value}
               onChange={(e) => onChange(e.target.value)}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
               onPaste={handlePaste}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey) {

@@ -98,8 +98,6 @@ export function Composer({
         padding: 7,
         borderRadius: 25,
         borderCurve: 'continuous',
-        borderWidth: 1,
-        borderColor: colors.composerBorder,
         backgroundColor: colors.composerBg,
       }}
     >
