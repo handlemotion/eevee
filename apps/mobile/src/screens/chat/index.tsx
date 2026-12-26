@@ -295,7 +295,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
               entering={FadeIn.duration(150).reduceMotion(ReduceMotion.System)}
               exiting={FadeOut.duration(120).reduceMotion(ReduceMotion.System)}
               pointerEvents="box-none"
-              style={{ alignItems: 'center', marginBottom: 10 }}
+              style={{ alignItems: 'center', marginBottom: -4 }}
             >
               <PressableScale
                 onPress={scrollToEnd}
