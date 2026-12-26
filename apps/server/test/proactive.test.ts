@@ -1179,3 +1179,140 @@ test('saying a source could not be read does not close the watch', async () => {
   const r = await runRecurringWatch([{ happened: 0.9, looked: 0.01 }, { happened: 0.9, looked: 0.01 }], 'your Gmail session expired');
   assert.deepEqual(r, { runs: ['light', 'full'], delivered: ['your Gmail session expired'], active: 1 });
 });
+
+test('scheduled task watches wake directly, can launch delegate_task, and resolve cleanly', async () => {
+  const storage = makeInMemoryStorage();
+  const createdAt = Date.parse('2026-12-26T20:30:00Z');
+  const dueAt = createdAt + 30 * 60_000;
+  const created = buildWatchRecordFromInput(
+    {
+      title: 'Search pieces on Amazon and Mercado Libre',
+      details: 'Start searching for the pieces on Mercado Libre and Amazon and pull links and prices.',
+      kind: 'task',
+      inMinutes: 30,
+    },
+    createdAt,
+  );
+  assert.ok(created.ok);
+  assert.equal(created.watch.kind, 'task');
+  storage.upsertWatch(created.watch);
+
+  // Overdue or due direct watches must never be dropped by computeNextCheckDelayMs even when passive polling is off.
+  const delayBefore = computeNextCheckDelayMs(
+    { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false },
+    [created.watch],
+    createdAt,
+  );
+  assert.equal(delayBefore, 30 * 60_000);
+  const delayOverdue = computeNextCheckDelayMs(
+    { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false },
+    [created.watch],
+    dueAt + 5_000,
+  );
+  assert.ok(delayOverdue > 0 && delayOverdue <= 30_000, `expected quick retry for overdue watch, got ${delayOverdue}`);
+
+  const delegated: Array<{ title?: string; task: string; target?: string }> = [];
+  const delivered: string[] = [];
+  let sawDelegateTool = false;
+  let sawAnswerByMs: number | undefined;
+  let sawTimeoutMs: number | undefined;
+
+  const adapter: ProactiveModelAdapter = {
+    id: 'mock',
+    generateJson: async () => null,
+    webSearch: async () => ({ summary: 'ok' }),
+    async runWithTools(input) {
+      sawDelegateTool = input.tools.some((t) => t.name === 'delegate_task');
+      sawAnswerByMs = input.answerByMs;
+      sawTimeoutMs = input.timeoutMs;
+      const res = await input.executeTool('delegate_task', {
+        title: 'Search pieces on Amazon & Mercado Libre',
+        task: 'Find the pieces on Amazon and Mercado Libre with direct product links and prices.',
+        target: 'cloud',
+      });
+      assert.equal(res.ok, true);
+      return { ok: true, text: '[NO_REPLY]', suppressed: true, toolCallsUsed: 1 };
+    },
+  };
+
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false },
+    sources: [],
+    callMcpTool: async () => null,
+    delegateTask: async (args) => {
+      delegated.push(args);
+      return { ok: true, taskId: 'task-sched-1', status: 'provisioning' };
+    },
+    memoryContext: '',
+    timeContext: 'Sat Dec 26 2026 3:00 PM',
+    recentChatMessages: [],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now: dueAt + 1_000,
+  });
+
+  assert.equal(sawDelegateTool, true, 'due watch must expose delegate_task');
+  assert.ok(
+    typeof sawAnswerByMs === 'number' && typeof sawTimeoutMs === 'number' && sawAnswerByMs < sawTimeoutMs,
+    `watch check must set answerByMs (${sawAnswerByMs}) below timeoutMs (${sawTimeoutMs})`,
+  );
+  assert.equal(delegated.length, 1);
+  assert.equal(delivered.length, 0, 'started task speaks for itself via its live pill');
+  assert.equal(storage.listActiveWatches(dueAt + 1_000).length, 0, 'one-shot scheduled task resolves once started');
+  assert.equal(summary.dueWatches, 1);
+});
+
+test('watch web_search is capped and a failed check retries quickly instead of waiting 30 minutes', async () => {
+  const storage = makeInMemoryStorage();
+  const now = Date.parse('2026-12-26T21:00:00Z');
+  storage.upsertWatch({
+    id: 'w-fail',
+    kind: 'check_in',
+    title: 'Check prices',
+    details: 'Search Amazon and Mercado Libre',
+    dueAt: now - 1_000,
+    sourceRef: null,
+    state: 'active',
+    createdAt: now - 30 * 60_000,
+    updatedAt: now - 30 * 60_000,
+  });
+
+  let searchCalls = 0;
+  const searchResults: Array<Record<string, unknown>> = [];
+  const adapter: ProactiveModelAdapter = {
+    id: 'mock',
+    generateJson: async () => null,
+    webSearch: async (q) => {
+      searchCalls += 1;
+      return { query: q, summary: 'result' };
+    },
+    async runWithTools(input) {
+      for (let i = 0; i < 5; i += 1) {
+        searchResults.push(await input.executeTool('web_search', { query: `q${i}` }));
+      }
+      return { ok: false, text: '', suppressed: false, toolCallsUsed: 5, error: 'The request timed out.' };
+    },
+  };
+
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: { ...DEFAULT_PROACTIVE_SETTINGS, enabled: false },
+    sources: [],
+    callMcpTool: async () => null,
+    memoryContext: '',
+    timeContext: '',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    now,
+  });
+
+  assert.equal(searchCalls, 3, 'watch web_search should be capped at 3 calls');
+  assert.ok(typeof searchResults[3]?.error === 'string', '4th search should return limit error');
+  assert.equal(summary.errors.length, 1);
+  const remaining = storage.listActiveWatches(now);
+  assert.equal(remaining.length, 1);
+  const retryDelayMs = remaining[0]!.dueAt - now;
+  assert.ok(retryDelayMs > 0 && retryDelayMs <= 3 * 60_000, `expected quick retry <= 3m, got ${retryDelayMs}ms`);
+});

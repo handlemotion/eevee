@@ -7,7 +7,7 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
-import { EEVEE_PLAN, type ActiveChatTurn, type UserLocation } from '@eevee/shared';
+import { EEVEE_PLAN, cleanTaskTitle, type ActiveChatTurn, type UserLocation } from '@eevee/shared';
 import { checkHostedEntitlement, maybeScheduleBulkFlush, recordUsageEvent } from '../billing/store.js';
 import {
   DURABLE_TURN_STALE_MS,
@@ -1216,6 +1216,47 @@ export class TextSession extends DurableObject<Env> {
         settings: accountSettings.proactive,
         sources,
         callMcpTool: (qualifiedName, args) => callCloudMcpTool(this.env, userId, qualifiedName, args),
+        delegateTask: this.env.TASKS
+          ? async ({ title, task, target }) => {
+              const cleanedTitle = cleanTaskTitle(title, task);
+              const requestedTarget = target === 'computer' ? 'computer' : 'cloud';
+              const taskStub = this.env.TASKS.get(this.env.TASKS.idFromName(`user:${userId}`));
+              const taskRes = await taskStub.fetch('https://task-coordinator/tasks', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  userId,
+                  description: task,
+                  ...(cleanedTitle ? { title: cleanedTitle } : {}),
+                  target: requestedTarget,
+                  sessionId: 'proactive',
+                  urgency: 'routine',
+                }),
+              });
+              const data = (await taskRes.json().catch(() => ({}))) as Record<string, unknown>;
+              if (!taskRes.ok) {
+                return {
+                  error: typeof data.message === 'string' ? data.message : 'Could not start agent work.',
+                  note: 'Nothing is running. Tell the user in one short line what is missing.',
+                };
+              }
+              const taskId = typeof data.taskId === 'string' ? data.taskId : '';
+              const status = typeof data.status === 'string' ? data.status : 'provisioning';
+              if (taskId) {
+                this.broadcastToChatClients({
+                  type: 'task.updated',
+                  taskId,
+                  status,
+                });
+              }
+              return {
+                ok: true,
+                taskId,
+                status,
+                note: 'Started. The chat already shows this work live with its title, so reply with exactly [NO_REPLY] unless you have something else to add.',
+              };
+            }
+          : undefined,
         memoryTools: readMemoryTools,
         executeMemoryTool: async (name, args) => {
           if (!isMemoryToolName(name)) return { error: `Unknown memory tool: ${name}` };
@@ -1234,6 +1275,9 @@ export class TextSession extends DurableObject<Env> {
         force,
         now,
       });
+      if (summary.errors.length > 0) {
+        console.error('proactive_check_errors', JSON.stringify({ userId, errors: summary.errors }));
+      }
 
       if (summary.triaged || summary.gatedSilent) {
         const minuteBucket = Math.floor(now / 60_000);

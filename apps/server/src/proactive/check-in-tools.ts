@@ -34,8 +34,8 @@ export const CHECK_IN_LIVE_TOOLS: Array<Record<string, unknown>> = [
         },
         kind: {
           type: 'string',
-          enum: ['reminder', 'timer', 'check_in'],
-          description: 'Use "timer" for countdown timers, "reminder" for reminders, or "check_in" for live web/app rechecks (default).',
+          enum: ['reminder', 'timer', 'task', 'check_in'],
+          description: 'Use "timer" for countdown timers, "reminder" for reminders, "task" for delayed background/browser tasks, or "check_in" for live web/app rechecks (default).',
         },
         inMinutes: {
           type: 'number',
