@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dropCannedLines } from '@eevee/shared';
+import { dropCannedLines, EEVEE_CHAT_SYSTEM_INSTRUCTION, EEVEE_CORE_STYLE_RULES, EEVEE_TEXTING_RULES } from '@eevee/shared';
 import { runUnifiedChatTurn } from '../src/chat/agent.js';
 import type { Env } from '../src/env.js';
 
@@ -95,4 +95,10 @@ test('a normal multi-paragraph reply stays one single message', async () => {
 
   assert.equal(result.ok, true);
   assert.deepEqual(result.messages, [{ text: multiParagraph }]);
+});
+
+test('persona rules lock reply language to the user even across foreign-language sources and separate messages', () => {
+  assert.match(EEVEE_CORE_STYLE_RULES, /NEVER switch languages because an email/i);
+  assert.match(EEVEE_TEXTING_RULES, /language of their latest message across every message/i);
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /same language as the user's latest message/i);
 });
