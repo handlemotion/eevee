@@ -1,15 +1,28 @@
 import { messageCopyText, toReplyTo } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
 import { useCallback, useEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
-import { ActivityIndicator, FlatList, View, type ScrollView, type ScrollViewProps, type TextInput } from 'react-native';
-import { KeyboardChatScrollView, KeyboardController, KeyboardStickyView } from 'react-native-keyboard-controller';
-import Animated, { Easing, FadeIn, FadeOut, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { ActivityIndicator, FlatList, useWindowDimensions, View, type ScrollView, type ScrollViewProps, type TextInput } from 'react-native';
+import { KeyboardChatScrollView, KeyboardController } from 'react-native-keyboard-controller';
+import Animated, {
+  Easing,
+  FadeIn,
+  FadeOut,
+  LinearTransition,
+  ReduceMotion,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+  withTiming,
+  type SharedValue,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MessageBubble, ReplyThreadContext, TimelineRowView } from '@/components/bubbles';
 import { PausedTaskCard } from '@/components/cards/paused-task-card';
 import { FocusBackdrop, type BackdropMode } from '@/components/focus-backdrop';
 import { HEADER, HEADER_BUTTON, HeaderButton } from '@/components/header';
-import { ArrowDownIcon, CallIcon } from '@/components/icons';
+import { ArrowDownIcon, CallIcon, MicIcon, MicOffIcon } from '@/components/icons';
+import { KeyboardDock, useKeyboardDock, useSettledHeight } from '@/components/keyboard-dock';
 import { Avatar, Notice, Txt } from '@/components/kit';
 import { HoldMessageContext, MessageMenu, type HeldMessage } from '@/components/message-menu';
 import { Orb } from '@/components/orb';
@@ -20,28 +33,31 @@ import { useAccount, useChat } from '@/providers/eevee';
 import { useSettings } from '@/providers/settings';
 import { useTheme } from '@/theme';
 import { buildTimeline, toRows, type TimelineRow } from '@/utils/chat-timeline';
-import { subscribePhotoTrayHeight } from '@/utils/pick-images';
+import { COMPOSER_GAP, dockTargetLift, restingInset } from '@/utils/keyboard-dock';
 import { taskStatus } from '@/utils/tasks';
 import { TopEdgeBlur } from '../../../modules/eevee-blur';
-import { CallControls } from './call-controls';
+import { CallOrbOverlay, CallStageBackdrop, EndCallButton } from './call-controls';
 import { Composer } from './composer';
 
-/** Gap between the composer and the keyboard, or the bottom of the screen. */
-const GAP = 8;
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 
 export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  const reduced = useReducedMotion();
   const chat = useChat();
   const { user, tasks, inputs, connections } = useAccount();
   const { overview } = useSettings();
   const list = useRef<FlatList<TimelineRow>>(null);
-  const [footerHeight, setFooterHeight] = useState(70 + insets.bottom);
+  const { height: footerHeight, onLayout: onFooterLayout } = useSettledHeight(70 + insets.bottom);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [activeThread, setActiveThread] = useState<ActiveReplyThread | null>(null);
   const [held, setHeld] = useState<HeldMessage | null>(null);
   const [backdropActive, setBackdropActive] = useState(false);
   const [backdropMode, setBackdropMode] = useState<BackdropMode>('menu');
+  const [callExpanded, setCallExpanded] = useState(false);
+  const callProgress = useSharedValue(0);
   const openThread = useCallback((target: ActiveReplyThread) => {
     setBackdropMode('thread');
     setBackdropActive(true);
@@ -62,6 +78,18 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const idleTimeoutMs = overview?.settings.idleTimeoutMs;
   const call = useVoiceCall({ ...(idleTimeoutMs ? { idleTimeoutMs } : {}), onRecord: chat.saveCall });
 
+  const collapseCall = useCallback(() => {
+    setCallExpanded(false);
+    callProgress.set(withSpring(0, { duration: 360, dampingRatio: 0.9, reduceMotion: ReduceMotion.System }));
+  }, [callProgress]);
+
+  useEffect(() => {
+    if (!call.active) {
+      setCallExpanded(false);
+      callProgress.set(withTiming(0, { duration: 220, easing: EASE_OUT, reduceMotion: ReduceMotion.System }));
+    }
+  }, [call.active, callProgress]);
+
   // The list is inverted: the newest row is first, and "top" padding sits at the bottom of the screen.
   const rows = toRows(buildTimeline(chat.entries, tasks, inputs, chat.hasMore), chat.receipt).reverse();
   const askedTaskIds = new Set(inputs.filter((r) => r.status === 'pending').map((r) => r.taskId));
@@ -70,25 +98,30 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
     (t) => taskStatus(t) === 'paused' && t.pauseKind !== 'action' && !askedTaskIds.has(t.id),
   );
   const isEmpty = chat.load.status === 'ready' && rows.length === 0 && paused.length === 0;
-  const bottomInset = Math.max(insets.bottom, GAP);
-  const trayLift = useSharedValue(0);
+  const bottomInset = Math.max(insets.bottom, COMPOSER_GAP);
+  const rest = restingInset(bottomInset, COMPOSER_GAP);
+  const dock = useKeyboardDock(rest);
+  const topBoundary = insets.top + HEADER;
+  const composerTopFromBottom = Math.max(56 + bottomInset, footerHeight - 14);
 
-  useEffect(() => {
-    return subscribePhotoTrayHeight((trayHeight, duration) => {
-      const lift = Math.max(0, trayHeight - (bottomInset - GAP));
-      trayLift.set(withTiming(lift, { duration, easing: Easing.bezier(0.22, 1, 0.36, 1) }));
-    });
-  }, [bottomInset, trayLift]);
+  const chatSlideStyle = useAnimatedStyle(() => {
+    const p = callProgress.get();
+    if (p <= 0) return { transform: [{ translateY: 0 }], opacity: 1 };
+    const clamped = Math.min(1.14, Math.max(0, p));
+    const stageHeight = Math.max(120, windowHeight - topBoundary - (composerTopFromBottom + dock.dockLift.get()));
+    const opacity = clamped <= 0.72 ? 1 : Math.max(0, 1 - (clamped - 0.72) / 0.28);
+    return {
+      transform: [{ translateY: reduced ? 0 : -clamped * stageHeight }],
+      opacity: reduced ? Math.max(0, 1 - clamped) : opacity,
+    };
+  }, [composerTopFromBottom, dock.dockLift, reduced, topBoundary, windowHeight]);
 
-  const trayLiftStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: -trayLift.get() }],
-  }));
-
-  /** With the keyboard open the list's end sits above it, at a negative offset. */
+  /** With the keyboard or photo tray open the list's end sits above it, at a negative offset. */
   const scrollToEnd = () => {
     setAtEnd(true);
-    const keyboard = KeyboardController.isVisible() ? KeyboardController.state().height - (bottomInset - GAP) : 0;
-    list.current?.scrollToOffset({ offset: -Math.max(0, keyboard), animated: true });
+    const keyboard = KeyboardController.isVisible() ? KeyboardController.state().height : 0;
+    const lift = dockTargetLift(keyboard, dock.trayTargetRef.current, rest);
+    list.current?.scrollToOffset({ offset: -lift, animated: true });
   };
 
   const closeMenu = () => {
@@ -98,62 +131,80 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <ReplyThreadContext value={openThread}>
-        <HoldMessageContext value={holdMessage}>
-          <FlatList
-          ref={list}
-          inverted
-          data={rows}
-          keyExtractor={(row) => row.item.id}
-          renderItem={({ item }) => <TimelineRowView row={item} freshAfter={mountedAt} />}
-          renderScrollComponent={(props) => (
-            <ChatScrollView {...props} offset={bottomInset - GAP} onEndVisible={setAtEnd} />
-          )}
-          ListHeaderComponent={
-            paused.length > 0 ? (
-              <View style={{ gap: 8, paddingTop: 8 }}>
-                {paused.map((task) => (
-                  <PausedTaskCard key={task.id} task={task} />
-                ))}
-              </View>
-            ) : undefined
-          }
-          // At the end, an inverted list shows new rows by itself; further up, hold the reader's place.
-          maintainVisibleContentPosition={atEnd ? undefined : { minIndexForVisible: 0 }}
-          onEndReached={chat.loadOlder}
-          onEndReachedThreshold={0.6}
-          keyboardDismissMode="interactive"
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          automaticallyAdjustsScrollIndicatorInsets={false}
-          scrollIndicatorInsets={{ top: footerHeight, bottom: insets.top + HEADER }}
-          contentContainerStyle={{
-            paddingHorizontal: 14,
-            paddingTop: footerHeight + 12,
-            paddingBottom: insets.top + HEADER + 16,
-          }}
-        />
-        </HoldMessageContext>
-      </ReplyThreadContext>
+      <Animated.View style={[{ flex: 1 }, chatSlideStyle]}>
+        <ReplyThreadContext value={openThread}>
+          <HoldMessageContext value={holdMessage}>
+            <FlatList
+              ref={list}
+              inverted
+              data={rows}
+              keyExtractor={(row) => row.item.id}
+              renderItem={({ item }) => <TimelineRowView row={item} freshAfter={mountedAt} />}
+              renderScrollComponent={(props) => (
+                <ChatScrollView
+                  {...props}
+                  offset={rest}
+                  extraContentPadding={dock.extraContentPadding}
+                  onEndVisible={setAtEnd}
+                />
+              )}
+              ListHeaderComponent={
+                paused.length > 0 ? (
+                  <View style={{ gap: 8, paddingTop: 8 }}>
+                    {paused.map((task) => (
+                      <PausedTaskCard key={task.id} task={task} />
+                    ))}
+                  </View>
+                ) : undefined
+              }
+              // At the end, an inverted list shows new rows by itself; further up, hold the reader's place.
+              maintainVisibleContentPosition={atEnd ? undefined : { minIndexForVisible: 0 }}
+              onEndReached={chat.loadOlder}
+              onEndReachedThreshold={0.6}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              automaticallyAdjustsScrollIndicatorInsets={false}
+              scrollIndicatorInsets={{ top: footerHeight, bottom: insets.top + HEADER }}
+              contentContainerStyle={{
+                paddingHorizontal: 14,
+                paddingTop: footerHeight + (call.active ? 32 : 12),
+                paddingBottom: insets.top + HEADER + 16,
+              }}
+            />
+          </HoldMessageContext>
+        </ReplyThreadContext>
 
-      {isEmpty || chat.load.status !== 'ready' ? (
-        <View
-          pointerEvents="box-none"
-          style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', gap: 14 }}
-        >
-          {chat.load.status === 'loading' ? <ActivityIndicator color={colors.muted} /> : null}
-          {chat.load.status === 'error' ? (
-            <Notice title="Eevee is offline" detail={chat.load.message} action={{ title: 'Try again', onPress: chat.retry }} />
-          ) : null}
-          {isEmpty ? (
-            <>
-              <Orb size={48} />
-              <Txt weight="medium" color="ink" style={{ opacity: 0.75 }}>
-                Ask Eevee anything
-              </Txt>
-            </>
-          ) : null}
-        </View>
+        {isEmpty || chat.load.status !== 'ready' ? (
+          <View
+            pointerEvents="box-none"
+            style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', gap: 14 }}
+          >
+            {chat.load.status === 'loading' ? <ActivityIndicator color={colors.muted} /> : null}
+            {chat.load.status === 'error' ? (
+              <Notice title="Eevee is offline" detail={chat.load.message} action={{ title: 'Try again', onPress: chat.retry }} />
+            ) : null}
+            {isEmpty ? (
+              <>
+                <Orb size={48} />
+                <Txt weight="medium" color="ink" style={{ opacity: 0.75 }}>
+                  Ask Eevee anything
+                </Txt>
+              </>
+            ) : null}
+          </View>
+        ) : null}
+      </Animated.View>
+
+      {call.active ? (
+        <CallStageBackdrop
+          expanded={callExpanded}
+          progress={callProgress}
+          topBoundary={topBoundary}
+          composerTopFromBottom={composerTopFromBottom}
+          dockLift={dock.dockLift}
+          onExpandedChange={setCallExpanded}
+        />
       ) : null}
 
       <TopFade height={insets.top + HEADER + 28} />
@@ -171,13 +222,20 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
           paddingHorizontal: 14,
         }}
       >
-        <HeaderButton
-          label={call.active ? 'Hang up' : 'Call Eevee'}
-          onPress={() => (call.active ? call.end() : void call.start())}
-          {...(call.active ? { background: colors.dangerBg } : {})}
-        >
-          <CallIcon size={20} color={call.active ? '#fff' : colors.text} />
-        </HeaderButton>
+        {call.active ? (
+          <HeaderButton
+            label={call.muted ? 'Unmute' : 'Mute'}
+            disabled={call.phase !== 'live'}
+            onPress={call.toggleMute}
+            {...(call.muted ? { background: colors.sendBg } : {})}
+          >
+            {call.muted ? <MicOffIcon size={19} color={colors.sendFg} /> : <MicIcon size={19} color={colors.text} />}
+          </HeaderButton>
+        ) : (
+          <HeaderButton label="Call Eevee" onPress={() => void call.start()}>
+            <CallIcon size={20} color={colors.text} />
+          </HeaderButton>
+        )}
         {isEmpty || call.active ? null : (
           <Animated.View
             entering={FadeIn.duration(200).reduceMotion(ReduceMotion.System)}
@@ -207,30 +265,18 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         </PressableScale>
       </View>
 
-      <KeyboardStickyView
-        offset={{ closed: 0, opened: bottomInset - GAP }}
-        style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }}
-        pointerEvents="box-none"
-      >
-        <Animated.View
-          pointerEvents="box-none"
-          onLayout={(e) => setFooterHeight(e.nativeEvent.layout.height)}
-          style={[
-            {
-              paddingHorizontal: 10,
-              paddingTop: 14,
-              paddingBottom: bottomInset,
-              experimental_backgroundImage: `linear-gradient(to bottom, ${colors.bgClear}, ${colors.bg} 40%)`,
-            },
-            trayLiftStyle,
-          ]}
-        >
-          {!atEnd && !call.active ? (
+      <KeyboardDock
+        controller={dock}
+        paddingBottom={bottomInset}
+        bottomFadeLift={call.active && !callExpanded ? 76 : 0}
+        onLayout={onFooterLayout}
+        above={
+          !atEnd && !call.active ? (
             <Animated.View
               entering={FadeIn.duration(150).reduceMotion(ReduceMotion.System)}
               exiting={FadeOut.duration(120).reduceMotion(ReduceMotion.System)}
               pointerEvents="box-none"
-              style={{ position: 'absolute', top: -30, left: 0, right: 0, alignItems: 'center' }}
+              style={{ alignItems: 'center', marginBottom: 10 }}
             >
               <PressableScale
                 onPress={scrollToEnd}
@@ -248,19 +294,39 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
                 <ArrowDownIcon size={17} color={colors.text} />
               </PressableScale>
             </Animated.View>
-          ) : null}
-          {call.active ? (
-            <CallControls phase={call.phase} muted={call.muted} onToggleMute={call.toggleMute} onEnd={call.end} />
-          ) : null}
-          <Composer
-            inputRef={input}
-            onSend={(text, attachments) => {
-              chat.send(text, attachments);
-              scrollToEnd();
-            }}
-          />
-        </Animated.View>
-      </KeyboardStickyView>
+          ) : null
+        }
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
+          <Animated.View
+            layout={LinearTransition.duration(220).easing(EASE_OUT).reduceMotion(ReduceMotion.System)}
+            style={{ flex: 1 }}
+          >
+            <Composer
+              inputRef={input}
+              onSend={(text, attachments) => {
+                if (callExpanded) collapseCall();
+                chat.send(text, attachments);
+                scrollToEnd();
+              }}
+            />
+          </Animated.View>
+          {call.active ? <EndCallButton onEnd={call.end} /> : null}
+        </View>
+      </KeyboardDock>
+
+      {call.active ? (
+        <CallOrbOverlay
+          phase={call.phase}
+          muted={call.muted}
+          expanded={callExpanded}
+          progress={callProgress}
+          topBoundary={topBoundary}
+          composerTopFromBottom={composerTopFromBottom}
+          dockLift={dock.dockLift}
+          onExpandedChange={setCallExpanded}
+        />
+      ) : null}
 
       <FocusBackdrop active={backdropActive} mode={backdropMode} />
 
@@ -318,6 +384,14 @@ function TopFade({ height }: { height: number }) {
   );
 }
 
-function ChatScrollView({ ref, ...props }: ScrollViewProps & { ref?: Ref<ComponentRef<typeof ScrollView>>; offset: number; onEndVisible: (visible: boolean) => void }) {
+function ChatScrollView({
+  ref,
+  ...props
+}: ScrollViewProps & {
+  ref?: Ref<ComponentRef<typeof ScrollView>>;
+  offset: number;
+  extraContentPadding?: SharedValue<number>;
+  onEndVisible: (visible: boolean) => void;
+}) {
   return <KeyboardChatScrollView ref={ref} inverted keyboardLiftBehavior="always" {...props} />;
 }

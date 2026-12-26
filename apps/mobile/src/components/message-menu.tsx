@@ -1,4 +1,4 @@
-import { formatSessionDivider, MESSAGE_MENU } from '@eevee/shared';
+import { formatSessionDivider, MESSAGE_BUBBLE, MESSAGE_MENU } from '@eevee/shared';
 import { createContext, type ReactNode, useEffect, useRef } from 'react';
 import { Pressable, useWindowDimensions, View } from 'react-native';
 import { KeyboardController } from 'react-native-keyboard-controller';
@@ -131,7 +131,7 @@ export function MessageMenu({
             minWidth: frame.width,
             maxWidth: frame.width + 1,
             overflow: 'hidden',
-            borderRadius: 24,
+            borderRadius: MESSAGE_BUBBLE.borderRadius,
             // React Native's processTransformOrigin requires horizontal keyword before vertical.
             transformOrigin: mine ? 'right center' : 'left center',
           },

@@ -18,10 +18,10 @@ export type Colors = typeof dark;
 
 const light: Colors = {
   ...UI_COLORS.light,
-  bgClear: 'rgba(242,242,242,0)',
+  bgClear: 'rgba(250,250,250,0)',
   dangerBg: '#ff4b41',
-  userAvatarBg: '#e2e2e5',
-  sendDisabledBg: '#d5d5d9',
+  userAvatarBg: '#e6e6e8',
+  sendDisabledBg: '#e0e0e4',
   shadow: '0 6px 24px rgba(0,0,0,0.12)',
 };
 

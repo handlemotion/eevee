@@ -11,11 +11,24 @@ export const HEADER_BUTTON = 44;
 /** Header height below the status bar. */
 export const HEADER = 60;
 
-export function HeaderButton({ label, background, onPress, children }: { label: string; background?: string; onPress: () => void; children: ReactNode }) {
+export function HeaderButton({
+  label,
+  background,
+  disabled,
+  onPress,
+  children,
+}: {
+  label: string;
+  background?: string;
+  disabled?: boolean;
+  onPress: () => void;
+  children: ReactNode;
+}) {
   const { colors } = useTheme();
   return (
     <PressableScale
       onPress={onPress}
+      disabled={disabled}
       hitSlop={8}
       accessibilityLabel={label}
       style={{
@@ -25,6 +38,7 @@ export function HeaderButton({ label, background, onPress, children }: { label: 
         justifyContent: 'center',
         borderRadius: HEADER_BUTTON / 2,
         backgroundColor: background ?? colors.userAvatarBg,
+        opacity: disabled ? 0.5 : 1,
       }}
     >
       {children}

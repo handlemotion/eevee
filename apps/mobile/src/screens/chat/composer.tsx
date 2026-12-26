@@ -96,7 +96,7 @@ export function Composer({
       style={{
         gap: 6,
         padding: 7,
-        borderRadius: 25,
+        borderRadius: 20,
         borderCurve: 'continuous',
         backgroundColor: colors.composerBg,
       }}

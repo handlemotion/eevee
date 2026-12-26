@@ -169,7 +169,7 @@ export function MessageMenu({
 
   return createPortal(
     <div ref={layer} onClick={() => dismiss()} className="fixed inset-0 z-50 touch-none bg-[var(--backdrop-bg)] backdrop-blur-md select-none">
-      <div ref={lifted} aria-hidden="true" className="pointer-events-none absolute overflow-hidden rounded-[24px]" />
+      <div ref={lifted} aria-hidden="true" className="pointer-events-none absolute overflow-hidden rounded-[18px]" />
       <div
         ref={menu}
         role="menu"

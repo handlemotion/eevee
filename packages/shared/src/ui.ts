@@ -31,8 +31,7 @@ const dark = {
   composerBorder: 'rgba(255,255,255,0.08)',
   userBubble: '#0a84ff',
   userBubbleText: '#ffffff',
-  eeveeBubble: '#252529',
-  eeveeBubbleBorder: 'rgba(255,255,255,0.08)',
+  eeveeBubble: '#2c2c31',
   eeveeBubbleText: 'rgba(255,255,255,0.92)',
   errorBubble: 'rgba(255,69,58,0.14)',
   receiptRead: 'rgba(255,255,255,0.78)',
@@ -48,7 +47,7 @@ const dark = {
 export type UiColors = typeof dark;
 
 const light: UiColors = {
-  bg: '#f2f2f2',
+  bg: '#fafafa',
   cardBg: '#ffffff',
   cardBorder: 'rgba(0,0,0,0.075)',
   rowDivider: 'rgba(0,0,0,0.07)',
@@ -58,22 +57,21 @@ const light: UiColors = {
   btnProminent: 'rgba(0,0,0,0.11)',
   inputBg: 'rgba(0,0,0,0.055)',
   surfaceElevated: '#ffffff',
-  surfaceMuted: '#f2f2f4',
-  backdropBg: 'rgba(242,242,242,0.82)',
+  surfaceMuted: '#f0f0f2',
+  backdropBg: 'rgba(250,250,250,0.82)',
   text: 'rgba(0,0,0,0.88)',
   ink: '#000000',
   muted: 'rgba(0,0,0,0.52)',
   tertiary: 'rgba(0,0,0,0.28)',
-  replyLine: '#cfcfd4',
+  replyLine: '#d8d8dd',
   ok: '#28a745',
   warn: '#d97706',
   err: '#d70015',
-  composerBg: '#e6e6e8',
-  composerBorder: 'rgba(0,0,0,0.06)',
+  composerBg: '#f0f0f2',
+  composerBorder: 'rgba(0,0,0,0.08)',
   userBubble: '#0a84ff',
   userBubbleText: '#ffffff',
-  eeveeBubble: '#ffffff',
-  eeveeBubbleBorder: 'rgba(0,0,0,0.07)',
+  eeveeBubble: '#f0f0f2',
   eeveeBubbleText: '#141416',
   errorBubble: '#fff0f0',
   receiptRead: 'rgba(0,0,0,0.72)',
@@ -101,7 +99,7 @@ export const MESSAGE_TYPOGRAPHY = {
 } as const;
 
 /** `minWidth` keeps a word like "hi" a pill instead of a circle; its text is centered. */
-export const MESSAGE_BUBBLE = { paddingX: 16, paddingY: 14, borderRadius: 24, minWidth: 58 } as const;
+export const MESSAGE_BUBBLE = { paddingX: 14, paddingY: 10, borderRadius: 18, minWidth: 50 } as const;
 
 /** Cards fill the chat's width on phones, up to this. Desktop caps them at 380 (`CHAT_CARD_WIDTH_CLASS`). */
 export const CHAT_CARD_PHONE_MAX_WIDTH = 440;
@@ -240,13 +238,13 @@ export function menuPosition(input: {
  */
 export const REPLY_THREAD = {
   strokeWidth: 2,
-  cornerRadius: 18,
-  edgeInset: 22,
+  cornerRadius: 16,
+  edgeInset: 18,
   gap: 16,
   endGap: 6,
   /** With less space than this beside a card or album, the line goes straight down onto it instead. */
   minElbowRoom: 36,
-  quote: { paddingX: 14, paddingY: 9, borderRadius: 20 },
+  quote: { paddingX: 12, paddingY: 8, borderRadius: 16 },
   swipeThreshold: 52,
   swipeMax: 72,
 } as const;
@@ -266,3 +264,22 @@ export const RECEIPT = { fontSize: 12, height: 16, icon: 15, gap: 4, marginTop: 
 
 /** The empty composer. Eevee is someone you message, not a prompt box. */
 export const COMPOSER_PLACEHOLDER = 'Message Eevee';
+
+/**
+ * Active voice call orb & stage sizing across phone (iOS/mobile web) and desktop.
+ * - `floatingSize`: compact orb floating centered over the chat right above the composer.
+ * - `expandedSize`: big orb centered in the full-screen voice stage when tapped or dragged up.
+ * - `floatingGap`: clearance between the floating orb's bottom edge and the composer's top edge.
+ * - `endButtonSize`: circular red End Call button beside the composer (matches single-line height).
+ */
+export const VOICE_CALL_UI = {
+  floatingSize: { phone: 68, desktop: 64 },
+  expandedSize: { phone: 164, desktop: 184 },
+  floatingGap: { phone: 16, desktop: 18 },
+  endButtonSize: { phone: 56, desktop: 48, mobileWeb: 52 },
+  composerGap: 8,
+  /** Drag progress threshold (fraction of travel) to commit expand or collapse without a flick. */
+  commitProgress: 0.32,
+  /** Vertical flick velocity (px/s) that commits expand (negative) or collapse (positive). */
+  commitVelocity: 420,
+} as const;

@@ -29,8 +29,7 @@
   /* Message bubble fills and border */
   --user-bubble: #0a84ff;
   --user-bubble-fg: #ffffff;
-  --dork-bubble: #252529;
-  --dork-bubble-border: rgba(255, 255, 255, 0.08);
+  --dork-bubble: #2c2c31;
   --dork-bubble-fg: rgba(255, 255, 255, 0.92);
   --error-bubble-bg: rgba(255, 69, 58, 0.14);
 
@@ -56,20 +55,19 @@
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     --shell-bg: #f3f3f3;
-    --canvas-bg: #f2f2f2;
+    --canvas-bg: #fafafa;
     --canvas-border: #e4e4e4;
     --sidebar-item-active: #e3e3e3;
     --sidebar-item-hover: #ebebeb;
     --sidebar-nav-icon: #c0c0c0;
     --sidebar-search: #a5a5a5;
-    --composer-bg: #e6e6e8;
-    --composer-border: rgba(0, 0, 0, 0.06);
+    --composer-bg: #f0f0f2;
+    --composer-border: rgba(0, 0, 0, 0.08);
     --composer-border-focus: rgba(0, 0, 0, 0.16);
-    --user-avatar-bg: #e2e2e5;
+    --user-avatar-bg: #e6e6e8;
     --user-bubble: #0a84ff;
     --user-bubble-fg: #ffffff;
-    --dork-bubble: #ffffff;
-    --dork-bubble-border: rgba(0, 0, 0, 0.07);
+    --dork-bubble: #f0f0f2;
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
     --frosted-bg: var(--composer-bg);
@@ -93,21 +91,20 @@
 
 :root[data-theme="light"] {
   --shell-bg: #f3f3f3;
-  --canvas-bg: #f2f2f2;
+  --canvas-bg: #fafafa;
   --canvas-border: #e4e4e4;
   --sidebar-item-active: #e3e3e3;
   --sidebar-item-hover: #ebebeb;
   --sidebar-nav-icon: #c0c0c0;
   --sidebar-nav-icon-active: #8e8e8e;
   --sidebar-search: #a5a5a5;
-  --composer-bg: #e6e6e8;
-  --composer-border: rgba(0, 0, 0, 0.06);
+  --composer-bg: #f0f0f2;
+  --composer-border: rgba(0, 0, 0, 0.08);
   --composer-border-focus: rgba(0, 0, 0, 0.16);
-  --user-avatar-bg: #e2e2e5;
+  --user-avatar-bg: #e6e6e8;
   --user-bubble: #0a84ff;
   --user-bubble-fg: #ffffff;
-  --dork-bubble: #ffffff;
-  --dork-bubble-border: rgba(0, 0, 0, 0.07);
+  --dork-bubble: #f0f0f2;
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
   --frosted-bg: var(--composer-bg);

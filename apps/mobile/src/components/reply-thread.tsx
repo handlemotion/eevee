@@ -12,7 +12,6 @@ import {
 import {
   KeyboardChatScrollView,
   KeyboardController,
-  KeyboardStickyView,
   useKeyboardHandler,
   type KeyboardChatScrollViewProps,
 } from 'react-native-keyboard-controller';
@@ -33,16 +32,17 @@ import type { ChatAttachment } from '@/api/types';
 import { Composer } from '@/screens/chat/composer';
 import { useTheme } from '@/theme';
 import type { ChatEntry } from '@/utils/chat-timeline';
+import { COMPOSER_GAP, dockTargetLift, restingInset } from '@/utils/keyboard-dock';
 import { buildReplyThreadRows, type ReplyThreadRow } from '@/utils/reply-thread';
 import { MessageBubble, TypingBubble } from './bubbles';
 import { ChatLinks } from './chat-link';
 import { HEADER, HEADER_BUTTON, HeaderButton } from './header';
 import { CrossIcon } from './icons';
+import { KeyboardDock, useKeyboardDock } from './keyboard-dock';
 import { Txt } from './kit';
 import { MessageReceipt } from './message-receipt';
 import { Orb } from './orb';
 
-const GAP = 8;
 /** Exact single-line Composer height (40 minHeight + 14 padding + 2 border) + 10 top padding. */
 const COMPOSER_BASE_HEIGHT = 66;
 const EASE_SHEET = Easing.bezier(0.32, 0.72, 0, 1);
@@ -82,8 +82,9 @@ export function ReplyThreadOverlay({
   const reduced = useReducedMotion();
   const listRef = useRef<FlatList<ReplyThreadRow>>(null);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
-  const bottomInset = Math.max(insets.bottom, GAP);
-  const keyboardOffset = bottomInset - GAP;
+  const bottomInset = Math.max(insets.bottom, COMPOSER_GAP);
+  const keyboardOffset = restingInset(bottomInset, COMPOSER_GAP);
+  const dock = useKeyboardDock(keyboardOffset);
   const baseFooterHeight = COMPOSER_BASE_HEIGHT + bottomInset;
   const closeButtonBg = scheme === 'dark' ? '#2c2c30' : '#f0f0f2';
 
@@ -96,7 +97,9 @@ export function ReplyThreadOverlay({
   );
   const alreadyOpenKeyboard = useSharedValue(initialKeyboard);
   const composerGrowth = useSharedValue(0);
-  const extraContentPadding = useDerivedValue(() => alreadyOpenKeyboard.get() + composerGrowth.get());
+  const extraContentPadding = useDerivedValue(
+    () => alreadyOpenKeyboard.get() + composerGrowth.get() + dock.extraContentPadding.get(),
+  );
   const freezeScroll = useSharedValue(false);
 
   const progress = useSharedValue(0);
@@ -126,10 +129,9 @@ export function ReplyThreadOverlay({
   }, [progress, reduced, thread.autoFocus]);
 
   const scrollToBottom = () => {
-    const keyboard = KeyboardController.isVisible()
-      ? Math.max(0, KeyboardController.state().height - keyboardOffset)
-      : 0;
-    listRef.current?.scrollToOffset({ offset: -keyboard, animated: !reduced });
+    const keyboard = KeyboardController.isVisible() ? KeyboardController.state().height : 0;
+    const lift = dockTargetLift(keyboard, dock.trayTargetRef.current, keyboardOffset);
+    listRef.current?.scrollToOffset({ offset: -lift, animated: !reduced });
   };
 
   const dismiss = () => {
@@ -246,36 +248,26 @@ export function ReplyThreadOverlay({
         </Animated.View>
       </View>
 
-      <KeyboardStickyView
-        offset={{ closed: 0, opened: keyboardOffset }}
-        style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }}
-        pointerEvents="box-none"
+      <KeyboardDock
+        controller={dock}
+        paddingTop={10}
+        paddingBottom={bottomInset}
+        bottomFade={false}
+        contentStyle={composerStyle}
+        onLayout={(e) => {
+          composerGrowth.set(Math.max(0, e.nativeEvent.layout.height - baseFooterHeight));
+        }}
       >
-        <Animated.View
-          pointerEvents="box-none"
-          onLayout={(e) => {
-            composerGrowth.set(Math.max(0, e.nativeEvent.layout.height - baseFooterHeight));
+        <Composer
+          placeholder="Reply"
+          autoFocus={thread.autoFocus}
+          inputRef={inputRef}
+          onSend={(text, attachments) => {
+            onSend(text, attachments, thread.root);
+            scrollToBottom();
           }}
-          style={[
-            {
-              paddingHorizontal: 10,
-              paddingTop: 10,
-              paddingBottom: bottomInset,
-            },
-            composerStyle,
-          ]}
-        >
-          <Composer
-            placeholder="Reply"
-            autoFocus={thread.autoFocus}
-            inputRef={inputRef}
-            onSend={(text, attachments) => {
-              onSend(text, attachments, thread.root);
-              scrollToBottom();
-            }}
-          />
-        </Animated.View>
-      </KeyboardStickyView>
+        />
+      </KeyboardDock>
     </View>
   );
 }

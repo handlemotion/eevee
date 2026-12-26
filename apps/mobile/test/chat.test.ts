@@ -8,6 +8,12 @@ import { buildReplyThreadRows } from '../src/utils/reply-thread';
 import { shimmerChunks } from '../src/utils/shimmer';
 import { shouldCommitSwipeReply, swipeReplyConfig, swipeReplyDrag } from '../src/utils/swipe-reply';
 import { buildTimeline, mergeEntries, toEntry, toRows, type ChatEntry } from '../src/utils/chat-timeline';
+import {
+  computeMobileCallStageMetrics,
+  rubberbandMobileCallProgress,
+  shouldExpandMobileCallStage,
+} from '../src/utils/call-stage';
+import { COMPOSER_GAP, clampProgress, dockTargetLift, dockTranslateY, restingInset, trayExtraPadding } from '../src/utils/keyboard-dock';
 
 const HOUR = 3_600_000;
 const user = (id: string, at: number, extra = {}): ChatEntry => ({ id, kind: 'user', text: id, at, ...extra });
@@ -240,4 +246,68 @@ test('reply thread falls back to the quoted root when the original message is no
       { id: 'old-root', kind: 'user', text: 'Earlier note' },
     ],
   );
+});
+
+test('keyboard dock collapses bottom safe-area slack and never double-lifts with the photo tray', () => {
+  const rest = restingInset(34, COMPOSER_GAP);
+  assert.equal(rest, 26);
+  assert.equal(restingInset(0, COMPOSER_GAP), 0);
+
+  // Closed: rests at zero translation.
+  assert.equal(dockTranslateY(0, 0, 0, rest), 0);
+  // Mid-open: half the safe-area slack collapsed.
+  assert.equal(dockTranslateY(168, 0, 0.5, rest), -155);
+  // Fully open: hugs keyboard with no extra safe-area gap.
+  assert.equal(dockTranslateY(336, 0, 1, rest), -310);
+  // Progress clamps cleanly outside [0, 1].
+  assert.equal(dockTranslateY(336, 0, 1.4, rest), -310);
+  assert.equal(dockTranslateY(0, 0, -0.2, rest), 0);
+
+  // Unified height uses max(keyboard, photo tray) so handoffs never double-lift.
+  assert.equal(dockTranslateY(336, 300, 1, rest), -310);
+  assert.equal(dockTranslateY(336, 360, 1, rest), -334);
+  assert.equal(trayExtraPadding(336, 300, rest), 0);
+  assert.equal(trayExtraPadding(336, 360, rest), 24);
+  assert.equal(trayExtraPadding(0, 300, rest), 274);
+  assert.equal(dockTargetLift(336, 300, rest), 310);
+  assert.equal(dockTargetLift(336, 360, rest), 334);
+  assert.equal(clampProgress(150, 300), 0.5);
+  assert.equal(clampProgress(0, 300), 0);
+  assert.equal(clampProgress(400, 300), 1);
+});
+
+test('voice call orb stage centers above composer, shrinks on short screens, and settles on drag or flick', () => {
+  // Standard iPhone portrait (844pt tall, 114pt top header+inset, 90pt composer bottom).
+  const portrait = computeMobileCallStageMetrics(844, 114, 90, 68, 164, 16);
+  assert.equal(portrait.stageHeight, 640);
+  assert.equal(portrait.floatingCenterY, 140);
+  assert.equal(portrait.expandedCenterY, 410);
+  assert.equal(portrait.travelY, 270);
+  assert.equal(portrait.floatingScale, 68 / 164);
+  assert.equal(portrait.expandedScale, 1);
+
+  // Tight viewport with keyboard open: orb stays centered above keyboard and shrinks cleanly if needed.
+  const keyboardOpen = computeMobileCallStageMetrics(844, 114, 380, 68, 164, 16);
+  assert.equal(keyboardOpen.stageHeight, 350);
+  assert.equal(keyboardOpen.expandedCenterY, 555);
+  assert.equal(keyboardOpen.expandedScale, 1);
+
+  const veryShort = computeMobileCallStageMetrics(420, 100, 180, 68, 164, 16);
+  assert.equal(veryShort.stageHeight, 140);
+  assert.equal(veryShort.expandedScale, 112 / 164);
+
+  // Rubber-band passes [0, 1] through unchanged and resists gently outside bounds.
+  assert.equal(rubberbandMobileCallProgress(0.4), 0.4);
+  const over = rubberbandMobileCallProgress(1.5);
+  assert.ok(over > 1 && over < 1.14, `expected damped overshoot, got ${over}`);
+  const under = rubberbandMobileCallProgress(-0.5);
+  assert.ok(under < 0 && under > -0.14, `expected damped undershoot, got ${under}`);
+
+  // Expand / collapse decisions respect both drag distance and vertical flick velocity.
+  assert.equal(shouldExpandMobileCallStage(0.1, -600, false), true);
+  assert.equal(shouldExpandMobileCallStage(0.9, 600, true), false);
+  assert.equal(shouldExpandMobileCallStage(0.4, 0, false), true);
+  assert.equal(shouldExpandMobileCallStage(0.2, 0, false), false);
+  assert.equal(shouldExpandMobileCallStage(0.8, 0, true), true);
+  assert.equal(shouldExpandMobileCallStage(0.6, 0, true), false);
 });

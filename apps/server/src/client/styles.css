@@ -66,8 +66,7 @@
   --user-avatar-bg: rgba(255, 255, 255, 0.11);
   --user-bubble: #0a84ff;
   --user-bubble-fg: #ffffff;
-  --dork-bubble: #252529;
-  --dork-bubble-border: rgba(255, 255, 255, 0.08);
+  --dork-bubble: #2c2c31;
   --dork-bubble-fg: rgba(255, 255, 255, 0.92);
   --error-bubble-bg: rgba(255, 69, 58, 0.14);
   --receipt-read: rgba(255, 255, 255, 0.78);
@@ -90,7 +89,7 @@
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #f2f2f2;
+    --bg: #fafafa;
     --card-bg: #ffffff;
     --card-footer-bg: #fafafa;
     --card-border: rgba(0, 0, 0, 0.075);
@@ -104,7 +103,7 @@
     --btn-prominent-hover: rgba(0, 0, 0, 0.15);
     --input-bg: rgba(0, 0, 0, 0.055);
     --surface-elevated: #ffffff;
-    --surface-muted: #f2f2f4;
+    --surface-muted: #f0f0f2;
     --surface-ring: rgba(0, 0, 0, 0.09);
     --surface-shadow:
       0 0 0 1px var(--surface-ring),
@@ -118,15 +117,15 @@
       0 0 0 1px var(--surface-ring),
       0 3px 6px -2px rgba(0, 0, 0, 0.045),
       0 10px 18px -6px rgba(0, 0, 0, 0.075);
-    --backdrop-bg: rgba(242, 242, 242, 0.82);
-    --thread-backdrop: rgba(242, 242, 242, 0.90);
+    --backdrop-bg: rgba(250, 250, 250, 0.82);
+    --thread-backdrop: rgba(250, 250, 250, 0.90);
     --text: rgba(0, 0, 0, 0.88);
     --ink: #000000;
     --muted: rgba(0, 0, 0, 0.52);
     --tab-icon: rgba(0, 0, 0, 0.42);
     --tab-icon-active: rgba(0, 0, 0, 0.68);
     --tertiary: rgba(0, 0, 0, 0.28);
-    --reply-line: #cfcfd4;
+    --reply-line: #d8d8dd;
     --ok: #28a745;
     --warn: #d97706;
     --danger-bg: rgba(255, 59, 48, 0.92);
@@ -134,28 +133,27 @@
     --danger-fg: #ffffff;
     --err: #d70015;
     --shell-bg: #f3f3f3;
-    --canvas-bg: #f2f2f2;
+    --canvas-bg: #fafafa;
     --canvas-border: #e4e4e4;
     --sidebar-item-active: #e3e3e3;
     --sidebar-item-hover: #ebebeb;
     --sidebar-nav-icon: #c0c0c0;
     --sidebar-nav-icon-active: #8e8e8e;
     --sidebar-search: #a5a5a5;
-    --composer-bg: #e6e6e8;
-    --composer-border: rgba(0, 0, 0, 0.06);
+    --composer-bg: #f0f0f2;
+    --composer-border: rgba(0, 0, 0, 0.08);
     --composer-border-focus: rgba(0, 0, 0, 0.16);
-    --user-avatar-bg: #e2e2e5;
+    --user-avatar-bg: #e6e6e8;
     --user-bubble: #0a84ff;
     --user-bubble-fg: #ffffff;
-    --dork-bubble: #ffffff;
-    --dork-bubble-border: rgba(0, 0, 0, 0.07);
+    --dork-bubble: #f0f0f2;
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
     --receipt-read: rgba(0, 0, 0, 0.72);
     --send-bg: #1c1c1e;
     --send-fg: #ffffff;
     --send-hover: #2f2f32;
-    --send-disabled-bg: #d5d5d9;
+    --send-disabled-bg: #e0e0e4;
     --send-disabled-fg: #717177;
     --link: #2f5fd6;
     --auth-bg: #ffffff;
@@ -169,7 +167,7 @@
 }
 
 :root[data-theme="light"] {
-  --bg: #f2f2f2;
+  --bg: #fafafa;
   --card-bg: #ffffff;
   --card-footer-bg: #fafafa;
   --card-border: rgba(0, 0, 0, 0.075);
@@ -183,7 +181,7 @@
   --btn-prominent-hover: rgba(0, 0, 0, 0.15);
   --input-bg: rgba(0, 0, 0, 0.055);
   --surface-elevated: #ffffff;
-  --surface-muted: #f2f2f4;
+  --surface-muted: #f0f0f2;
   --surface-ring: rgba(0, 0, 0, 0.09);
   --surface-shadow:
     0 0 0 1px var(--surface-ring),
@@ -197,15 +195,15 @@
     0 0 0 1px var(--surface-ring),
     0 3px 6px -2px rgba(0, 0, 0, 0.045),
     0 10px 18px -6px rgba(0, 0, 0, 0.075);
-  --backdrop-bg: rgba(242, 242, 242, 0.82);
-  --thread-backdrop: rgba(242, 242, 242, 0.90);
+  --backdrop-bg: rgba(250, 250, 250, 0.82);
+  --thread-backdrop: rgba(250, 250, 250, 0.90);
   --text: rgba(0, 0, 0, 0.88);
   --ink: #000000;
   --muted: rgba(0, 0, 0, 0.52);
   --tab-icon: rgba(0, 0, 0, 0.42);
   --tab-icon-active: rgba(0, 0, 0, 0.68);
   --tertiary: rgba(0, 0, 0, 0.28);
-  --reply-line: #cfcfd4;
+  --reply-line: #d8d8dd;
   --ok: #28a745;
   --warn: #d97706;
   --danger-bg: rgba(255, 59, 48, 0.92);
@@ -213,28 +211,27 @@
   --danger-fg: #ffffff;
   --err: #d70015;
   --shell-bg: #f3f3f3;
-  --canvas-bg: #f2f2f2;
+  --canvas-bg: #fafafa;
   --canvas-border: #e4e4e4;
   --sidebar-item-active: #e3e3e3;
   --sidebar-item-hover: #ebebeb;
   --sidebar-nav-icon: #c0c0c0;
   --sidebar-nav-icon-active: #8e8e8e;
   --sidebar-search: #a5a5a5;
-  --composer-bg: #e6e6e8;
-  --composer-border: rgba(0, 0, 0, 0.06);
+  --composer-bg: #f0f0f2;
+  --composer-border: rgba(0, 0, 0, 0.08);
   --composer-border-focus: rgba(0, 0, 0, 0.16);
-  --user-avatar-bg: #e2e2e5;
+  --user-avatar-bg: #e6e6e8;
   --user-bubble: #0a84ff;
   --user-bubble-fg: #ffffff;
-  --dork-bubble: #ffffff;
-  --dork-bubble-border: rgba(0, 0, 0, 0.07);
+  --dork-bubble: #f0f0f2;
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
   --receipt-read: rgba(0, 0, 0, 0.72);
   --send-bg: #1c1c1e;
   --send-fg: #ffffff;
   --send-hover: #2f2f32;
-  --send-disabled-bg: #d5d5d9;
+  --send-disabled-bg: #e0e0e4;
   --send-disabled-fg: #717177;
   --link: #2f5fd6;
   --auth-bg: #ffffff;
@@ -519,37 +516,46 @@
 
 /* Floating live Eevee orb above the composer during an active voice call */
 .orb-call {
-  width: 60px;
-  height: 60px;
+  width: 64px;
+  height: 64px;
   box-shadow:
-    0 10px 26px -6px rgba(255, 115, 15, 0.28),
-    0 6px 18px -5px rgba(56, 194, 250, 0.26);
+    0 6px 20px -4px rgba(0, 0, 0, 0.42),
+    0 2px 6px rgba(0, 0, 0, 0.24);
   transition: transform 240ms var(--ease-out), box-shadow 240ms var(--ease-out), opacity 200ms var(--ease-out);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .orb-call {
+    box-shadow:
+      0 4px 16px -4px rgba(0, 0, 0, 0.14),
+      0 1px 4px rgba(0, 0, 0, 0.06);
+  }
+}
+:root[data-theme="light"] .orb-call {
+  box-shadow:
+    0 4px 16px -4px rgba(0, 0, 0, 0.14),
+    0 1px 4px rgba(0, 0, 0, 0.06);
 }
 .orb-call-live {
   animation: orb-call-breathe 3s ease-in-out infinite;
-  box-shadow:
-    0 12px 32px -5px rgba(255, 115, 15, 0.36),
-    0 8px 22px -5px rgba(56, 194, 250, 0.34);
 }
 .orb-call .orb-orange {
-  left: 8px;
-  top: 25px;
-  width: 44px;
-  height: 23px;
-  filter: blur(7.5px);
+  left: 8.5px;
+  top: 27px;
+  width: 47px;
+  height: 24px;
+  filter: blur(8px);
 }
 .orb-call .orb-cyan {
-  left: 13.5px;
-  top: 37px;
-  width: 33px;
-  height: 16px;
+  left: 14.5px;
+  top: 39.5px;
+  width: 35px;
+  height: 17px;
   filter: blur(6.5px);
 }
 .orb-call .orb-rim-inner {
   box-shadow:
-    inset 0 -2.5px 6px rgba(102, 219, 255, 0.65),
-    inset 0 -5px 10px rgba(255, 115, 15, 0.5);
+    inset 0 -2.5px 6px rgba(102, 219, 255, 0.58),
+    inset 0 -5px 10px rgba(255, 115, 15, 0.44);
 }
 .orb-call .orb-rim-outer {
   padding: 1.5px;
@@ -658,10 +664,31 @@
 }
 
 /* Starts at the composer's midpoint and blurs/fades only the area under the composer to the
-   bottom edge — zero fade or crop above the composer pill. */
+   bottom edge — zero fade or crop above the composer pill. During a call, lifts smoothly behind
+   the floating orb so messages blur and soften cleanly beneath the ball. */
 .chat-bottom-fade {
   bottom: 0;
   height: calc(100% - 16px);
+  transition: height 240ms var(--ease-out);
+}
+.chat-bottom-fade.chat-bottom-fade-call {
+  height: calc(100% + 88px);
+}
+.chat-bottom-fade.chat-bottom-fade-call::after {
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--canvas-bg) 94%, transparent) 0%,
+    color-mix(in srgb, var(--canvas-bg) 76%, transparent) 42%,
+    color-mix(in srgb, var(--canvas-bg) 34%, transparent) 68%,
+    transparent 100%
+  );
+}
+.chat-bottom-fade.chat-bottom-fade-call .chat-fade-layer[data-step="2"] {
+  height: 64%;
+}
+.chat-bottom-fade.chat-bottom-fade-call::after,
+.chat-bottom-fade.chat-bottom-fade-call .chat-fade-layer {
+  opacity: 1;
 }
 
 .chat-top-fade::after,

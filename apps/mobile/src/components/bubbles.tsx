@@ -199,14 +199,7 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
       onLongPress={onLongPress}
       style={[
         bubble,
-        mine
-          ? { flexShrink: 1, backgroundColor: colors.userBubble }
-          : {
-              flexShrink: 1,
-              backgroundColor: colors.eeveeBubble,
-              borderWidth: 1,
-              borderColor: colors.eeveeBubbleBorder,
-            },
+        { flexShrink: 1, backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
         entry.text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
       ]}
     >
@@ -410,13 +403,11 @@ export function TypingBubble() {
         {
           alignSelf: 'flex-start',
           justifyContent: 'center',
-          height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2 + 2,
+          height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2,
           flexDirection: 'row',
           alignItems: 'center',
           gap: TYPING_DOTS.gap,
           backgroundColor: colors.eeveeBubble,
-          borderWidth: 1,
-          borderColor: colors.eeveeBubbleBorder,
         },
       ]}
     >
