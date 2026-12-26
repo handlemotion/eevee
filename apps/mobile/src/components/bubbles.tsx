@@ -30,6 +30,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import type { ChatImageAttachment } from '@/api/types';
 import type { AssistantEntry, CallEntry, TimelineRow, UserEntry } from '@/utils/chat-timeline';
 import { parseChatText } from '@/utils/chat-text';
+import { shouldCommitSwipeReply, swipeReplyConfig, swipeReplyDrag } from '@/utils/swipe-reply';
 import { fonts, useTheme } from '@/theme';
 import { InputRequestCard } from './cards/input-request-card';
 import { McpConnectCard } from './cards/mcp-connect-card';
@@ -215,7 +216,7 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
 
 function noop() {}
 
-/** Holding a message lifts it out of the chat; dragging right opens the reply thread. */
+/** Holding a message lifts it out of the chat; swiping Eevee right or your own message left opens the reply thread. */
 function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; elbow: boolean }) {
   const mine = entry.kind === 'user';
   const { colors } = useTheme();
@@ -246,22 +247,19 @@ function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; e
     }
   };
 
+  const { dir, activeOffsetX, failOffsetX } = swipeReplyConfig(mine);
   const dragX = useSharedValue(0);
   const crossed = useSharedValue(false);
 
   const pan = usePanGesture({
     enabled: interactive,
-    // Rightward only: never fights Home's leftward swipe to open Settings, and vertical/diagonal scroll wins.
-    activeOffsetX: 20,
-    failOffsetX: -10,
+    // Eevee's messages swipe right to reply; your own messages swipe left to self-reply.
+    activeOffsetX,
+    failOffsetX,
     failOffsetY: [-8, 8],
     onUpdate: (e) => {
-      const raw = Math.max(0, e.translationX);
-      const damped =
-        raw <= REPLY_THREAD.swipeThreshold
-          ? raw
-          : REPLY_THREAD.swipeThreshold + (raw - REPLY_THREAD.swipeThreshold) * 0.25;
-      dragX.set(Math.min(REPLY_THREAD.swipeMax, damped));
+      const { raw, dragX: nextDragX } = swipeReplyDrag(e.translationX, dir, REPLY_THREAD.swipeThreshold, REPLY_THREAD.swipeMax);
+      dragX.set(nextDragX);
       if (!crossed.get() && raw >= REPLY_THREAD.swipeThreshold) {
         crossed.set(true);
         scheduleOnRN(triggerSwipeHaptic);
@@ -270,7 +268,7 @@ function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; e
       }
     },
     onDeactivate: (e) => {
-      const shouldReply = crossed.get() || (e.velocityX > 650 && e.translationX > 24);
+      const shouldReply = shouldCommitSwipeReply(crossed.get(), e.translationX, e.velocityX, dir);
       crossed.set(false);
       dragX.set(withSpring(0, { ...SNAP_BACK, velocity: e.velocityX }));
       if (shouldReply) scheduleOnRN(commitReply);
@@ -282,7 +280,7 @@ function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; e
   }));
 
   const iconStyle = useAnimatedStyle(() => {
-    const progress = Math.min(1, dragX.get() / REPLY_THREAD.swipeThreshold);
+    const progress = Math.min(1, Math.abs(dragX.get()) / REPLY_THREAD.swipeThreshold);
     return {
       opacity: interpolate(progress, [0, 0.25, 1], [0, 0.5, 1]),
       transform: [{ scale: interpolate(progress, [0, 1], [0.65, 1]) }],
@@ -297,7 +295,7 @@ function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; e
           style={[
             {
               position: 'absolute',
-              left: 6,
+              ...(mine ? { right: 6 } : { left: 6 }),
               width: 28,
               height: 28,
               alignItems: 'center',

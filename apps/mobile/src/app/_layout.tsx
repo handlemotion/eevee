@@ -11,6 +11,7 @@ import { useEffect, type ReactNode } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { PageHeader } from '@/components/header';
+import { sheetOptions } from '@/components/sheet-chrome';
 import { useUpdates } from '@/hooks/use-updates';
 import { AppearanceProvider } from '@/providers/appearance';
 import { EeveeProvider } from '@/providers/eevee';
@@ -18,6 +19,8 @@ import { SessionProvider, useSession } from '@/providers/session';
 import { SettingsProvider } from '@/providers/settings';
 import { ToastProvider } from '@/providers/toast';
 import { useTheme } from '@/theme';
+
+export const unstable_settings = { anchor: 'index' };
 
 void SplashScreen.preventAutoHideAsync();
 
@@ -83,6 +86,7 @@ function Navigator() {
         >
           <Stack.Protected guard={signedIn}>
             <Stack.Screen name="index" options={{ headerShown: false, title: 'Eevee' }} />
+            <Stack.Screen name="settings/index" options={{ headerShown: false, ...sheetOptions(colors.bg, [0.76, 1]) }} />
             <Stack.Screen name="settings/general" options={{ title: 'General' }} />
             <Stack.Screen name="settings/voice" options={{ title: 'Voice' }} />
             <Stack.Screen name="settings/models" options={{ title: 'Models' }} />
