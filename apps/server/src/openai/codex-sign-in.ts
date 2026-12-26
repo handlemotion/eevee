@@ -66,6 +66,9 @@ export async function getCodexStatus(env: Env, userId: string): Promise<CodexSta
   if (!row) {
     return { connected: false, state: 'signed_out' };
   }
+  if (row.state === 'failed' && Date.now() - row.started_at > CODEX_SIGN_IN_TTL_MS) {
+    return { connected: false, state: 'signed_out' };
+  }
   if (row.state === 'signing_in' && Date.now() - row.started_at > CODEX_SIGN_IN_TTL_MS) {
     return {
       connected: false,
