@@ -95,6 +95,7 @@ export class TextSession extends DurableObject<Env> {
   private proactiveCheckInFlight = false;
   private chatDrainInFlight = false;
   private proactiveStorage: DurableObjectProactiveStorage | null = null;
+  private warmRoute: { model: string; thinkingLevel: 'low' | 'medium' | 'high'; at: number } | null = null;
 
   private getProactiveStorage(): DurableObjectProactiveStorage {
     if (!this.proactiveStorage) {
@@ -567,7 +568,20 @@ export class TextSession extends DurableObject<Env> {
         return Response.json({
           watches: storage.listActiveWatches(now),
           recentAlerts: storage.listRecentAlerts(now - 24 * 60 * 60_000, 8),
+          ...(this.warmRoute ? { warmRoute: this.warmRoute } : {}),
         });
+      }
+      if (request.method === 'POST' && url.pathname === '/chat/warm-route') {
+        const body = (await request.json()) as { model?: unknown; thinkingLevel?: unknown; at?: unknown };
+        const model = typeof body.model === 'string' ? body.model.trim() : '';
+        const thinkingLevel = body.thinkingLevel;
+        const at = typeof body.at === 'number' && Number.isFinite(body.at) ? body.at : Date.now();
+        if (model && (thinkingLevel === 'low' || thinkingLevel === 'medium' || thinkingLevel === 'high')) {
+          if (!this.warmRoute || at >= this.warmRoute.at) {
+            this.warmRoute = { model, thinkingLevel, at };
+          }
+        }
+        return Response.json({ ok: true });
       }
       if (request.method === 'GET' && url.pathname === '/proactive/watches') {
         const storage = this.getProactiveStorage();

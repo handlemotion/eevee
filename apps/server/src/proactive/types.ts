@@ -52,6 +52,14 @@ export interface ProactiveModelAdapter {
     confidence?: number;
     /** Indices of deltas that scored above threshold when `deltas` were supplied. */
     keepDeltaIndices?: number[];
+    /** Per-delta structured classification from the same Decision 2 pass, skipping Stage 1 triage. */
+    deltas?: Array<{
+      index: number;
+      notify: boolean;
+      probability: number;
+      urgency?: ProactiveUrgency;
+      category?: string;
+    }>;
   } | null>;
   /** Structured JSON call (used for one-time MCP source planning & cheap Stage 1 triage). */
   generateJson<T>(input: {
@@ -89,6 +97,14 @@ export interface ProactiveModelAdapter {
    */
   judgeWatch?(input: { watch: string; previous?: string | null; timeContext: string; evidence: string }): Promise<{
     happened: number;
+    looked: number;
+  } | null>;
+  /**
+   * Judges raw tool results from a light ambient pulse check: whether anything warrants interrupting
+   * the user, and whether the check looked at their real sources. Null when the check fails.
+   */
+  judgePulse?(input: { window: 'morning' | 'evening'; timeContext: string; evidence: string }): Promise<{
+    worthNotifying: number;
     looked: number;
   } | null>;
   /** Optional cumulative token/cost usage across all calls made through this adapter instance. */

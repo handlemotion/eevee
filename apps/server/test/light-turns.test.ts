@@ -158,9 +158,9 @@ test('handing over reaches the standard model with every tool', async () => {
 test('a turn that keeps searching is told to answer after four searches', async () => {
   const search = (n: number): Part[] => [{ functionCall: { name: 'web_search', args: { query: `capped query ${n}` } } }];
   const { result, models, bodies } = await runTurn({
-    light: [[{ functionCall: { name: 'hand_over', args: {} } }]],
-    // Each search is itself one call to the standard model.
-    standard: [1, 2, 3, 4].flatMap((n) => [search(n), [{ text: `result ${n}` }]]).concat([search(5), [{ text: 'final answer' }]]),
+    // Each search runs on the light model (`gemini-3.5-flash-lite`) instead of the standard one.
+    light: [[{ functionCall: { name: 'hand_over', args: {} } }], ...[1, 2, 3, 4].map((n): Part[] => [{ text: `result ${n}` }])],
+    standard: [1, 2, 3, 4].map((n) => search(n)).concat([search(5), [{ text: 'final answer' }]]),
   });
   assert.equal(result.reply, 'final answer');
   assert.equal(models.length, 1 + 4 * 2 + 2);

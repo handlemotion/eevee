@@ -9,7 +9,7 @@
 
 import { LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
 import type { Env } from '../env.js';
-import { LIGHT_UTILITY_MODEL, standardAgentModel } from '../chat/constants.js';
+import { CACHE_CONTROL_OFF, isGemini4Model, LIGHT_UTILITY_MODEL, standardAgentModel } from '../chat/constants.js';
 import {
   resolveEdgeGeminiModel,
   runEdgeChatTurn,
@@ -25,7 +25,7 @@ import {
   type GeminiUsageMetadata,
   type LlmUsageMetrics,
 } from '../telemetry/llm-usage.js';
-import { runGeminiDecision } from './decision-model.js';
+import { runGeminiDecision, type DecisionQuestionSpec } from './decision-model.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
 import type { AccountSettings } from '../settings.js';
 import type { ProactiveEffort, ProactiveModelAdapter } from './types.js';
@@ -83,15 +83,15 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     probability: number;
     confidence?: number;
     keepDeltaIndices?: number[];
+    deltas?: Array<{
+      index: number;
+      notify: boolean;
+      probability: number;
+      urgency?: 'critical' | 'timely' | 'fyi';
+      category?: string;
+    }>;
   } | null> {
-    const questions: Record<
-      string,
-      {
-        type: 'noul';
-        instructions: string;
-        criteria?: { true_description?: string; false_description?: string };
-      }
-    > = {
+    const questions: Record<string, DecisionQuestionSpec> = {
       worth_notifying: {
         type: 'noul',
         instructions:
@@ -107,9 +107,33 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
 
     const deltas = input.deltas?.slice(0, 24) ?? [];
     for (const d of deltas) {
+      const label = d.summary.slice(0, 140);
       questions[`delta_${d.index}`] = {
         type: 'noul',
-        instructions: `Is update #${d.index + 1} (${d.summary.slice(0, 140)}) genuinely urgent, time-sensitive, or actionable enough to notify the user (not a newsletter, promo, routine receipt, or spam)?`,
+        instructions: `Is update #${d.index + 1} (${label}) genuinely urgent, time-sensitive, or actionable enough to notify the user (not a newsletter, promo, routine receipt, or spam)?`,
+      };
+      questions[`delta_${d.index}_urgency`] = {
+        type: 'choice',
+        instructions: `Urgency of update #${d.index + 1}:`,
+        criteria: {
+          critical: 'Imminent loss/risk, <24h cancel window, outage, security alert, missed flight/deadline, customs hold.',
+          timely: 'Concrete change worth flagging today with real consequence or clear help.',
+          fyi: 'Low urgency, routine notice, promo, or safe to ignore.',
+        },
+      };
+      questions[`delta_${d.index}_category`] = {
+        type: 'choice',
+        instructions: `Category of update #${d.index + 1}:`,
+        criteria: {
+          travel: 'flight, hotel, trip',
+          calendar: 'meeting, event, schedule',
+          email: 'personal message or email',
+          weather: 'weather or forecast',
+          billing: 'bill, invoice, charge, refund',
+          dev: 'PR, CI, deploy, outage',
+          security: 'auth, login, security alert',
+          other: 'package or other',
+        },
       };
     }
 
@@ -127,13 +151,37 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     if (!ans || typeof ans.noul !== 'number' || !Number.isFinite(ans.noul)) return null;
 
     let keepDeltaIndices: number[] | undefined;
+    let deltaDecisions:
+      | Array<{
+          index: number;
+          notify: boolean;
+          probability: number;
+          urgency?: 'critical' | 'timely' | 'fyi';
+          category?: string;
+        }>
+      | undefined;
     if (deltas.length > 0) {
-      keepDeltaIndices = deltas
-        .filter((d) => {
-          const score = res.answers[`delta_${d.index}`]?.noul;
-          return typeof score === 'number' && Number.isFinite(score) && score >= PROACTIVE_DECISION_NOTIFY_THRESHOLD;
-        })
-        .map((d) => d.index);
+      deltaDecisions = deltas.map((d) => {
+        const score = res.answers[`delta_${d.index}`]?.noul;
+        const prob = typeof score === 'number' && Number.isFinite(score) ? score : 0;
+        const rawUrgency = res.answers[`delta_${d.index}_urgency`]?.choice;
+        const urgency: 'critical' | 'timely' | 'fyi' | undefined =
+          rawUrgency === 'critical' || rawUrgency === 'timely' || rawUrgency === 'fyi' ? rawUrgency : undefined;
+        const rawCat = res.answers[`delta_${d.index}_category`]?.choice;
+        const category = typeof rawCat === 'string' && rawCat.trim() ? rawCat.trim() : undefined;
+        return {
+          index: d.index,
+          notify: prob >= PROACTIVE_DECISION_NOTIFY_THRESHOLD,
+          probability: prob,
+          ...(urgency ? { urgency } : {}),
+          ...(category ? { category } : {}),
+        };
+      });
+      keepDeltaIndices = deltaDecisions.filter((d) => d.notify).map((d) => d.index);
+      const hasStructured = deltaDecisions.some((d) => d.urgency !== undefined || d.category !== undefined);
+      if (!hasStructured) {
+        deltaDecisions = undefined;
+      }
     }
 
     const notify =
@@ -145,6 +193,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
       probability: ans.noul,
       ...(typeof ans.confidence === 'number' ? { confidence: ans.confidence } : {}),
       ...(keepDeltaIndices !== undefined ? { keepDeltaIndices } : {}),
+      ...(deltaDecisions !== undefined ? { deltas: deltaDecisions } : {}),
     };
   }
 
@@ -186,6 +235,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
             systemInstruction: { parts: [{ text: input.systemInstruction }] },
             contents: [{ role: 'user', parts: [{ text: input.prompt }] }],
             generationConfig,
+            ...(isGemini4Model(model) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
           }),
           signal: controller.signal,
         },
@@ -221,9 +271,9 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
 
   async webSearch(query: string): Promise<Record<string, unknown>> {
     return runEdgeWebSearch(this.apiKey, query, {
-      model: this.model,
+      model: LIGHT_UTILITY_MODEL,
       thinkingLevel: 'low',
-      fallbackModel: LIGHT_UTILITY_MODEL,
+      fallbackModel: this.model,
       ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
     });
   }
@@ -276,6 +326,48 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     const happened = res.answers.something_happened?.noul;
     const looked = res.answers.looked_there?.noul;
     return typeof happened === 'number' && typeof looked === 'number' ? { happened, looked } : null;
+  }
+
+  async judgePulse(input: {
+    window: 'morning' | 'evening';
+    timeContext: string;
+    evidence: string;
+  }): Promise<{ worthNotifying: number; looked: number } | null> {
+    const focus =
+      input.window === 'morning'
+        ? 'today has a schedule conflict, back-to-back crunch, urgent human message waiting, expiring deadline today, or weather disrupting a specific plan'
+        : 'tomorrow has something needing prep tonight (early flight, early high-stakes meeting, conflict, deadline) or a genuinely urgent open loop from today';
+    const res = await runGeminiDecision({
+      apiKey: this.apiKey,
+      inputText: [input.timeContext, `Results gathered:\n${input.evidence}`].filter(Boolean).join('\n\n'),
+      feature: 'proactive_gate',
+      ...(this.userId ? { userId: this.userId } : {}),
+      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+      timeoutMs: 4_000,
+      questions: {
+        worth_notifying: {
+          type: 'noul',
+          instructions: `Based on these results, does it look like ${focus}?`,
+          criteria: {
+            true_description: 'Concrete conflict, urgent message, deadline, travel disruption, or early high-stakes item worth a quick heads-up.',
+            false_description: 'Light or routine schedule, newsletters, promos, or nothing requiring early prep or interruption.',
+          },
+        },
+        looked_there: {
+          type: 'noul',
+          instructions: 'Did this check inspect at least one real connected source (calendar, email, issues/tasks) and receive a usable result?',
+          criteria: {
+            true_description: 'Queried real user data and got a normal response, even if empty or light.',
+            false_description: 'No source was queried or the source returned an error/auth failure.',
+          },
+        },
+      },
+    });
+    if (!res) return null;
+    this.usage = addLlmUsage(this.usage, res.usage);
+    const worthNotifying = res.answers.worth_notifying?.noul;
+    const looked = res.answers.looked_there?.noul;
+    return typeof worthNotifying === 'number' && typeof looked === 'number' ? { worthNotifying, looked } : null;
   }
 
   async runWithTools(input: {

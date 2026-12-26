@@ -771,6 +771,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
 
     const checkInput: Parameters<ProactiveModelAdapter['runWithTools']>[0] = {
       effort: isPlainReminder ? 'low' : 'medium',
+      ...(isPlainReminder ? { light: true } : {}),
       maxRounds: isPlainReminder ? 3 : 4,
       timeoutMs: isPlainReminder ? 20_000 : 30_000,
       tools: watchToolDecls,
@@ -1206,10 +1207,13 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     let triagePrompt = triagePromptParts.join('\n\n');
 
     // Stage 0: Canonical Decision 2 triage (`gemini-decision-2`, $0.10/1M input, $0 output).
-    // Evaluates overall worthiness AND scores each individual delta in a single forward pass:
+    // Evaluates overall worthiness AND classifies each individual delta (notify/urgency/category)
+    // in a single forward pass:
     // - If nothing is worth notifying (and no due deadline watches), skips Stage 1 completely.
-    // - If some deltas pass, strips out noisy deltas BEFORE Stage 1 sees them.
+    // - If Decision 2 returns structured per-delta classifications, builds candidates directly
+    //   and skips Stage 1 generative triage completely.
     let skipGenerativeTriage = false;
+    let directCandidates: ProactiveCandidate[] | null = null;
     if (dueDeadlineWatches.length === 0 && input.adapter.shouldNotify) {
       const slicedDeltas = newDeltas.slice(0, 24);
       const gate = await input.adapter
@@ -1224,6 +1228,31 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
       if (gate && !gate.notify) {
         skipGenerativeTriage = true;
         summary.gatedSilent = true;
+      } else if (gate && Array.isArray(gate.deltas) && gate.deltas.length > 0 && slicedDeltas.length > 0) {
+        skipGenerativeTriage = true;
+        const ranked = gate.deltas
+          .filter((d) => d.notify && slicedDeltas[d.index])
+          .sort((a, b) => b.probability - a.probability);
+        directCandidates = ranked.map((d) => {
+          const item = slicedDeltas[d.index]!;
+          const urgency: ProactiveUrgency =
+            d.urgency === 'critical' ? 'critical' : 'timely';
+          const title = `[${item.serverName}] ${item.snippet.replace(/\s+/g, ' ').trim()}`.slice(0, 120);
+          const summaryText = item.snippet.replace(/\s+/g, ' ').trim().slice(0, 320);
+          return {
+            fingerprint: item.fingerprint.slice(0, 120),
+            urgency,
+            category: d.category || 'other',
+            title,
+            summary: summaryText,
+            sourceHints: [`${item.serverName} / ${item.toolName}`],
+            dueAt: null,
+            watchId: null,
+          };
+        });
+        if (directCandidates.length === 0) {
+          summary.gatedSilent = true;
+        }
       } else if (gate && Array.isArray(gate.keepDeltaIndices) && slicedDeltas.length > 0) {
         const kept = gate.keepDeltaIndices
           .map((idx) => slicedDeltas[idx])
@@ -1241,7 +1270,12 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
       }
     }
 
-    let triage: ProactiveTriageDecision | null = null;
+    let triage: ProactiveTriageDecision | null =
+      directCandidates !== null
+        ? directCandidates.length > 0
+          ? { decision: 'notify', candidates: directCandidates }
+          : { decision: 'silent', candidates: [] }
+        : null;
     if (!skipGenerativeTriage) {
       summary.triaged = true;
       triage = await input.adapter.generateJson<ProactiveTriageDecision>({
@@ -1438,7 +1472,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
       summary.ambientPulse = pulseWindow;
 
       const isMorning = pulseWindow === 'morning';
-      const pulseRes = await input.adapter.runWithTools({
+      const pulseInput: CheckInput = {
         effort: 'medium',
         maxRounds: 4,
         timeoutMs: 30_000,
@@ -1475,7 +1509,29 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
           .filter(Boolean)
           .join('\n\n'),
         executeTool: (name, args) => runReadOnlyTool(name, args, pulseCursorKey),
-      });
+      };
+
+      let pulseRes: Awaited<ReturnType<ProactiveModelAdapter['runWithTools']>> | undefined;
+      if (input.adapter.judgePulse) {
+        const look = await runCheckWithEvidence(input.adapter, {
+          ...pulseInput,
+          effort: 'low',
+          light: true,
+        }).catch(() => null);
+        const verdict =
+          look?.res.ok && !look.toolFailed && look.evidence
+            ? await input.adapter
+                .judgePulse({ window: pulseWindow, timeContext: input.timeContext, evidence: look.evidence })
+                .catch(() => null)
+            : null;
+        if (verdict && verdict.worthNotifying <= 0.25 && verdict.looked >= WATCH_LOOKED_MIN) {
+          summary.gatedSilent = true;
+          pulseRes = { ok: true, text: NO_REPLY_SENTINEL, suppressed: true, toolCallsUsed: look!.res.toolCallsUsed };
+        }
+      }
+      if (!pulseRes) {
+        pulseRes = await input.adapter.runWithTools(pulseInput);
+      }
 
       if (!pulseRes.ok) {
         summary.errors.push(`Ambient ${pulseWindow} pulse failed: ${pulseRes.error ?? 'unknown'}`);
