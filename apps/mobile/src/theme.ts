@@ -7,10 +7,10 @@ import { use, createContext } from 'react';
  */
 const dark = {
   ...UI_COLORS.dark,
-  bgClear: 'rgba(35,35,39,0)',
+  bgClear: 'rgba(28,28,31,0)',
   dangerBg: '#ed4238',
-  userAvatarBg: '#3b3b3f',
-  sendDisabledBg: '#424245',
+  userAvatarBg: '#36363c',
+  sendDisabledBg: '#3c3c42',
   shadow: '0 6px 24px rgba(0,0,0,0.45)',
 };
 
@@ -18,10 +18,10 @@ export type Colors = typeof dark;
 
 const light: Colors = {
   ...UI_COLORS.light,
-  bgClear: 'rgba(255,255,255,0)',
+  bgClear: 'rgba(250,250,250,0)',
   dangerBg: '#ff4b41',
-  userAvatarBg: '#e3e3e3',
-  sendDisabledBg: '#e5e5e7',
+  userAvatarBg: '#e6e6e8',
+  sendDisabledBg: '#e0e0e4',
   shadow: '0 6px 24px rgba(0,0,0,0.12)',
 };
 

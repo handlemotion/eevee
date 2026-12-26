@@ -304,7 +304,7 @@ function ThreadRowView({
             <MessageBubble entry={entry} />
           </Pressable>
         ) : null}
-        {shownReceipt?.messageId === entry.id ? <MessageReceipt phase={shownReceipt.phase} /> : null}
+        {shownReceipt?.messageId === entry.id ? <MessageReceipt phase={shownReceipt.phase} at={entry.at} /> : null}
         {entry.kind === 'assistant' && entry.links && entry.links.length > 0 ? (
           <View style={{ width: '100%', gap: 6, marginTop: entry.text ? 6 : 0 }}>
             <ChatLinks links={entry.links} />

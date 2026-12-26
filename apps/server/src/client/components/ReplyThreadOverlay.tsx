@@ -235,7 +235,7 @@ export function ReplyThreadOverlay({
         type="button"
         onClick={dismiss}
         aria-label="Close thread"
-        className={`fixed z-20 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] transition-[background-color,color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)] active:scale-[0.96] ${closePosClass}`}
+        className={`fixed z-20 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--user-avatar-bg)] text-[var(--send-disabled-fg)] transition-[background-color,color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)] active:scale-[0.96] ${closePosClass}`}
       >
         <IconCrossSmall size={17} aria-hidden="true" />
       </button>
@@ -304,7 +304,7 @@ export function ReplyThreadOverlay({
                       )}
                     </div>
                   ) : null}
-                  {receipt?.messageId === entry.id ? <MessageReceipt phase={receipt.phase} /> : null}
+                  {receipt?.messageId === entry.id ? <MessageReceipt phase={receipt.phase} at={entry.at} /> : null}
                   {entry.kind === 'assistant' && entry.meta?.links && entry.meta.links.length > 0 ? (
                     <div className={`${entry.text ? 'mt-2 ' : ''}w-full`}>
                       <AssistantLinks links={entry.meta.links} />

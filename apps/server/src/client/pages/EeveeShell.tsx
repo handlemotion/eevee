@@ -2855,7 +2855,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 </div>
                 <div className="pointer-events-auto relative z-[1] mx-auto w-full max-w-[600px] px-3 sm:px-6">
                   {billing && !billing.active ? (
-                    <div className={`${CHAT_CARD_SURFACE_CLASS} flex items-center justify-between gap-4 rounded-[20px] px-4 py-3.5`}>
+                    <div className={`${CHAT_CARD_SURFACE_CLASS} flex items-center justify-between gap-4 px-4 py-3.5`}>
                       <div className="min-w-0 flex-1">
                         <div className="text-[14px] font-medium text-[var(--text)]">
                           {billing.status === 'past_due' ? 'Payment issue on your Eevee plan' : 'Subscribe to Eevee · $29/mo'}
@@ -2879,7 +2879,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                       </Button>
                     </div>
                   ) : billing && !billing.canUseHosted ? (
-                    <div className={`${CHAT_CARD_SURFACE_CLASS} flex items-center justify-between gap-4 rounded-[20px] px-4 py-3.5`}>
+                    <div className={`${CHAT_CARD_SURFACE_CLASS} flex items-center justify-between gap-4 px-4 py-3.5`}>
                       <div className="min-w-0 flex-1">
                         <div className="text-[14px] font-medium text-[var(--text)]">
                           Monthly allowance reached
@@ -3010,7 +3010,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
                   voiceActive
                     ? 'bg-[var(--danger-bg)] text-[var(--danger-fg)] hover:bg-[var(--danger-hover)]'
-                    : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
+                    : 'bg-[var(--user-avatar-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
                 }`}
               >
                 <IconCall size={15} className={voiceActive ? 'rotate-[135deg]' : undefined} aria-hidden="true" />

@@ -8,7 +8,6 @@ import { useState, type ComponentRef, type Ref } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 import { errorMessage } from '@/api/client';
 import type { ChatAttachment } from '@/api/types';
-import { GlassSurface } from '@/components/glass';
 import { ArrowUpIcon, CrossIcon } from '@/components/icons';
 import { ImageViewer } from '@/components/image-viewer';
 import { PressableScale } from '@/components/pressable-scale';
@@ -93,15 +92,13 @@ export function Composer({
   };
 
   return (
-    <GlassSurface
-      fallbackBg={colors.bg}
+    <View
       style={{
         gap: 6,
         padding: 7,
-        borderRadius: 25,
+        borderRadius: 20,
         borderCurve: 'continuous',
-        borderWidth: 1,
-        borderColor: colors.composerBorder,
+        backgroundColor: colors.composerBg,
       }}
     >
       {replyTo ? (
@@ -222,6 +219,6 @@ export function Composer({
           <ArrowUpIcon size={20} color={hasPayload ? colors.sendFg : colors.sendDisabledFg} />
         </PressableScale>
       </View>
-    </GlassSurface>
+    </View>
   );
 }

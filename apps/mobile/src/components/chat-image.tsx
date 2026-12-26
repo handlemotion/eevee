@@ -44,7 +44,7 @@ function ChatImageFrame({
         borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: colors.cardBorder,
-        backgroundColor: colors.eeveeBubble,
+        backgroundColor: colors.surfaceMuted,
       }}
     >
       {source ? (
@@ -205,7 +205,7 @@ export function ChatImageAlbum({ images }: { images: ChatImageAttachment[] }) {
                     borderCurve: 'continuous',
                     borderWidth: 1,
                     borderColor: colors.cardBorder,
-                    backgroundColor: colors.eeveeBubble,
+                    backgroundColor: colors.surfaceMuted,
                     opacity: hiddenId === image.id ? 0 : 1,
                   }}
                 >

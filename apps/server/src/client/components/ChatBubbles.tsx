@@ -71,7 +71,7 @@ function isSafeImageSrc(src: string | undefined): src is string {
 
 /** An image fills its frame, which is as wide as a chat card, and shows its top when it is too tall. */
 const CHAT_IMAGE_FRAME_CLASS =
-  'block w-full cursor-zoom-in overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--dork-bubble)] p-0 text-left transition-opacity hover:opacity-95';
+  'block w-full cursor-zoom-in overflow-hidden rounded-[18px] border border-[var(--card-border)] bg-[var(--surface-muted)] p-0 text-left transition-opacity hover:opacity-95';
 const CHAT_IMAGE_CLASS = 'block w-full object-cover object-top';
 const CHAT_IMAGE_STYLE = { maxHeight: CHAT_IMAGE_MAX_HEIGHT };
 
@@ -148,7 +148,7 @@ function SyncedImages({ images }: { images: ChatImageAttachment[] }) {
         <div
           key={image.id}
           aria-label={image.title || 'Loading image'}
-          className={`${shape} animate-pulse rounded-[24px] bg-[var(--dork-bubble)] ${album ? '' : 'aspect-[16/10]'}`}
+          className={`${shape} animate-pulse rounded-[18px] bg-[var(--surface-muted)] ${album ? '' : 'aspect-[16/10]'}`}
         />
       );
     }
@@ -415,7 +415,7 @@ function AssistantLinkAttachment({ link, grouped = false }: { link: ChatLinkAtta
       className={`group/link ${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} flex min-w-0 flex-col overflow-hidden text-left text-inherit no-underline transition-colors hover:bg-[var(--row-hover)]`}
     >
       <span className="block px-1.5 pt-1.5">
-        <span className="relative block aspect-[1.91/1] w-full overflow-hidden rounded-[18px]">
+        <span className="relative block aspect-[1.91/1] w-full overflow-hidden rounded-[12px]">
           <img
             src={picture}
             alt=""
@@ -428,7 +428,7 @@ function AssistantLinkAttachment({ link, grouped = false }: { link: ChatLinkAtta
           />
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-[18px] border border-[var(--card-border)]"
+            className="pointer-events-none absolute inset-0 rounded-[12px] border border-[var(--card-border)]"
           />
         </span>
       </span>
@@ -712,7 +712,7 @@ export const TaskBubble = memo(function TaskBubble({
     </div>
   );
 
-  const surfaceClass = hasScreen ? 'bg-[var(--canvas-bg)]' : 'bg-[#0d0d0f]';
+  const surfaceClass = hasScreen ? 'bg-[var(--card-bg)]' : 'bg-[#0d0d0f]';
 
   const handleExpandInline = () => {
     setKeepSurfaceMounted(true);
@@ -991,9 +991,9 @@ function MessageWithTime({
     >
       {children}
       <div
-        // 8px from the bottom centers the 32px-tall date/time against a 48px single-line bubble
+        // 4px from the bottom centers the 32px-tall date/time against a 41px single-line bubble
         // while keeping it anchored near the bottom of taller multi-line bubbles.
-        className={`absolute bottom-[8px] hidden items-center gap-1.5 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 md:flex ${
+        className={`absolute bottom-[4px] hidden items-center gap-1.5 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 md:flex ${
           side === 'left' ? 'right-full mr-3 flex-row-reverse text-right' : 'left-full ml-3 flex-row text-left'
         }`}
       >
@@ -1131,7 +1131,7 @@ export const UserBubble = memo(function UserBubble({
         </MessageWithTime>
       </div>
 
-      {receipt ? <MessageReceipt phase={receipt} /> : null}
+      {receipt ? <MessageReceipt phase={receipt} at={entry.at} /> : null}
 
       {threadCount > 0 && onOpenThread ? (
         <ReplyCountLink count={threadCount} side="right" onClick={onOpenThread} />

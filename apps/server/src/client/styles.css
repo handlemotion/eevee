@@ -6,8 +6,8 @@
 }
 
 :root {
-  --bg: #121213;
-  --card-bg: #252526;
+  --bg: #1c1c1f;
+  --card-bg: #252529;
   --card-footer-bg: rgba(255, 255, 255, 0.025);
   --card-border: rgba(255, 255, 255, 0.08);
   --row-divider: rgba(255, 255, 255, 0.075);
@@ -20,6 +20,7 @@
   --btn-prominent-hover: rgba(255, 255, 255, 0.24);
   --input-bg: rgba(255, 255, 255, 0.08);
   --surface-elevated: #2c2c2e;
+  --surface-muted: #2e2e33;
   --surface-ring: rgba(255, 255, 255, 0.11);
   --surface-shadow:
     0 0 0 1px var(--surface-ring),
@@ -32,15 +33,15 @@
     0 0 0 1px var(--surface-ring),
     0 3px 6px -2px rgba(0, 0, 0, 0.24),
     0 10px 18px -6px rgba(0, 0, 0, 0.34);
-  --backdrop-bg: rgba(28, 28, 32, 0.76);
-  --thread-backdrop: rgba(28, 28, 32, 0.88);
+  --backdrop-bg: rgba(22, 22, 26, 0.78);
+  --thread-backdrop: rgba(22, 22, 26, 0.88);
   --text: rgba(255, 255, 255, 0.92);
   --ink: #ffffff;
   --muted: rgba(255, 255, 255, 0.55);
   --tab-icon: rgba(255, 255, 255, 0.46);
   --tab-icon-active: rgba(255, 255, 255, 0.78);
   --tertiary: rgba(255, 255, 255, 0.3);
-  --reply-line: #48484d;
+  --reply-line: #45454b;
   --accent-ring: rgba(10, 132, 255, 0.65);
   --ok: #30d158;
   --warn: #ff9f0a;
@@ -52,26 +53,27 @@
 
   /* Unified app shell (greyish sidebar + inset canvas + flat fills) */
   --shell-bg: #1b1b1e;
-  --canvas-bg: #232327;
+  --canvas-bg: #1c1c1f;
   --canvas-border: rgba(255, 255, 255, 0.08);
   --sidebar-item-active: #3d3d41;
   --sidebar-item-hover: #303034;
   --sidebar-nav-icon: rgba(255, 255, 255, 0.36);
   --sidebar-nav-icon-active: rgba(255, 255, 255, 0.64);
   --sidebar-search: rgba(255, 255, 255, 0.42);
-  --composer-bg: #2b2b30;
-  --composer-border: rgba(255, 255, 255, 0.09);
+  --composer-bg: #2a2a2f;
+  --composer-border: rgba(255, 255, 255, 0.08);
   --composer-border-focus: rgba(255, 255, 255, 0.18);
   --user-avatar-bg: rgba(255, 255, 255, 0.11);
   --user-bubble: #0a84ff;
   --user-bubble-fg: #ffffff;
-  --dork-bubble: #2d2d32;
+  --dork-bubble: #2c2c31;
   --dork-bubble-fg: rgba(255, 255, 255, 0.92);
   --error-bubble-bg: rgba(255, 69, 58, 0.14);
+  --receipt-read: rgba(255, 255, 255, 0.78);
   --send-bg: #f4f4f5;
   --send-fg: #141416;
   --send-hover: #e4e4e7;
-  --send-disabled-bg: rgba(255, 255, 255, 0.14);
+  --send-disabled-bg: rgba(255, 255, 255, 0.12);
   --send-disabled-fg: rgba(255, 255, 255, 0.42);
   --link: #8aabff;
   --auth-bg: #0a0a0a;
@@ -87,7 +89,7 @@
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #f1f1f3;
+    --bg: #fafafa;
     --card-bg: #ffffff;
     --card-footer-bg: #fafafa;
     --card-border: rgba(0, 0, 0, 0.075);
@@ -101,6 +103,7 @@
     --btn-prominent-hover: rgba(0, 0, 0, 0.15);
     --input-bg: rgba(0, 0, 0, 0.055);
     --surface-elevated: #ffffff;
+    --surface-muted: #f0f0f2;
     --surface-ring: rgba(0, 0, 0, 0.09);
     --surface-shadow:
       0 0 0 1px var(--surface-ring),
@@ -114,8 +117,8 @@
       0 0 0 1px var(--surface-ring),
       0 3px 6px -2px rgba(0, 0, 0, 0.045),
       0 10px 18px -6px rgba(0, 0, 0, 0.075);
-    --backdrop-bg: rgba(255, 255, 255, 0.78);
-  --thread-backdrop: rgba(255, 255, 255, 0.90);
+    --backdrop-bg: rgba(250, 250, 250, 0.82);
+    --thread-backdrop: rgba(250, 250, 250, 0.90);
     --text: rgba(0, 0, 0, 0.88);
     --ink: #000000;
     --muted: rgba(0, 0, 0, 0.52);
@@ -130,26 +133,27 @@
     --danger-fg: #ffffff;
     --err: #d70015;
     --shell-bg: #f3f3f3;
-    --canvas-bg: #ffffff;
+    --canvas-bg: #fafafa;
     --canvas-border: #e4e4e4;
     --sidebar-item-active: #e3e3e3;
     --sidebar-item-hover: #ebebeb;
     --sidebar-nav-icon: #c0c0c0;
     --sidebar-nav-icon-active: #8e8e8e;
     --sidebar-search: #a5a5a5;
-    --composer-bg: #ffffff;
-    --composer-border: rgba(0, 0, 0, 0.09);
-    --composer-border-focus: rgba(0, 0, 0, 0.18);
-    --user-avatar-bg: #e3e3e3;
+    --composer-bg: #f0f0f2;
+    --composer-border: rgba(0, 0, 0, 0.08);
+    --composer-border-focus: rgba(0, 0, 0, 0.16);
+    --user-avatar-bg: #e6e6e8;
     --user-bubble: #0a84ff;
     --user-bubble-fg: #ffffff;
-    --dork-bubble: #f2f2f4;
+    --dork-bubble: #f0f0f2;
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
+    --receipt-read: rgba(0, 0, 0, 0.72);
     --send-bg: #1c1c1e;
     --send-fg: #ffffff;
     --send-hover: #2f2f32;
-    --send-disabled-bg: #e5e5e7;
+    --send-disabled-bg: #e0e0e4;
     --send-disabled-fg: #717177;
     --link: #2f5fd6;
     --auth-bg: #ffffff;
@@ -163,7 +167,7 @@
 }
 
 :root[data-theme="light"] {
-  --bg: #f1f1f3;
+  --bg: #fafafa;
   --card-bg: #ffffff;
   --card-footer-bg: #fafafa;
   --card-border: rgba(0, 0, 0, 0.075);
@@ -177,6 +181,7 @@
   --btn-prominent-hover: rgba(0, 0, 0, 0.15);
   --input-bg: rgba(0, 0, 0, 0.055);
   --surface-elevated: #ffffff;
+  --surface-muted: #f0f0f2;
   --surface-ring: rgba(0, 0, 0, 0.09);
   --surface-shadow:
     0 0 0 1px var(--surface-ring),
@@ -190,8 +195,8 @@
     0 0 0 1px var(--surface-ring),
     0 3px 6px -2px rgba(0, 0, 0, 0.045),
     0 10px 18px -6px rgba(0, 0, 0, 0.075);
-  --backdrop-bg: rgba(255, 255, 255, 0.78);
-  --thread-backdrop: rgba(255, 255, 255, 0.90);
+  --backdrop-bg: rgba(250, 250, 250, 0.82);
+  --thread-backdrop: rgba(250, 250, 250, 0.90);
   --text: rgba(0, 0, 0, 0.88);
   --ink: #000000;
   --muted: rgba(0, 0, 0, 0.52);
@@ -206,26 +211,27 @@
   --danger-fg: #ffffff;
   --err: #d70015;
   --shell-bg: #f3f3f3;
-  --canvas-bg: #ffffff;
+  --canvas-bg: #fafafa;
   --canvas-border: #e4e4e4;
   --sidebar-item-active: #e3e3e3;
   --sidebar-item-hover: #ebebeb;
   --sidebar-nav-icon: #c0c0c0;
   --sidebar-nav-icon-active: #8e8e8e;
   --sidebar-search: #a5a5a5;
-  --composer-bg: #ffffff;
-  --composer-border: rgba(0, 0, 0, 0.09);
-  --composer-border-focus: rgba(0, 0, 0, 0.18);
-  --user-avatar-bg: #e3e3e3;
+  --composer-bg: #f0f0f2;
+  --composer-border: rgba(0, 0, 0, 0.08);
+  --composer-border-focus: rgba(0, 0, 0, 0.16);
+  --user-avatar-bg: #e6e6e8;
   --user-bubble: #0a84ff;
   --user-bubble-fg: #ffffff;
-  --dork-bubble: #f2f2f4;
+  --dork-bubble: #f0f0f2;
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
+  --receipt-read: rgba(0, 0, 0, 0.72);
   --send-bg: #1c1c1e;
   --send-fg: #ffffff;
   --send-hover: #2f2f32;
-  --send-disabled-bg: #e5e5e7;
+  --send-disabled-bg: #e0e0e4;
   --send-disabled-fg: #717177;
   --link: #2f5fd6;
   --auth-bg: #ffffff;
@@ -954,7 +960,7 @@
 .eevee-md th {
   font-weight: 600;
   color: var(--muted);
-  background: var(--dork-bubble);
+  background: var(--surface-muted);
   font-size: 12px;
 }
 .eevee-md tbody tr:last-child td {

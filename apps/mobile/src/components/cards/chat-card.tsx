@@ -39,7 +39,7 @@ export function ChatCard({
         borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: colors.cardBorder,
-        backgroundColor: colors.bg,
+        backgroundColor: colors.cardBg,
       }}
     >
       <View style={{ gap: 16, padding: CHAT_CARD_PADDING }}>

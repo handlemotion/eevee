@@ -167,7 +167,7 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
           <McpConnectCard request={item.request} />
         )}
 
-        {row.receipt ? <MessageReceipt phase={row.receipt} /> : null}
+        {row.receipt ? <MessageReceipt phase={row.receipt} at={item.at} /> : null}
 
         {row.threadCount > 0 && openExistingThread ? (
           <ReplyCountLink count={row.threadCount} side={side} onPress={openExistingThread} />
@@ -400,7 +400,15 @@ export function TypingBubble() {
       accessibilityLabel="Eevee is typing"
       style={[
         bubble,
-        { alignSelf: 'flex-start', justifyContent: 'center', height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2, flexDirection: 'row', alignItems: 'center', gap: TYPING_DOTS.gap, backgroundColor: colors.eeveeBubble },
+        {
+          alignSelf: 'flex-start',
+          justifyContent: 'center',
+          height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: TYPING_DOTS.gap,
+          backgroundColor: colors.eeveeBubble,
+        },
       ]}
     >
       {[0, 1, 2].map((i) => (

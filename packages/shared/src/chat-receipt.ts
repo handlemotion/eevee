@@ -1,7 +1,7 @@
 /**
  * The line under the user's message while it is the last one: Sending (clock) until Eevee's server
- * has it, Sent (one check) once delivered, Read (two blue checks) once she starts on it. Then her
- * typing bubble takes over and the line goes away.
+ * has it, Sent (one check) once delivered, Read (two checks) with timestamp once she starts on it.
+ * Then her typing bubble takes over and the line goes away.
  */
 export type ReceiptPhase = 'sending' | 'sent' | 'read' | 'typing';
 
