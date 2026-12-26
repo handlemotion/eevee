@@ -95,11 +95,14 @@ export function ReplyElbow({ to, opening }: { to: Side; opening: ReplyOpening })
           width="100%"
           height="100%"
           fill="none"
-          stroke={LINE}
+          stroke="var(--reply-line-ink)"
           strokeWidth={STROKE}
           strokeLinecap="round"
           className="block overflow-visible"
-          style={from === 'right' ? { transform: 'scaleX(-1)' } : undefined}
+          style={{
+            ...(from === 'right' ? { transform: 'scaleX(-1)' } : undefined),
+            opacity: 'var(--reply-line-alpha)',
+          }}
         >
           <path d={ELBOW_CURVE} />
           <line x1={STROKE / 2 + cornerRadius} x2="100%" y1={ELBOW_END} y2={ELBOW_END} />

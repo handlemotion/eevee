@@ -1175,7 +1175,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   const bubbleClass = `${messageBubbleClass(false)} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
-      : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)] backdrop-blur-md'
+      : 'bg-[var(--dork-bubble-fill,var(--dork-bubble))] text-[var(--dork-bubble-fg)] [backdrop-filter:var(--dork-bubble-backdrop,blur(12px))]'
   }`;
 
   const join = replyJoin({ link: replyLink, parentSide: replyParentSide, replyTo: entry.replyTo, flushTop: afterCall });
