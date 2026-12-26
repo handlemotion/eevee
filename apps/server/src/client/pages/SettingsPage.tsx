@@ -414,12 +414,8 @@ export function SettingsPage({
     try {
       const st = await api<AntigravityStatus>('/v1/antigravity/status');
       setAgy(st);
-      if (st.error) {
-        notify.error('Google Antigravity error', { description: st.error, id: 'agy-error' });
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Failed to load status';
-      notify.error('Google Antigravity error', { description: msg, id: 'agy-error' });
+    } catch {
+      // Keep previous status on transient error
     }
   }, []);
 
@@ -569,12 +565,7 @@ export function SettingsPage({
         if (cancelled) return;
         if (res.settings) setAccountSettings(res.settings);
         setSettingsLoaded(true);
-        if (res.antigravity) {
-          setAgy(res.antigravity);
-          if (res.antigravity.error) {
-            notify.error('Google Antigravity error', { description: res.antigravity.error, id: 'agy-error' });
-          }
-        }
+        if (res.antigravity) setAgy(res.antigravity);
         if (res.codex) setCodex(res.codex);
         if (res.claude) setClaude(res.claude);
         if (res.onePassword) {

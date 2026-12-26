@@ -78,6 +78,9 @@ export async function getAntigravityStatus(env: Env, userId: string): Promise<Si
     return { connected: true, state: 'connected', models };
   }
   if (!row) return { connected: false, state: 'signed_out', models };
+  if (row.state === 'failed' && Date.now() - row.started_at > SIGN_IN_TTL_MS) {
+    return { connected: false, state: 'signed_out', models };
+  }
   if (row.state === 'signing_in' && Date.now() - row.started_at > SIGN_IN_TTL_MS) {
     return {
       connected: false,
