@@ -1,10 +1,10 @@
 /**
- * Prints how Eevee texts back on everyday messages against the live model, and flags assistant-speak.
+ * Prints how Eevee texts back on everyday messages against the live model, and flags assistant-speak and write-ups.
  * Run it when the persona or texting rules change, and read the replies: tone is judged by eye.
  *
  *   doppler run -p eevee -c dev -- pnpm eval:persona
  */
-import { EEVEE_CHAT_SYSTEM_INSTRUCTION } from '@eevee/shared';
+import { EEVEE_CHAT_SYSTEM_INSTRUCTION, splitChatBubbles } from '@eevee/shared';
 import { DEFAULT_EDGE_CHAT_MODEL } from '../src/chat/constants.js';
 import { runEdgeChatTurn } from '../src/chat/edge-chat.js';
 
@@ -12,7 +12,15 @@ const apiKey = process.env.GEMINI_API_KEY?.trim();
 if (!apiKey) throw new Error('GEMINI_API_KEY is not set');
 console.info = () => {};
 
+/** Longer than this, a reply to these messages is a write-up, not a text. */
+const MAX_REPLY_CHARS = 400;
+const HARDWARE_NOTES =
+  'here is the full build:\n\n- board: ESP32-S3 DevKitC-1 (N16R8) over USB-C, 57.2 x 28.0 mm\n- audio in: 2x INMP441 I2S mics 6 to 8 cm apart in silicone boots, 14.0 x 12.5 mm each\n- audio out: MAX98357A I2S amp, 17.5 x 19.0 mm, driving a 4 ohm 40mm chambered speaker\n- power: 5V 2A USB-C, plus a 470uF to 1000uF capacitor near the amp to stop brownouts\n\nall in around $600 to $800 MXN of your 2k budget. no screen, status LEDs behind fabric, and Luisa designs the shell. parts are not ordered yet.';
+
 const CHATS: string[][] = [
+  ['spec out the hardware for the speaker', HARDWARE_NOTES, 'hi eevee hows it going\n\nsorry for the fuss remind me what we left on ur hardware'],
+  ['spec out the hardware for the speaker', HARDWARE_NOTES, 'oye en que quedamos con lo del speaker?'],
+  ['spec out the hardware for the speaker', HARDWARE_NOTES, 'send me the full parts list with sizes, im about to order'],
   ['hey'],
   ['we finally shipped the redesign today!!'],
   ['ugh my flight got cancelled and i have been at the airport for 6 hours'],
@@ -43,10 +51,14 @@ for (const chat of CHATS) {
     executeTool: async () => ({ error: 'No tools in this eval' }),
   });
   const reply = result.reply;
-  const bad = !result.ok || ASSISTANT_SPEAK.test(reply);
+  const wantsDetail = /full parts list/.test(chat.at(-1) ?? '');
+  const tooLong = !wantsDetail && (reply.length > MAX_REPLY_CHARS || splitChatBubbles(reply).length > 3);
+  // Asked for everything, a short summary is the failure.
+  const tooThin = wantsDetail && !['ESP32-S3', 'INMP441', 'MAX98357A', '57.2'].every((part) => reply.includes(part));
+  const bad = !result.ok || ASSISTANT_SPEAK.test(reply) || tooLong || tooThin;
   if (bad) flagged += 1;
   console.log(`\n${bad ? 'FLAG' : 'ok  '} > ${chat.at(-1)}`);
-  for (const part of (reply || result.error || '(empty)').split(/\n{2,}/)) console.log(`       [ ${part.replace(/\n/g, ' / ')} ]`);
+  for (const part of splitChatBubbles(reply || result.error || '(empty)')) console.log(`       [ ${part.replace(/\n/g, ' / ')} ]`);
 }
 console.log(`\n${CHATS.length} chats, ${flagged} flagged`);
 if (flagged > 0) process.exitCode = 1;

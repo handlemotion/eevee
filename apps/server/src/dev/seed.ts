@@ -535,6 +535,13 @@ const MESSAGES: SeedMessage[] = [
     text: 'fernway\n\nnimbus sounds like every cloud tool from 2015, fernway actually sticks in your head',
     ago: 45_000,
   },
+  // A list gets its own bubble, with the line that introduces it.
+  { role: 'user', text: 'nice. which parts do i order for the speaker?', ago: 30_000 },
+  {
+    role: 'assistant',
+    text: "four things and you're set:\n\n- board: ESP32-S3 DevKitC-1\n- mics: 2x INMP441\n- amp: MAX98357A\n- speaker: 4 ohm, 40mm\n\naround $700 MXN all in, so there's plenty left for luisa's shell",
+    ago: 25_000,
+  },
 ];
 
 type SeedInputRequest = {
