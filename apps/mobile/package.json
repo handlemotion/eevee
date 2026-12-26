@@ -1,6 +1,6 @@
 {
   "name": "@eevee/mobile",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "main": "expo-router/entry",
   "dependencies": {
     "@central-icons-react-native/round-filled-radius-2-stroke-2": "^1.2.119",

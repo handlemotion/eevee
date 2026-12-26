@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.4.0](https://github.com/handlemotion/eevee/compare/mobile-v1.3.0...mobile-v1.4.0) (2026-12-26)
+
+
+### Features
+
+* Eevee SaaS hosted plan, Stripe metering, Fly machines & legacy migration ([#116](https://github.com/handlemotion/eevee/issues/116)) ([5238033](https://github.com/handlemotion/eevee/commit/523803367d0a997d97e001862fb0ae0145dd69b7))
+
+
+### Fixes
+
+* **chat:** let a started task speak for itself, and say what is missing instead of failing ([#123](https://github.com/handlemotion/eevee/issues/123)) ([b883ca7](https://github.com/handlemotion/eevee/commit/b883ca7af0522959f03fb5989fa65785c761b98f))
+* **chat:** make messaging and voice durable with persistent outbox and delivery receipts ([c7810ee](https://github.com/handlemotion/eevee/commit/c7810eee2eac6a7a7eb7737d9eb94edd10a8efb2))
+* **chat:** remove dead confirmation cards, enforce single-service inputs, focus latest message, and fix bubble overflow ([a46cd99](https://github.com/handlemotion/eevee/commit/a46cd99a58396ff7a5be9f3e1465142cf9fad0db))
+* **tasks:** center the preview pill label and open the live screen sooner ([#124](https://github.com/handlemotion/eevee/issues/124)) ([0a81da0](https://github.com/handlemotion/eevee/commit/0a81da01df44f4695d02f86bb9f3d473493f89ba))
+
 ## [1.3.0](https://github.com/handlemotion/eevee/compare/mobile-v1.2.0...mobile-v1.3.0) (2026-12-25)
 
 
