@@ -1,8 +1,10 @@
+import { MESSAGE_GAP } from '@eevee/shared';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseChatSse } from '../src/utils/chat-sse';
 import { parseChatText, parseMarkdown, plainText } from '../src/utils/chat-text';
 import { menuPosition } from '../src/utils/menu-position';
+import { buildReplyThreadRows } from '../src/utils/reply-thread';
 import { shimmerChunks } from '../src/utils/shimmer';
 import { shouldCommitSwipeReply, swipeReplyConfig, swipeReplyDrag } from '../src/utils/swipe-reply';
 import { buildTimeline, mergeEntries, toEntry, toRows, type ChatEntry } from '../src/utils/chat-timeline';
@@ -199,4 +201,43 @@ test('swipe-to-reply pulls Eevee messages right and user messages left', () => {
   assert.equal(shouldCommitSwipeReply(false, -30, -700, selfCfg.dir), true);
   assert.equal(shouldCommitSwipeReply(false, 30, 700, selfCfg.dir), false);
   assert.equal(shouldCommitSwipeReply(true, -10, 0, selfCfg.dir), true);
+});
+
+test('reply thread rows compute chronological dividers and gaps then reverse for inverted display', () => {
+  const root = { id: 'a', role: 'assistant' as const, text: 'Want me to book it?' };
+  const rows = buildReplyThreadRows(
+    [
+      eevee('a', 1_000),
+      user('b', 2_000, { replyTo: root }),
+      user('c', 3_000, { replyTo: root }),
+      eevee('d', 4_000), // Eevee's unquoted answer right after a user reply belongs to the thread
+      user('unrelated', 5_000),
+      user('e', 5_000 + HOUR, { replyTo: root }),
+    ],
+    root,
+  );
+
+  // Inverted order: newest reply first so the list opens anchored at the bottom of long threads.
+  assert.deepEqual(
+    rows.map((r) => ({ id: r.entry.id, showDivider: r.showDivider, marginTop: r.marginTop })),
+    [
+      { id: 'e', showDivider: true, marginTop: 0 },
+      { id: 'd', showDivider: false, marginTop: MESSAGE_GAP.newSender },
+      { id: 'c', showDivider: false, marginTop: MESSAGE_GAP.sameSender },
+      { id: 'b', showDivider: false, marginTop: MESSAGE_GAP.newSender },
+      { id: 'a', showDivider: false, marginTop: 0 },
+    ],
+  );
+});
+
+test('reply thread falls back to the quoted root when the original message is not loaded', () => {
+  const root = { id: 'old-root', role: 'user' as const, text: 'Earlier note' };
+  const rows = buildReplyThreadRows([eevee('r1', 10_000, { replyTo: root })], root);
+  assert.deepEqual(
+    rows.map((r) => ({ id: r.entry.id, kind: r.entry.kind, text: r.entry.text })),
+    [
+      { id: 'r1', kind: 'assistant', text: 'r1' },
+      { id: 'old-root', kind: 'user', text: 'Earlier note' },
+    ],
+  );
 });

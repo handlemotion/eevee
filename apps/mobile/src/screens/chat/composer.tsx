@@ -24,11 +24,19 @@ interface Props {
   replyTo?: ReplyTo | null;
   onCancelReply?: () => void;
   placeholder?: string;
+  autoFocus?: boolean;
   inputRef: Ref<ComponentRef<typeof TextInput>>;
   onSend: (text: string, attachments: ChatAttachment[]) => void;
 }
 
-export function Composer({ replyTo = null, onCancelReply, placeholder = COMPOSER_PLACEHOLDER, inputRef, onSend }: Props) {
+export function Composer({
+  replyTo = null,
+  onCancelReply,
+  placeholder = COMPOSER_PLACEHOLDER,
+  autoFocus = false,
+  inputRef,
+  onSend,
+}: Props) {
   const { colors, scheme } = useTheme();
   const toast = useToast();
   const [text, setText] = useState('');
@@ -175,6 +183,7 @@ export function Composer({ replyTo = null, onCancelReply, placeholder = COMPOSER
         </Host>
         <TextInput
           ref={inputRef}
+          autoFocus={autoFocus}
           multiline
           value={text}
           onChangeText={setText}
