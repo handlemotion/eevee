@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import { api } from '@/api/client';
 
 /** From one request to the next, so a slow answer does not add to the wait. */
-const FRAME_EVERY_MS = 400;
+const FRAME_EVERY_MS = 250;
 const MIN_PAUSE_MS = 50;
 const RETRY_MS = 1_500;
 

@@ -47,6 +47,7 @@ export interface Env {
   CHATGPT_MODEL?: string;
   CODEX_MODEL?: string;
   CLAUDE_MODEL?: string;
+  AGY_MODEL?: string;
   MEMORY_MODEL?: string;
   OPENAI_OAUTH_CLIENT_ID?: string;
   OPENAI_OAUTH_CLIENT_SECRET?: string;

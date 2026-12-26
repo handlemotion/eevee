@@ -195,7 +195,7 @@ class LiveScreen {
     rfb.background = 'transparent';
     // Moving parts go out lighter, so they keep up on a slow connection. The machine resends them sharp once still.
     rfb.qualityLevel = quality.level;
-    rfb.compressionLevel = 2;
+    rfb.compressionLevel = 1;
     const canvas = target.querySelector('canvas');
     if (canvas) this.unfollow = followConnection(rfb, socket, canvas);
     rfb.addEventListener('disconnect', () => this.restart(attempt));

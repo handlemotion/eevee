@@ -166,6 +166,7 @@ export interface AccountSettings {
   chatgptModel?: string;
   codexModel?: string;
   claudeModel?: string;
+  agyModel?: string;
   proactive?: ProactiveSettings;
 }
 

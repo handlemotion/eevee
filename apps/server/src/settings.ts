@@ -33,6 +33,7 @@ export interface AccountSettings {
   chatgptModel?: string;
   codexModel?: string;
   claudeModel?: string;
+  agyModel?: string;
   proactive: ProactiveSettings;
 }
 
@@ -132,6 +133,12 @@ export function normalizeAccountSettings(
         ? input.claudeModel.trim().slice(0, 80)
         : undefined
       : base.claudeModel;
+  const agyModel =
+    'agyModel' in input
+      ? typeof input.agyModel === 'string' && input.agyModel.trim()
+        ? input.agyModel.trim().slice(0, 80)
+        : undefined
+      : base.agyModel;
   const rawProactive =
     input.proactive && typeof input.proactive === 'object' && !Array.isArray(input.proactive)
       ? (input.proactive as Partial<Record<string, unknown>>)
@@ -148,6 +155,7 @@ export function normalizeAccountSettings(
     ...(chatgptModel ? { chatgptModel } : {}),
     ...(codexModel ? { codexModel } : {}),
     ...(claudeModel ? { claudeModel } : {}),
+    ...(agyModel ? { agyModel } : {}),
     proactive,
   };
 }
