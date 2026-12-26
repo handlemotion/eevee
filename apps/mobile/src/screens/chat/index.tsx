@@ -1,4 +1,4 @@
-import { messageCopyText, toReplyTo } from '@eevee/shared';
+import { chatBackdropGradient, chatBackdropRgb, messageCopyText, toReplyTo } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
 import { useCallback, useEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { ActivityIndicator, type FlatList, useWindowDimensions, View, type ScrollView, type ScrollViewProps, type TextInput } from 'react-native';
@@ -43,7 +43,7 @@ import { Composer } from './composer';
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 
 export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const reduced = useReducedMotion();
@@ -132,6 +132,20 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      {/* Rides up with the keyboard, so the warm end always sits under the composer. */}
+      <Animated.View pointerEvents="none" style={[{ position: 'absolute', inset: 0 }, dock.dockLiftStyle]}>
+        <View style={{ position: 'absolute', inset: 0, experimental_backgroundImage: chatBackdropGradient(scheme) }} />
+        <View
+          style={{
+            position: 'absolute',
+            top: '100%',
+            left: 0,
+            right: 0,
+            height: windowHeight,
+            backgroundColor: `rgb(${chatBackdropRgb(scheme, 1)})`,
+          }}
+        />
+      </Animated.View>
       <Animated.View style={[{ flex: 1 }, chatSlideStyle]}>
         <ReplyThreadContext value={openThread}>
           <HoldMessageContext value={holdMessage}>
@@ -251,7 +265,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
           </Animated.View>
         )}
         <PressableScale onPress={onOpenSettings} hitSlop={8} accessibilityLabel="Settings">
-          <Avatar user={user} size={HEADER_BUTTON} />
+          <Avatar user={user} size={HEADER_BUTTON} floating />
           {connections.some((c) => c.enabled && c.state === 'auth_required') ? (
             <View
               style={{

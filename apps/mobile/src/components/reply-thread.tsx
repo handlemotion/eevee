@@ -86,7 +86,7 @@ export function ReplyThreadOverlay({
   const keyboardOffset = restingInset(bottomInset, COMPOSER_GAP);
   const dock = useKeyboardDock(keyboardOffset);
   const baseFooterHeight = COMPOSER_BASE_HEIGHT + bottomInset;
-  const closeButtonBg = scheme === 'dark' ? '#2c2c30' : '#f0f0f2';
+  const closeButtonBg = scheme === 'dark' ? '#2c2c30' : '#ffffff';
 
   // If the keyboard was already open when entering with autoFocus, start padded above it until
   // the first keyboard event hands control to KeyboardChatScrollView's own padding.

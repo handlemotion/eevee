@@ -187,7 +187,7 @@ export function ComposerCard({
         disabled={!hasPayload}
         title="Send"
         aria-label="Send"
-        className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] text-[var(--send-fg)] transition-[background-color,color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:bg-[var(--send-disabled-bg)] disabled:text-[var(--send-disabled-fg)]"
+        className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] text-[var(--send-fg)] transition-[background-color,color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:bg-[var(--composer-send-disabled-bg)] disabled:text-[var(--composer-send-disabled-fg)]"
       >
         <svg
           width="19"

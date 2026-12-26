@@ -1,3 +1,4 @@
+import { chatBackdropGradient, chatBackdropRgb } from '@eevee/shared';
 import {
   createContext,
   useCallback,
@@ -9,7 +10,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { Keyboard, StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { Keyboard, StyleSheet, useWindowDimensions, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardController, useKeyboardHandler, useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import Animated, {
@@ -364,12 +365,17 @@ function KeyboardOpenScope({
  * and reaches opaque background fill behind the lower composer area.
  */
 export function BottomFade({ lift = 0 }: { lift?: number }) {
-  const { colors } = useTheme();
-  const tint = (opacity: number) => colors.bgClear.replace(/0\)$/, `${opacity})`);
+  const { scheme } = useTheme();
+  const { height: windowHeight } = useWindowDimensions();
+  const [height, setHeight] = useState(120);
+  // Each step takes the backdrop's own color at its height, so the fade leaves no band over it.
+  const tint = (opacity: number, down: number) =>
+    `rgba(${chatBackdropRgb(scheme, 1 - (height - down * rampHeight) / windowHeight)},${opacity}) ${down * 100}%`;
   const rampHeight = BOTTOM_FADE_RAMP + Math.round(lift * 0.75);
   return (
     <View
       pointerEvents="none"
+      onLayout={(e) => setHeight(e.nativeEvent.layout.height)}
       style={[s.fadeRoot, lift > 0 ? { top: -(BOTTOM_FADE_ABOVE + lift) } : undefined]}
     >
       {lift > 0 ? (
@@ -382,11 +388,22 @@ export function BottomFade({ lift = 0 }: { lift?: number }) {
           s.fadeRamp,
           {
             height: rampHeight,
-            experimental_backgroundImage: `linear-gradient(to bottom, ${tint(0)} 0%, ${tint(0.06)} 20%, ${tint(0.24)} 40%, ${tint(0.58)} 64%, ${tint(0.86)} 84%, ${tint(1)} 100%)`,
+            experimental_backgroundImage: `linear-gradient(to bottom, ${tint(0, 0)}, ${tint(0.06, 0.2)}, ${tint(0.24, 0.4)}, ${tint(0.58, 0.64)}, ${tint(0.86, 0.84)}, ${tint(1, 1)})`,
           },
         ]}
       />
-      <View style={[s.fadeSolid, { top: rampHeight - 1, backgroundColor: colors.bg }]} />
+      <View style={[s.fadeSolid, { top: rampHeight - 1 }]}>
+        <View
+          style={{
+            position: 'absolute',
+            bottom: 0,
+            left: 0,
+            right: 0,
+            height: windowHeight,
+            experimental_backgroundImage: chatBackdropGradient(scheme),
+          }}
+        />
+      </View>
     </View>
   );
 }
@@ -395,5 +412,5 @@ const s = StyleSheet.create({
   dockColumn: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   fadeRoot: { position: 'absolute', top: -BOTTOM_FADE_ABOVE, left: 0, right: 0, bottom: 0 },
   fadeRamp: { position: 'absolute', top: 0, left: 0, right: 0, height: BOTTOM_FADE_RAMP },
-  fadeSolid: { position: 'absolute', top: BOTTOM_FADE_RAMP - 1, left: 0, right: 0, bottom: 0 },
+  fadeSolid: { position: 'absolute', top: BOTTOM_FADE_RAMP - 1, left: 0, right: 0, bottom: 0, overflow: 'hidden' },
 });

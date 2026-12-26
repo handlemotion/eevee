@@ -401,7 +401,8 @@ export function Favicon({
   );
 }
 
-export function Avatar({ user, size }: { user: SessionUser | null; size: number }) {
+/** `floating` is the one over the chat: white like the other buttons there. On a card it would vanish, so there it is grey. */
+export function Avatar({ user, size, floating = false }: { user: SessionUser | null; size: number; floating?: boolean }) {
   const { colors } = useTheme();
   const initial = (user?.name || user?.email || '').slice(0, 1).toUpperCase();
   return (
@@ -413,7 +414,7 @@ export function Avatar({ user, size }: { user: SessionUser | null; size: number 
         justifyContent: 'center',
         overflow: 'hidden',
         borderRadius: size / 2,
-        backgroundColor: colors.userAvatarBg,
+        backgroundColor: floating ? colors.userAvatarBg : colors.btnBg,
       }}
     >
       {user?.image ? (

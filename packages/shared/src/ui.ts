@@ -68,7 +68,7 @@ const light: UiColors = {
   ok: '#28a745',
   warn: '#d97706',
   err: '#d70015',
-  composerBg: '#e7e7ea',
+  composerBg: '#ffffff',
   composerBorder: 'rgba(0,0,0,0.08)',
   userBubble: '#ffffff',
   userBubbleText: '#141416',
@@ -87,6 +87,54 @@ const light: UiColors = {
 };
 
 export const UI_COLORS = { dark, light } as const;
+
+/**
+ * What the chat sits on: the plain background, then the orb's light blue, then its orange, softened, toward the composer. `at` is the distance
+ * down the window (0 to 1). Only the chat has it; Settings stays plain. The web's copy is `--chat-backdrop`.
+ */
+const CHAT_BACKDROP = {
+  light: [
+    { at: 0.28, color: light.bg },
+    { at: 0.4, color: '#edf2f4' },
+    { at: 0.5, color: '#e1eff5' },
+    { at: 0.58, color: '#dfeef4' },
+    { at: 0.68, color: '#ebece9' },
+    { at: 0.78, color: '#f7ebe2' },
+    { at: 0.89, color: '#fcdac8' },
+    { at: 1, color: '#fac8b8' },
+  ],
+  dark: [
+    { at: 0.28, color: dark.bg },
+    { at: 0.4, color: '#1b2024' },
+    { at: 0.5, color: '#1b252b' },
+    { at: 0.58, color: '#1c262b' },
+    { at: 0.68, color: '#212426' },
+    { at: 0.78, color: '#272223' },
+    { at: 0.89, color: '#312421' },
+    { at: 1, color: '#3d2823' },
+  ],
+} as const;
+
+/** The chat's background as a CSS gradient, which React Native reads too. */
+export function chatBackdropGradient(scheme: keyof typeof CHAT_BACKDROP): string {
+  return `linear-gradient(to bottom, ${CHAT_BACKDROP[scheme].map((s) => `${s.color} ${Math.round(s.at * 100)}%`).join(', ')})`;
+}
+
+/** The backdrop's color at one height, as "r,g,b", so a fade over the chat can melt into it. */
+export function chatBackdropRgb(scheme: keyof typeof CHAT_BACKDROP, at: number): string {
+  const stops = CHAT_BACKDROP[scheme];
+  const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const next = stops.findIndex((s) => s.at >= at);
+  if (next === 0) return channels(stops[0].color).join(',');
+  if (next === -1) return channels(stops[stops.length - 1]!.color).join(',');
+  const from = stops[next - 1]!;
+  const to = stops[next]!;
+  const mix = (at - from.at) / (to.at - from.at);
+  const end = channels(to.color);
+  return channels(from.color)
+    .map((c, i) => Math.round(c + (end[i]! - c) * mix))
+    .join(',');
+}
 
 /** Message text is a step larger on the phone, which is read at arm's length and has no zoom. */
 export const MESSAGE_TEXT = {

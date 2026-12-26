@@ -61,10 +61,10 @@
     --sidebar-item-hover: #ebebeb;
     --sidebar-nav-icon: #c0c0c0;
     --sidebar-search: #a5a5a5;
-    --composer-bg: #e7e7ea;
+    --composer-bg: #ffffff;
     --composer-border: rgba(0, 0, 0, 0.08);
     --composer-border-focus: rgba(0, 0, 0, 0.16);
-    --user-avatar-bg: #e6e6e8;
+    --user-avatar-bg: #ffffff;
     --user-bubble: #ffffff;
     --user-bubble-fg: #141416;
     --dork-bubble: #e7e7ea;
@@ -98,10 +98,10 @@
   --sidebar-nav-icon: #c0c0c0;
   --sidebar-nav-icon-active: #8e8e8e;
   --sidebar-search: #a5a5a5;
-  --composer-bg: #e7e7ea;
+  --composer-bg: #ffffff;
   --composer-border: rgba(0, 0, 0, 0.08);
   --composer-border-focus: rgba(0, 0, 0, 0.16);
-  --user-avatar-bg: #e6e6e8;
+  --user-avatar-bg: #ffffff;
   --user-bubble: #ffffff;
   --user-bubble-fg: #141416;
   --dork-bubble: #e7e7ea;

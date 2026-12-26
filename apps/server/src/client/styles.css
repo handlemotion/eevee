@@ -54,6 +54,7 @@
   /* Unified app shell (greyish sidebar + inset canvas + flat fills) */
   --shell-bg: #1b1b1e;
   --canvas-bg: #1c1c1f;
+  --chat-backdrop: linear-gradient(to bottom, #1c1c1f 28%, #1b2024 40%, #1b252b 50%, #1c262b 58%, #212426 68%, #272223 78%, #312421 89%, #3d2823 100%);
   --canvas-border: rgba(255, 255, 255, 0.08);
   --sidebar-item-active: #3d3d41;
   --sidebar-item-hover: #303034;
@@ -75,6 +76,8 @@
   --send-hover: #e4e4e7;
   --send-disabled-bg: #3a3a40;
   --send-disabled-fg: rgba(255, 255, 255, 0.42);
+  --composer-send-disabled-bg: #3a3a40;
+  --composer-send-disabled-fg: rgba(255, 255, 255, 0.42);
   --link: #8aabff;
   --reply-count: #4da3ff;
   --auth-bg: #0a0a0a;
@@ -135,16 +138,17 @@
     --err: #d70015;
     --shell-bg: #f3f3f3;
     --canvas-bg: #f4f4f4;
+    --chat-backdrop: linear-gradient(to bottom, #f4f4f4 28%, #edf2f4 40%, #e1eff5 50%, #dfeef4 58%, #ebece9 68%, #f7ebe2 78%, #fcdac8 89%, #fac8b8 100%);
     --canvas-border: #e4e4e4;
     --sidebar-item-active: #e3e3e3;
     --sidebar-item-hover: #ebebeb;
     --sidebar-nav-icon: #c0c0c0;
     --sidebar-nav-icon-active: #8e8e8e;
     --sidebar-search: #a5a5a5;
-    --composer-bg: #e7e7ea;
+    --composer-bg: #ffffff;
     --composer-border: rgba(0, 0, 0, 0.08);
     --composer-border-focus: rgba(0, 0, 0, 0.16);
-    --user-avatar-bg: #e6e6e8;
+    --user-avatar-bg: #ffffff;
     --user-bubble: #ffffff;
     --user-bubble-fg: #141416;
     --dork-bubble: #e7e7ea;
@@ -156,6 +160,8 @@
     --send-hover: #2f2f32;
     --send-disabled-bg: #b5b5ba;
     --send-disabled-fg: rgba(255, 255, 255, 0.85);
+    --composer-send-disabled-bg: #ffffff;
+    --composer-send-disabled-fg: rgba(0, 0, 0, 0.28);
     --link: #2f5fd6;
     --reply-count: #0a84ff;
     --auth-bg: #ffffff;
@@ -214,16 +220,17 @@
   --err: #d70015;
   --shell-bg: #f3f3f3;
   --canvas-bg: #f4f4f4;
+  --chat-backdrop: linear-gradient(to bottom, #f4f4f4 28%, #edf2f4 40%, #e1eff5 50%, #dfeef4 58%, #ebece9 68%, #f7ebe2 78%, #fcdac8 89%, #fac8b8 100%);
   --canvas-border: #e4e4e4;
   --sidebar-item-active: #e3e3e3;
   --sidebar-item-hover: #ebebeb;
   --sidebar-nav-icon: #c0c0c0;
   --sidebar-nav-icon-active: #8e8e8e;
   --sidebar-search: #a5a5a5;
-  --composer-bg: #e7e7ea;
+  --composer-bg: #ffffff;
   --composer-border: rgba(0, 0, 0, 0.08);
   --composer-border-focus: rgba(0, 0, 0, 0.16);
-  --user-avatar-bg: #e6e6e8;
+  --user-avatar-bg: #ffffff;
   --user-bubble: #ffffff;
   --user-bubble-fg: #141416;
   --dork-bubble: #e7e7ea;
@@ -235,6 +242,8 @@
   --send-hover: #2f2f32;
   --send-disabled-bg: #b5b5ba;
   --send-disabled-fg: rgba(255, 255, 255, 0.85);
+  --composer-send-disabled-bg: #ffffff;
+  --composer-send-disabled-fg: rgba(0, 0, 0, 0.28);
   --link: #2f5fd6;
   --reply-count: #0a84ff;
   --auth-bg: #ffffff;
@@ -664,13 +673,7 @@
   height: calc(100% + 88px);
 }
 .chat-bottom-fade.chat-bottom-fade-call::after {
-  background: linear-gradient(
-    to top,
-    color-mix(in srgb, var(--canvas-bg) 94%, transparent) 0%,
-    color-mix(in srgb, var(--canvas-bg) 76%, transparent) 42%,
-    color-mix(in srgb, var(--canvas-bg) 34%, transparent) 68%,
-    transparent 100%
-  );
+  --fade: linear-gradient(to top, rgb(0 0 0 / 0.94) 0%, rgb(0 0 0 / 0.76) 42%, rgb(0 0 0 / 0.34) 68%, transparent 100%);
 }
 .chat-bottom-fade.chat-bottom-fade-call .chat-fade-layer[data-step="2"] {
   height: 64%;
@@ -698,14 +701,12 @@
   );
 }
 
+/* The same backdrop as the chat, lined up with it from the bottom edge, so the fade has no tint of its own. */
 .chat-bottom-fade::after {
-  background: linear-gradient(
-    to top,
-    color-mix(in srgb, var(--canvas-bg) 88%, transparent) 0%,
-    color-mix(in srgb, var(--canvas-bg) 64%, transparent) 30%,
-    color-mix(in srgb, var(--canvas-bg) 32%, transparent) 62%,
-    transparent 100%
-  );
+  --fade: linear-gradient(to top, rgb(0 0 0 / 0.88) 0%, rgb(0 0 0 / 0.64) 30%, rgb(0 0 0 / 0.32) 62%, transparent 100%);
+  background: var(--chat-backdrop) bottom / 100% 100dvh no-repeat;
+  -webkit-mask-image: var(--fade);
+  mask-image: var(--fade);
 }
 
 /* Fades in with the scroll position (--top-fade / --bottom-fade, 0 to 1, set by the thread's
