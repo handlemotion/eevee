@@ -261,6 +261,21 @@ export const TYPING_DOTS = {
   staggerMs: 150,
 } as const;
 
+/**
+ * New messages, the iMessage way: the chat slides up by exactly the room they take, and they come in from
+ * below with it. Her typing dots grow into the reply on the same clock, so its bottom edge never moves.
+ * Everything that moves uses `slideMs` and `ease`: a second duration or curve would pull rows apart.
+ */
+export const CHAT_MOTION = {
+  slideMs: 420,
+  ease: [0.32, 0.72, 0, 1],
+  /** The typing bubble pops in from this scale, out of its bottom left corner. */
+  dotsScale: 0.6,
+  /** The reply's words fade in while the bubble grows around them. */
+  textDelayMs: 80,
+  textFadeMs: 200,
+} as const;
+
 /** "Sent · 9:15 AM" and "Read · 9:15 AM" under the newest message, icon on the left. Sent rolls up and out as Read rolls in from below. */
 export const RECEIPT = { fontSize: 12, height: 16, icon: 15, gap: 4, marginTop: 8, endInset: 8, swapMs: 320, shift: 8 } as const;
 

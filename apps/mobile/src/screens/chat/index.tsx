@@ -1,7 +1,7 @@
 import { messageCopyText, toReplyTo } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
 import { useCallback, useEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
-import { ActivityIndicator, FlatList, useWindowDimensions, View, type ScrollView, type ScrollViewProps, type TextInput } from 'react-native';
+import { ActivityIndicator, type FlatList, useWindowDimensions, View, type ScrollView, type ScrollViewProps, type TextInput } from 'react-native';
 import { KeyboardChatScrollView, KeyboardController } from 'react-native-keyboard-controller';
 import Animated, {
   Easing,
@@ -33,6 +33,7 @@ import { useAccount, useChat } from '@/providers/eevee';
 import { useSettings } from '@/providers/settings';
 import { useTheme } from '@/theme';
 import { buildTimeline, toRows, type TimelineRow } from '@/utils/chat-timeline';
+import { ROW_SLIDE, setChatAtEnd } from '@/utils/chat-slide';
 import { COMPOSER_GAP, dockTargetLift, restingInset } from '@/utils/keyboard-dock';
 import { taskStatus } from '@/utils/tasks';
 import { TopEdgeBlur } from '../../../modules/eevee-blur';
@@ -134,18 +135,22 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
       <Animated.View style={[{ flex: 1 }, chatSlideStyle]}>
         <ReplyThreadContext value={openThread}>
           <HoldMessageContext value={holdMessage}>
-            <FlatList
+            <Animated.FlatList
               ref={list}
               inverted
               data={rows}
               keyExtractor={(row) => row.item.id}
               renderItem={({ item }) => <TimelineRowView row={item} freshAfter={mountedAt} />}
+              itemLayoutAnimation={ROW_SLIDE}
               renderScrollComponent={(props) => (
                 <ChatScrollView
                   {...props}
                   offset={rest}
                   extraContentPadding={dock.extraContentPadding}
-                  onEndVisible={setAtEnd}
+                  onEndVisible={(visible) => {
+                    setChatAtEnd(visible);
+                    setAtEnd(visible);
+                  }}
                 />
               )}
               ListHeaderComponent={

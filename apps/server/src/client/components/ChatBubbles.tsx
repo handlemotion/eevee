@@ -40,6 +40,7 @@ import {
 import { memo, useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
 import { api, isDesktopApp, openExternalUrl, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
 import { renderChatText } from '../lib/chat-markdown.js';
+import { useDotsMorph } from '../lib/use-dots-morph.js';
 import { hasLastFrame, preloadLiveScreen, prepareLiveScreen } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
 import { ImageLightbox, ImageTrigger } from './ImageLightbox.js';
@@ -47,7 +48,6 @@ import { MiddleTruncate } from './MiddleTruncate.js';
 import { MarkdownFileCard } from './MarkdownFileCard.js';
 import { useHold } from './MessageMenu.js';
 import { MessageReceipt } from './MessageReceipt.js';
-import { MorphBubble } from './MorphBubble.js';
 import { MiniOrb } from './MiniOrb.js';
 import { StatusDot } from './Primitives.js';
 import { ReplyCountLink, ReplyElbow, ReplyLead } from './ReplyConnector.js';
@@ -670,14 +670,12 @@ export const TaskBubble = memo(function TaskBubble({
   entry,
   isRun,
   afterCall,
-  animate,
   onClick,
   onStop,
 }: {
   entry: TaskBubbleEntry;
   isRun: boolean;
   afterCall: boolean;
-  animate?: boolean;
   onClick: (entry: TaskBubbleEntry) => void;
   onStop: (entry: TaskBubbleEntry) => Promise<void> | void;
 }) {
@@ -751,7 +749,7 @@ export const TaskBubble = memo(function TaskBubble({
 
   return (
     <div
-      className={`chat-row ${animate ? 'animate-rise-in ' : ''}flex items-start ${
+      className={`chat-row flex items-start ${
         afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
       }`}
     >
@@ -1062,7 +1060,6 @@ export const UserBubble = memo(function UserBubble({
   entry,
   isRun,
   afterCall,
-  animate,
   replyLink = 'none',
   replyParentSide = null,
   threadCount = 0,
@@ -1074,7 +1071,6 @@ export const UserBubble = memo(function UserBubble({
   entry: UserBubbleEntry;
   isRun: boolean;
   afterCall: boolean;
-  animate?: boolean;
   replyLink?: ReplyConnectorMode;
   replyParentSide?: 'left' | 'right' | null;
   threadCount?: number;
@@ -1099,7 +1095,7 @@ export const UserBubble = memo(function UserBubble({
   // A quote belongs to the reply under it, so it keeps its distance from the message above.
   const topClass = afterCall || (join && !join.quote) ? 'mt-0' : isRun && !join ? 'mt-2' : 'mt-5';
   return (
-    <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-end ${topClass}`}>
+    <div className={`${MESSAGE_ROW_CLASS} relative flex flex-col items-end ${topClass}`}>
       {join ? <ReplyLead {...join} to="right" opening={opening} onClick={onOpenThread} /> : null}
 
       <div className="relative flex w-full items-center justify-end">
@@ -1146,7 +1142,6 @@ export const AssistantBubble = memo(function AssistantBubble({
   entry,
   isRun,
   afterCall,
-  animate,
   replyLink = 'none',
   replyParentSide = null,
   threadCount = 0,
@@ -1158,7 +1153,6 @@ export const AssistantBubble = memo(function AssistantBubble({
   entry: AssistantBubbleEntry;
   isRun: boolean;
   afterCall: boolean;
-  animate?: boolean;
   replyLink?: ReplyConnectorMode;
   replyParentSide?: 'left' | 'right' | null;
   threadCount?: number;
@@ -1174,11 +1168,13 @@ export const AssistantBubble = memo(function AssistantBubble({
   const images = entry.meta?.images ?? [];
   const files = entry.meta?.files ?? [];
   const links = entry.meta?.links ?? [];
+  const typing = Boolean(entry.streaming && !entry.text && !entry.error);
+  const { bubbleRef, fromDots } = useDotsMorph(typing);
   const hasTextBubble = Boolean(entry.error || entry.streaming || entry.text);
   // Images sit above the text; files and links under it.
   const opening = replyOpening(images.length, hasTextBubble);
   const cardFirst = opening !== 'bubble';
-  const bubbleClass = `${messageBubbleClass(cardFirst && Boolean(entry.streaming))} ${
+  const bubbleClass = `${messageBubbleClass(false)} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
       : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
@@ -1193,11 +1189,11 @@ export const AssistantBubble = memo(function AssistantBubble({
   );
   const renderBody = (html: string) => entry.error ? (
     entry.error
-  ) : entry.streaming && !entry.text ? (
+  ) : typing ? (
     <TypingDots />
   ) : (
     <div
-      className={`eevee-md mx-auto w-fit ${entry.streaming ? 'animate-text-in' : ''}`}
+      className={`eevee-md mx-auto w-fit ${fromDots ? 'animate-text-in' : ''}`}
       onClick={onBubbleClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />
@@ -1210,7 +1206,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   const topClass = afterCall || (join && !join.quote) ? 'mt-0' : isRun && !join ? 'mt-2' : 'mt-5';
 
   return (
-    <div className={`${MESSAGE_ROW_CLASS} ${animate ? 'animate-rise-in ' : ''}relative flex flex-col items-start ${topClass}`}>
+    <div className={`${MESSAGE_ROW_CLASS} relative flex flex-col items-start ${topClass}`}>
       {join ? <ReplyLead {...join} to="left" opening={opening} onClick={onOpenThread} /> : null}
 
       <div className="relative flex w-full items-center justify-start">
@@ -1230,30 +1226,24 @@ export const AssistantBubble = memo(function AssistantBubble({
           ) : null}
 
           {hasTextBubble ? (
-            entry.streaming ? (
-              <MorphBubble
-                morphKey={entry.error ? 'error' : !entry.text ? 'typing' : 'text'}
-                data-selectable
-                style={MESSAGE_BUBBLE_STYLE}
-                className={bubbleClass}
-              >
-                {renderBody(parts[0]!)}
-              </MorphBubble>
-            ) : (
-              <div
-                data-selectable
-                data-msg-id={entry.id}
-                {...handlers}
-                style={{ gap: MESSAGE_GAP.sameSender }}
-                className={`flex min-w-0 flex-col items-start ${cardFirst ? MESSAGE_MAX_WIDTH_CLASS : 'max-w-full'} ${canHold ? HOLDABLE_CLASS : ''}`}
-              >
-                {parts.map((html, i) => (
-                  <div key={i} style={MESSAGE_BUBBLE_STYLE} className={bubbleClass}>
-                    {renderBody(html)}
-                  </div>
-                ))}
-              </div>
-            )
+            <div
+              data-selectable
+              {...(entry.streaming ? {} : { 'data-msg-id': entry.id })}
+              {...handlers}
+              style={{ gap: MESSAGE_GAP.sameSender }}
+              className={`flex min-w-0 flex-col items-start ${cardFirst ? MESSAGE_MAX_WIDTH_CLASS : 'max-w-full'} ${canHold ? HOLDABLE_CLASS : ''}`}
+            >
+              {parts.map((html, i) => (
+                <div
+                  key={i}
+                  ref={i === 0 ? bubbleRef : undefined}
+                  style={MESSAGE_BUBBLE_STYLE}
+                  className={`${bubbleClass} ${typing ? 'eevee-typing-in' : ''}`}
+                >
+                  {renderBody(html)}
+                </div>
+              ))}
+            </div>
           ) : null}
         </MessageWithTime>
         {join?.from === 'right' ? <ReplyElbow to="left" opening={opening} /> : null}

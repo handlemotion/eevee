@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { followResize } from '@/utils/chat-slide';
 import Animated, { ReduceMotion, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 
 /** The web client's card spring (SmoothResize.tsx). */
@@ -18,6 +19,7 @@ export function SmoothHeight({ style, children }: { style?: StyleProp<ViewStyle>
         style={{ flexShrink: 0 }}
         onLayout={(e) => {
           const next = e.nativeEvent.layout.height;
+          if (height.get() !== null) followResize();
           height.set(height.get() === null ? next : withSpring(next, RESIZE_SPRING));
         }}
       >
