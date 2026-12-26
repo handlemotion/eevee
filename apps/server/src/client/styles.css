@@ -41,7 +41,9 @@
   --tab-icon: rgba(255, 255, 255, 0.46);
   --tab-icon-active: rgba(255, 255, 255, 0.78);
   --tertiary: rgba(255, 255, 255, 0.3);
-  --reply-line: #45454b;
+  --reply-line: rgba(255, 255, 255, 0.18);
+  --reply-line-ink: #ffffff;
+  --reply-line-alpha: 0.18;
   --accent-ring: rgba(10, 132, 255, 0.65);
   --ok: #30d158;
   --warn: #ff9f0a;
@@ -68,6 +70,8 @@
   --user-bubble: #ededf0;
   --user-bubble-fg: #141416;
   --dork-bubble: rgba(255, 255, 255, 0.11);
+  --dork-bubble-fill: var(--dork-bubble);
+  --dork-bubble-backdrop: blur(12px);
   --dork-bubble-fg: rgba(255, 255, 255, 0.92);
   --error-bubble-bg: rgba(255, 69, 58, 0.14);
   --receipt-read: rgba(255, 255, 255, 0.78);
@@ -129,7 +133,9 @@
     --tab-icon: rgba(0, 0, 0, 0.42);
     --tab-icon-active: rgba(0, 0, 0, 0.68);
     --tertiary: rgba(0, 0, 0, 0.28);
-    --reply-line: #d8d8dd;
+    --reply-line: rgba(20, 20, 24, 0.12);
+    --reply-line-ink: #141416;
+    --reply-line-alpha: 0.12;
     --ok: #28a745;
     --warn: #d97706;
     --danger-bg: rgba(255, 59, 48, 0.92);
@@ -152,6 +158,8 @@
     --user-bubble: #ffffff;
     --user-bubble-fg: #141416;
     --dork-bubble: rgba(20, 20, 24, 0.075);
+    --dork-bubble-fill: transparent;
+    --dork-bubble-backdrop: brightness(0.93) saturate(1.3);
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
     --receipt-read: rgba(0, 0, 0, 0.72);
@@ -211,7 +219,9 @@
   --tab-icon: rgba(0, 0, 0, 0.42);
   --tab-icon-active: rgba(0, 0, 0, 0.68);
   --tertiary: rgba(0, 0, 0, 0.28);
-  --reply-line: #d8d8dd;
+  --reply-line: rgba(20, 20, 24, 0.12);
+  --reply-line-ink: #141416;
+  --reply-line-alpha: 0.12;
   --ok: #28a745;
   --warn: #d97706;
   --danger-bg: rgba(255, 59, 48, 0.92);
@@ -234,6 +244,8 @@
   --user-bubble: #ffffff;
   --user-bubble-fg: #141416;
   --dork-bubble: rgba(20, 20, 24, 0.075);
+  --dork-bubble-fill: transparent;
+  --dork-bubble-backdrop: brightness(0.93) saturate(1.3);
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
   --receipt-read: rgba(0, 0, 0, 0.72);
@@ -703,7 +715,7 @@
 
 /* The same backdrop as the chat, lined up with it from the bottom edge, so the fade has no tint of its own. */
 .chat-bottom-fade::after {
-  --fade: linear-gradient(to top, rgb(0 0 0 / 0.88) 0%, rgb(0 0 0 / 0.64) 30%, rgb(0 0 0 / 0.32) 62%, transparent 100%);
+  --fade: linear-gradient(to top, rgb(0 0 0 / 1) 0%, rgb(0 0 0 / 0.82) 32%, rgb(0 0 0 / 0.44) 64%, transparent 100%);
   background: var(--chat-backdrop) bottom / 100% 100dvh no-repeat;
   -webkit-mask-image: var(--fade);
   mask-image: var(--fade);
@@ -733,8 +745,8 @@
 }
 .chat-bottom-fade .chat-fade-layer {
   bottom: 0;
-  -webkit-mask-image: linear-gradient(to top, #000 0%, #000 50%, transparent 100%);
-  mask-image: linear-gradient(to top, #000 0%, #000 50%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 100%);
+  mask-image: linear-gradient(to top, #000 0%, transparent 100%);
 }
 
 .chat-fade-layer[data-step="1"] {
@@ -744,9 +756,9 @@
   will-change: opacity;
 }
 .chat-fade-layer[data-step="2"] {
-  height: 48%;
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  height: 72%;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   will-change: opacity;
 }
 

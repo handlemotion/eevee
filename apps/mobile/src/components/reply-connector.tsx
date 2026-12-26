@@ -87,6 +87,9 @@ export function ReplyLead({
 export function ReplyElbow({ to }: { to: Side }) {
   const from = to === 'right' ? 'left' : 'right';
   const { colors } = useTheme();
+  const match = /^rgba\(([^)]+),\s*([\d.]+)\)$/.exec(colors.replyLine);
+  const lineInk = match ? `rgb(${match[1]})` : colors.replyLine;
+  const lineAlpha = match ? Number(match[2]) : 1;
   return (
     <View pointerEvents="none" style={{ flex: 1, alignSelf: 'stretch' }}>
       <View
@@ -94,7 +97,8 @@ export function ReplyElbow({ to }: { to: Side }) {
           position: 'absolute',
           top: ELBOW_TOP,
           height: ELBOW_HEIGHT,
-          borderColor: colors.replyLine,
+          opacity: lineAlpha,
+          borderColor: lineInk,
           borderBottomWidth: STROKE,
           ...(to === 'right'
             ? { left: edgeInset, right: END_GAP + STROKE / 2, borderLeftWidth: STROKE, borderBottomLeftRadius: cornerRadius }
@@ -110,7 +114,7 @@ export function ReplyElbow({ to }: { to: Side }) {
             width: STROKE,
             height: STROKE,
             borderRadius: STROKE / 2,
-            backgroundColor: colors.replyLine,
+            backgroundColor: lineInk,
           }}
         />
         <View
@@ -121,7 +125,7 @@ export function ReplyElbow({ to }: { to: Side }) {
             width: STROKE,
             height: STROKE,
             borderRadius: STROKE / 2,
-            backgroundColor: colors.replyLine,
+            backgroundColor: lineInk,
           }}
         />
       </View>
