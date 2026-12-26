@@ -522,6 +522,19 @@ const MESSAGES: SeedMessage[] = [
     text: 'grab f5, f6, f7 for the 9:45 pm dune show at cinemex manacar',
     ago: 4 * MIN,
   },
+  // Small talk: a blank line in a reply starts a new bubble.
+  { role: 'user', text: 'we finally shipped the redesign today!!', ago: 75_000 },
+  {
+    role: 'assistant',
+    text: "huge, congrats\n\nhow's it holding up out there so far",
+    ago: 70_000,
+  },
+  { role: 'user', text: 'good! should i name the next app Nimbus or Fernway?', ago: 50_000 },
+  {
+    role: 'assistant',
+    text: 'fernway\n\nnimbus sounds like every cloud tool from 2015, fernway actually sticks in your head',
+    ago: 45_000,
+  },
 ];
 
 type SeedInputRequest = {

@@ -11,6 +11,7 @@
  */
 
 import {
+  dropCannedLines,
   EEVEE_CHAT_SYSTEM_INSTRUCTION,
   findRecommendedMcp,
   formatDesktopContextHint,
@@ -1417,7 +1418,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     : null;
   const emitStreamDelta = ackFilter ? (rawDelta: string) => ackFilter.push(rawDelta) : undefined;
   const visibleReply = (raw: string) =>
-    stripChatMarkdown(startedTasks.length > 0 ? withoutTaskAck(raw) : raw, { preserveLinks: true });
+    dropCannedLines(stripChatMarkdown(startedTasks.length > 0 ? withoutTaskAck(raw) : raw, { preserveLinks: true }));
 
   const flushStreamCleaner = () => {
     ackFilter?.flush(startedTasks.length > 0);

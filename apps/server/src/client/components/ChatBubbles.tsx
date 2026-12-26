@@ -17,11 +17,13 @@ import {
   LINK_GROUP,
   linkHostOf,
   MESSAGE_BUBBLE,
+  MESSAGE_GAP,
   MESSAGE_TEXT,
   replyJoin,
   replyOpening,
   REPLY_THREAD,
   sentMessageText,
+  splitChatBubbles,
   TASK_PILL,
   taskHasScreen,
   taskStatusLine,
@@ -1169,7 +1171,6 @@ export const AssistantBubble = memo(function AssistantBubble({
   const canHold = Boolean(onHold && canInteract);
   const hold = useHold(canHold ? (bubble) => onHold?.(entry, bubble) : undefined);
   const { handlers, iconRef } = useSwipeReply(canInteract ? onReply : undefined, hold);
-  const html = useMemo(() => (entry.text ? renderChatText(entry.text) : ''), [entry.text]);
   const images = entry.meta?.images ?? [];
   const files = entry.meta?.files ?? [];
   const links = entry.meta?.links ?? [];
@@ -1177,13 +1178,20 @@ export const AssistantBubble = memo(function AssistantBubble({
   // Images sit above the text; files and links under it.
   const opening = replyOpening(images.length, hasTextBubble);
   const cardFirst = opening !== 'bubble';
-  const bubbleClass = `${messageBubbleClass(cardFirst)} ${
+  const bubbleClass = `${messageBubbleClass(cardFirst && Boolean(entry.streaming))} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
       : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
   }`;
 
-  const body = entry.error ? (
+  const join = replyJoin({ link: replyLink, parentSide: replyParentSide, replyTo: entry.replyTo, flushTop: afterCall });
+  // A line curving in from the side stops at the widest bubble, so that reply stays in one.
+  const whole = entry.error || entry.streaming || join?.from === 'right';
+  const parts = useMemo(
+    () => (entry.text ? (whole ? [entry.text] : splitChatBubbles(entry.text)).map(renderChatText) : ['']),
+    [entry.text, whole],
+  );
+  const renderBody = (html: string) => entry.error ? (
     entry.error
   ) : entry.streaming && !entry.text ? (
     <TypingDots />
@@ -1198,7 +1206,6 @@ export const AssistantBubble = memo(function AssistantBubble({
   if (!hasTextBubble && images.length === 0 && files.length === 0 && links.length === 0) {
     return null;
   }
-  const join = replyJoin({ link: replyLink, parentSide: replyParentSide, replyTo: entry.replyTo, flushTop: afterCall });
   // A quote belongs to the reply under it, so it keeps its distance from the message above.
   const topClass = afterCall || (join && !join.quote) ? 'mt-0' : isRun && !join ? 'mt-2' : 'mt-5';
 
@@ -1230,17 +1237,21 @@ export const AssistantBubble = memo(function AssistantBubble({
                 style={MESSAGE_BUBBLE_STYLE}
                 className={bubbleClass}
               >
-                {body}
+                {renderBody(parts[0]!)}
               </MorphBubble>
             ) : (
               <div
                 data-selectable
                 data-msg-id={entry.id}
                 {...handlers}
-                style={MESSAGE_BUBBLE_STYLE}
-                className={`${bubbleClass} ${canHold ? HOLDABLE_CLASS : ''}`}
+                style={{ gap: MESSAGE_GAP.sameSender }}
+                className={`flex min-w-0 flex-col items-start ${cardFirst ? MESSAGE_MAX_WIDTH_CLASS : 'max-w-full'} ${canHold ? HOLDABLE_CLASS : ''}`}
               >
-                {body}
+                {parts.map((html, i) => (
+                  <div key={i} style={MESSAGE_BUBBLE_STYLE} className={bubbleClass}>
+                    {renderBody(html)}
+                  </div>
+                ))}
               </div>
             )
           ) : null}

@@ -8,6 +8,7 @@ import {
   replyOpening,
   REPLY_THREAD,
   sentMessageText,
+  splitChatBubbles,
   TIMELINE_GAP,
   toReplyTo,
   TYPING_DOTS,
@@ -189,29 +190,42 @@ const SHORT_TEXT = 6;
 const bubbleText = { fontFamily: fonts.regular, ...MESSAGE_TEXT.phone } as const;
 
 /** A sent text message, as it looks in the chat, lifted above its menu, and inside a reply thread. */
-export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | AssistantEntry; onLongPress?: () => void }) {
+export function MessageBubble({
+  entry,
+  whole = false,
+  onLongPress,
+}: {
+  entry: UserEntry | AssistantEntry;
+  /** Keeps a reply in one bubble: a line curving in from the side stops at the widest one. */
+  whole?: boolean;
+  onLongPress?: () => void;
+}) {
   const { colors } = useTheme();
   const mine = entry.kind === 'user';
   const color = mine ? colors.userBubbleText : colors.eeveeBubbleText;
-  return (
+  const parts = mine || whole || entry.streaming ? [entry.text] : splitChatBubbles(entry.text);
+  const bubbles = parts.map((text, i) => (
     <Pressable
+      key={i}
       accessible={false}
       onLongPress={onLongPress}
       style={[
         bubble,
         { flexShrink: 1, backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
-        entry.text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
+        text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
       ]}
     >
       <RichText
-        blocks={parseChatText(entry.text)}
+        blocks={parseChatText(text)}
         style={{ ...bubbleText, color }}
         {...(mine ? { linkColor: color, leadColor: color, markerColor: 'rgba(255,255,255,0.78)' } : {})}
         // Always set: without it the text becomes selectable, which fights with the hold.
         onLongPress={onLongPress ?? noop}
       />
     </Pressable>
-  );
+  ));
+  if (bubbles.length === 1) return bubbles[0];
+  return <View style={{ flexShrink: 1, alignItems: 'flex-start', gap: MESSAGE_GAP.sameSender }}>{bubbles}</View>;
 }
 
 function noop() {}
@@ -238,6 +252,7 @@ function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; e
       setLifted(true);
       holdMessage({
         entry,
+        whole: elbow,
         frame: { x, y, width, height },
         onClosed: () => {
           liftedRef.current = false;
@@ -327,7 +342,7 @@ function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; e
         <Animated.View style={[{ maxWidth: '86%' }, bubbleMoveStyle]}>
           <GestureDetector gesture={longPress}>
             <View ref={ref} collapsable={false} style={{ opacity: lifted ? 0 : 1 }}>
-              <MessageBubble entry={entry} />
+              <MessageBubble entry={entry} whole={elbow} />
             </View>
           </GestureDetector>
         </Animated.View>

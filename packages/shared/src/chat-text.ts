@@ -73,6 +73,41 @@ export function splitChatLinesIntoBlocks(lines: string[]): RawChatTextBlock[] {
   return blocks;
 }
 
+/** Longer than this, a paragraph is something to read, not a quick text. */
+const BUBBLE_MAX_CHARS = 280;
+const MAX_BUBBLES = 3;
+
+/**
+ * One reply as the bubbles it is shown in: each short paragraph gets its own, like a friend hitting
+ * send twice. Lists, code, headings, tables and long answers stay whole in one bubble. It is still
+ * one message: it is stored, copied, held and replied to as one.
+ */
+export function splitChatBubbles(text: string): string[] {
+  const parts = text
+    .replace(/\r\n/g, '\n')
+    .split(/\n[ \t]*\n/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const plain = parts.every(
+    (part) =>
+      part.length <= BUBBLE_MAX_CHARS &&
+      !/```|^#{1,6}\s|^\s*\|/m.test(part) &&
+      splitChatLinesIntoBlocks(part.split('\n')).every((block) => block.kind === 'paragraph'),
+  );
+  return parts.length > 1 && parts.length <= MAX_BUBBLES && plain ? parts : [text];
+}
+
+const CANNED_OPENER_RE =
+  /^(?:(?:great|good|excellent) question|sure(?: thing)?|of course|certainly|absolutely|¡?claro(?: que sí)?|¡?por supuesto)[!.]+\s+/i;
+const CANNED_CLOSER_RE =
+  /(^|[.!?…\n])\s*(?:(?:just )?let me know if (?:you (?:need|have|want)|there(?:'|’)?s) (?:anything|any)\b[^.!?\n]*|(?:i )?hope (?:this|that) helps|(?:please )?feel free to (?:ask|reach out)\b[^.!?\n]*)[.!]*\s*$/i;
+
+/** Drops the stock lines assistants open and close with, unless they are all there is. */
+export function dropCannedLines(text: string): string {
+  const out = text.replace(CANNED_CLOSER_RE, '$1').replace(CANNED_OPENER_RE, '').trim();
+  return out || text;
+}
+
 /**
  * Detects a concise lead-in label on a list item (e.g. "budget build (~$20-25): ESP32-S3...")
  * so surfaces can visually anchor the label without requiring markdown bold syntax.
