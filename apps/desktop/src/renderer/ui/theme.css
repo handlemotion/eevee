@@ -55,19 +55,19 @@
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     --shell-bg: #f3f3f3;
-    --canvas-bg: #fafafa;
+    --canvas-bg: #f4f4f4;
     --canvas-border: #e4e4e4;
     --sidebar-item-active: #e3e3e3;
     --sidebar-item-hover: #ebebeb;
     --sidebar-nav-icon: #c0c0c0;
     --sidebar-search: #a5a5a5;
-    --composer-bg: #f0f0f2;
+    --composer-bg: #e7e7ea;
     --composer-border: rgba(0, 0, 0, 0.08);
     --composer-border-focus: rgba(0, 0, 0, 0.16);
     --user-avatar-bg: #e6e6e8;
-    --user-bubble: #171717;
-    --user-bubble-fg: #ffffff;
-    --dork-bubble: #f0f0f2;
+    --user-bubble: #ffffff;
+    --user-bubble-fg: #141416;
+    --dork-bubble: #e7e7ea;
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
     --frosted-bg: var(--composer-bg);
@@ -91,20 +91,20 @@
 
 :root[data-theme="light"] {
   --shell-bg: #f3f3f3;
-  --canvas-bg: #fafafa;
+  --canvas-bg: #f4f4f4;
   --canvas-border: #e4e4e4;
   --sidebar-item-active: #e3e3e3;
   --sidebar-item-hover: #ebebeb;
   --sidebar-nav-icon: #c0c0c0;
   --sidebar-nav-icon-active: #8e8e8e;
   --sidebar-search: #a5a5a5;
-  --composer-bg: #f0f0f2;
+  --composer-bg: #e7e7ea;
   --composer-border: rgba(0, 0, 0, 0.08);
   --composer-border-focus: rgba(0, 0, 0, 0.16);
   --user-avatar-bg: #e6e6e8;
-  --user-bubble: #171717;
-  --user-bubble-fg: #ffffff;
-  --dork-bubble: #f0f0f2;
+  --user-bubble: #ffffff;
+  --user-bubble-fg: #141416;
+  --dork-bubble: #e7e7ea;
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
   --frosted-bg: var(--composer-bg);

@@ -200,7 +200,7 @@ export function MessageBubble({
   whole?: boolean;
   onLongPress?: () => void;
 }) {
-  const { colors, scheme } = useTheme();
+  const { colors } = useTheme();
   const mine = entry.kind === 'user';
   const color = mine ? colors.userBubbleText : colors.eeveeBubbleText;
   const parts = mine || whole || entry.streaming ? [entry.text] : splitChatBubbles(entry.text);
@@ -222,7 +222,7 @@ export function MessageBubble({
           ? {
               linkColor: color,
               leadColor: color,
-              markerColor: scheme === 'dark' ? 'rgba(0,0,0,0.52)' : 'rgba(255,255,255,0.72)',
+              markerColor: 'rgba(0,0,0,0.52)',
             }
           : {})}
         // Always set: without it the text becomes selectable, which fights with the hold.

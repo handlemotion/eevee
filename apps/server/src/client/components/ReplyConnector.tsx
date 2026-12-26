@@ -5,7 +5,12 @@ type Side = 'left' | 'right';
 
 const { strokeWidth: STROKE, cornerRadius, edgeInset, gap: GAP, endGap: END_GAP, quote: QUOTE } = REPLY_THREAD;
 const LINE = 'var(--reply-line)';
-const ELBOW_HEIGHT = GAP + MESSAGE_BUBBLE.paddingY + MESSAGE_TEXT.desktop.lineHeight / 2 + STROKE / 2;
+/** The curved line starts `endGap` below the parent and ends at the middle of the reply's first line. */
+const ELBOW_TOP = END_GAP + STROKE / 2 - GAP;
+const ELBOW_HEIGHT = MESSAGE_BUBBLE.paddingY + MESSAGE_TEXT.desktop.lineHeight / 2 + STROKE / 2 - ELBOW_TOP;
+const ELBOW_END = ELBOW_HEIGHT - STROKE / 2;
+/** Down from the parent and around the corner; a plain line takes it from there to the reply. */
+const ELBOW_CURVE = `M${STROKE / 2} 0V${ELBOW_END - cornerRadius}a${cornerRadius} ${cornerRadius} 0 0 0 ${cornerRadius} ${cornerRadius}`;
 
 /**
  * Where a card or album leaves the line room to curve into its side (`minElbowRoom`), as window widths:
@@ -41,12 +46,13 @@ export function ReplyLead({
           onClick={onClick}
           aria-label={`Open reply thread for ${quote.text}`}
           style={{
-            padding: `${QUOTE.paddingY}px ${QUOTE.paddingX}px`,
+            padding: `${QUOTE.paddingY + STROKE}px ${QUOTE.paddingX + STROKE}px`,
             borderRadius: QUOTE.borderRadius,
-            border: `${STROKE}px solid ${LINE}`,
+            // Browsers round a 1.5px border to whole pixels; a shadow keeps it.
+            boxShadow: `inset 0 0 0 ${STROKE}px ${LINE}`,
             minWidth: MESSAGE_BUBBLE.minWidth,
           }}
-          className={`${align} max-w-[72%] cursor-pointer bg-transparent text-left text-[13.5px] leading-[19px] text-[var(--muted)] transition-colors hover:text-[var(--text)]`}
+          className={`${align} max-w-[72%] cursor-pointer border-0 bg-transparent text-left text-[13.5px] leading-[19px] text-[var(--muted)] transition-colors hover:text-[var(--text)]`}
         >
           <span className="mx-auto line-clamp-2 w-fit break-words">{quote.text}</span>
         </button>
@@ -58,11 +64,15 @@ export function ReplyLead({
         className={`${align} relative block shrink-0 cursor-pointer border-0 bg-transparent p-0`}
         style={{ width: edgeInset * 2, height: GAP }}
       >
-        <span
+        <svg
           aria-hidden="true"
-          className={`absolute top-0 ${stemClass}`}
-          style={{ [from]: edgeInset, bottom: END_GAP, width: STROKE, background: LINE, borderRadius: `0 0 ${STROKE}px ${STROKE}px` }}
-        />
+          width={STROKE}
+          height={GAP}
+          className={`absolute top-0 overflow-visible ${stemClass}`}
+          style={{ [from]: edgeInset }}
+        >
+          <line x1={STROKE / 2} x2={STROKE / 2} y1={0} y2={GAP} stroke={LINE} strokeWidth={STROKE} />
+        </svg>
       </button>
     </>
   );
@@ -70,7 +80,8 @@ export function ReplyLead({
 
 /**
  * The line from a parent on the other side, curving into the reply at its first line. It fills the
- * space beside the bubble, so it always stops just short of the bubble, whatever its width.
+ * space beside the bubble, so it always stops just short of the bubble, whatever its width, and it starts
+ * just as short of the parent.
  */
 export function ReplyElbow({ to, opening }: { to: Side; opening: ReplyOpening }) {
   const from = to === 'right' ? 'left' : 'right';
@@ -78,22 +89,21 @@ export function ReplyElbow({ to, opening }: { to: Side; opening: ReplyOpening })
     <div aria-hidden="true" className="pointer-events-none relative min-w-0 flex-1 self-stretch">
       <div
         className="absolute"
-        style={{
-          top: -GAP,
-          height: ELBOW_HEIGHT,
-          [from]: edgeInset,
-          [to]: END_GAP + STROKE / 2,
-          borderBottom: `${STROKE}px solid ${LINE}`,
-          ...(from === 'left'
-            ? { borderLeft: `${STROKE}px solid ${LINE}`, borderBottomLeftRadius: cornerRadius }
-            : { borderRight: `${STROKE}px solid ${LINE}`, borderBottomRightRadius: cornerRadius }),
-        }}
+        style={{ top: ELBOW_TOP, height: ELBOW_HEIGHT, [from]: edgeInset, [to]: END_GAP + STROKE / 2 }}
       >
-        {/* Borders end square; this rounds the tip. */}
-        <span
-          className="absolute rounded-full"
-          style={{ bottom: -STROKE, [to]: -STROKE / 2, width: STROKE, height: STROKE, background: LINE }}
-        />
+        <svg
+          width="100%"
+          height="100%"
+          fill="none"
+          stroke={LINE}
+          strokeWidth={STROKE}
+          strokeLinecap="round"
+          className="block overflow-visible"
+          style={from === 'right' ? { transform: 'scaleX(-1)' } : undefined}
+        >
+          <path d={ELBOW_CURVE} />
+          <line x1={STROKE / 2 + cornerRadius} x2="100%" y1={ELBOW_END} y2={ELBOW_END} />
+        </svg>
       </div>
     </div>
   );
@@ -124,7 +134,7 @@ export function ReplyCountLink({
       onClick={onClick}
       className={`${
         side === 'right' ? 'self-end' : 'self-start'
-      } mt-1 cursor-pointer border-0 bg-transparent px-1 py-0.5 text-[13px] font-medium text-[var(--link)] opacity-80 transition-opacity hover:opacity-100`}
+      } mt-1.5 cursor-pointer border-0 bg-transparent px-1 py-0.5 text-[13px] font-medium text-[var(--reply-count)] transition-opacity hover:opacity-80`}
     >
       {replySummaryLabel(count)}
     </button>

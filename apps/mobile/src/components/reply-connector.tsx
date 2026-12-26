@@ -6,7 +6,9 @@ import { Txt } from './kit';
 type Side = 'left' | 'right';
 
 const { strokeWidth: STROKE, cornerRadius, edgeInset, gap: GAP, endGap: END_GAP, quote: QUOTE } = REPLY_THREAD;
-const ELBOW_HEIGHT = GAP + MESSAGE_BUBBLE.paddingY + MESSAGE_TEXT.phone.lineHeight / 2 + STROKE / 2;
+/** The curved line starts `endGap` below the parent and ends at the middle of the reply's first line. */
+const ELBOW_TOP = END_GAP + STROKE / 2 - GAP;
+const ELBOW_HEIGHT = MESSAGE_BUBBLE.paddingY + MESSAGE_TEXT.phone.lineHeight / 2 + STROKE / 2 - ELBOW_TOP;
 
 /**
  * What sits above a reply: the quote, when its parent is not right there, and the space its line
@@ -65,11 +67,9 @@ export function ReplyLead({
             style={{
               position: 'absolute',
               top: 0,
-              bottom: END_GAP,
+              bottom: 0,
               [from]: edgeInset,
               width: STROKE,
-              borderBottomLeftRadius: STROKE / 2,
-              borderBottomRightRadius: STROKE / 2,
               backgroundColor: colors.replyLine,
             }}
           />
@@ -81,16 +81,18 @@ export function ReplyLead({
 
 /**
  * The line from a parent on the other side, curving into the reply at its first line. It sits beside
- * the bubble in a row and fills what is left, so it always stops just short of the bubble.
+ * the bubble in a row and fills what is left, so it always stops just short of the bubble,
+ * and it starts just as short of the parent.
  */
 export function ReplyElbow({ to }: { to: Side }) {
+  const from = to === 'right' ? 'left' : 'right';
   const { colors } = useTheme();
   return (
     <View pointerEvents="none" style={{ flex: 1, alignSelf: 'stretch' }}>
       <View
         style={{
           position: 'absolute',
-          top: -GAP,
+          top: ELBOW_TOP,
           height: ELBOW_HEIGHT,
           borderColor: colors.replyLine,
           borderBottomWidth: STROKE,
@@ -99,7 +101,18 @@ export function ReplyElbow({ to }: { to: Side }) {
             : { left: END_GAP + STROKE / 2, right: edgeInset, borderRightWidth: STROKE, borderBottomRightRadius: cornerRadius }),
         }}
       >
-        {/* Borders end square; this rounds the tip. */}
+        {/* Borders end square; these round both tips. */}
+        <View
+          style={{
+            position: 'absolute',
+            top: -STROKE / 2,
+            [from]: -STROKE,
+            width: STROKE,
+            height: STROKE,
+            borderRadius: STROKE / 2,
+            backgroundColor: colors.replyLine,
+          }}
+        />
         <View
           style={{
             position: 'absolute',
@@ -134,12 +147,12 @@ export function ReplyCountLink({
       accessibilityLabel={`View ${replySummaryLabel(count)}`}
       style={({ pressed }) => ({
         alignSelf: side === 'right' ? 'flex-end' : 'flex-start',
-        paddingTop: 5,
+        paddingTop: 7,
         paddingHorizontal: 4,
-        opacity: pressed ? 0.48 : 0.78,
+        opacity: pressed ? 0.6 : 1,
       })}
     >
-      <Txt size={13} weight="medium" color="link">
+      <Txt size={13} weight="medium" color="replyCount">
         {replySummaryLabel(count)}
       </Txt>
     </Pressable>

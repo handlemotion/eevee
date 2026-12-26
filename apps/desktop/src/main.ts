@@ -869,7 +869,7 @@ function startCloudSignIn(
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end(
           '<!doctype html><meta charset="utf-8"><title>Signed in to Eevee</title>' +
-            '<body style="font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;color:#111;background:#fafafa">' +
+            '<body style="font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;color:#111;background:#f4f4f4">' +
             '<div style="text-align:center"><h3 style="margin:0 0 6px;font-weight:500">Signed in to Eevee</h3>' +
             '<p style="margin:0;color:#666;font-size:14px">You can close this tab and return to the app.</p></div></body>',
         );
