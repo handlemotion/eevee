@@ -286,6 +286,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     effort: ProactiveEffort;
     maxRounds?: number;
     timeoutMs?: number;
+    answerByMs?: number;
     light?: boolean;
   }): Promise<{
     ok: boolean;
@@ -311,6 +312,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
       executeTool: input.executeTool,
       maxRounds: input.maxRounds ?? 4,
       timeoutMs: input.timeoutMs ?? 30_000,
+      ...(input.answerByMs !== undefined ? { answerByMs: input.answerByMs } : {}),
       ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
     });
 

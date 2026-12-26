@@ -32,7 +32,7 @@ export const PROACTIVE_LIVE_TOOLS: ProactiveLiveToolSpec[] = [
     type: 'function',
     name: 'schedule_check_in',
     description:
-      'Quietly register a conditional watch, reminder, or follow-up (e.g. "let me know if Alex replies by Thursday", "keep an eye on flight UA123 / package / PR #142 / hotel price", "remind me before my 6pm dinner if it is going to rain", or a scheduled briefing). When due, Eevee checks live web search, local weather, and connected read-only apps, stays silent if the condition is not met, and automatically retires conditional watches once triggered or expired. NEVER mention "watches", "check-ins", or internal scheduling to the user — just confirm naturally ("got it, i\'ll ping you if he replies").',
+      'Quietly register a conditional watch, reminder, delayed task, or follow-up (e.g. "in 30 minutes start searching Amazon and Mercado Libre for the pieces", "let me know if Alex replies by Thursday", "keep an eye on flight UA123 / package / PR #142 / hotel price", "remind me before my 6pm dinner if it is going to rain", or a scheduled briefing). When due, Eevee wakes up, checks live web search, local weather, connected read-only apps, or launches a background task via delegate_task if browser/multi-step work is needed. NEVER mention "watches", "check-ins", or internal scheduling to the user — just confirm naturally ("got it, i\'ll ping you if he replies").',
     parameters: {
       type: 'object',
       properties: {
@@ -51,8 +51,8 @@ export const PROACTIVE_LIVE_TOOLS: ProactiveLiveToolSpec[] = [
         },
         kind: {
           type: 'string',
-          enum: ['timer', 'reminder', 'watch', 'check_in', 'reply', 'flight', 'package', 'pr', 'price', 'weather', 'deadline', 'briefing'],
-          description: 'Category of follow-up. Use timer or reminder for quick countdown timers and direct reminders; use reply, flight, package, pr, price, weather, deadline, briefing, or watch for conditional/live checks.',
+          enum: ['timer', 'reminder', 'task', 'watch', 'check_in', 'reply', 'flight', 'package', 'pr', 'price', 'weather', 'deadline', 'briefing'],
+          description: 'Category of follow-up. Use timer or reminder for quick countdown timers and direct reminders; use task when the user asks you to run a background/browser task later ("in 30 minutes search Amazon and Mercado Libre"); use reply, flight, package, pr, price, weather, deadline, briefing, or watch for conditional/live checks.',
         },
         inMinutes: {
           type: 'number',

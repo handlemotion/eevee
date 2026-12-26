@@ -75,11 +75,13 @@ const MAX_VERIFY_CANDIDATES_PER_RUN = 2;
 const WATCH_NUDGE_WINDOW_MS = 6 * HOUR_MS;
 const PLAN_FAILURE_BACKOFF_BASE_MS = HOUR_MS;
 const MAX_PLAN_FAILURES_BEFORE_REPLAN = 3;
-const FAILED_WATCH_RETRY_MS = 30 * MINUTE_MS;
+const FAILED_WATCH_RETRY_MS = 2 * MINUTE_MS;
+const MAX_WATCH_WEB_SEARCHES = 3;
 
 const DIRECT_WATCH_KINDS = new Set([
   'timer',
   'reminder',
+  'task',
   'check_in',
   'watch',
   'reply',
@@ -88,6 +90,7 @@ const DIRECT_WATCH_KINDS = new Set([
   'pr',
   'price',
   'weather',
+  'deadline',
   'briefing',
 ]);
 
@@ -235,6 +238,9 @@ export function computeNextCheckDelayMs(
     if (!isDirectWatch(w)) continue;
     if (w.dueAt > nowMs) {
       upcomingDirectDelays.push(w.dueAt - nowMs);
+      if (isDirectReminderKind(w.kind)) hasUpcomingTimerOrReminder = true;
+    } else if (w.dueAt <= nowMs) {
+      upcomingDirectDelays.push(0);
       if (isDirectReminderKind(w.kind)) hasUpcomingTimerOrReminder = true;
     } else if (w.notifyOnExpiry && w.expiresAt && w.expiresAt > nowMs) {
       upcomingDirectDelays.push(w.expiresAt - nowMs);
@@ -458,12 +464,32 @@ const UPDATE_WATCH_NOTE_TOOL: ProactiveModelToolDecl = {
   },
 };
 
+const DELEGATE_TASK_TOOL: ProactiveModelToolDecl = {
+  name: 'delegate_task',
+  description:
+    'Start a hidden background browser/shell worker right now for scheduled work that needs a real browser or multi-step execution (e.g. searching shopping sites like Amazon or Mercado Libre for exact product links/prices, interactive web pages, bookings, or deep research). When this succeeds, the live task pill appears in chat on its own, so reply with [NO_REPLY] unless you have something else to add.',
+  parameters: {
+    type: 'object',
+    properties: {
+      title: { type: 'string', description: 'Short 3-6 word title for the live task pill.' },
+      task: { type: 'string', description: 'Complete instructions for the background worker.' },
+      target: {
+        type: 'string',
+        enum: ['cloud', 'computer'],
+        description: 'Defaults to "cloud". Only use "computer" if the user explicitly asked to run it on their computer.',
+      },
+    },
+    required: ['title', 'task'],
+  },
+};
+
 export interface RunProactiveCheckInput {
   adapter: ProactiveModelAdapter;
   storage: ProactiveStorage;
   settings: ProactiveSettings;
   sources: ConnectedMcpSource[];
   callMcpTool: (qualifiedName: string, args: Record<string, unknown>) => Promise<{ isError?: boolean; result: unknown } | null>;
+  delegateTask?: (args: { title?: string; task: string; target?: 'cloud' | 'computer' }) => Promise<Record<string, unknown>>;
   memoryTools?: ProactiveModelToolDecl[];
   executeMemoryTool?: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
   memoryContext: string;
@@ -645,6 +671,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
   ];
   const watchToolDecls: ProactiveModelToolDecl[] = [
     ...baseReadOnlyToolDecls,
+    ...(input.delegateTask ? [DELEGATE_TASK_TOOL] : []),
     RESOLVE_WATCH_TOOL,
     UPDATE_WATCH_NOTE_TOOL,
   ];
@@ -657,6 +684,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     watchHooks?: {
       onResolve: (reason?: string) => void;
       onUpdateNote: (observation: string) => void;
+      onSearchCount?: () => number;
     },
   ): Promise<Record<string, unknown>> => {
     if (name === 'resolve_watch' && watchHooks) {
@@ -672,9 +700,26 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
       return { ok: true, saved: obs };
     }
 
+    if (name === 'delegate_task' && watchHooks && input.delegateTask) {
+      const task = typeof args.task === 'string' ? args.task.trim() : '';
+      if (!task) return { error: 'task is required' };
+      const title = typeof args.title === 'string' ? args.title.trim() : undefined;
+      const target = args.target === 'computer' ? 'computer' : 'cloud';
+      return input.delegateTask({ ...(title ? { title } : {}), task, target }).catch((err) => ({
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    }
+
     if (name === 'web_search' && input.adapter.webSearch) {
       const query = typeof args.query === 'string' ? args.query.trim() : '';
       if (!query) return { error: 'query is required' };
+      if (watchHooks?.onSearchCount && watchHooks.onSearchCount() > MAX_WATCH_WEB_SEARCHES) {
+        return {
+          error: input.delegateTask
+            ? 'Search limit reached for this check-in. Answer now from what you already found, or call delegate_task if this needs a real browser.'
+            : 'Search limit reached for this check-in. Answer now from what you already found.',
+        };
+      }
       return input.adapter.webSearch(query).catch((err) => ({
         error: err instanceof Error ? err.message : String(err),
       }));
@@ -768,11 +813,13 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
     const isPlainReminder = watch.kind === 'reminder' && !watch.condition?.trim();
     let explicitlyResolved = false;
     let updatedObservation: string | null = watch.lastObservation ?? null;
+    let watchSearchCalls = 0;
 
     const checkInput: Parameters<ProactiveModelAdapter['runWithTools']>[0] = {
       effort: isPlainReminder ? 'low' : 'medium',
       maxRounds: isPlainReminder ? 3 : 4,
-      timeoutMs: isPlainReminder ? 20_000 : 30_000,
+      timeoutMs: isPlainReminder ? 25_000 : 45_000,
+      answerByMs: isPlainReminder ? 15_000 : 30_000,
       tools: watchToolDecls,
       systemInstruction: isPlainReminder
         ? [
@@ -788,11 +835,14 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
             '- NEVER mention "watch", "check-in", "scheduled", "proactive", "alert", or internal tool names.',
           ].join('\n')
         : [
-            'You are Eevee, quietly following up on something the user asked you to keep an eye on.',
+            'You are Eevee, quietly following up on something the user asked you to keep an eye on or run right now.',
             EEVEE_CORE_STYLE_RULES,
             EEVEE_TEXTING_RULES,
             'Rules (strict):',
-            '- Use web_search, ambient weather context, and any connected read-only MCP tools to verify the current status.',
+            input.delegateTask
+              ? '- If this is a scheduled task or needs a real browser / shopping site listings (e.g. Amazon, Mercado Libre, exact product links/prices, interactive sites, or multi-step work), call delegate_task immediately instead of looping on web_search. Once delegate_task starts, its live pill speaks for itself in chat, so reply with exactly [NO_REPLY].'
+              : '',
+            '- Otherwise use web_search, ambient weather context, and any connected read-only MCP tools to verify the current status.',
             '- Check the recent conversation first: if the user already handled, replied to, or cancelled this in chat, call resolve_watch and reply with exactly [NO_REPLY].',
             '- If there is a trigger condition and it is NOT met right now (and this is not a final expiry check), save a brief factual baseline via update_watch_note if helpful and reply with exactly [NO_REPLY].',
             '- If this is a recurring check and nothing meaningful changed since the previous check observation, reply with exactly [NO_REPLY].',
@@ -801,7 +851,9 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
             '- Plain text only: NO **bold**, *italics*, # headings, `inline code`, or em-dashes.',
             '- NEVER mention "watch", "check-in", "scheduled", "proactive", "alert", "polling", or internal tool names.',
             '- If there is an obvious next step you can handle, end with a brief natural offer (e.g. "want me to reply?" or "want me to pull it up?").',
-          ].join('\n'),
+          ]
+            .filter(Boolean)
+            .join('\n'),
       prompt: [
         input.timeContext,
         input.ambientContext?.trim() ? input.ambientContext.trim() : '',
@@ -830,6 +882,10 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
           },
           onUpdateNote: (obs) => {
             updatedObservation = obs;
+          },
+          onSearchCount: () => {
+            watchSearchCalls += 1;
+            return watchSearchCalls;
           },
         }),
     };

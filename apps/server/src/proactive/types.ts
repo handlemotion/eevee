@@ -74,6 +74,8 @@ export interface ProactiveModelAdapter {
     effort: ProactiveEffort;
     maxRounds?: number;
     timeoutMs?: number;
+    /** Stops starting new tool rounds after this many ms so the model answers from what it already found instead of timing out. */
+    answerByMs?: number;
     /** Runs on the light model, to gather the results that `judgeWatch` reads. */
     light?: boolean;
   }): Promise<{
