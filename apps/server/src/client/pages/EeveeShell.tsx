@@ -66,6 +66,7 @@ import { MessageMenu } from '../components/MessageMenu.js';
 import { ReplyThreadOverlay, type ActiveReplyThread } from '../components/ReplyThreadOverlay.js';
 import { ScrollToBottomButton } from '../components/ScrollToBottomButton.js';
 import { MAX_CHAT_IMAGES, readChatImages } from '../lib/chat-images.js';
+import { ChatSlide } from '../lib/chat-slide.js';
 import { loadWebOutbox, saveWebOutbox } from '../lib/chat-outbox.js';
 import { markMcpVerified, MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../lib/mcp-events.js';
 import { InputRequestCard } from '../components/InputRequestCard.js';
@@ -800,7 +801,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const hasMoreMessagesRef = useRef(hasMoreMessages);
   hasMoreMessagesRef.current = hasMoreMessages;
   const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
-  const animatedEntryIdsRef = useRef<Set<string>>(new Set());
+  const [chatSlide] = useState(() => new ChatSlide());
+  const chatListRef = useRef<HTMLDivElement | null>(null);
   const [mcpConnections, setMcpConnections] = useState<McpConnection[]>(
     () => initialBootstrap?.mcpConnections ?? [],
   );
@@ -1866,7 +1868,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
             .map(toEntry);
           if (incoming.length > 0) {
             for (const item of incoming) {
-              animatedEntryIdsRef.current.add(item.id);
               if (item.kind === 'assistant' && !item.error) {
                 if (
                   webActiveTurnRef.current?.replyId === item.id ||
@@ -2154,6 +2155,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
     if (stickToBottomRef.current) {
       snapChatToBottom(el);
+      chatSlide.play(el, chatListRef.current, composerHeight);
       if (justEnteredChat) {
         // Re-snap after the first frame in case content-visibility: auto expands
         // newly revealed bottom rows on mount.
@@ -2164,6 +2166,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         });
         return () => cancelAnimationFrame(rafId);
       }
+    } else {
+      chatSlide.skip(el, chatListRef.current, composerHeight);
     }
   }, [
     conversation,
@@ -2172,6 +2176,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     composerHeight,
     activeSection,
     snapChatToBottom,
+    chatSlide,
   ]);
 
   // Sync the Settings top fade before paint when switching sections or returning from Chat.
@@ -2201,6 +2206,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       } else {
         updateEdgeFades(viewport, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
       }
+      chatSlide.settle(viewport, chatListRef.current);
     });
 
     ro.observe(viewport);
@@ -2208,7 +2214,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     if (composerWrap) ro.observe(composerWrap);
 
     return () => ro.disconnect();
-  }, [activeSection, snapChatToBottom]);
+  }, [activeSection, snapChatToBottom, chatSlide]);
 
   const handleSubmit = async (
     overrideText?: string,
@@ -2265,7 +2271,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       nextAttemptAt: 0,
     };
 
-    animatedEntryIdsRef.current.add(userId);
     setChatState((prev) => ({
       ...prev,
       entries: [...prev.entries, userEntry],
@@ -2609,6 +2614,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 onScroll={(e) => {
                   const el = e.currentTarget;
                   updateEdgeFades(el, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
+                  chatSlide.settle(el, chatListRef.current);
                   if (performance.now() < snapToBottomUntilRef.current) {
                     return;
                   }
@@ -2625,7 +2631,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 <div
                   ref={threadContentRef}
                   style={{ paddingBottom: composerHeight + (voiceActive ? 56 : 16) }}
-                  className="mx-auto flex min-h-full w-full max-w-[600px] shrink-0 flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px] md:max-w-[776px] md:px-[112px]"
+                  // Clipped so the slide's offset below the last row never adds scroll room.
+                  className="mx-auto flex min-h-full w-full max-w-[600px] shrink-0 flex-col [overflow-y:clip] px-3.5 pt-[72px] sm:px-6 sm:pt-[76px] md:max-w-[776px] md:px-[112px]"
                 >
                   {conversation.length === 0 &&
                   chatPausedTasks.length === 0 ? (
@@ -2636,7 +2643,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                       </div>
                     </div>
                   ) : (
-                    <div className="flex flex-col">
+                    <div ref={chatListRef} className="flex flex-col">
                       {loadingOlderMessages ? (
                         <div className="flex justify-center py-3 text-[12px] text-[var(--muted)] select-none">
                           Loading older messages…
@@ -2673,14 +2680,12 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                         } else if (entry.kind === 'task') {
                           const isRun = !newSession && isAssistantTimelineItem(prev);
                           const afterCall = prev?.kind === 'call' || newSession;
-                          const shouldAnimate = animatedEntryIdsRef.current.has(entry.id);
                           row = (
                             <TaskBubble
                               key={entry.id}
                               entry={entry}
                               isRun={isRun}
                               afterCall={afterCall}
-                              animate={shouldAnimate}
                               onClick={(t) => setPreviewTaskId(t.id)}
                               onStop={(t) => handleCancelTask(t as TaskChatEntry)}
                             />
@@ -2688,11 +2693,10 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                         } else if (entry.kind === 'input_request' || entry.kind === 'mcp_request') {
                           const isRun = !newSession && isAssistantTimelineItem(prev);
                           const afterCall = prev?.kind === 'call' || newSession;
-                          const shouldAnimate = animatedEntryIdsRef.current.has(entry.id);
                           row = (
                             <div
                               key={entry.id}
-                              className={`chat-row ${shouldAnimate ? 'animate-rise-in ' : ''}flex items-end ${
+                              className={`chat-row flex items-end ${
                                 afterCall ? 'mt-0' : isRun ? 'mt-2' : 'mt-5'
                               }`}
                             >
@@ -2722,7 +2726,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                               ? prev?.kind === 'user'
                               : isAssistantTimelineItem(prev));
                           const afterCall = prev?.kind === 'call' || newSession;
-                          const shouldAnimate = animatedEntryIdsRef.current.has(entry.id);
                           const prevMsg = prev && (prev.kind === 'user' || prev.kind === 'assistant') ? prev : undefined;
                           const replyLink = entry.replyTo ? replyConnectorMode(prevMsg, entry) : 'none';
                           const replyParentSide: 'left' | 'right' | null =
@@ -2752,7 +2755,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                 entry={entry}
                                 isRun={isRun}
                                 afterCall={afterCall}
-                                animate={shouldAnimate}
                                 replyLink={replyLink}
                                 replyParentSide={replyParentSide}
                                 threadCount={threadCount}
@@ -2767,7 +2769,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                 entry={entry}
                                 isRun={isRun}
                                 afterCall={afterCall}
-                                animate={shouldAnimate}
                                 replyLink={replyLink}
                                 replyParentSide={replyParentSide}
                                 threadCount={threadCount}

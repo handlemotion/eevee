@@ -11,6 +11,7 @@ import { hasLastFrame, useLiveScreen } from '@/hooks/use-live-screen';
 import { useTask } from '@/hooks/use-task';
 import { useAccount } from '@/providers/eevee';
 import { fonts, useTheme } from '@/theme';
+import { followResize } from '@/utils/chat-slide';
 import { isTaskActive, taskStatus } from '@/utils/tasks';
 import { Txt } from '../kit';
 import { Orb } from '../orb';
@@ -50,6 +51,7 @@ export function TaskPill({ task }: { task: CloudTask }) {
   const title = deriveTaskTitle(task.description, task.title, 72);
 
   const resize = (open: boolean) => {
+    followResize();
     setExpanded(open);
     if (open) {
       setPreviewMounted(true);
@@ -140,9 +142,10 @@ export function TaskPill({ task }: { task: CloudTask }) {
                 width={cardWidth - 2}
                 showSteps={showSteps}
                 {...(hasScreen ? { onPress: () => setStepsAsked((v) => !v) } : {})}
-                onHeight={(height) =>
-                  cardHeight.set(progress.get() > 0.9 ? withSpring(height + 2, RESIZE_SPRING) : height + 2)
-                }
+                onHeight={(height) => {
+                  followResize();
+                  cardHeight.set(progress.get() > 0.9 ? withSpring(height + 2, RESIZE_SPRING) : height + 2);
+                }}
               />
             </View>
           </Animated.View>

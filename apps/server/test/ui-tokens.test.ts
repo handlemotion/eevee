@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { TASK_PILL, TASK_SHIMMER, UI_COLORS, VOICE_CALL_UI, type UiColors } from '@eevee/shared';
+import { CHAT_MOTION, TASK_PILL, TASK_SHIMMER, UI_COLORS, VOICE_CALL_UI, type UiColors } from '@eevee/shared';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const web = read('../src/client/styles.css');
@@ -66,6 +66,15 @@ test('the task pill and its shimmer match the shared colors', () => {
   assert.ok(shimmer.includes(`background-color:${squash(TASK_SHIMMER.base)};`));
   for (const color of [TASK_SHIMMER.amber, TASK_SHIMMER.pearl, TASK_SHIMMER.cyan]) assert.ok(shimmer.includes(color), color);
   assert.ok(shimmer.includes(`eevee-shimmer-sweep${TASK_SHIMMER.sweepMs / 1000}s`));
+});
+
+test('the typing bubble moves with the chat slide', () => {
+  const css = squash(web);
+  const { slideMs, ease, dotsScale, textScale, textFadeMs, textDelayMs } = CHAT_MOTION;
+  assert.ok(css.includes(squash(`animation: eevee-typing-in ${slideMs}ms cubic-bezier(${ease.join(',')}) backwards;`)));
+  assert.ok(css.includes(`@keyframeseevee-typing-in{from{opacity:0;transform:scale(${dotsScale});}}`));
+  assert.ok(css.includes(`@keyframeseevee-reply-scale{from{transform:scale(${textScale});}}`));
+  assert.ok(css.includes(squash(`eevee-reply-scale ${slideMs}ms cubic-bezier(${ease.join(',')}) backwards, text-in ${textFadeMs}ms ${textDelayMs}ms ease-out backwards;`)));
 });
 
 test('the pill mark has even space around it', () => {

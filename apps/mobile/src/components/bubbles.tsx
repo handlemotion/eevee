@@ -15,11 +15,10 @@ import {
   type ReplyTo,
 } from '@eevee/shared';
 import * as Haptics from 'expo-haptics';
-import { createContext, memo, use, useRef, useState, type ComponentRef } from 'react';
+import { createContext, memo, use, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, useLongPressGesture, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
-  cubicBezier,
   interpolate,
   ReduceMotion,
   useAnimatedStyle,
@@ -30,6 +29,7 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import type { ChatImageAttachment } from '@/api/types';
 import type { AssistantEntry, CallEntry, TimelineRow, UserEntry } from '@/utils/chat-timeline';
+import { dotsEnter, growFromDots, replyTextEnter, rowEnter } from '@/utils/chat-slide';
 import { parseChatText } from '@/utils/chat-text';
 import { shouldCommitSwipeReply, swipeReplyConfig, swipeReplyDrag } from '@/utils/swipe-reply';
 import { fonts, useTheme } from '@/theme';
@@ -51,7 +51,8 @@ export const ReplyThreadContext = createContext<(target: { root: ReplyTo; autoFo
   () => undefined,
 );
 
-const riseIn = { from: { opacity: 0, transform: [{ translateY: 6 }] }, to: { opacity: 1, transform: [{ translateY: 0 }] } };
+/** Rows that already came in: scrolling away and back mounts them again. */
+const entered = new Set<string>();
 /** The web's `eevee-dot-hop`. */
 const dotRest = { opacity: TYPING_DOTS.restOpacity, transform: [{ translateY: 0 }] };
 const dotHop = {
@@ -60,7 +61,6 @@ const dotHop = {
   '50%': dotRest,
   '100%': dotRest,
 };
-const EASE_OUT = cubicBezier(0.23, 1, 0.32, 1);
 const SNAP_BACK = { duration: 360, dampingRatio: 0.85, reduceMotion: ReduceMotion.System } as const;
 
 const triggerSwipeHaptic = () => {
@@ -108,7 +108,10 @@ function sameRow(a: { row: TimelineRow }, b: { row: TimelineRow }): boolean {
 
 /** One row of the conversation. Rows older than `freshAfter` appear without the entrance. */
 export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }: { row: TimelineRow; freshAfter: number }) {
-  const reduced = useReducedMotion();
+  const [entering] = useState(() => row.item.at > freshAfter && !entered.has(row.item.id));
+  useEffect(() => {
+    entered.add(row.item.id);
+  }, [row.item.id]);
   const openThread = use(ReplyThreadContext);
   const { width: windowWidth } = useWindowDimensions();
   const { item } = row;
@@ -124,7 +127,6 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
       </View>
     );
   }
-  const animate = item.at > freshAfter && !reduced;
   const isChatMessage = item.kind === 'user' || item.kind === 'assistant';
   const replyTo = isChatMessage ? item.replyTo : undefined;
   const side: 'left' | 'right' = item.kind === 'user' ? 'right' : 'left';
@@ -144,16 +146,9 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
         : MESSAGE_GAP.newSender;
 
   return (
-    <View>
+    <Animated.View {...(entering ? { entering: rowEnter } : {})}>
       {divider}
-      <Animated.View
-        style={[
-          { marginTop: topGap },
-          animate
-            ? { animationName: riseIn, animationDuration: 220, animationTimingFunction: EASE_OUT, animationFillMode: 'backwards' }
-            : null,
-        ]}
-      >
+      <View style={{ marginTop: topGap }}>
         {join ? <ReplyLead {...join} stem={!elbow} onPress={openExistingThread} /> : null}
 
         {item.kind === 'user' ? (
@@ -173,8 +168,8 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
         {row.threadCount > 0 && openExistingThread ? (
           <ReplyCountLink count={row.threadCount} side={side} onPress={openExistingThread} />
         ) : null}
-      </Animated.View>
-    </View>
+      </View>
+    </Animated.View>
   );
 }, sameRow);
 
@@ -193,28 +188,23 @@ const bubbleText = { fontFamily: fonts.regular, ...MESSAGE_TEXT.phone } as const
 export function MessageBubble({
   entry,
   whole = false,
+  fromDots = false,
   onLongPress,
 }: {
   entry: UserEntry | AssistantEntry;
   /** Keeps a reply in one bubble: a line curving in from the side stops at the widest one. */
   whole?: boolean;
+  /** It takes the place of her typing bubble and grows out of it. */
+  fromDots?: boolean;
   onLongPress?: () => void;
 }) {
   const { colors } = useTheme();
   const mine = entry.kind === 'user';
   const color = mine ? colors.userBubbleText : colors.eeveeBubbleText;
   const parts = mine || whole || entry.streaming ? [entry.text] : splitChatBubbles(entry.text);
-  const bubbles = parts.map((text, i) => (
-    <Pressable
-      key={i}
-      accessible={false}
-      onLongPress={onLongPress}
-      style={[
-        bubble,
-        { flexShrink: 1, backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
-        text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
-      ]}
-    >
+  const bubbles = parts.map((text, i) => {
+    const grows = fromDots && i === 0;
+    const body = (
       <RichText
         blocks={parseChatText(text)}
         style={{ ...bubbleText, color }}
@@ -228,8 +218,32 @@ export function MessageBubble({
         // Always set: without it the text becomes selectable, which fights with the hold.
         onLongPress={onLongPress ?? noop}
       />
-    </Pressable>
-  ));
+    );
+    const shown = (
+      <Pressable
+        key={i}
+        accessible={false}
+        onLongPress={onLongPress}
+        style={[
+          bubble,
+          { flexShrink: 1, backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
+          text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
+        ]}
+      >
+        {grows ? <Animated.View entering={replyTextEnter} style={{ transformOrigin: 'top left' }}>{body}</Animated.View> : body}
+      </Pressable>
+    );
+    if (!grows) return shown;
+    return (
+      <Animated.View
+        key={i}
+        entering={growFromDots}
+        style={{ flexShrink: 1, overflow: 'hidden', borderRadius: MESSAGE_BUBBLE.borderRadius, borderCurve: 'continuous' }}
+      >
+        {shown}
+      </Animated.View>
+    );
+  });
   if (bubbles.length === 1) return bubbles[0];
   return <View style={{ flexShrink: 1, alignItems: 'flex-start', gap: MESSAGE_GAP.sameSender }}>{bubbles}</View>;
 }
@@ -237,7 +251,7 @@ export function MessageBubble({
 function noop() {}
 
 /** Holding a message lifts it out of the chat; swiping Eevee right or your own message left opens the reply thread. */
-function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; elbow: boolean }) {
+function HoldableBubble({ entry, elbow, fromDots = false }: { entry: UserEntry | AssistantEntry; elbow: boolean; fromDots?: boolean }) {
   const mine = entry.kind === 'user';
   const { colors } = useTheme();
   const holdMessage = use(HoldMessageContext);
@@ -348,7 +362,7 @@ function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; e
         <Animated.View style={[{ maxWidth: '86%' }, bubbleMoveStyle]}>
           <GestureDetector gesture={longPress}>
             <View ref={ref} collapsable={false} style={{ opacity: lifted ? 0 : 1 }}>
-              <MessageBubble entry={entry} whole={elbow} />
+              <MessageBubble entry={entry} whole={elbow} fromDots={fromDots} />
             </View>
           </GestureDetector>
         </Animated.View>
@@ -378,7 +392,10 @@ function UserBubble({ entry, elbow }: { entry: UserEntry; elbow: boolean }) {
 
 function AssistantBubble({ entry, elbow }: { entry: AssistantEntry; elbow: boolean }) {
   const { colors } = useTheme();
-  if (entry.streaming && !entry.text) {
+  const typing = Boolean(entry.streaming && !entry.text);
+  const [fromDots, setFromDots] = useState(typing);
+  if (typing && !fromDots) setFromDots(true);
+  if (typing) {
     return (
       <View style={{ flexDirection: 'row' }}>
         <TypingBubble />
@@ -390,7 +407,7 @@ function AssistantBubble({ entry, elbow }: { entry: AssistantEntry; elbow: boole
   const links = entry.links ?? [];
   return (
     <View style={{ alignItems: 'flex-start', gap: 6 }}>
-      {entry.text ? <HoldableBubble entry={entry} elbow={elbow} /> : null}
+      {entry.text ? <HoldableBubble entry={entry} elbow={elbow} fromDots={fromDots} /> : null}
       {entry.images?.length ? (
         <View style={{ width: '100%', flexDirection: 'row' }}>
           <ChatImageAlbum images={entry.images} />
@@ -416,12 +433,14 @@ export function TypingBubble() {
   const { colors } = useTheme();
   const reduced = useReducedMotion();
   return (
-    <View
+    <Animated.View
+      entering={dotsEnter}
       accessible
       accessibilityLabel="Eevee is typing"
       style={[
         bubble,
         {
+          transformOrigin: 'bottom left',
           alignSelf: 'flex-start',
           justifyContent: 'center',
           height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2,
@@ -455,7 +474,7 @@ export function TypingBubble() {
           ]}
         />
       ))}
-    </View>
+    </Animated.View>
   );
 }
 
