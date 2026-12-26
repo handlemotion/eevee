@@ -3,7 +3,10 @@ set -euo pipefail
 
 # Phase 1 (root): ensure mounted /data volume is owned by non-root `eevee`, then drop privileges.
 if [ "$(id -u)" -eq 0 ]; then
-  mkdir -p /data/workspace /data/worker-state /data/task-sessions /data/chrome-config /data/gh
+  mkdir -p \
+    /data/workspace /data/worker-state /data/task-sessions /data/chrome-config /data/gh \
+    /data/local/bin /data/local/npm /data/local/uv/tools /data/local/uv/cache \
+    /data/local/xdg-data /data/local/xdg-cache
   # Remove any stale separate Claude login dirs so auth strictly comes from Eevee Settings.
   rm -rf /data/claude /data/claude.json /root/.claude /root/.claude.json /home/eevee/.claude /home/eevee/.claude.json
   # Disk hygiene: prune orphaned temp dirs and expired paused task sessions (>7 days).
@@ -12,7 +15,7 @@ if [ "$(id -u)" -eq 0 ]; then
   chown -R eevee:eevee /data /home/eevee
   # Leftovers of a crashed X server would pass for a ready one below.
   X_NUM="${EEVEE_DISPLAY:-:99}"
-  rm -f "/tmp/.X11-unix/X${X_NUM#:}" "/tmp/.X${X_NUM#:}-lock"
+  rm -f "/tmp/.X11-unix/X${X_NUM#:}" "/tmp/.X11-unix/X${X_NUM#:}-lock" "/tmp/.X${X_NUM#:}-lock"
 
   # Browser access to the screen over `fly proxy`, started by hand when needed.
   cat <<'VNC' >/usr/local/bin/eevee-start-vnc
@@ -28,7 +31,16 @@ VNC
   exec runuser -u eevee -- env \
     HOME=/home/eevee \
     USER=eevee \
-    PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    PATH="/data/local/bin:/data/local/npm/bin:/home/eevee/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    NPM_CONFIG_PREFIX="/data/local/npm" \
+    UV_TOOL_DIR="/data/local/uv/tools" \
+    UV_TOOL_BIN_DIR="/data/local/bin" \
+    UV_CACHE_DIR="/data/local/uv/cache" \
+    PIP_USER="1" \
+    PYTHONUSERBASE="/data/local" \
+    XDG_DATA_HOME="/data/local/xdg-data" \
+    XDG_CACHE_HOME="/data/local/xdg-cache" \
+    NODE_OPTIONS="--max-old-space-size=3072" \
     EEVEE_SERVER_URL="${EEVEE_SERVER_URL:-https://eevee.work}" \
     EEVEE_TOKEN="${EEVEE_TOKEN:-}" \
     EEVEE_WORKER_NAME="${EEVEE_WORKER_NAME:-$DEFAULT_WORKER_NAME}" \
@@ -58,6 +70,7 @@ link_persist /data/workspace /home/eevee/eevee-workspace
 link_persist /data/worker-state /home/eevee/.eevee-worker
 link_persist /data/chrome-config /home/eevee/.config/google-chrome
 link_persist /data/gh /home/eevee/.config/gh
+link_persist /data/local /home/eevee/.local
 
 DISPLAY_NUM="${EEVEE_DISPLAY:-:99}"
 SCREEN_GEOM="${EEVEE_SCREEN_GEOM:-1440x900x24}"

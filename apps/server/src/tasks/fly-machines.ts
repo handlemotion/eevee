@@ -653,7 +653,7 @@ export class FlyEphemeralClient {
           guest: {
             cpu_kind: 'shared',
             cpus: 1,
-            memory_mb: 2048,
+            memory_mb: 1024,
           },
           restart: {
             policy: 'no',

@@ -1,0 +1,68 @@
+name: "Fly: worker image"
+
+# Verifies the Fly worker Docker image builds (including all prebuilt CLIs and worker dist)
+# on PRs, and deploys the updated image to Fly.io on push to main.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - infra/fly/**
+      - services/vps-worker/**
+      - packages/shared/**
+      - .github/workflows/fly-worker.yml
+  push:
+    branches: [main]
+    paths:
+      - infra/fly/**
+      - services/vps-worker/**
+      - packages/shared/**
+      - .github/workflows/fly-worker.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fly-worker-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Verify Fly worker image
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and verify Docker image
+        run: docker build -f infra/fly/Dockerfile -t eevee-worker:verify .
+
+  deploy:
+    name: Deploy Fly worker image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install flyctl
+        run: |
+          curl -fsSL https://fly.io/install.sh | sh
+          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+
+      - name: Deploy worker image to Fly.io
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_WORKER }}
+        run: |
+          : "${DOPPLER_TOKEN:?Configure DOPPLER_TOKEN_WORKER in the production GitHub environment}"
+          bash apps/server/scripts/secrets/doppler.sh mask
+          FLY_API_TOKEN="$(bash apps/server/scripts/secrets/doppler.sh json | jq -r '.FLY_API_TOKEN // empty')"
+          : "${FLY_API_TOKEN:?FLY_API_TOKEN is missing from Doppler}"
+          export FLY_API_TOKEN
+          flyctl deploy -c infra/fly/fly.toml --dockerfile infra/fly/Dockerfile --remote-only --ha=false .
