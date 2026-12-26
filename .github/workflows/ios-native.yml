@@ -1,0 +1,140 @@
+name: "iPhone: native compile"
+
+# Compiles the iOS app (expo prebuild, then xcodebuild for the simulator, unsigned) when its native side changes:
+# local Expo modules, config plugins, app.json or mobile dependencies. Keeps the built app for 30 days as the
+# `ios-simulator-app-<key>` artifact (scripts/ios-simulator-key.mjs), so `pnpm ios:simulator-app` can embed any
+# checkout's JavaScript on Linux in about a minute without burning EAS cloud builds.
+run-name: ${{ inputs.key && format('iPhone simulator app {0}', inputs.key) || '' }}
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/mobile/modules/**
+      - apps/mobile/plugins/**
+      - apps/mobile/app.json
+      - apps/mobile/package.json
+      - pnpm-lock.yaml
+      - scripts/ios-simulator-key.mjs
+      - .github/workflows/ios-native.yml
+  pull_request:
+    paths:
+      - apps/mobile/modules/**
+      - apps/mobile/plugins/**
+      - apps/mobile/app.json
+      - apps/mobile/package.json
+      - pnpm-lock.yaml
+      - scripts/ios-simulator-key.mjs
+      - .github/workflows/ios-native.yml
+  workflow_dispatch:
+    inputs:
+      key:
+        description: The native key being built (names the run, so another worker finds it)
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ios-native-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Look for a build of this native side
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      built: ${{ steps.key.outputs.built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile --filter @eevee/mobile...
+      - name: Native key
+        id: key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          key="$(node scripts/ios-simulator-key.mjs)"
+          built="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=ios-simulator-app-$key&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id)] | length > 0')"
+          printf 'key=%s\nbuilt=%s\n' "$key" "$built" | tee -a "$GITHUB_OUTPUT"
+
+  compile:
+    name: Compile for the simulator
+    needs: plan
+    if: needs.plan.outputs.built != 'true'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Install
+        run: pnpm install --frozen-lockfile --filter @eevee/mobile...
+
+      - name: Build shared package
+        run: pnpm --filter @eevee/shared build
+
+      - name: Prebuild
+        working-directory: apps/mobile
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Check every local module is linked
+        working-directory: apps/mobile
+        run: |
+          for spec in modules/*/ios/*.podspec; do
+            [[ -e "$spec" ]] || continue
+            pod="$(basename "$spec" .podspec)"
+            grep -q "^  - $pod " ios/Podfile.lock || { echo "$pod is not in ios/Podfile.lock" >&2; exit 1; }
+            echo "$pod linked"
+          done
+
+      - name: Compile
+        working-directory: apps/mobile/ios
+        run: |
+          set -o pipefail
+          workspace="$(ls -d *.xcworkspace | head -1)"
+          scheme="${workspace%.xcworkspace}"
+          xcodebuild -workspace "$workspace" -scheme "$scheme" -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/derived" \
+            ARCHS=arm64 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf GCC_OPTIMIZATION_LEVEL=0 SWIFT_OPTIMIZATION_LEVEL=-Onone \
+            -showBuildTimingSummary build 2>&1 \
+            | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E '(error|fatal error):|BUILD (SUCCEEDED|FAILED)|Eevee(Audio|Blur|PhotoPicker)' || true
+          tail -40 "$RUNNER_TEMP/xcodebuild.log"
+          grep -q 'BUILD SUCCEEDED' "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Pack the app
+        run: |
+          products="$RUNNER_TEMP/derived/Build/Products/Release-iphonesimulator"
+          test -s "$products/Eevee.app/main.jsbundle"
+          tar -czf "$RUNNER_TEMP/Eevee-simulator.tar.gz" -C "$products" Eevee.app
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-simulator-app-${{ needs.plan.outputs.key }}
+          path: ${{ runner.temp }}/Eevee-simulator.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Show the errors in context
+        if: failure()
+        run: grep -n -B 3 -A 8 -E '(error|fatal error):' "$RUNNER_TEMP/xcodebuild.log" | head -400 || true
