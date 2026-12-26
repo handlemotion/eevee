@@ -16,6 +16,7 @@ import {
   listVaultCardSummaries,
   listVaultMetadataForTask,
   openNonCardVaultSecretsForTask,
+  updateVaultItem,
 } from '../src/vault/store.js';
 
 function createFakeD1(): { db: D1Database; raw: DatabaseSync } {
@@ -307,4 +308,20 @@ test('Task re-wake: recent completed tasks expose id for resume_task, continuati
   });
 
   assert.deepEqual(postedIds, ['task-complete:task-cinemex-42', 'task-complete:task-cinemex-42:r1']);
+});
+
+test('a Vault item sealed with a retired key is kept from tasks until it is saved again', async () => {
+  const { db } = createFakeD1();
+  const env = makeEnv(db);
+  const item = await createVaultItem({ ...env, SECRETS_KEK: btoa('r'.repeat(32)) }, 'u-1', {
+    title: 'Cinemex Login',
+    kind: 'login',
+    values: { username: 'a@example.com', password: 'old' },
+  });
+  assert.deepEqual(await listVaultMetadataForTask(env, 'u-1'), []);
+
+  await assert.rejects(updateVaultItem(env, 'u-1', item.id, { values: { password: 'new' } }), /is required/);
+  await updateVaultItem(env, 'u-1', item.id, { values: { username: 'a@example.com', password: 'new' } });
+  assert.equal((await listVaultMetadataForTask(env, 'u-1')).length, 1);
+  assert.equal((await openNonCardVaultSecretsForTask(env, 'u-1')).values.get('cinemex_login_password'), 'new');
 });

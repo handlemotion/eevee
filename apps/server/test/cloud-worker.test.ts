@@ -197,7 +197,7 @@ const OLD_KEK = btoa('o'.repeat(32));
 const NEW_KEK = btoa('n'.repeat(32));
 
 /** An account whose sign-ins were each sealed with the given key, on a server that runs with NEW_KEK. */
-async function envWithSignIns(signIns: Record<string, string>, kek: string | undefined = NEW_KEK): Promise<Env> {
+async function envWithSignIns(signIns: Record<string, string>, opts: { kek?: string; savedAt?: number } = {}) {
   const sealed = new Map<string, string>();
   for (const [name, sealedWith] of Object.entries(signIns)) {
     const sealEnv = { SECRETS_KEK: sealedWith } as Env;
@@ -205,36 +205,42 @@ async function envWithSignIns(signIns: Record<string, string>, kek: string | und
   }
   const DB = {
     prepare: (sql: string) => ({
-      bind: (_userId: string, name?: string) => ({
+      bind: (_userId: string, name?: string, enc?: string, before?: number) => ({
         first: async () =>
           sql.includes('from user_secrets') && name && sealed.has(name) ? { value_enc: sealed.get(name) } : null,
+        run: async () => {
+          assert.match(sql, /^delete from user_secrets/);
+          if (sealed.get(name!) === enc && (opts.savedAt ?? 0) < before!) sealed.delete(name!);
+          return { meta: { changes: 1 } };
+        },
       }),
     }),
   };
-  return { DB, SECRETS_KEK: kek } as unknown as Env;
+  return { env: { DB, SECRETS_KEK: opts.kek ?? NEW_KEK } as unknown as Env, saved: sealed };
 }
 
-test('one sign-in sealed with a lost key does not stop tasks that run on another', async () => {
-  const env = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: NEW_KEK, ANTIGRAVITY_OAUTH_TOKEN: OLD_KEK });
+test('a sign-in sealed with a retired key is disconnected, and tasks run on another', async () => {
+  const { env, saved } = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK, CODEX_AUTH_JSON: NEW_KEK });
   const setup = await getCloudTaskSetup(env, 'u-1');
-  assert.equal(setup.runner, 'claude');
+  assert.equal(setup.runner, 'codex');
   assert.equal(setup.missing, null);
-
-  const fallback = await getCloudTaskSetup(
-    await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK, CODEX_AUTH_JSON: NEW_KEK }),
-    'u-1',
-  );
-  assert.equal(fallback.runner, 'codex');
-  assert.equal(fallback.missing, null);
+  assert.deepEqual([...saved.keys()], ['CODEX_AUTH_JSON']);
 });
 
-test('when the only sign-in cannot be read, the user is asked to connect that one again', async () => {
-  const { missing } = await getCloudTaskSetup(await envWithSignIns({ CODEX_AUTH_JSON: OLD_KEK }), 'u-1');
-  assert.equal(missing?.error, 'codex_not_configured');
-  assert.match(missing?.message ?? '', /OpenAI Codex's saved sign-in no longer works.*connects OpenAI Codex again/);
+test('when the only sign-in was sealed with a retired key, the user is asked to connect', async () => {
+  const { env } = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK });
+  const { missing } = await getCloudTaskSetup(env, 'u-1');
+  assert.equal(missing?.error, 'claude_not_configured');
 });
 
-test('a server without its encryption key still fails loudly instead of blaming the sign-in', async () => {
-  const env = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK }, '');
+test('a server still on the old key does not remove a sign-in that was just saved', async () => {
+  const { env, saved } = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK }, { savedAt: Date.now() });
+  assert.ok((await getCloudTaskSetup(env, 'u-1')).missing);
+  assert.equal(saved.size, 1);
+});
+
+test('a server without its encryption key fails and removes nothing', async () => {
+  const { env, saved } = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK }, { kek: '' });
   await assert.rejects(getCloudTaskSetup(env, 'u-1'), /SECRETS_KEK is not set/);
+  assert.equal(saved.size, 1);
 });

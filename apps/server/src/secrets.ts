@@ -150,34 +150,8 @@ export async function listSecretNames(env: Env, userId: string): Promise<Array<{
   return results.map((r) => ({ name: r.name, updatedAt: r.updated_at }));
 }
 
-export async function getSecret(env: Env, userId: string, name: string): Promise<string | undefined> {
-  const row = await env.DB.prepare('select value_enc from user_secrets where user_id = ? and name = ?')
-    .bind(userId, name)
-    .first<{ value_enc: string }>();
-  return row ? decrypt(await ringFor(env, userId), row.value_enc, aad(userId, name)) : undefined;
-}
-
-/**
- * Reads a saved sign-in that may have been sealed with an encryption key we no longer have. That one comes back
- * as `unreadable` so it cannot take the others down with it; a missing key or a database error still throws.
- */
-export async function readSecret(
-  env: Env,
-  userId: string,
-  name: string,
-): Promise<{ value?: string; unreadable: boolean }> {
-  const row = await env.DB.prepare('select value_enc from user_secrets where user_id = ? and name = ?')
-    .bind(userId, name)
-    .first<{ value_enc: string }>();
-  if (!row) return { unreadable: false };
-  const ring = await ringFor(env, userId);
-  try {
-    return { value: await decrypt(ring, row.value_enc, aad(userId, name)), unreadable: false };
-  } catch {
-    console.error('[secrets] saved secret cannot be decrypted', { name });
-    return { unreadable: true };
-  }
-}
+/** While a new encryption key rolls out, servers still on the old one must not remove what was just saved. */
+export const KEY_ROLLOUT_MS = 10 * 60_000;
 
 export async function getSecretRow(
   env: Env,
@@ -187,7 +161,23 @@ export async function getSecretRow(
   const row = await env.DB.prepare('select value_enc from user_secrets where user_id = ? and name = ?')
     .bind(userId, name)
     .first<{ value_enc: string }>();
-  return row ? { value: await decrypt(await ringFor(env, userId), row.value_enc, aad(userId, name)), enc: row.value_enc } : undefined;
+  if (!row) return undefined;
+  const ring = await ringFor(env, userId);
+  try {
+    return { value: await decrypt(ring, row.value_enc, aad(userId, name)), enc: row.value_enc };
+  } catch {
+    // Sealed before the encryption key was rotated. It can never be read again, so the account is disconnected.
+    console.warn('[secrets] saved secret was sealed with a retired key', { name });
+    await env.DB.prepare('delete from user_secrets where user_id = ? and name = ? and value_enc = ? and updated_at < ?')
+      .bind(userId, name, row.value_enc, Date.now() - KEY_ROLLOUT_MS)
+      .run();
+    return undefined;
+  }
+}
+
+/** The saved value, or undefined when there is none or it was sealed with a retired key. */
+export async function getSecret(env: Env, userId: string, name: string): Promise<string | undefined> {
+  return (await getSecretRow(env, userId, name))?.value;
 }
 
 export async function replaceSecret(

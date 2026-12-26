@@ -6,7 +6,7 @@
 
 import type { Env } from '../env.js';
 import { harvestPeopleFromMcpResult } from '../memory/passive-people.js';
-import { decryptForUser, encryptForUser } from '../secrets.js';
+import { decryptForUser, encryptForUser, KEY_ROLLOUT_MS, SecretsUnavailable } from '../secrets.js';
 import {
   buildAuthHeaders,
   buildMcpServerSlug,
@@ -180,9 +180,25 @@ async function readSecret(env: Env, row: McpConnectionRow): Promise<CloudMcpConn
   try {
     const plain = await decryptForUser(env, row.user_id, secretAad(row.user_id, row.id), row.secret_enc);
     return parseJsonSafe<CloudMcpConnectionSecret>(plain, {});
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SecretsUnavailable)) await disconnectUnreadable(env, row);
     return {};
   }
+}
+
+/** The credential was sealed before the encryption key was rotated: drop it and ask the user to connect again. */
+async function disconnectUnreadable(env: Env, row: McpConnectionRow): Promise<void> {
+  const seenEnc = row.secret_enc;
+  row.secret_enc = null;
+  if (row.auth_mode !== 'none' && row.enabled === 1) {
+    row.state = 'auth_required';
+    row.error = 'Signed out. Sign in again to reconnect.';
+  }
+  await env.DB.prepare(
+    'update mcp_connections set secret_enc = null, state = ?, error = ? where id = ? and user_id = ? and secret_enc = ? and updated_at < ?',
+  )
+    .bind(row.state, row.error, row.id, row.user_id, seenEnc, Date.now() - KEY_ROLLOUT_MS)
+    .run();
 }
 
 async function encryptSecret(
@@ -293,6 +309,8 @@ async function loadUserRows(env: Env, userId: string, opts?: { bypassCache?: boo
   )
     .bind(userId)
     .all<McpConnectionRow>();
+  // Marks connections whose credential cannot be read, so their tools are not offered as working.
+  await Promise.all(results.map((row) => readSecret(env, row)));
   dbCache.set(userId, {
     rows: results,
     expiresAt: now + MCP_HOT_CACHE_TTL_MS,
