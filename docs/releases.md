@@ -43,7 +43,7 @@ Over-the-air updates and TestFlight builds are split across two workflows on Git
 | Change | What happens |
 | --- | --- |
 | JavaScript, styles or images pushed to `main` | `.github/workflows/mobile.yml` publishes an over-the-air update (`eas update`). Phones download it on one launch and run it on the next. |
-| Mobile release PR merged | `.github/workflows/release.yml` calls `.github/workflows/mobile-release.yml`, which builds the `.ipa`, uploads to TestFlight, and records the native fingerprint on `mobile-native-vX.Y.Z`. |
+| Mobile release PR merged | `.github/workflows/release.yml` calls `.github/workflows/mobile-release.yml`, which builds the `.ipa`, uploads to TestFlight, and records the native fingerprint on `mobile-native-vX.Y.Z`. Over-the-air updates are skipped until then, so it ends by publishing whatever merged during the build. |
 | Native code pushed to `main` before a new release | `.github/workflows/mobile.yml` fails and asks you to merge the mobile release PR, because an over-the-air update cannot carry native code. |
 
 To upload another build of an existing version, open **Actions → Mobile release → Run workflow** and enter its `mobile-vX.Y.Z` tag.
