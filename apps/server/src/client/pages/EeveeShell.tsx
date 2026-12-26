@@ -712,7 +712,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     voicePhase: 'idle',
     voiceMuted: false,
   });
-  const [pendingConfirmations, setPendingConfirmations] = useState<ConfirmationRequest[]>([]);
   const [inputRequests, setInputRequests] = useState<InputRequestView[]>([]);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
@@ -1164,9 +1163,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       setAttachments([...d.attachments]);
       setTimeout(() => inputRef.current?.focus(), 20);
     });
-    const offConfirm = bridge.onConfirmation((req) => {
-      setPendingConfirmations((prev) => (prev.some((x) => x.id === req.id) ? prev : [...prev, req]));
-    });
     const offAuth = bridge.onApiKeyChanged(() => {
       refreshBootstrap();
     });
@@ -1183,7 +1179,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       offChat();
       offFocus();
       offDraft();
-      offConfirm();
       offAuth();
       offUpdate?.();
       offOpenSettings?.();
@@ -1675,7 +1670,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     }
   }, [
     conversation,
-    pendingConfirmations,
     inputRequests,
     tasks,
     composerHeight,
@@ -2421,7 +2415,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                   className="mx-auto flex min-h-full w-full max-w-[600px] shrink-0 flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px] md:max-w-[776px] md:px-[112px]"
                 >
                   {conversation.length === 0 &&
-                  pendingConfirmations.length === 0 &&
                   chatPausedTasks.length === 0 ? (
                     <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
                       <MiniOrb size="sm" />
@@ -2596,48 +2589,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                                 onCancel={() => handleCancelTask(task)}
                                 {...(taskHasScreen(task) ? { onView: () => setPreviewTaskId(task.id) } : {})}
                               />
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-
-                      {pendingConfirmations.length > 0 ? (
-                        <div className="mt-1 flex flex-col gap-1">
-                          {pendingConfirmations.map((req) => (
-                            <div key={req.id} className="chat-row flex items-end">
-                              <SmoothHeight
-                                className={`${CHAT_CARD_WIDTH_CLASS} ${CHAT_CARD_SURFACE_CLASS} min-w-0`}
-                              >
-                                <div className="px-3.5 py-3">
-                                  <div className="text-[14px] font-medium leading-[1.3] text-[var(--ink)]">
-                                    {req.summary}
-                                  </div>
-                                  {req.details ? (
-                                    <div className="mt-1 whitespace-pre-wrap text-[12.5px] leading-[1.35] text-[var(--muted)]">
-                                      {req.details}
-                                    </div>
-                                  ) : null}
-                                  <div className="mt-3 flex justify-end gap-2">
-                                    <Button
-                                      onClick={() => {
-                                        setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
-                                        void bridge?.decide(req.id, 'denied');
-                                      }}
-                                    >
-                                      Deny
-                                    </Button>
-                                    <Button
-                                      variant="primary"
-                                      onClick={() => {
-                                        setPendingConfirmations((prev) => prev.filter((x) => x.id !== req.id));
-                                        void bridge?.decide(req.id, 'approved');
-                                      }}
-                                    >
-                                      Approve
-                                    </Button>
-                                  </div>
-                                </div>
-                              </SmoothHeight>
                             </div>
                           ))}
                         </div>

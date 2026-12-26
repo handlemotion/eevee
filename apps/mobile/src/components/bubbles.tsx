@@ -198,7 +198,7 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
       onLongPress={onLongPress}
       style={[
         bubble,
-        { backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
+        { flexShrink: 1, backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
         entry.text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
       ]}
     >

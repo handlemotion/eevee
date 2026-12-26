@@ -10,7 +10,7 @@ import { formatPlanAwarenessContext } from '../billing/context.js';
 import { getBillingSummary } from '../billing/store.js';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
-import { listAvailableInputNames } from '../inputs/store.js';
+import { listAvailableInputNames, listInputRequests } from '../inputs/store.js';
 import { getCloudMcpLiveToolset } from '../mcp/store.js';
 import { buildCrossChannelContinuityContext, formatRelativeAge } from '../memory/continuity.js';
 import { MemoryEngine } from '../memory/engine.js';
@@ -60,6 +60,7 @@ export interface RecentCompletedTaskRow {
 export type CloudMcpToolset = Awaited<ReturnType<typeof getCloudMcpLiveToolset>>;
 export type TaskRuntimeStateMap = Awaited<ReturnType<typeof listTaskRuntimeStatesByTaskIds>>;
 export type AvailableInputList = Awaited<ReturnType<typeof listAvailableInputNames>>;
+export type RecentInputRequestList = Awaited<ReturnType<typeof listInputRequests>>;
 export type VaultItemList = Awaited<ReturnType<typeof listVault>>;
 
 export interface BuildEeveeTurnContextOptions {
@@ -97,6 +98,7 @@ export interface EeveeTurnContext {
   recentCompletedTasks: RecentCompletedTaskRow[];
   runtimeByTask: TaskRuntimeStateMap;
   availableInputs: AvailableInputList;
+  recentInputRequests: RecentInputRequestList;
   vaultItems: VaultItemList;
   billingSummary: BillingSummary | null;
   planAwarenessContext: string;
@@ -140,6 +142,22 @@ export function formatVaultMetadataContext(vaultItems: VaultItemList): string {
     .map((v) => `- ${v.title} (${v.kind}, ref: ${v.name}${v.url ? `, ${v.url}` : ''})`)
     .join('\n');
   return `Saved Vault items available to delegated work (metadata only, never ask the user for these again unless missing):\n${vaultLines}`;
+}
+
+export function formatRecentInputRequestsContext(
+  requests: RecentInputRequestList,
+  nowMs = Date.now(),
+): string {
+  const cutoff = nowMs - 30 * 60_000;
+  const recent = requests.filter((r) => r.status === 'pending' || r.createdAt >= cutoff).slice(0, 5);
+  if (recent.length === 0) return '';
+  const lines = recent.map((r) => {
+    const age = formatRelativeAge(r.createdAt, nowMs);
+    const kind = r.payment ? `payment card (${r.payment.merchant}, ${r.payment.amount})` : `secure input card "${r.title}"`;
+    const fields = r.fields.length > 0 ? ` [${r.fields.map((f) => f.label).join(', ')}]` : '';
+    return `- [${r.status}, id=${r.id}, ${age}] ${kind}${fields}`;
+  });
+  return `Inline cards already shown in chat (internal only — these had no text bubble, so do not duplicate them; if one is pending and the user moved on to a different request, focus on their latest message):\n${lines.join('\n')}`;
 }
 
 export function formatActiveTasksContext(
@@ -387,6 +405,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     { runningTasks, runtimeByTask },
     recentCompletedTasks,
     availableInputs,
+    recentInputRequests,
     vaultItems,
     billingSummary,
     taskSetup,
@@ -419,6 +438,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     runningTasksWithRuntimePromise,
     recentCompletedTasksPromise,
     includeAvailableInputs ? listAvailableInputNames(env, userId).catch(() => []) : Promise.resolve([]),
+    includeAvailableInputs ? listInputRequests(env, userId, { limit: 6 }).catch(() => []) : Promise.resolve([]),
     includeVault ? listVault(env, userId).catch(() => []) : Promise.resolve([]),
     getBillingSummary(env.DB, userId).catch(() => null),
     getCloudTaskSetup(env, userId).catch(() => null),
@@ -450,6 +470,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     recentCompletedTasks,
     runtimeByTask,
     availableInputs,
+    recentInputRequests,
     vaultItems,
     billingSummary,
     planAwarenessContext,

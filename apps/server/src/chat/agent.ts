@@ -118,6 +118,7 @@ import {
   captureObviousEntitiesFromTurn,
   formatActiveTasksContext,
   formatRecentCompletedTasksContext,
+  formatRecentInputRequestsContext,
   formatTvDevicesContext,
   formatVaultMetadataContext,
 } from './turn-context.js';
@@ -374,6 +375,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     recentCompletedTasks,
     runtimeByTask,
     availableInputs,
+    recentInputRequests,
     vaultItems,
     planAwarenessContext,
     taskSetupContext,
@@ -398,6 +400,19 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       break;
     }
   }
+
+  const trailingUserCount = (() => {
+    let count = 0;
+    for (let i = input.messages.length - 1; i >= 0; i -= 1) {
+      const m = input.messages[i]!;
+      if (m.role === 'user') {
+        if (m.text.trim() || (m.attachments?.length ?? 0) > 0) count += 1;
+      } else if (m.text.trim()) {
+        break;
+      }
+    }
+    return count;
+  })();
 
   const recentMessageIdsHint = (() => {
     const withIds = input.messages
@@ -472,8 +487,12 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         ? `Recent message you just sent the user (they are replying directly to this):\n${leadingModelTurns.join('\n')}`
         : '',
       recentMessageIdsHint,
+      formatRecentInputRequestsContext(recentInputRequests),
       formatActiveTasksContext(runningTasks, runtimeByTask),
       formatRecentCompletedTasksContext(recentCompletedTasks),
+      trailingUserCount > 1 && latestUserQuery
+        ? `Important: there are ${trailingUserCount} consecutive user messages at the end of this chat (older ones may have been answered by an inline card or superseded). Focus on the user's LATEST message ("${latestUserQuery.replace(/\s+/g, ' ').slice(0, 180)}") and act on it directly instead of circling back to older topics.`
+        : '',
     ],
   });
 
@@ -493,23 +512,23 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'request_secure_input',
       description:
-        'Show a secure inline form in chat to collect sensitive info (password, login, payment card, API key, or one-time code) without raw values ever entering chat history or model context. Sealed values can then be passed directly into delegate_task. NEVER for things that are not secret (email or phone alone, name, address, CAPTCHA letters): ask for those in a normal message.',
+        'Show a secure inline form in chat to collect sensitive info (password, login, payment card, API key, or one-time code) without raw values ever entering chat history or model context. Sealed values can then be passed directly into delegate_task. STRICT: ONE service per card and ONE specific credential per field — NEVER combine two services in one input (e.g. never "GitHub or Google password" or "Needed to sign in to GitHub and S2"). Always name the single service in title (e.g. "Google"), put the account/email in description (e.g. "jimenezzr.05@gmail.com"), and include the service https:// url on the field so the card renders its real logo. NEVER for things that are not secret (email or phone alone, name, address, CAPTCHA letters): ask for those in a normal message.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
-          title: { type: 'string', description: 'Card heading, 2 to 4 words, e.g. "Google sign-in" or "Billing card".' },
-          description: { type: 'string', description: 'Why it is needed, at most 8 words. Shown on the card.' },
+          title: { type: 'string', description: 'Single service name or card heading, 1 to 3 words, e.g. "Google", "GitHub", or "Billing card". Never combine two services.' },
+          description: { type: 'string', description: 'Specific account/email or short reason (at most 8 words), e.g. "jimenezzr.05@gmail.com".' },
           fields: {
             type: 'array',
-            description: '1 to 8 fields to collect.',
+            description: '1 to 8 fields to collect for this single service.',
             items: {
               type: 'object',
               properties: {
                 name: { type: 'string', description: 'Identifier for {{secret:NAME}}, e.g. google_password.' },
-                label: { type: 'string', description: 'Human label shown on the form.' },
+                label: { type: 'string', description: 'Human label for ONE specific credential, e.g. "Password" (never "GitHub or Google password").' },
                 kind: { type: 'string', enum: ['text', 'email', 'secret', 'otp'] },
-                description: { type: 'string', description: 'Short placeholder hint.' },
-                url: { type: 'string', description: 'Optional https:// URL where the user can find this value.' },
+                description: { type: 'string', description: 'Short placeholder hint for that single service, e.g. "Google password".' },
+                url: { type: 'string', description: 'Service https:// URL (e.g. "https://accounts.google.com") for logo display and link.' },
                 optional: { type: 'boolean' },
               },
               required: ['name', 'label', 'kind'],
@@ -703,18 +722,6 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           taskId: { type: 'string', description: 'Task ID from list_tasks.' },
         },
         required: ['taskId'],
-      }),
-    },
-    {
-      name: 'request_confirmation',
-      description: 'Request explicit human approval before an irreversible action (purchases, sending external messages, deletions).',
-      parameters: toGeminiRestSchema({
-        type: 'object',
-        properties: {
-          summary: { type: 'string', description: 'Short plain-English summary of what requires approval.' },
-          idempotencyKey: { type: 'string', description: 'Unique key for this confirmation.' },
-        },
-        required: ['summary', 'idempotencyKey'],
       }),
     },
     {
@@ -1358,20 +1365,6 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ userId, taskId }),
-        });
-        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-        return { ok: res.ok, ...data };
-      }
-
-      if (name === 'request_confirmation') {
-        const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
-        const idempotencyKey = typeof args.idempotencyKey === 'string' ? args.idempotencyKey.trim() : '';
-        if (!summary || !idempotencyKey) return { error: 'summary and idempotencyKey are required' };
-        const gateStub = env.CONFIRMATIONS.get(env.CONFIRMATIONS.idFromName(`user:${userId}`));
-        const res = await gateStub.fetch('https://confirmation-gate/op', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ op: 'prompt', input: { summary, idempotencyKey } }),
         });
         const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
         return { ok: res.ok, ...data };

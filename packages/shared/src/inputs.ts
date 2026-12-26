@@ -257,6 +257,13 @@ export function plainChatInputReason(title: string, fields: readonly InputField[
   if (!fields.some((f) => f.kind === 'secret' || f.kind === 'otp')) {
     return 'Nothing here is secret (emails, phone numbers, names and addresses are not), so no secure card. Ask for it in one short normal chat message instead. Inside a task: eevee-task pause --message "<your question>".';
   }
+  for (const field of fields) {
+    if (field.kind !== 'secret') continue;
+    const text = `${field.label} ${field.description ?? ''}`.trim();
+    if (/\b[A-Za-z0-9._-]+\s+(?:or|and|\/)\s+[A-Za-z0-9._-]+\s+(?:password|passcode|pin|secret|token|key|login|credential)\b/i.test(text)) {
+      return `Field "${field.label}" asks for two services in one secret input ("${text}"). Ask for ONE specific service per card and one specific credential per field (for example title "Google", description "user@gmail.com", field name "google_password", label "Password", url "https://accounts.google.com").`;
+    }
+  }
   return null;
 }
 

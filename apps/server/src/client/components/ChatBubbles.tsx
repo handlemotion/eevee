@@ -870,7 +870,7 @@ const MESSAGE_ROW_CLASS = 'chat-row md:-mx-24 md:px-24';
 /** Text bubbles stop short of the far side. Attachments do not: like every card, they get the chat's full width. */
 const MESSAGE_MAX_WIDTH_CLASS = 'max-w-[86%] sm:max-w-[80%]';
 const messageBubbleClass = (withAttachments: boolean) =>
-  `${withAttachments ? MESSAGE_MAX_WIDTH_CLASS : 'max-w-full'} break-words`;
+  `${withAttachments ? MESSAGE_MAX_WIDTH_CLASS : 'max-w-full'} min-w-0 [overflow-wrap:anywhere]`;
 const MESSAGE_BUBBLE_STYLE = {
   padding: `${MESSAGE_BUBBLE.paddingY}px ${MESSAGE_BUBBLE.paddingX}px`,
   borderRadius: MESSAGE_BUBBLE.borderRadius,
@@ -985,7 +985,7 @@ function MessageWithTime({
 }) {
   return (
     <div
-      className={`group/message relative flex flex-col ${withAttachments ? 'w-full' : MESSAGE_MAX_WIDTH_CLASS} ${
+      className={`group/message relative flex min-w-0 flex-col ${withAttachments ? 'w-full' : MESSAGE_MAX_WIDTH_CLASS} ${
         side === 'left' ? 'items-start' : 'items-end'
       }`}
     >

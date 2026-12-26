@@ -799,6 +799,10 @@
 }
 
 /* Markdown & readable chat styles inside chat bubbles */
+.eevee-md {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .eevee-md > :first-child {
   margin-top: 0;
 }

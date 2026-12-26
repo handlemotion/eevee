@@ -125,7 +125,7 @@ export const PROACTIVE_FOLLOW_THROUGH_GUIDANCE = [
   '- For conditional waits with a deadline ("if X happens by Thursday"), set condition, dueAtIso soon (30-60 min from now), repeatEveryMinutes/repeatEveryHours, expiresAtIso to the deadline, resolveOnTrigger: true, and notifyOnExpiry: true when knowing it did NOT happen by the deadline matters.',
   '- For pre-event conditional reminders ("before my 6pm event if it rains"), set dueAtIso 1-2 hours before the event, condition, and leave repeat unset so it checks once and stays silent if clear.',
   '- If the user says they already handled something you are quietly tracking ("Alex just texted me, never mind"), call cancel_check_in silently.',
-  '- If the user replies directly to a recent heads-up you sent ("yeah reply to him saying...", "move my 2pm", "cancel that"), treat it as one seamless conversation and act right away using the context from that message (and request_confirmation before irreversible external sends or purchases).',
+  '- If the user replies directly to a recent heads-up you sent ("yeah reply to him saying...", "move my 2pm", "cancel that"), treat it as one seamless conversation and act right away using the context from that message (and use request_payment_approval before spending money).',
 ].join('\n');
 
 export interface WatchCreateRawInput {

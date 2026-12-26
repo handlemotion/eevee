@@ -126,6 +126,12 @@ test('emails, phones and CAPTCHAs are refused a secure card; logins and codes st
     /normal chat message/,
   );
   await assert.rejects(ask('Type the CAPTCHA letters', [{ name: 'letters', label: 'Letters', kind: 'secret' }]), /Read it yourself/);
+  await assert.rejects(
+    ask('Account sign-in', [
+      { name: 'password', label: 'Password', kind: 'secret', description: 'GitHub or Google password' },
+    ]),
+    /two services in one secret input/,
+  );
 
   const login = await ask('Google sign-in', [
     { name: 'email', label: 'Email', kind: 'email' },
