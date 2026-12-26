@@ -67,7 +67,7 @@
     --user-avatar-bg: #ffffff;
     --user-bubble: #ffffff;
     --user-bubble-fg: #141416;
-    --dork-bubble: rgba(20, 20, 24, 0.075);
+    --dork-bubble: rgba(20, 20, 24, 0.045);
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
     --frosted-bg: var(--composer-bg);
@@ -104,7 +104,7 @@
   --user-avatar-bg: #ffffff;
   --user-bubble: #ffffff;
   --user-bubble-fg: #141416;
-  --dork-bubble: rgba(20, 20, 24, 0.075);
+  --dork-bubble: rgba(20, 20, 24, 0.045);
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
   --frosted-bg: var(--composer-bg);
