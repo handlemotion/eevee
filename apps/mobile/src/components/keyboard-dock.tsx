@@ -127,7 +127,9 @@ export function useKeyboardDock(rest: number, options?: { listenPhotoTray?: bool
     const tH = Math.max(0, trayHeight.get());
     const p = dockProgress.get();
     const offset = interpolate(p, [0, 1], [0, rest], Extrapolation.CLAMP);
-    const h = Math.max(kbH, tH);
+    // During a tray -> keyboard handoff only the glided tray height drives the lift, so a keyboard that
+    // reports its full height at once can never make the composer jump.
+    const h = handoffHold.get() > 0 ? tH : Math.max(kbH, tH);
     return Math.max(0, h - offset);
   }, [rest]);
 
