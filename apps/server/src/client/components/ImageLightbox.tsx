@@ -135,7 +135,7 @@ function ThumbnailColumn({
             index={i}
             data-thumb={i}
             aria-label={image.alt}
-            className="relative block size-14 shrink-0 cursor-pointer rounded-[10px] bg-[var(--dork-bubble)] p-0 outline-none before:pointer-events-none before:absolute before:-inset-1 before:rounded-[13px] before:border-2 before:border-transparent focus-visible:outline-2 focus-visible:outline-[var(--link)] data-active:before:border-[var(--ink)]"
+            className="relative block size-14 shrink-0 cursor-pointer rounded-[10px] bg-[var(--surface-muted)] p-0 outline-none before:pointer-events-none before:absolute before:-inset-1 before:rounded-[13px] before:border-2 before:border-transparent focus-visible:outline-2 focus-visible:outline-[var(--link)] data-active:before:border-[var(--ink)]"
           >
             <img
               src={image.thumb ?? image.src}

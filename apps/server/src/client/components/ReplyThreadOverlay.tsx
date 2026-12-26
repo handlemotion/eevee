@@ -279,7 +279,7 @@ export function ReplyThreadOverlay({
                   {entry.kind === 'assistant' && entry.streaming && !entry.text ? (
                     <div
                       style={BUBBLE_STYLE}
-                      className="bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]"
+                      className="border border-[var(--dork-bubble-border)] bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]"
                     >
                       <TypingDots />
                     </div>
@@ -290,7 +290,7 @@ export function ReplyThreadOverlay({
                       className={`max-w-[86%] break-words sm:max-w-[80%] ${
                         mine
                           ? 'whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]'
-                          : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
+                          : 'border border-[var(--dork-bubble-border)] bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
                       }`}
                     >
                       {mine ? (

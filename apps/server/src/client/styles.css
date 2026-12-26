@@ -20,6 +20,7 @@
   --btn-prominent-hover: rgba(255, 255, 255, 0.24);
   --input-bg: rgba(255, 255, 255, 0.08);
   --surface-elevated: #2c2c2e;
+  --surface-muted: #2d2d32;
   --surface-ring: rgba(255, 255, 255, 0.11);
   --surface-shadow:
     0 0 0 1px var(--surface-ring),
@@ -63,11 +64,13 @@
   --composer-border: rgba(255, 255, 255, 0.09);
   --composer-border-focus: rgba(255, 255, 255, 0.18);
   --user-avatar-bg: rgba(255, 255, 255, 0.11);
-  --user-bubble: #0a84ff;
-  --user-bubble-fg: #ffffff;
-  --dork-bubble: #2d2d32;
+  --user-bubble: #2d2d32;
+  --user-bubble-fg: rgba(255, 255, 255, 0.92);
+  --dork-bubble: #232327;
+  --dork-bubble-border: rgba(255, 255, 255, 0.09);
   --dork-bubble-fg: rgba(255, 255, 255, 0.92);
   --error-bubble-bg: rgba(255, 69, 58, 0.14);
+  --receipt-read: #0a84ff;
   --send-bg: #f4f4f5;
   --send-fg: #141416;
   --send-hover: #e4e4e7;
@@ -101,6 +104,7 @@
     --btn-prominent-hover: rgba(0, 0, 0, 0.15);
     --input-bg: rgba(0, 0, 0, 0.055);
     --surface-elevated: #ffffff;
+    --surface-muted: #f2f2f4;
     --surface-ring: rgba(0, 0, 0, 0.09);
     --surface-shadow:
       0 0 0 1px var(--surface-ring),
@@ -141,11 +145,13 @@
     --composer-border: rgba(0, 0, 0, 0.09);
     --composer-border-focus: rgba(0, 0, 0, 0.18);
     --user-avatar-bg: #e3e3e3;
-    --user-bubble: #0a84ff;
-    --user-bubble-fg: #ffffff;
-    --dork-bubble: #f2f2f4;
+    --user-bubble: #f2f2f4;
+    --user-bubble-fg: #141416;
+    --dork-bubble: #ffffff;
+    --dork-bubble-border: rgba(0, 0, 0, 0.08);
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
+    --receipt-read: #0a84ff;
     --send-bg: #1c1c1e;
     --send-fg: #ffffff;
     --send-hover: #2f2f32;
@@ -177,6 +183,7 @@
   --btn-prominent-hover: rgba(0, 0, 0, 0.15);
   --input-bg: rgba(0, 0, 0, 0.055);
   --surface-elevated: #ffffff;
+  --surface-muted: #f2f2f4;
   --surface-ring: rgba(0, 0, 0, 0.09);
   --surface-shadow:
     0 0 0 1px var(--surface-ring),
@@ -217,11 +224,13 @@
   --composer-border: rgba(0, 0, 0, 0.09);
   --composer-border-focus: rgba(0, 0, 0, 0.18);
   --user-avatar-bg: #e3e3e3;
-  --user-bubble: #0a84ff;
-  --user-bubble-fg: #ffffff;
-  --dork-bubble: #f2f2f4;
+  --user-bubble: #f2f2f4;
+  --user-bubble-fg: #141416;
+  --dork-bubble: #ffffff;
+  --dork-bubble-border: rgba(0, 0, 0, 0.08);
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
+  --receipt-read: #0a84ff;
   --send-bg: #1c1c1e;
   --send-fg: #ffffff;
   --send-hover: #2f2f32;
@@ -924,7 +933,7 @@
 .eevee-md th {
   font-weight: 600;
   color: var(--muted);
-  background: var(--dork-bubble);
+  background: var(--surface-muted);
   font-size: 12px;
 }
 .eevee-md tbody tr:last-child td {

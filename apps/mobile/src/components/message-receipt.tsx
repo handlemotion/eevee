@@ -45,7 +45,7 @@ export function MessageReceipt({ phase }: { phase: ReceiptPhase }) {
               {label}
             </Txt>
             {label === 'Read' ? (
-              <DoubleCheckIcon size={RECEIPT.icon} color={colors.userBubble} />
+              <DoubleCheckIcon size={RECEIPT.icon} color={colors.receiptRead} />
             ) : label === 'Sent' ? (
               <CheckIcon size={RECEIPT.icon} color={colors.muted} />
             ) : (

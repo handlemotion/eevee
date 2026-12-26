@@ -39,7 +39,7 @@ export function MessageReceipt({ phase }: { phase: ReceiptPhase }) {
           >
             {label}
             {label === 'Read' ? (
-              <IconDoubleCheckmark2Small size={RECEIPT.icon} aria-hidden="true" className="text-[var(--user-bubble)]" />
+              <IconDoubleCheckmark2Small size={RECEIPT.icon} aria-hidden="true" className="text-[var(--receipt-read)]" />
             ) : label === 'Sent' ? (
               <IconCheckmark2Small size={RECEIPT.icon} aria-hidden="true" />
             ) : (

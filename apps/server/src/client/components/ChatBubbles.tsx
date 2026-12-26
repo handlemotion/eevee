@@ -71,7 +71,7 @@ function isSafeImageSrc(src: string | undefined): src is string {
 
 /** An image fills its frame, which is as wide as a chat card, and shows its top when it is too tall. */
 const CHAT_IMAGE_FRAME_CLASS =
-  'block w-full cursor-zoom-in overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--dork-bubble)] p-0 text-left transition-opacity hover:opacity-95';
+  'block w-full cursor-zoom-in overflow-hidden rounded-[24px] border border-[var(--card-border)] bg-[var(--surface-muted)] p-0 text-left transition-opacity hover:opacity-95';
 const CHAT_IMAGE_CLASS = 'block w-full object-cover object-top';
 const CHAT_IMAGE_STYLE = { maxHeight: CHAT_IMAGE_MAX_HEIGHT };
 
@@ -148,7 +148,7 @@ function SyncedImages({ images }: { images: ChatImageAttachment[] }) {
         <div
           key={image.id}
           aria-label={image.title || 'Loading image'}
-          className={`${shape} animate-pulse rounded-[24px] bg-[var(--dork-bubble)] ${album ? '' : 'aspect-[16/10]'}`}
+          className={`${shape} animate-pulse rounded-[24px] bg-[var(--surface-muted)] ${album ? '' : 'aspect-[16/10]'}`}
         />
       );
     }
@@ -1180,7 +1180,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   const bubbleClass = `${messageBubbleClass(cardFirst)} ${
     entry.error
       ? 'bg-[var(--error-bubble-bg)] text-[var(--err)]'
-      : 'bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
+      : 'border border-[var(--dork-bubble-border)] bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]'
   }`;
 
   const body = entry.error ? (

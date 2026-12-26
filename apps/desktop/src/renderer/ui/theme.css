@@ -26,10 +26,11 @@
   --composer-border-focus: rgba(255, 255, 255, 0.18);
   --user-avatar-bg: rgba(255, 255, 255, 0.11);
 
-  /* Flat basic message fills (no drop shadows, no borders) */
-  --user-bubble: #0a84ff;
-  --user-bubble-fg: #ffffff;
-  --dork-bubble: #2d2d32;
+  /* Message bubble fills and border */
+  --user-bubble: #2d2d32;
+  --user-bubble-fg: rgba(255, 255, 255, 0.92);
+  --dork-bubble: #232327;
+  --dork-bubble-border: rgba(255, 255, 255, 0.09);
   --dork-bubble-fg: rgba(255, 255, 255, 0.92);
   --error-bubble-bg: rgba(255, 69, 58, 0.14);
 
@@ -65,9 +66,10 @@
     --composer-border: rgba(0, 0, 0, 0.09);
     --composer-border-focus: rgba(0, 0, 0, 0.18);
     --user-avatar-bg: #e3e3e3;
-    --user-bubble: #0a84ff;
-    --user-bubble-fg: #ffffff;
-    --dork-bubble: #f2f2f4;
+    --user-bubble: #f2f2f4;
+    --user-bubble-fg: #141416;
+    --dork-bubble: #ffffff;
+    --dork-bubble-border: rgba(0, 0, 0, 0.08);
     --dork-bubble-fg: #141416;
     --error-bubble-bg: #fff0f0;
     --frosted-bg: var(--composer-bg);
@@ -101,9 +103,10 @@
   --composer-border: rgba(0, 0, 0, 0.09);
   --composer-border-focus: rgba(0, 0, 0, 0.18);
   --user-avatar-bg: #e3e3e3;
-  --user-bubble: #0a84ff;
-  --user-bubble-fg: #ffffff;
-  --dork-bubble: #f2f2f4;
+  --user-bubble: #f2f2f4;
+  --user-bubble-fg: #141416;
+  --dork-bubble: #ffffff;
+  --dork-bubble-border: rgba(0, 0, 0, 0.08);
   --dork-bubble-fg: #141416;
   --error-bubble-bg: #fff0f0;
   --frosted-bg: var(--composer-bg);

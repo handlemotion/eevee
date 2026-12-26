@@ -199,14 +199,20 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
       onLongPress={onLongPress}
       style={[
         bubble,
-        { flexShrink: 1, backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
+        mine
+          ? { flexShrink: 1, backgroundColor: colors.userBubble }
+          : {
+              flexShrink: 1,
+              backgroundColor: colors.eeveeBubble,
+              borderWidth: 1,
+              borderColor: colors.eeveeBubbleBorder,
+            },
         entry.text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
       ]}
     >
       <RichText
         blocks={parseChatText(entry.text)}
         style={{ ...bubbleText, color }}
-        {...(mine ? { linkColor: color, leadColor: color, markerColor: 'rgba(255,255,255,0.78)' } : {})}
         // Always set: without it the text becomes selectable, which fights with the hold.
         onLongPress={onLongPress ?? noop}
       />
@@ -400,7 +406,17 @@ export function TypingBubble() {
       accessibilityLabel="Eevee is typing"
       style={[
         bubble,
-        { alignSelf: 'flex-start', justifyContent: 'center', height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2, flexDirection: 'row', alignItems: 'center', gap: TYPING_DOTS.gap, backgroundColor: colors.eeveeBubble },
+        {
+          alignSelf: 'flex-start',
+          justifyContent: 'center',
+          height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2 + 2,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: TYPING_DOTS.gap,
+          backgroundColor: colors.eeveeBubble,
+          borderWidth: 1,
+          borderColor: colors.eeveeBubbleBorder,
+        },
       ]}
     >
       {[0, 1, 2].map((i) => (

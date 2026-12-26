@@ -66,7 +66,7 @@ export function MarkdownFileCard({
       </span>
       {content === null || html ? (
         <div
-          className="mt-2 bg-[var(--dork-bubble)] text-[var(--dork-bubble-fg)]"
+          className="mt-2 bg-[var(--surface-muted)] text-[var(--dork-bubble-fg)]"
           style={{ borderRadius: MARKDOWN_CARD.previewRadius }}
         >
           <div
