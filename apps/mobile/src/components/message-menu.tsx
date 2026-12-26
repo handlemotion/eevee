@@ -23,6 +23,8 @@ import { Txt } from './kit';
 
 export interface HeldMessage {
   entry: UserEntry | AssistantEntry;
+  /** Shown as one bubble in the chat, so its copy is too. */
+  whole?: boolean;
   /** Where the bubble is on screen. */
   frame: { x: number; y: number; width: number; height: number };
   /** Puts the bubble back in the chat. */

@@ -7,7 +7,14 @@
  * via `chat.upsert` WebSocket) so the user immediately sees the answer in chat.
  */
 
-import { isMarkdownFile, LIVE_INTERACTIONS_API_BASE, stripChatMarkdown } from '@eevee/shared';
+import {
+  dropCannedLines,
+  EEVEE_CHARACTER,
+  EEVEE_TEXTING_RULES,
+  isMarkdownFile,
+  LIVE_INTERACTIONS_API_BASE,
+  stripChatMarkdown,
+} from '@eevee/shared';
 import { LIGHT_UTILITY_MODEL, standardAgentModel } from '../chat/constants.js';
 import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from '../telemetry/llm-usage.js';
 import { resolveEdgeGeminiModel, type ThinkingLevel } from '../chat/edge-chat.js';
@@ -177,13 +184,13 @@ export function formatTaskCompletionFallback(input: {
   }
   const raw = (input.result || input.stdout || '').trim();
   if (!raw) {
-    return 'finished checking that, let me know if you want me to dig deeper.';
+    return 'done with that one, nothing much to report';
   }
   const cleaned = stripChatMarkdown(flattenMarkdownTables(raw), { preserveLinks: true })
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   if (!cleaned) {
-    return 'finished checking that, let me know if you want me to dig deeper.';
+    return 'done with that one, nothing much to report';
   }
   if (cleaned.length <= MAX_FALLBACK_CHARS) return cleaned;
   return `${cleaned.slice(0, MAX_FALLBACK_CHARS - 1).trimEnd()}…`;
@@ -248,7 +255,9 @@ function buildCompletionPrompts(input: {
   ].map((label, i) => `${i + 1}. ${label}`);
   const systemInstruction = [
     'You are Eevee texting the user back in chat after finishing some work behind the scenes.',
-    'Write like a sharp, casual personal assistant sending a quick text, NEVER a verbose report or agent summary.',
+    EEVEE_CHARACTER,
+    EEVEE_TEXTING_RULES,
+    'This is a quick text with the result, NEVER a verbose report or agent summary.',
     'Match the user\'s language and vibe from the recent conversation (e.g. casual lowercase English or Spanish).',
     'STRICT RULES:',
     hasImages
@@ -402,7 +411,7 @@ export async function reportTaskCompletionToChat(
     const paid = parsePaymentOutcome(raw);
     const { text: withoutSend, ...picked } = parseAttachmentChoice(paid.text);
     const { text: withoutLinks, links: directiveLinks } = parseLinkDirectives(withoutSend);
-    const cleaned = stripChatMarkdown(flattenMarkdownTables(withoutLinks), { preserveLinks: true }).trim();
+    const cleaned = dropCannedLines(stripChatMarkdown(flattenMarkdownTables(withoutLinks), { preserveLinks: true })).trim();
     if (cleaned || directiveLinks.length > 0) {
       choice = picked;
       parsedLinks = directiveLinks;

@@ -346,7 +346,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
           onClosing={() => setBackdropActive(false)}
           onClose={closeMenu}
         >
-          <MessageBubble entry={held.entry} />
+          <MessageBubble entry={held.entry} whole={held.whole} />
         </MessageMenu>
       ) : null}
 

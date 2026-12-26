@@ -20,7 +20,7 @@
  *   staying completely silent (`[NO_REPLY]`) whenever nothing warrants interrupting.
  */
 
-import { EEVEE_CORE_STYLE_RULES, stripChatMarkdown } from '@eevee/shared';
+import { EEVEE_CORE_STYLE_RULES, EEVEE_TEXTING_RULES, stripChatMarkdown } from '@eevee/shared';
 import { isNoReplySentinel, NO_REPLY_SENTINEL } from '../chat/constants.js';
 import type { CloudMcpDiscoveredTool } from '../mcp/types.js';
 import {
@@ -778,6 +778,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
         ? [
             'You are Eevee, sending a reminder the user asked you to deliver right now.',
             EEVEE_CORE_STYLE_RULES,
+            EEVEE_TEXTING_RULES,
             'Rules (strict):',
             '- Check the recent conversation first: if the user already handled, cancelled, or just resolved this in chat, call resolve_watch and reply with exactly [NO_REPLY].',
             '- Otherwise write a natural, concise 1 to 2 line plain-text message in your own voice, like a sharp friend texting (e.g. "heads up, your Crossway clients meeting starts in 15 min").',
@@ -789,6 +790,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
         : [
             'You are Eevee, quietly following up on something the user asked you to keep an eye on.',
             EEVEE_CORE_STYLE_RULES,
+            EEVEE_TEXTING_RULES,
             'Rules (strict):',
             '- Use web_search, ambient weather context, and any connected read-only MCP tools to verify the current status.',
             '- Check the recent conversation first: if the user already handled, replied to, or cancelled this in chat, call resolve_watch and reply with exactly [NO_REPLY].',
@@ -1323,6 +1325,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
           systemInstruction: [
             'You are Eevee, texting the user proactively about something important you just noticed.',
             EEVEE_CORE_STYLE_RULES,
+            EEVEE_TEXTING_RULES,
             'Rules (strict):',
             '- Read-only verification first: use your connected read-only tools when helpful to double-check dates, conflicts, full email/thread details, weather, or deadlines before messaging.',
             '- Check the recent conversation and recent messages you already sent: if checking reveals this is a false alarm, already handled by the user, or already flagged with no material change, reply with exactly [NO_REPLY] (and call resolve_watch if an approaching deadline is already handled).',
@@ -1445,6 +1448,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
             ? 'You are Eevee, doing a quiet morning glance across the user\'s day.'
             : 'You are Eevee, doing a quiet evening glance at tomorrow and any unresolved open loops from today.',
           EEVEE_CORE_STYLE_RULES,
+          EEVEE_TEXTING_RULES,
           'Rules (strict):',
           '- Use connected read-only tools (calendar, email, tasks/issues) and ambient weather context to check if anything genuinely warrants a quick heads-up.',
           '- DEFAULT TO [NO_REPLY]. Stay completely silent if the schedule is light/routine, there are no urgent messages or conflicts, weather does not disrupt plans, and nothing needs prep.',

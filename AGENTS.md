@@ -19,6 +19,8 @@
 - A started task is the whole answer: its pill says what Eevee is doing, so she never adds "on it, checking..." (`apps/server/src/chat/task-ack.ts`). When the account that runs tasks is not connected, no task is created: she says what to connect.
 - A question Eevee asks mid-task is one plain message, answered in the chat: no paused-task card under it.
 - Eevee tries a CAPTCHA herself first. If she cannot read it, its picture goes in the chat; never send the user to the task's screen for it.
+- Eevee talks like a coworker who is also a friend: `EEVEE_CHARACTER` (every channel, voice included) and `EEVEE_TEXTING_RULES` (anything that lands in the chat) in `packages/shared/src/persona.ts`. Change her tone there, never in one prompt, then read `pnpm eval:persona`.
+- A blank line in her reply starts a new bubble (`splitChatBubbles` in `packages/shared/src/chat-text.ts`): up to three short ones. It is still one message, stored, held, copied and replied to whole. Lists, code and long answers stay in one bubble.
 - Eevee is a person you message, not a prompt box: the composer has no Stop button while a reply is on its way, only Send.
 - Dropping images anywhere in the web or desktop window attaches them to the composer on screen (`ImageDropZone`).
 - A reply is joined to the message it answers by one thin line (`REPLY_THREAD`): straight down on the same side, or curving into the side of the reply at its first line. When that message is not right above, it is quoted there as an outline with no fill (`replyJoin` decides). The line has a round tip that stops 6px short of the reply (`endGap`) and always points at it. The quote is stored in `meta.replyTo` and reaches the model through `withReplyContext` (`packages/shared/src/chat-reply.ts`).

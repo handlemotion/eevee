@@ -10,7 +10,7 @@
  * - Streams plain-text deltas over SSE when `onTextDelta` is supplied
  */
 
-import { LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
+import { EEVEE_CHARACTER, EEVEE_TEXTING_RULES, LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
 import {
   DEFAULT_EDGE_CHAT_MODEL,
   DEFAULT_EDGE_THINKING_LEVEL,
@@ -26,6 +26,9 @@ import {
   logLlmUsage,
   type LlmUsageMetrics,
 } from '../telemetry/llm-usage.js';
+
+/** What a retry falls back to when the full prompt was refused: still Eevee, with none of the tool rules. */
+const MINIMAL_CHAT_INSTRUCTION = `You are Eevee, texting the user 1-on-1. ${EEVEE_CHARACTER} ${EEVEE_TEXTING_RULES} Plain text only.`;
 
 export type ThinkingLevel = 'low' | 'medium' | 'high';
 
@@ -451,7 +454,7 @@ function buildBlockRecoveryStages(
       stage: 'minimal_system_latest_turn',
       contents: [lastUser],
       systemInstruction:
-        'You are Eevee, a concise, casual, helpful personal assistant texting 1-on-1. Reply in plain text only, 1 to 2 short lines.',
+        MINIMAL_CHAT_INSTRUCTION,
       dropTools: true,
     });
   }
@@ -1065,7 +1068,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
             // Helium thinks at `high` when no level is sent.
             ...(fallbackModel === DEFAULT_EDGE_CHAT_MODEL ? { thinkingLevel: 'low' as const } : {}),
             systemInstruction: firstBlock
-              ? 'You are Eevee, a concise, casual, helpful personal assistant texting 1-on-1. Reply in plain text only, 1 to 2 short lines.'
+              ? MINIMAL_CHAT_INSTRUCTION
               : input.systemInstruction,
             contents: fallbackContents,
             tools: dropToolsForRetry || firstBlock ? undefined : tools,
