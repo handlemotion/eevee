@@ -16,7 +16,7 @@ Expo ships breaking changes every SDK release. APIs you remember are likely rena
 
 ## Expo Services
 
-- Use Expo Build (`eas build`, formerly EAS Build) to build and sign the app in the cloud without local Xcode or Android Studio.
+- For iPhone simulator verification on Linux Dorks workers, never use EAS cloud builds or skip simulator screenshots for lack of an EAS simulator profile: run `pnpm ios:simulator-app` (fast ~1m local JS bundle into the cached native simulator `.app` from `.github/workflows/ios-native.yml`) or call `simulator_build` directly on Run Cloud, then install and screenshot with `simulator_lease` / `simulator_install` / `simulator_screenshot` / `screenshot_share` / `simulator_release`.
 - Use Expo Submit (`eas submit`, formerly EAS Submit) to submit builds to the app stores.
 - Use Expo Update (`eas update`, formerly EAS Update) to ship over-the-air updates.
 

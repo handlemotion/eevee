@@ -40,6 +40,11 @@
 - Hover does not exist on iPhone: give anything behind hover a touch equivalent.
 - iPhone changes reach installed apps over the air on merge, unless they change native code (a new native library, `app.json`, `apps/mobile/modules`). Then merge the mobile release PR (`release-please`) to ship a new TestFlight build.
 
+## iPhone Simulator Verification (Linux Workers)
+- On a Linux Dorks worker, always verify iPhone UI changes on a hosted iOS simulator (`simulator_build`, `simulator_lease`, `simulator_install`, `simulator_screenshot`, `simulator_use`, `simulator_release`). Never skip simulator screenshots because there is no EAS simulator profile, and never spend EAS cloud builds.
+- Fast path (~1 min, uncommitted JS edits included): run `pnpm ios:simulator-app` to embed this checkout's JavaScript into the cached native `Eevee.app` built by `.github/workflows/ios-native.yml`, then `simulator_lease` and `simulator_install` with the printed path.
+- If no cached CI artifact exists yet for this native fingerprint (or `pnpm ios:simulator-app` exits 75), either call `simulator_build` directly on Run Cloud (free remote Xcode build + fast JS rebundles — then pass its `assetId` to `simulator_lease`) or wait for the started `ios-native.yml` run with `run_wait`. Share screenshots with `screenshot_share` and call `simulator_release` as soon as you are done.
+
 ## Previews: Always Share A Signed-In Link
 - The user opens previews in their own browser and cannot see this box's logs or inbox. Never share a bare preview URL that lands on the sign-in page.
 - `pnpm dev` in `apps/server` (the `server` service, port 5173) builds `@eevee/shared`, applies D1 migrations to the local database, and enables dev-only auth. Production builds compile all of it out (`IS_LOCAL_DEV` in `src/dev/local-dev.ts` becomes `false`).
