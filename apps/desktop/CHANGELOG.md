@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.2](https://github.com/handlemotion/eevee/compare/desktop-v0.18.1...desktop-v0.18.2) (2026-12-26)
+
+
+### Fixes
+
+* **chat,desktop:** keep reply thread bubble fills during transition and size window to 85% ([#167](https://github.com/handlemotion/eevee/issues/167)) ([f227101](https://github.com/handlemotion/eevee/commit/f2271014c092bc3f7ed4c465f3223f08b5d49977))
+
 ## [0.18.1](https://github.com/handlemotion/eevee/compare/desktop-v0.18.0...desktop-v0.18.1) (2026-12-26)
 
 
