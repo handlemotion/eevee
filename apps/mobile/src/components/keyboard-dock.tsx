@@ -1,4 +1,4 @@
-import { chatBackdropGradient, chatBackdropRgb } from '@eevee/shared';
+import { chatBackdropRgb } from '@eevee/shared';
 import {
   createContext,
   useCallback,
@@ -32,10 +32,8 @@ import { TopEdgeBlur } from '../../modules/eevee-blur';
 /** Matches UIKit's native iOS keyboard animation curve (`UIView.AnimationOptions.curveKeyboard`). */
 export const IOS_KEYBOARD_EASING = Easing.bezier(0.38, 0.7, 0.125, 1);
 
-/** How far above the composer the bottom veil starts feathering in. */
-const BOTTOM_FADE_ABOVE = 16;
-/** Height of the feathered top ramp before the veil reaches opaque background fill. */
-const BOTTOM_FADE_RAMP = 50;
+/** How far above the composer the bottom progressive blur and fade extend. */
+const BOTTOM_FADE_ABOVE = 24;
 
 const KeyboardOpenContext = createContext(false);
 const DockProgressContext = createContext<SharedValue<number> | null>(null);
@@ -293,7 +291,11 @@ export function KeyboardDock({
   return (
     <Animated.View style={[StyleSheet.absoluteFill, controller.dockLiftStyle]} pointerEvents="box-none">
       <View style={s.dockColumn} pointerEvents="box-none">
-        {above}
+        {above ? (
+          <View pointerEvents="box-none" style={s.dockAbove}>
+            {above}
+          </View>
+        ) : null}
         <KeyboardOpenScope
           listeners={controller.dockOpenListeners}
           onDismiss={controller.dismiss}
@@ -361,57 +363,39 @@ function KeyboardOpenScope({
 }
 
 /**
- * Soft bottom fade veil anchored to the composer's top edge inside the dock container.
- * Uses a multi-stop gradient (never a hard cut line) that rides in lockstep with the composer
- * and reaches opaque background fill behind the lower composer area.
+ * Progressive blur and fade anchored to the composer inside the dock container, matching TopFade.
+ * Uses the same rotated native TopEdgeBlur and gradient curve, sampling the chat backdrop at each
+ * stop so it melts seamlessly into the orb-colored background with zero banding.
  */
 export function BottomFade({ lift = 0 }: { lift?: number }) {
   const { scheme } = useTheme();
   const { height: windowHeight } = useWindowDimensions();
   const [height, setHeight] = useState(120);
-  // Each step takes the backdrop's own color at its height, so the fade leaves no band over it.
-  const tint = (opacity: number, down: number) =>
-    `rgba(${chatBackdropRgb(scheme, 1 - (height - down * rampHeight) / windowHeight)},${opacity}) ${down * 100}%`;
-  const rampHeight = BOTTOM_FADE_RAMP + Math.round(lift * 0.75);
+  // Mirror of TopFade's curve, sampling the backdrop's own color at each height.
+  const tint = (opacity: number, up: number) =>
+    `rgba(${chatBackdropRgb(scheme, 1 - (up * height) / windowHeight)},${opacity}) ${(1 - up) * 100}%`;
   return (
     <View
       pointerEvents="none"
       onLayout={(e) => setHeight(e.nativeEvent.layout.height)}
       style={[s.fadeRoot, lift > 0 ? { top: -(BOTTOM_FADE_ABOVE + lift) } : undefined]}
     >
-      {lift > 0 ? (
-        <View style={{ position: 'absolute', inset: 0, transform: [{ rotate: '180deg' }] }}>
-          <TopEdgeBlur style={{ position: 'absolute', inset: 0 }} />
-        </View>
-      ) : null}
-      <View
-        style={[
-          s.fadeRamp,
-          {
-            height: rampHeight,
-            experimental_backgroundImage: `linear-gradient(to bottom, ${tint(0, 0)}, ${tint(0.06, 0.2)}, ${tint(0.24, 0.4)}, ${tint(0.58, 0.64)}, ${tint(0.86, 0.84)}, ${tint(1, 1)})`,
-          },
-        ]}
-      />
-      <View style={[s.fadeSolid, { top: rampHeight - 1 }]}>
-        <View
-          style={{
-            position: 'absolute',
-            bottom: 0,
-            left: 0,
-            right: 0,
-            height: windowHeight,
-            experimental_backgroundImage: chatBackdropGradient(scheme),
-          }}
-        />
+      <View style={{ position: 'absolute', inset: 0, transform: [{ rotate: '180deg' }] }}>
+        <TopEdgeBlur style={{ position: 'absolute', inset: 0 }} />
       </View>
+      <View
+        style={{
+          position: 'absolute',
+          inset: 0,
+          experimental_backgroundImage: `linear-gradient(to bottom, ${tint(0, 1)}, ${tint(0.11, 0.9)}, ${tint(0.38, 0.74)}, ${tint(0.72, 0.54)}, ${tint(0.9, 0.32)}, ${tint(0.96, 0)})`,
+        }}
+      />
     </View>
   );
 }
 
 const s = StyleSheet.create({
   dockColumn: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  dockAbove: { zIndex: 1 },
   fadeRoot: { position: 'absolute', top: -BOTTOM_FADE_ABOVE, left: 0, right: 0, bottom: 0 },
-  fadeRamp: { position: 'absolute', top: 0, left: 0, right: 0, height: BOTTOM_FADE_RAMP },
-  fadeSolid: { position: 'absolute', top: BOTTOM_FADE_RAMP - 1, left: 0, right: 0, bottom: 0, overflow: 'hidden' },
 });

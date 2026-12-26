@@ -668,16 +668,16 @@
   height: 108px;
 }
 
-/* Starts at the single-line composer's midpoint and blurs/fades only that bottom edge — stays
-   pinned there as the composer grows or resets so the blur never shifts or lags. During a call,
+/* Covers the single-line composer plus a soft progressive feather above it — stays pinned from the
+   bottom edge as the composer grows or resets so the blur never shifts or lags. During a call,
    lifts smoothly behind the floating orb so messages blur and soften cleanly beneath the ball. */
 .chat-bottom-fade {
   bottom: 0;
-  height: calc(max(0.75rem, env(safe-area-inset-bottom)) + 28px);
+  height: calc(max(0.75rem, env(safe-area-inset-bottom)) + 76px);
 }
 @media (min-width: 640px) {
   .chat-bottom-fade {
-    height: 48px;
+    height: 88px;
   }
 }
 .chat-bottom-fade.chat-bottom-fade-call {
@@ -713,10 +713,26 @@
   );
 }
 
-/* The same backdrop as the chat, lined up with it from the bottom edge, so the fade has no tint of its own. */
+/* Longhands so every layer in --chat-backdrop shares the same bottom-aligned 100dvh box;
+   the background shorthand would reset the first radial-gradient layer to the element's box. */
+.chat-backdrop-surface,
 .chat-bottom-fade::after {
-  --fade: linear-gradient(to top, rgb(0 0 0 / 1) 0%, rgb(0 0 0 / 0.82) 32%, rgb(0 0 0 / 0.44) 64%, transparent 100%);
-  background: var(--chat-backdrop) bottom / 100% 100dvh no-repeat;
+  background-image: var(--chat-backdrop);
+  background-position: bottom;
+  background-size: 100% 100dvh;
+  background-repeat: no-repeat;
+}
+
+/* Same progressive curve as .chat-top-fade, masked over the chat backdrop so it has no tint of its own. */
+.chat-bottom-fade::after {
+  --fade: linear-gradient(
+    to top,
+    rgb(0 0 0 / 0.88) 0%,
+    rgb(0 0 0 / 0.68) 22%,
+    rgb(0 0 0 / 0.4) 48%,
+    rgb(0 0 0 / 0.16) 74%,
+    transparent 100%
+  );
   -webkit-mask-image: var(--fade);
   mask-image: var(--fade);
 }
@@ -745,8 +761,8 @@
 }
 .chat-bottom-fade .chat-fade-layer {
   bottom: 0;
-  -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 100%);
-  mask-image: linear-gradient(to top, #000 0%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to top, #000 0%, #000 50%, transparent 100%);
+  mask-image: linear-gradient(to top, #000 0%, #000 50%, transparent 100%);
 }
 
 .chat-fade-layer[data-step="1"] {
