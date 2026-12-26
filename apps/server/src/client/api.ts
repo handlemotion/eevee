@@ -2,6 +2,7 @@ import {
   parseChatLinks,
   parseDesktopClientActions,
   parseReplyTo,
+  type ActiveChatTurn,
   type BillingSummary,
   type ChatFileAttachment,
   type ChatLinkAttachment,
@@ -21,6 +22,7 @@ import {
 } from '@eevee/shared';
 
 export type {
+  ActiveChatTurn,
   BillingSummary,
   ChatFileAttachment,
   ChatLinkAttachment,
@@ -52,6 +54,7 @@ export interface BootstrapPayload {
   user: SessionUser;
   messages: SyncedChatMessage[];
   hasMoreMessages: boolean;
+  activeTurn?: ActiveChatTurn | null;
   tasks: CloudTaskSummary[];
   inputs: InputRequestView[];
   mcpConnections?: McpConnection[];
@@ -376,6 +379,15 @@ export function openOAuthUrl(url: string): void {
   window.location.href = url;
 }
 
+export class ApiHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 export async function api<T = Record<string, unknown>>(path: string, init: RequestInit = {}): Promise<T> {
   const desktopBridge = getDesktopApiBridge();
   if (desktopBridge?.apiFetch && path.startsWith('/')) {
@@ -403,7 +415,7 @@ export async function api<T = Record<string, unknown>>(path: string, init: Reque
         (typeof data.message === 'string' && data.message) ||
         (typeof data.error === 'string' && data.error) ||
         `Request failed (${res.status})`;
-      throw new Error(message);
+      throw new ApiHttpError(message, res.status);
     }
     return data as T;
   }
@@ -422,9 +434,47 @@ export async function api<T = Record<string, unknown>>(path: string, init: Reque
       (typeof data.message === 'string' && data.message) ||
       (typeof data.error === 'string' && data.error) ||
       `Request failed (${res.status})`;
-    throw new Error(message);
+    throw new ApiHttpError(message, res.status);
   }
   return data as T;
+}
+
+export interface DurableChatSendResponse {
+  ok: true;
+  status: 'accepted';
+  message: SyncedChatMessage;
+  turn: {
+    id: string;
+    userMessageId: string;
+    replyId: string;
+    status: 'queued' | 'running' | 'completed';
+  };
+}
+
+export async function sendDurableChatMessage(
+  input: {
+    id: string;
+    text: string;
+    at: number;
+    replyTo?: ReplyTo;
+    images?: ChatImageAttachment[];
+    attachments?: Array<{ name?: string; mimeType: string; dataBase64: string }>;
+    mode?: 'auto' | 'fast' | 'deep';
+    timeZone?: string;
+    desktopContext?: DesktopContext;
+  },
+  deviceId?: string,
+): Promise<DurableChatSendResponse> {
+  return api<DurableChatSendResponse>('/v1/chat/send', {
+    method: 'POST',
+    headers: {
+      ...(deviceId ? { 'x-eevee-device-id': deviceId } : {}),
+    },
+    body: JSON.stringify({
+      ...input,
+      timeZone: input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }),
+  });
 }
 
 export function parseGeminiSseChunk(buffer: string): {

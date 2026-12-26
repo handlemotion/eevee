@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { withReplyContext } from '@eevee/shared';
+import { withReplyContext, type OutboxItem } from '@eevee/shared';
 import type { ChatEntry, ChatStreamMessage, DividerChatEntry } from './types.js';
 
 const MAX_ENTRIES = 500;
 const STORE_FILENAME = 'chat-history.json';
+const OUTBOX_FILENAME = 'chat-outbox.json';
 
 interface PersistedChatHistory {
   version: 1;
@@ -31,12 +32,53 @@ function entryTimestamp(entry: ChatEntry): number {
 
 export class ChatStore {
   private readonly filePath: string;
+  private readonly outboxPath: string;
   private entries: ChatEntry[];
+  private outbox: OutboxItem[];
 
   constructor(userDataDir: string) {
     mkdirSync(userDataDir, { recursive: true });
     this.filePath = join(userDataDir, STORE_FILENAME);
+    this.outboxPath = join(userDataDir, OUTBOX_FILENAME);
     this.entries = this.load();
+    this.outbox = this.loadOutbox();
+  }
+
+  private loadOutbox(): OutboxItem[] {
+    if (!existsSync(this.outboxPath)) return [];
+    try {
+      const raw = readFileSync(this.outboxPath, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item): item is OutboxItem =>
+          Boolean(
+            item &&
+              typeof item === 'object' &&
+              typeof (item as OutboxItem).id === 'string' &&
+              ((item as OutboxItem).kind === 'message' || (item as OutboxItem).kind === 'call'),
+          ),
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  private persistOutbox(): void {
+    const dir = dirname(this.outboxPath);
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${this.outboxPath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(this.outbox), 'utf8');
+    renameSync(tmp, this.outboxPath);
+  }
+
+  listOutbox(): OutboxItem[] {
+    return this.outbox.map((item) => ({ ...item }));
+  }
+
+  saveOutbox(items: OutboxItem[]): void {
+    this.outbox = items.map((item) => ({ ...item }));
+    this.persistOutbox();
   }
 
   private load(): ChatEntry[] {

@@ -1,4 +1,5 @@
 import type {
+  ActiveChatTurn,
   BillingSummary,
   ChatFileAttachment,
   ChatLinkAttachment,
@@ -13,7 +14,7 @@ import type {
   VoiceProfileSummary,
 } from '@eevee/shared';
 
-export type { BillingSummary, ChatFileAttachment, ChatLinkAttachment, InputRequestView, McpConnectRequestView, VoiceProfileSummary };
+export type { ActiveChatTurn, BillingSummary, ChatFileAttachment, ChatLinkAttachment, InputRequestView, McpConnectRequestView, VoiceProfileSummary };
 
 export interface SessionUser {
   id?: string;
@@ -105,6 +106,7 @@ export interface Bootstrap {
   user: SessionUser;
   messages: SyncedChatMessage[];
   hasMoreMessages: boolean;
+  activeTurn?: ActiveChatTurn | null;
   tasks: CloudTask[];
   inputs: InputRequestView[];
   mcpConnections?: McpConnection[];

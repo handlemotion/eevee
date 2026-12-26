@@ -1,10 +1,14 @@
 import { IconCheckmark2Small } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCheckmark2Small';
+import { IconClock } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconClock';
 import { IconDoubleCheckmark2Small } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconDoubleCheckmark2Small';
 import { RECEIPT, receiptLabel, type ReceiptPhase } from '@eevee/shared';
 
-/** Sent, then Read, under the newest message. Takes its space while sending, so nothing jumps. */
+const LABELS = ['Sending', 'Sent', 'Read'] as const;
+
+/** Sending (clock), Sent (one check), then Read (two blue checks) under the newest message. */
 export function MessageReceipt({ phase }: { phase: ReceiptPhase }) {
   const current = receiptLabel(phase);
+  const currentIndex = LABELS.indexOf(current);
   return (
     <div
       role="status"
@@ -17,29 +21,33 @@ export function MessageReceipt({ phase }: { phase: ReceiptPhase }) {
         lineHeight: `${RECEIPT.height}px`,
       }}
     >
-      {(['Sent', 'Read'] as const).map((label) => (
-        <span
-          key={label}
-          aria-hidden={label !== current}
-          className="col-start-1 row-start-1 flex items-center transition-[opacity,transform,filter] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-          style={{
-            gap: RECEIPT.gap,
-            opacity: label === current ? 1 : 0,
-            // Read waits below; Sent leaves upward.
-            transform:
-              label === current ? 'none' : `translateY(${label === 'Read' || !current ? RECEIPT.shift : -RECEIPT.shift}px)`,
-            filter: label === current ? 'none' : 'blur(3px)',
-            transitionDuration: `${RECEIPT.swapMs}ms`,
-          }}
-        >
-          {label}
-          {label === 'Read' ? (
-            <IconDoubleCheckmark2Small size={RECEIPT.icon} aria-hidden="true" className="text-[var(--user-bubble)]" />
-          ) : (
-            <IconCheckmark2Small size={RECEIPT.icon} aria-hidden="true" />
-          )}
-        </span>
-      ))}
+      {LABELS.map((label, index) => {
+        const shown = label === current;
+        const offset = index < currentIndex ? -RECEIPT.shift : RECEIPT.shift;
+        return (
+          <span
+            key={label}
+            aria-hidden={!shown}
+            className="col-start-1 row-start-1 flex items-center transition-[opacity,transform,filter] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+            style={{
+              gap: RECEIPT.gap,
+              opacity: shown ? 1 : 0,
+              transform: shown ? 'none' : `translateY(${offset}px)`,
+              filter: shown ? 'none' : 'blur(3px)',
+              transitionDuration: `${RECEIPT.swapMs}ms`,
+            }}
+          >
+            {label}
+            {label === 'Read' ? (
+              <IconDoubleCheckmark2Small size={RECEIPT.icon} aria-hidden="true" className="text-[var(--user-bubble)]" />
+            ) : label === 'Sent' ? (
+              <IconCheckmark2Small size={RECEIPT.icon} aria-hidden="true" />
+            ) : (
+              <IconClock size={RECEIPT.icon - 2} aria-hidden="true" />
+            )}
+          </span>
+        );
+      })}
     </div>
   );
 }

@@ -586,3 +586,69 @@ test('ChatService uploads desktop attachments to the server bucket, saves meta.i
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('desktop durable outbox holds Sending (clock) across network drops with no error bubble and delivers on retry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'eevee-durable-outbox-'));
+  try {
+    const chatStore = new ChatStore(dir);
+    const desktopStore = {
+      getCloudSession: () => ({ token: 'tok', user: { id: 'u1', email: 'a@b.com', name: 'A' } }),
+      getOrCreateDeviceId: () => 'mac-1',
+      getApiKey: () => ({}),
+      getSettings: () => ({ systemInstruction: '' }),
+    } as unknown as DesktopStore;
+
+    let attempts = 0;
+    const deliveredIds: string[] = [];
+    const mockBackend = {
+      sendDurableChatMessage: async (input: { id: string; text: string }) => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new TypeError('fetch failed: The network connection was lost.');
+        }
+        deliveredIds.push(input.id);
+        return {
+          ok: true as const,
+          status: 'accepted' as const,
+          message: { id: input.id, role: 'user' as const, text: input.text, at: Date.now() },
+          turn: { id: 'turn-1', userMessageId: input.id, replyId: 'reply-1', status: 'queued' as const },
+        };
+      },
+      listChatMessages: async () => ({ messages: [], activeTurn: null }),
+      listTasks: async () => ({ tasks: [] }),
+    } as unknown as BackendClient;
+
+    const snapshots: Array<{ receiptPhase?: string; errorCount: number }> = [];
+    const service = new ChatService({
+      chatStore,
+      desktopStore,
+      getBackend: () => mockBackend,
+      onStateChange: (snap) => {
+        snapshots.push({
+          receiptPhase: snap.receipt?.phase,
+          errorCount: snap.entries.filter((e) => e.kind === 'assistant' && Boolean(e.error)).length,
+        });
+      },
+    });
+
+    await service.sendChatMessage({ text: 'Ship it', thinking: 'auto' });
+
+    // First attempt hit network loss: item remains persisted in outbox, receipt stays 'sending', ZERO error bubbles!
+    assert.equal(attempts, 1);
+    assert.equal(chatStore.listOutbox().length, 1);
+    assert.equal(service.getSnapshot().receipt?.phase, 'sending');
+    assert.ok(snapshots.every((s) => s.errorCount === 0));
+
+    // Network comes back (e.g. WS reconnect / flushOutbox(true)): delivers cleanly, clears outbox, moves to 'sent'!
+    await service.flushOutbox(true);
+    assert.equal(attempts, 2);
+    assert.equal(deliveredIds.length, 1);
+    assert.equal(chatStore.listOutbox().length, 0);
+    assert.equal(service.getSnapshot().receipt?.phase, 'sent');
+    assert.ok(snapshots.every((s) => s.errorCount === 0));
+
+    service.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

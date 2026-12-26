@@ -552,9 +552,15 @@ export async function connectOpenAiLive(
     }
   };
 
+  let disconnectGraceTimer: ReturnType<typeof setTimeout> | undefined;
+
   const closeAll = () => {
     if (closed) return;
     closed = true;
+    if (disconnectGraceTimer !== undefined) {
+      clearTimeout(disconnectGraceTimer);
+      disconnectGraceTimer = undefined;
+    }
     flushTurn('user');
     flushTurn('model');
     sessionClosedResolve?.();
@@ -570,6 +576,30 @@ export async function connectOpenAiLive(
       // ignore
     }
     queue.close();
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') {
+      if (disconnectGraceTimer !== undefined) {
+        clearTimeout(disconnectGraceTimer);
+        disconnectGraceTimer = undefined;
+      }
+      return;
+    }
+    if (pc.connectionState === 'disconnected') {
+      if (disconnectGraceTimer === undefined) {
+        disconnectGraceTimer = setTimeout(() => {
+          disconnectGraceTimer = undefined;
+          if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+            closeAll();
+          }
+        }, 6_000);
+      }
+      return;
+    }
+    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      closeAll();
+    }
   };
 
   let grant: LiveInteractionGrant;

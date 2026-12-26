@@ -10,7 +10,10 @@ import {
   formatDuration,
   formatSessionDivider,
   isReplyHidden,
+  isRetryableTransportError,
   LEGACY_VOICE_CALL_GAP_MS,
+  outboxRetryDelayMs,
+  parseDesktopClientActions,
   receiptForLatest,
   SESSION_GAP_MS,
   messageCopyText,
@@ -19,8 +22,10 @@ import {
   taskHasScreen,
   toReplyTo,
   trackReceipt,
-  withReplyContext,
+  type ActiveChatTurn,
   type ChatReceipt,
+  type OutboxChatMessage,
+  type OutboxItem,
   type ReceiptTracker,
   type ConfirmationRequest,
   type ReplyTo,
@@ -35,7 +40,7 @@ import {
 import {
   api,
   openOAuthUrl,
-  streamWebChat,
+  sendDurableChatMessage,
   uploadChatAttachment,
   type BillingSummary,
   type BootstrapPayload,
@@ -61,6 +66,7 @@ import { MessageMenu } from '../components/MessageMenu.js';
 import { ReplyThreadOverlay, type ActiveReplyThread } from '../components/ReplyThreadOverlay.js';
 import { ScrollToBottomButton } from '../components/ScrollToBottomButton.js';
 import { MAX_CHAT_IMAGES, readChatImages } from '../lib/chat-images.js';
+import { loadWebOutbox, saveWebOutbox } from '../lib/chat-outbox.js';
 import { markMcpVerified, MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../lib/mcp-events.js';
 import { InputRequestCard } from '../components/InputRequestCard.js';
 import { McpConnectCard } from '../components/McpConnectCard.js';
@@ -766,8 +772,14 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   }, []);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const webAbortRef = useRef<AbortController | null>(null);
   const receiptTrackerRef = useRef<ReceiptTracker | null>(null);
+  const receiptMessageIdRef = useRef<string | null>(null);
+  const webOutboxRef = useRef<OutboxItem[]>([]);
+  const webOutboxFlushingRef = useRef(false);
+  const webOutboxTimerRef = useRef<number | null>(null);
+  const webActiveTurnRef = useRef<ActiveChatTurn | null>(null);
+  const webWsOpenRef = useRef(false);
+  const flushWebOutboxRef = useRef<(force?: boolean) => void>(() => undefined);
   const localBridgeRef = useRef<LocalBridgeStatus>({ reachable: false, port: null });
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
@@ -816,16 +828,34 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     () => (bridge ? withCloudMeta(chatState.entries, desktopCloudMeta) : chatState.entries),
     [bridge, chatState.entries, desktopCloudMeta],
   );
-  const conversation = useMemo(
-    () =>
-      buildTimelineItems(
-        chatEntries.filter((entry) => !isReplyHidden(entry, chatState.receipt)),
-        tasks,
-        inputRequests,
-        hasMoreMessages,
-      ),
-    [chatEntries, chatState.receipt, tasks, inputRequests, hasMoreMessages],
-  );
+  const conversation = useMemo(() => {
+    const items = buildTimelineItems(
+      chatEntries.filter((entry) => !isReplyHidden(entry, chatState.receipt)),
+      tasks,
+      inputRequests,
+      hasMoreMessages,
+    );
+    const activeReceipt = chatState.receipt;
+    if (activeReceipt?.phase === 'typing') {
+      const last = items.at(-1);
+      const hasReply = items.some((entry) => entry.id === activeReceipt.replyId);
+      if (last && last.id === activeReceipt.messageId && !hasReply) {
+        const lastAt = last.kind === 'call' ? last.startedAt : last.kind === 'task' ? last.createdAt : last.at;
+        return [
+          ...items,
+          {
+            id: activeReceipt.replyId,
+            kind: 'assistant' as const,
+            text: '',
+            at: lastAt + 1,
+            source: 'text' as const,
+            streaming: true,
+          },
+        ];
+      }
+    }
+    return items;
+  }, [chatEntries, chatState.receipt, tasks, inputRequests, hasMoreMessages]);
   const receipt = receiptForLatest(conversation, chatState.receipt);
 
   const threadMeta = useMemo(() => {
@@ -900,6 +930,39 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         if (phase === 'idle') {
           webCallRef.current = null;
         }
+      },
+      onEnded: (record) => {
+        if (!record) return;
+        const callId = crypto.randomUUID();
+        const callEntry: CallChatEntry = {
+          id: callId,
+          kind: 'call',
+          startedAt: record.startedAt,
+          endedAt: record.endedAt,
+          status: 'ended',
+          turns: record.turns,
+        };
+        setChatState((prev) => ({
+          ...prev,
+          entries: [...prev.entries, callEntry],
+        }));
+        const nextOutbox: OutboxItem[] = [
+          ...webOutboxRef.current,
+          {
+            kind: 'call',
+            id: callId,
+            startedAt: record.startedAt,
+            endedAt: record.endedAt,
+            turns: record.turns,
+            attempts: 0,
+            nextAttemptAt: 0,
+          },
+        ];
+        webOutboxRef.current = nextOutbox;
+        if (externalUser?.id) {
+          saveWebOutbox(externalUser.id, nextOutbox);
+        }
+        flushWebOutboxRef.current(true);
       },
       onError: (msg) => {
         notify.error('Voice call error', { description: msg });
@@ -1275,10 +1338,12 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
   useEffect(() => {
     if (bridge || !externalUser) return;
+    const userId = externalUser.id ?? '';
     let cancelled = false;
     let ws: WebSocket | null = null;
     let pingTimer: number | null = null;
     let reconnectTimer: number | null = null;
+    let activePollTimer: number | null = null;
     let reconnectAttempt = 0;
     let connectedOnce = false;
 
@@ -1312,6 +1377,37 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               ...(m.meta?.replyTo ? { replyTo: m.meta.replyTo } : {}),
             };
 
+    const outboxToEntries = (items: OutboxItem[]): AnyChatEntry[] =>
+      items.map((item) =>
+        item.kind === 'call'
+          ? {
+              id: item.id,
+              kind: 'call' as const,
+              startedAt: item.startedAt,
+              endedAt: item.endedAt,
+              status: 'ended' as const,
+              ...(item.summary ? { summary: item.summary } : {}),
+              turns: item.turns,
+            }
+          : {
+              id: item.id,
+              kind: 'user' as const,
+              text: item.text,
+              at: item.at,
+              source: 'text' as const,
+              ...(item.images?.length ? { images: item.images } : {}),
+              ...(item.attachments?.length
+                ? {
+                    attachments: item.attachments.map((att) => ({
+                      ...att,
+                      kind: att.kind ?? 'image',
+                    })),
+                  }
+                : {}),
+              ...(item.replyTo ? { replyTo: item.replyTo } : {}),
+            },
+      );
+
     const mergeEntries = (prev: AnyChatEntry[], incoming: AnyChatEntry[]): AnyChatEntry[] => {
       if (incoming.length === 0) return prev;
       const byId = new Map<string, AnyChatEntry>();
@@ -1330,33 +1426,106 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       return Array.from(byId.values()).sort((a, b) => entryTime(a) - entryTime(b));
     };
 
+    const startOrUpdateReceipt = (
+      messageId: string,
+      replyId: string,
+      initialPhase: 'sending' | 'sent' | 'read' | 'typing',
+    ): ReceiptTracker => {
+      if (receiptMessageIdRef.current === messageId && receiptTrackerRef.current) {
+        if (initialPhase === 'sent') receiptTrackerRef.current.delivered(replyId);
+        else if (initialPhase === 'read' || initialPhase === 'typing') receiptTrackerRef.current.opened(replyId);
+        return receiptTrackerRef.current;
+      }
+      receiptTrackerRef.current?.cancel();
+      receiptMessageIdRef.current = messageId;
+      const tracker = trackReceipt({ messageId, replyId, initialPhase }, (next) => {
+        if (!cancelled) setChatState((prev) => ({ ...prev, receipt: next }));
+      });
+      receiptTrackerRef.current = tracker;
+      return tracker;
+    };
+
+    const syncActiveTurn = (turn: ActiveChatTurn | null | undefined) => {
+      if (turn === undefined) return;
+      webActiveTurnRef.current = turn;
+      if (turn) {
+        startOrUpdateReceipt(turn.messageId, turn.replyId, turn.status === 'running' ? 'read' : 'sent');
+        ensureActivePoll();
+      } else {
+        stopActivePoll();
+        // If there are no unsent messages in the local outbox, the active turn already finished.
+        const hasPendingOutbox = webOutboxRef.current.some((item) => item.kind === 'message');
+        if (!hasPendingOutbox && receiptTrackerRef.current) {
+          receiptTrackerRef.current.replied();
+        }
+      }
+    };
+
+    const stopActivePoll = () => {
+      if (activePollTimer !== null) {
+        window.clearInterval(activePollTimer);
+        activePollTimer = null;
+      }
+    };
+
+    const ensureActivePoll = () => {
+      if (activePollTimer !== null) return;
+      activePollTimer = window.setInterval(() => {
+        if (cancelled) {
+          stopActivePoll();
+          return;
+        }
+        if (!webActiveTurnRef.current) {
+          stopActivePoll();
+          return;
+        }
+        // Only poll when WS is disconnected (or after 12s as a gentle safety net).
+        if (!webWsOpenRef.current || Date.now() - webActiveTurnRef.current.startedAt > 12_000) {
+          void loadWebState();
+        }
+      }, 3_000);
+    };
+
     const loadWebState = async () => {
       const [msgRes, taskRes, inputRes] = await Promise.all([
-        api<{ messages?: SyncedChatMessage[]; hasMore?: boolean }>('/v1/chat/messages?limit=40').catch(() => ({
-          messages: [],
-          hasMore: false,
-        })),
-        api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30&summary=1').catch(() => ({ tasks: [] })),
-        api<{ inputs?: InputRequestView[] }>('/v1/inputs').catch(() => ({ inputs: [] })),
+        api<{ messages?: SyncedChatMessage[]; hasMore?: boolean; activeTurn?: ActiveChatTurn | null }>(
+          '/v1/chat/messages?limit=40',
+        ).catch(() => null),
+        api<{ tasks?: CloudTaskSummary[] }>('/v1/tasks?limit=30&summary=1').catch(() => null),
+        api<{ inputs?: InputRequestView[] }>('/v1/inputs').catch(() => null),
       ]);
       if (cancelled) return;
 
-      const msgEntries: AnyChatEntry[] = (msgRes.messages ?? []).map(toEntry);
-      const taskEntries: TaskChatEntry[] = (taskRes.tasks ?? []).map(mapCloudTaskSummary);
-      if (Array.isArray(inputRes.inputs)) {
+      const msgEntries: AnyChatEntry[] = (msgRes?.messages ?? []).map(toEntry);
+      const taskEntries: TaskChatEntry[] = (taskRes?.tasks ?? []).map(mapCloudTaskSummary);
+      if (Array.isArray(inputRes?.inputs)) {
         setInputRequests(inputRes.inputs);
+      }
+
+      if (msgRes) {
+        // Reconcile outbox: any message already present on server can be dropped from pending outbox.
+        const remoteIds = new Set((msgRes.messages ?? []).map((m) => m.id));
+        const remaining = webOutboxRef.current.filter((item) => !remoteIds.has(item.id));
+        if (remaining.length !== webOutboxRef.current.length) {
+          webOutboxRef.current = remaining;
+          saveWebOutbox(userId, remaining);
+        }
       }
 
       setChatState((prev) => {
         const hadOlder = prev.entries.some((e) => e.kind !== 'task');
-        if (!hadOlder) {
+        if (!hadOlder && msgRes) {
           setHasMoreMessages(Boolean(msgRes.hasMore));
         }
         return {
           ...prev,
-          entries: mergeEntries(prev.entries, [...msgEntries, ...taskEntries]),
+          entries: mergeEntries(prev.entries, [...msgEntries, ...taskEntries, ...outboxToEntries(webOutboxRef.current)]),
         };
       });
+
+      if (msgRes && 'activeTurn' in msgRes) {
+        syncActiveTurn(msgRes.activeTurn ?? null);
+      }
     };
 
     const refreshWebTasks = async () => {
@@ -1369,6 +1538,184 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         ...prev,
         entries: mergeEntries(prev.entries, taskEntries),
       }));
+    };
+
+    const persistOutbox = (next: OutboxItem[]) => {
+      webOutboxRef.current = next;
+      saveWebOutbox(userId, next);
+    };
+
+    const scheduleOutboxRetry = (delayMs: number) => {
+      if (cancelled) return;
+      if (webOutboxTimerRef.current !== null) window.clearTimeout(webOutboxTimerRef.current);
+      webOutboxTimerRef.current = window.setTimeout(() => {
+        webOutboxTimerRef.current = null;
+        void flushOutbox(false);
+      }, Math.max(250, delayMs));
+    };
+
+    const flushOutbox = async (force = false) => {
+      if (cancelled || webOutboxFlushingRef.current) return;
+      if (webOutboxRef.current.length === 0) return;
+      webOutboxFlushingRef.current = true;
+      try {
+        while (!cancelled && webOutboxRef.current.length > 0) {
+          const item = webOutboxRef.current[0]!;
+          const now = Date.now();
+          if (!force && item.nextAttemptAt > now) {
+            scheduleOutboxRetry(item.nextAttemptAt - now);
+            break;
+          }
+
+          if (item.kind === 'call') {
+            try {
+              await api('/v1/chat/messages', {
+                method: 'POST',
+                headers: { 'x-eevee-device-id': webDeviceIdRef.current },
+                body: JSON.stringify({
+                  messages: [
+                    {
+                      id: item.id,
+                      role: 'call',
+                      source: 'voice',
+                      text: JSON.stringify({
+                        startedAt: item.startedAt,
+                        endedAt: item.endedAt,
+                        status: 'ended',
+                        ...(item.summary ? { summary: item.summary } : {}),
+                        turns: item.turns.slice(-60),
+                      }),
+                      at: item.startedAt,
+                    },
+                  ],
+                }),
+              });
+              persistOutbox(webOutboxRef.current.filter((entry) => entry.id !== item.id));
+              continue;
+            } catch (err) {
+              if (isRetryableTransportError(err)) {
+                const attempts = item.attempts + 1;
+                const delay = outboxRetryDelayMs(attempts);
+                persistOutbox(
+                  webOutboxRef.current.map((entry) =>
+                    entry.id === item.id ? { ...entry, attempts, nextAttemptAt: Date.now() + delay } : entry,
+                  ),
+                );
+                scheduleOutboxRetry(delay);
+                break;
+              }
+              persistOutbox(webOutboxRef.current.filter((entry) => entry.id !== item.id));
+              continue;
+            }
+          }
+
+          let currentItem: OutboxChatMessage = item;
+          try {
+            // Upload images to R2 once so retries never re-upload large blobs.
+            if (currentItem.attachments?.length && !currentItem.images?.length) {
+              const uploaded = await Promise.all(
+                currentItem.attachments.map((att) =>
+                  uploadChatAttachment({ ...att, kind: att.kind ?? 'image' }, currentItem.id),
+                ),
+              ).catch(() => null);
+              if (uploaded && uploaded.length > 0) {
+                const uploadedRefs = uploaded.flatMap((img) =>
+                  img.attachmentId ? [{ ...img, attachmentId: img.attachmentId }] : [],
+                );
+                if (uploadedRefs.length > 0) {
+                  currentItem = { ...currentItem, images: uploadedRefs };
+                  persistOutbox(
+                    webOutboxRef.current.map((entry) => (entry.id === currentItem.id ? currentItem : entry)),
+                  );
+                  setChatState((prev) => ({
+                    ...prev,
+                    entries: prev.entries.map((entry) =>
+                      entry.id === currentItem.id && entry.kind === 'user'
+                        ? { ...entry, images: uploaded }
+                        : entry,
+                    ),
+                  }));
+                }
+              }
+            }
+
+            const bridgeStatus = localBridgeRef.current;
+            const webHasLocalTv = Boolean(
+              bridgeStatus.reachable && bridgeStatus.port !== null && bridgeStatus.tv?.paired,
+            );
+
+            const res = await sendDurableChatMessage(
+              {
+                id: currentItem.id,
+                text: currentItem.text,
+                at: currentItem.at,
+                ...(currentItem.replyTo ? { replyTo: currentItem.replyTo } : {}),
+                ...(currentItem.images?.length
+                  ? { images: currentItem.images }
+                  : currentItem.attachments?.length
+                    ? {
+                        attachments: currentItem.attachments.map((att) => ({
+                          name: att.name,
+                          mimeType: att.mimeType,
+                          dataBase64: att.dataBase64,
+                        })),
+                      }
+                    : {}),
+                mode: currentItem.mode ?? 'auto',
+                ...(webHasLocalTv ? { desktopContext: { capabilities: ['tv_control'] } } : {}),
+              },
+              webDeviceIdRef.current,
+            );
+
+            persistOutbox(webOutboxRef.current.filter((entry) => entry.id !== currentItem.id));
+
+            // Transition Sending (clock) -> Sent (single check) immediately on server ack.
+            const tracker = startOrUpdateReceipt(currentItem.id, res.turn.replyId, 'sending');
+            tracker.delivered(res.turn.replyId);
+            if (res.turn.status === 'running') {
+              tracker.opened(res.turn.replyId);
+            }
+            if (res.turn.status !== 'completed') {
+              webActiveTurnRef.current = {
+                messageId: currentItem.id,
+                replyId: res.turn.replyId,
+                status: res.turn.status === 'running' ? 'running' : 'queued',
+                startedAt: Date.now(),
+              };
+              ensureActivePoll();
+            }
+          } catch (err) {
+            if (isRetryableTransportError(err)) {
+              const attempts = currentItem.attempts + 1;
+              const delay = outboxRetryDelayMs(attempts);
+              persistOutbox(
+                webOutboxRef.current.map((entry) =>
+                  entry.id === currentItem.id ? { ...currentItem, attempts, nextAttemptAt: Date.now() + delay } : entry,
+                ),
+              );
+              scheduleOutboxRetry(delay);
+              break;
+            }
+            // Permanent client error (e.g. subscription/billing limit): clear from outbox and surface a toast, never an error bubble.
+            persistOutbox(webOutboxRef.current.filter((entry) => entry.id !== currentItem.id));
+            if (receiptMessageIdRef.current === currentItem.id) {
+              receiptTrackerRef.current?.cancel();
+              receiptTrackerRef.current = null;
+              receiptMessageIdRef.current = null;
+              setChatState((prev) => ({ ...prev, receipt: undefined }));
+            }
+            notify.error('Could not send message', {
+              description: err instanceof Error ? err.message : 'Please try again.',
+            });
+          }
+        }
+      } finally {
+        webOutboxFlushingRef.current = false;
+      }
+    };
+
+    flushWebOutboxRef.current = (force = false) => {
+      void flushOutbox(force);
     };
 
     const connectWs = () => {
@@ -1386,12 +1733,14 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
       socket.addEventListener('open', () => {
         if (ws !== socket || cancelled) return;
+        webWsOpenRef.current = true;
         const isReconnect = connectedOnce;
         connectedOnce = true;
         reconnectAttempt = 0;
         if (isReconnect) {
           void loadWebState();
         }
+        void flushOutbox(true);
         if (pingTimer !== null) window.clearInterval(pingTimer);
         pingTimer = window.setInterval(() => {
           if (ws === socket && socket.readyState === WebSocket.OPEN) {
@@ -1413,11 +1762,113 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         } catch {
           return;
         }
+        if (data.type === 'connected') {
+          if ('activeTurn' in data) {
+            syncActiveTurn((data.activeTurn as ActiveChatTurn | null) ?? null);
+          }
+          return;
+        }
+        if (data.type === 'chat.turn') {
+          const status = typeof data.status === 'string' ? data.status : '';
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const replyId = typeof data.replyId === 'string' ? data.replyId : '';
+          if (status === 'opened' && messageId && replyId) {
+            webActiveTurnRef.current = {
+              messageId,
+              replyId,
+              status: 'running',
+              startedAt: Date.now(),
+            };
+            const tracker = startOrUpdateReceipt(messageId, replyId, 'sent');
+            tracker.opened(replyId);
+            ensureActivePoll();
+            return;
+          }
+          if (status === 'completed') {
+            if (!messageId || webActiveTurnRef.current?.messageId === messageId) {
+              webActiveTurnRef.current = null;
+              stopActivePoll();
+            }
+            if (!messageId || receiptMessageIdRef.current === messageId) {
+              receiptTrackerRef.current?.replied();
+            }
+            const clientActions = parseDesktopClientActions(data.clientActions);
+            const targetDeviceId = typeof data.targetDeviceId === 'string' ? data.targetDeviceId : undefined;
+            const bridgeStatus = localBridgeRef.current;
+            const localTvPort =
+              bridgeStatus.reachable && bridgeStatus.port !== null && bridgeStatus.tv?.paired
+                ? bridgeStatus.port
+                : null;
+            if (
+              clientActions.length > 0 &&
+              localTvPort !== null &&
+              (!targetDeviceId || targetDeviceId === webDeviceIdRef.current)
+            ) {
+              for (const action of clientActions) {
+                if (action.type === 'tv_control') {
+                  const { type: _type, ...args } = action;
+                  void controlLocalTv(localTvPort, args).catch(() => undefined);
+                }
+              }
+            }
+            if (Array.isArray(data.inputRequests) && data.inputRequests.length > 0) {
+              const incomingReqs = data.inputRequests as InputRequestView[];
+              setInputRequests((prev) => {
+                const byId = new Map<string, InputRequestView>();
+                for (const item of prev) byId.set(item.id, item);
+                for (const req of incomingReqs) if (typeof req?.id === 'string') byId.set(req.id, req);
+                return Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt);
+              });
+            }
+            if (Array.isArray(data.mcpRequests) && data.mcpRequests.length > 0) {
+              const incomingMcp = data.mcpRequests as McpConnectRequestView[];
+              setChatState((prev) => ({
+                ...prev,
+                entries: mergeEntries(
+                  prev.entries,
+                  incomingMcp.map((req) => ({
+                    id: req.id,
+                    kind: 'assistant' as const,
+                    text: '',
+                    at: req.createdAt,
+                    source: 'text' as const,
+                    meta: { mcpRequest: req },
+                  })),
+                ),
+              }));
+            }
+            if (Array.isArray(data.startedTasks) && data.startedTasks.length > 0) {
+              void refreshWebTasks();
+            }
+            return;
+          }
+          if (status === 'failed') {
+            if (!messageId || webActiveTurnRef.current?.messageId === messageId) {
+              webActiveTurnRef.current = null;
+              stopActivePoll();
+            }
+            if (!messageId || receiptMessageIdRef.current === messageId) {
+              receiptTrackerRef.current?.failed();
+            }
+            return;
+          }
+        }
         if (data.type === 'chat.upsert' && Array.isArray(data.messages)) {
           const incoming = (data.messages as SyncedChatMessage[])
             .filter((m) => m && typeof m.id === 'string' && typeof m.at === 'number')
             .map(toEntry);
           if (incoming.length > 0) {
+            for (const item of incoming) {
+              animatedEntryIdsRef.current.add(item.id);
+              if (item.kind === 'assistant' && !item.error) {
+                if (
+                  webActiveTurnRef.current?.replyId === item.id ||
+                  receiptMessageIdRef.current !== null
+                ) {
+                  receiptTrackerRef.current?.replied();
+                }
+              }
+            }
             setChatState((prev) => ({
               ...prev,
               entries: mergeEntries(prev.entries, incoming),
@@ -1458,6 +1909,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       const onDisconnect = () => {
         if (ws !== socket) return;
         ws = null;
+        webWsOpenRef.current = false;
         if (pingTimer !== null) {
           window.clearInterval(pingTimer);
           pingTimer = null;
@@ -1482,18 +1934,34 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         void loadWebState();
+        void flushOutbox(true);
         void getLocalBridgeStatus(undefined, 700).then((st) => {
           localBridgeRef.current = st;
         });
       }
     };
+    const onOnline = () => {
+      void flushOutbox(true);
+      void loadWebState();
+      if (!ws) connectWs();
+    };
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
     void getLocalBridgeStatus(undefined, 700).then((st) => {
       localBridgeRef.current = st;
     });
 
+    // Hydrate any messages queued while offline or before reload.
+    const savedOutbox = loadWebOutbox(userId);
+    webOutboxRef.current = savedOutbox;
+
     if (initialBootstrap && initialBootstrap.user?.id === externalUser.id) {
       const msgEntries: AnyChatEntry[] = (initialBootstrap.messages ?? []).map(toEntry);
+      const remoteIds = new Set((initialBootstrap.messages ?? []).map((m) => m.id));
+      const remainingOutbox = savedOutbox.filter((item) => !remoteIds.has(item.id));
+      if (remainingOutbox.length !== savedOutbox.length) {
+        persistOutbox(remainingOutbox);
+      }
       const taskEntries: TaskChatEntry[] = (initialBootstrap.tasks ?? []).map(mapCloudTaskSummary);
       setHasMoreMessages(Boolean(initialBootstrap.hasMoreMessages));
       if (Array.isArray(initialBootstrap.inputs)) {
@@ -1506,17 +1974,39 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         ...prev,
         entries: mergeEntries(
           prev.entries.filter((e) => e.kind === 'assistant' && e.streaming),
-          [...msgEntries, ...taskEntries],
+          [...msgEntries, ...taskEntries, ...outboxToEntries(remainingOutbox)],
         ),
       }));
+      const lastPending = [...remainingOutbox].reverse().find((item) => item.kind === 'message');
+      if (lastPending) {
+        startOrUpdateReceipt(lastPending.id, crypto.randomUUID(), 'sending');
+      } else if (initialBootstrap.activeTurn) {
+        syncActiveTurn(initialBootstrap.activeTurn);
+      }
     } else {
+      if (savedOutbox.length > 0) {
+        setChatState((prev) => ({
+          ...prev,
+          entries: mergeEntries(prev.entries, outboxToEntries(savedOutbox)),
+        }));
+      }
       void loadWebState();
+    }
+    if (webOutboxRef.current.length > 0) {
+      void flushOutbox(true);
     }
     connectWs();
 
     return () => {
       cancelled = true;
+      webWsOpenRef.current = false;
+      stopActivePoll();
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+      if (webOutboxTimerRef.current !== null) {
+        window.clearTimeout(webOutboxTimerRef.current);
+        webOutboxTimerRef.current = null;
+      }
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       if (pingTimer !== null) window.clearInterval(pingTimer);
       if (ws) {
@@ -1740,14 +2230,11 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       return;
     }
 
-    // Web streaming via /v1/chat/stream + D1 persistence
-    webAbortRef.current?.abort();
-    const controller = new AbortController();
-    webAbortRef.current = controller;
-
+    // Durable iMessage-style send: persist to local outbox with Sending (clock) receipt,
+    // then deliver via POST /v1/chat/send so network drops never produce error bubbles.
     const now = Date.now();
     const userId = crypto.randomUUID();
-    const assistantId = crypto.randomUUID();
+    const pendingReplyId = crypto.randomUUID();
 
     const userEntry: UserChatEntry = {
       id: userId,
@@ -1758,319 +2245,38 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       ...(currentAttachments.length > 0 ? { attachments: currentAttachments } : {}),
       ...(currentReply ? { replyTo: currentReply } : {}),
     };
-    const savedUserMessage = {
-      id: userId,
-      role: 'user',
-      text: text || ATTACHMENT_ONLY_TEXT,
-      source: 'text',
-      at: now,
-      ...(currentReply ? { meta: { replyTo: currentReply } } : {}),
-    };
-    const assistantEntry: AssistantChatEntry = {
-      id: assistantId,
-      kind: 'assistant',
-      text: '',
-      at: now + 1,
-      source: 'text',
-      streaming: true,
-    };
 
-    const historyBase = conversation
-      .filter(
-        (e): e is UserChatEntry | AssistantChatEntry =>
-          e.kind === 'user' || (e.kind === 'assistant' && !e.error && !e.streaming && Boolean(e.text.trim())),
-      )
-      .slice(-19)
-      .map((e) => {
-        const storedIds =
-          e.kind === 'user'
-            ? (e.images ?? []).flatMap((img) => (img.attachmentId ? [img.attachmentId] : []))
-            : [];
-        return {
-          id: e.id,
-          role: (e.kind === 'assistant' ? 'model' : 'user') as 'user' | 'model',
-          text: e.kind === 'user' ? withReplyContext(e.text, e.replyTo) : e.text,
-          ...(e.replyTo ? { replyTo: e.replyTo } : {}),
-          ...(storedIds.length > 0
-            ? { attachmentIds: storedIds }
-            : e.kind === 'user' && e.attachments?.length
-              ? {
-                  attachments: e.attachments.map((att) => ({
-                    mimeType: att.mimeType,
-                    dataBase64: att.dataBase64,
-                  })),
-                }
-              : {}),
-        };
-      });
+    const outboxItem: OutboxChatMessage = {
+      kind: 'message',
+      id: userId,
+      text: text || ATTACHMENT_ONLY_TEXT,
+      at: now,
+      ...(currentReply ? { replyTo: currentReply } : {}),
+      ...(currentAttachments.length > 0 ? { attachments: currentAttachments } : {}),
+      mode: 'auto',
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
 
     animatedEntryIdsRef.current.add(userId);
-    animatedEntryIdsRef.current.add(assistantId);
     setChatState((prev) => ({
       ...prev,
-      entries: [...prev.entries, userEntry, assistantEntry],
-      streamingEntryId: assistantId,
+      entries: [...prev.entries, userEntry],
     }));
 
     receiptTrackerRef.current?.cancel();
-    const tracker = trackReceipt({ messageId: userId, replyId: assistantId }, (next) =>
+    receiptMessageIdRef.current = userId;
+    const tracker = trackReceipt({ messageId: userId, replyId: pendingReplyId, initialPhase: 'sending' }, (next) =>
       setChatState((prev) => ({ ...prev, receipt: next })),
     );
     receiptTrackerRef.current = tracker;
 
-    // Upload images to the R2 bucket first so /v1/chat/messages and /v1/chat/stream stay tiny;
-    // if an upload fails, fall back to sending inline base64 (server still writes to R2).
-    const uploadedImages: ChatImageAttachment[] | null =
-      currentAttachments.length > 0
-        ? await Promise.all(currentAttachments.map((att) => uploadChatAttachment(att, userId))).catch(() => null)
-        : [];
-    if (uploadedImages && uploadedImages.length > 0) {
-      setChatState((prev) => ({
-        ...prev,
-        entries: prev.entries.map((entry) =>
-          entry.id === userId && entry.kind === 'user' ? { ...entry, images: uploadedImages } : entry,
-        ),
-      }));
+    const nextOutbox = [...webOutboxRef.current, outboxItem];
+    webOutboxRef.current = nextOutbox;
+    if (externalUser?.id) {
+      saveWebOutbox(externalUser.id, nextOutbox);
     }
-
-    const uploadedAttachmentIds = (uploadedImages ?? []).flatMap((img) =>
-      img.attachmentId ? [img.attachmentId] : [],
-    );
-    const historyForModel = [
-      ...historyBase,
-      {
-        id: userId,
-        role: 'user' as const,
-        text: withReplyContext(text, currentReply ?? undefined),
-        ...(currentReply ? { replyTo: currentReply } : {}),
-        ...(uploadedAttachmentIds.length > 0
-          ? { attachmentIds: uploadedAttachmentIds }
-          : currentAttachments.length > 0
-            ? {
-                attachments: currentAttachments.map((att) => ({
-                  mimeType: att.mimeType,
-                  dataBase64: att.dataBase64,
-                })),
-              }
-            : {}),
-      },
-    ];
-
-    // Persist & broadcast the user prompt immediately so desktop & phone see it live.
-    const userMessageWithImages =
-      uploadedImages && uploadedImages.length > 0
-        ? {
-            ...savedUserMessage,
-            meta: {
-              ...(currentReply ? { replyTo: currentReply } : {}),
-              images: uploadedImages,
-            },
-          }
-        : {
-            ...savedUserMessage,
-            ...(currentAttachments.length > 0 ? { attachments: currentAttachments } : {}),
-          };
-    const userMessageSaved = api('/v1/chat/messages', {
-      method: 'POST',
-      headers: { 'x-eevee-device-id': webDeviceIdRef.current },
-      body: JSON.stringify({
-        messages: [userMessageWithImages],
-      }),
-    }).then(
-      () => {
-        tracker.delivered();
-        return true;
-      },
-      () => false,
-    );
-
-    let accumulated = '';
-    let earliestCardAt = Infinity;
-    // Eevee decides whether her answer quotes a message, so it starts without one.
-    let effectiveReplyTo: ReplyTo | undefined;
-    let attachedLinks: NonNullable<NonNullable<SyncedChatMessage['meta']>['links']> = [];
-    const bridgeStatus = localBridgeRef.current;
-    const webHasLocalTv = Boolean(
-      bridgeStatus.reachable && bridgeStatus.port !== null && bridgeStatus.tv?.paired,
-    );
-    const localTvPort = webHasLocalTv ? bridgeStatus.port : null;
-    try {
-      await streamWebChat(
-        {
-          messages: historyForModel,
-          mode: 'auto',
-          ...(webHasLocalTv ? { desktopContext: { capabilities: ['tv_control'] } } : {}),
-        },
-        (delta, meta) => {
-          if (delta) accumulated += delta;
-          if (meta?.replyTo) effectiveReplyTo = meta.replyTo;
-          if (meta?.links?.length) {
-            const seen = new Set(attachedLinks.map((l) => l.url.toLowerCase()));
-            for (const link of meta.links) {
-              const key = link.url.toLowerCase();
-              if (!seen.has(key)) {
-                seen.add(key);
-                attachedLinks = [...attachedLinks, link];
-              }
-            }
-          }
-          if (meta?.clientActions?.length && localTvPort !== null) {
-            for (const action of meta.clientActions) {
-              if (action.type === 'tv_control') {
-                const { type: _type, ...args } = action;
-                void controlLocalTv(localTvPort, args).catch(() => undefined);
-              }
-            }
-          }
-          if (meta?.inputRequests?.length) {
-            for (const req of meta.inputRequests) {
-              if (req.createdAt < earliestCardAt) earliestCardAt = req.createdAt;
-            }
-            setInputRequests((prev) => {
-              const byId = new Map<string, InputRequestView>();
-              for (const item of prev) byId.set(item.id, item);
-              for (const req of meta.inputRequests) byId.set(req.id, req);
-              return Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt);
-            });
-          }
-          if (meta?.mcpRequests?.length) {
-            for (const req of meta.mcpRequests) {
-              if (req.createdAt < earliestCardAt) earliestCardAt = req.createdAt;
-            }
-          }
-          if (meta?.replyTo || meta?.mcpRequests?.length || meta?.startedTasks?.length) {
-            setChatState((prev) => {
-              let entries = meta?.replyTo
-                ? prev.entries.map((entry) =>
-                    entry.id === assistantId && entry.kind === 'assistant'
-                      ? { ...entry, replyTo: effectiveReplyTo }
-                      : entry,
-                  )
-                : prev.entries;
-              if (meta?.mcpRequests?.length) {
-                for (const req of meta.mcpRequests) {
-                  if (!entries.some((e) => e.id === req.id)) {
-                    animatedEntryIdsRef.current.add(req.id);
-                    entries = [
-                      ...entries,
-                      {
-                        id: req.id,
-                        kind: 'assistant' as const,
-                        text: '',
-                        at: req.createdAt,
-                        source: 'text' as const,
-                        meta: { mcpRequest: req },
-                      },
-                    ];
-                  }
-                }
-              }
-              if (meta?.startedTasks?.length) {
-                const nowTs = Date.now();
-                for (const t of meta.startedTasks) {
-                  if (!entries.some((e) => e.kind === 'task' && e.taskId === t.taskId)) {
-                    entries = [
-                      ...entries,
-                      {
-                        id: `task-${t.taskId}`,
-                        kind: 'task',
-                        taskId: t.taskId,
-                        ...(t.title ? { title: t.title } : {}),
-                        description: t.description,
-                        target: t.target,
-                        status: mapTaskStatus(t.status),
-                        createdAt: nowTs,
-                        updatedAt: nowTs,
-                      },
-                    ];
-                  }
-                }
-              }
-              return { ...prev, entries };
-            });
-          }
-        },
-        controller.signal,
-        tracker.opened,
-      );
-      tracker.replied();
-
-      const rawReplyAt = Date.now();
-      const replyAt = Number.isFinite(earliestCardAt)
-        ? Math.min(rawReplyAt, earliestCardAt - 1)
-        : rawReplyAt;
-      const assistantMeta =
-        effectiveReplyTo || attachedLinks.length > 0
-          ? {
-              ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
-              ...(attachedLinks.length > 0 ? { links: attachedLinks } : {}),
-            }
-          : undefined;
-      const hasAssistantContent = Boolean(accumulated.trim() || attachedLinks.length > 0);
-      setChatState((prev) => ({
-        ...prev,
-        streamingEntryId: prev.streamingEntryId === assistantId ? null : prev.streamingEntryId,
-        entries: hasAssistantContent
-          ? prev.entries.map((entry) =>
-              entry.id === assistantId && entry.kind === 'assistant'
-                ? {
-                    ...entry,
-                    text: accumulated,
-                    at: replyAt,
-                    streaming: false,
-                    ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
-                    ...(attachedLinks.length > 0 ? { meta: { ...(entry.meta ?? {}), links: attachedLinks } } : {}),
-                  }
-                : entry,
-            )
-          : prev.entries.filter((entry) => entry.id !== assistantId),
-      }));
-
-      // The images only go up again if the first save failed.
-      const savedAlready = await userMessageSaved;
-      void api('/v1/chat/messages', {
-        method: 'POST',
-        headers: { 'x-eevee-device-id': webDeviceIdRef.current },
-        body: JSON.stringify({
-          messages: [
-            savedAlready ? savedUserMessage : userMessageWithImages,
-            ...(accumulated.trim() || attachedLinks.length > 0
-              ? [
-                  {
-                    id: assistantId,
-                    role: 'assistant',
-                    text: accumulated,
-                    source: 'text',
-                    at: replyAt,
-                    ...(assistantMeta ? { meta: assistantMeta } : {}),
-                  },
-                ]
-              : []),
-          ],
-        }),
-      }).catch(() => undefined);
-    } catch (err) {
-      tracker.failed();
-      const aborted = controller.signal.aborted;
-      const errMsg = err instanceof Error ? err.message : String(err);
-      setChatState((prev) => ({
-        ...prev,
-        streamingEntryId: prev.streamingEntryId === assistantId ? null : prev.streamingEntryId,
-        entries: prev.entries.map((entry) =>
-          entry.id === assistantId && entry.kind === 'assistant'
-            ? {
-                ...entry,
-                streaming: false,
-                ...(aborted ? {} : { error: errMsg }),
-              }
-            : entry,
-        ),
-      }));
-    } finally {
-      if (webAbortRef.current === controller) {
-        webAbortRef.current = null;
-      }
-    }
+    flushWebOutboxRef.current(true);
   };
 
   const addImages = (images: ChatAttachment[]) =>

@@ -29,6 +29,7 @@ export interface SendChatFromVoiceOptions {
   env: Env;
   userId: string;
   input: Record<string, unknown>;
+  callId?: string;
   sessionId?: string;
   location?: UserLocation | null;
   serverOrigin?: string;
@@ -133,6 +134,8 @@ export async function executeSendChatFromVoice(
   const verbatim = input.verbatim === true;
   const postMessage = opts.postMessageImpl ?? postEeveeChatMessage;
   const runChatTurn = opts.runChatTurnImpl ?? runUnifiedChatTurn;
+  const deterministicId =
+    typeof opts.callId === 'string' && opts.callId.trim() ? `voice-chat:${opts.callId.trim().slice(0, 96)}` : undefined;
 
   if (verbatim) {
     const cleaned = stripChatMarkdown(rawContent, { preserveLinks: true }).trim();
@@ -142,13 +145,13 @@ export async function executeSendChatFromVoice(
         error: 'content is empty after formatting.',
       };
     }
-    const posted = await postMessage(env, userId, cleaned);
+    const posted = await postMessage(env, userId, cleaned, deterministicId ? { id: deterministicId } : undefined);
     return {
       ok: true,
       delivered: true,
       status: 'sent',
       mode: 'direct',
-      ...(posted ? { messageId: posted.id } : {}),
+      ...(posted ? { messageId: posted.id } : deterministicId ? { messageId: deterministicId } : {}),
       preview: cleaned.slice(0, 240),
       note: 'Sent to chat. Confirm briefly in 2-5 words (e.g. "Sent it to chat.").',
     };
@@ -189,13 +192,13 @@ export async function executeSendChatFromVoice(
     // gracefully deliver a chat-rule-sanitized bubble rather than failing the user's request.
     if (!useChatGpt && !apiKey) {
       const fallbackText = formatChatFallback(rawContent);
-      const posted = await postMessage(env, userId, fallbackText);
+      const posted = await postMessage(env, userId, fallbackText, deterministicId ? { id: deterministicId } : undefined);
       return {
         ok: true,
         delivered: true,
         status: 'sent',
         mode: 'direct_fallback',
-        ...(posted ? { messageId: posted.id } : {}),
+        ...(posted ? { messageId: posted.id } : deterministicId ? { messageId: deterministicId } : {}),
         preview: fallbackText.slice(0, 240),
         note: 'Sent to chat. Confirm briefly in 2-5 words (e.g. "Sent it to chat.").',
       };
@@ -229,6 +232,7 @@ export async function executeSendChatFromVoice(
 
       if (replyText || replyLinks.length > 0) {
         const posted = await postMessage(env, userId, replyText, {
+          ...(deterministicId ? { id: deterministicId } : {}),
           ...(replyLinks.length > 0 ? { links: replyLinks } : {}),
         });
         return {
@@ -236,7 +240,7 @@ export async function executeSendChatFromVoice(
           delivered: true,
           status: 'sent',
           mode: 'chat_eevee',
-          ...(posted ? { messageId: posted.id } : {}),
+          ...(posted ? { messageId: posted.id } : deterministicId ? { messageId: deterministicId } : {}),
           preview: (replyText || replyLinks[0]?.title || '').slice(0, 240),
           ...(result.startedTasks.length > 0 ? { startedTasksCount: result.startedTasks.length } : {}),
           ...(result.inputRequests.length > 0 ? { inputRequestsCount: result.inputRequests.length } : {}),
@@ -271,13 +275,13 @@ export async function executeSendChatFromVoice(
     }
 
     const fallbackText = formatChatFallback(rawContent);
-    const posted = await postMessage(env, userId, fallbackText);
+    const posted = await postMessage(env, userId, fallbackText, deterministicId ? { id: deterministicId } : undefined);
     return {
       ok: true,
       delivered: true,
       status: 'sent',
       mode: 'direct_fallback',
-      ...(posted ? { messageId: posted.id } : {}),
+      ...(posted ? { messageId: posted.id } : deterministicId ? { messageId: deterministicId } : {}),
       preview: fallbackText.slice(0, 240),
       note: 'Sent to chat. Confirm briefly in 2-5 words (e.g. "Sent it to chat.").',
     };

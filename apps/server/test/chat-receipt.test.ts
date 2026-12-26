@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isReplyHidden, RECEIPT_TIMING, receiptForLatest, trackReceipt, type ChatReceipt } from '@eevee/shared';
+import {
+  isPermanentHttpStatus,
+  isReplyHidden,
+  isRetryableTransportError,
+  outboxRetryDelayMs,
+  RECEIPT_TIMING,
+  receiptForLatest,
+  receiptLabel,
+  trackReceipt,
+  withTransientRetry,
+  type ChatReceipt,
+} from '@eevee/shared';
 
 function setup(t: { mock: { timers: { enable(o: { apis: ('setTimeout' | 'Date')[] }): void } } }) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
@@ -14,7 +25,10 @@ function setup(t: { mock: { timers: { enable(o: { apis: ('setTimeout' | 'Date')[
   return { tracker, seen, hidden };
 }
 
-test('Sent shows for a moment, then Read, and only then the typing bubble', (t) => {
+test('Sending shows while in-flight, then Sent for a moment, then Read, and only then the typing bubble', (t) => {
+  assert.equal(receiptLabel('sending'), 'Sending');
+  assert.equal(receiptLabel('sent'), 'Sent');
+  assert.equal(receiptLabel('read'), 'Read');
   const { tracker, seen, hidden } = setup(t);
   tracker.opened(); // The stream can open before the save comes back.
   tracker.delivered();
@@ -57,4 +71,55 @@ test('a newer message silences the old receipt, and anything after the message h
   assert.equal(receiptForLatest([mine], receipt), receipt);
   assert.equal(receiptForLatest([mine, { id: 'r', kind: 'assistant' }], receipt), null);
   assert.equal(receiptForLatest([mine, { id: 'later', kind: 'user' }], receipt), null);
+});
+
+test('restoring a receipt from an active server turn advances read to typing cleanly', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const seen: string[] = [];
+  const tracker = trackReceipt({ messageId: 'm2', replyId: 'r2', initialPhase: 'read' }, (r) => {
+    seen.push(r.phase);
+  });
+  assert.deepEqual(seen, ['read']);
+  t.mock.timers.tick(RECEIPT_TIMING.typingDelayMs);
+  assert.deepEqual(seen, ['read', 'typing']);
+  tracker.cancel();
+});
+
+test('outbox retry helpers back off on network/5xx errors and never retry permanent 4xx errors', async () => {
+  assert.equal(outboxRetryDelayMs(0), 1_000);
+  assert.equal(outboxRetryDelayMs(1), 2_000);
+  assert.equal(outboxRetryDelayMs(10), 30_000);
+
+  assert.equal(isPermanentHttpStatus(402), true);
+  assert.equal(isPermanentHttpStatus(400), true);
+  assert.equal(isPermanentHttpStatus(503), false);
+  assert.equal(isPermanentHttpStatus(429), false);
+
+  assert.equal(isRetryableTransportError(new TypeError('fetch failed: The network connection was lost.')), true);
+  assert.equal(isRetryableTransportError(Object.assign(new Error('503'), { status: 503 })), true);
+  assert.equal(isRetryableTransportError(Object.assign(new Error('402'), { status: 402 })), false);
+
+  let attempts = 0;
+  const result = await withTransientRetry(
+    async () => {
+      attempts += 1;
+      if (attempts < 3) throw new TypeError('fetch failed: The network connection was lost.');
+      return 'ok';
+    },
+    { maxAttempts: 3, baseDelayMs: 1, sleep: async () => undefined },
+  );
+  assert.equal(result, 'ok');
+  assert.equal(attempts, 3);
+
+  let permanentAttempts = 0;
+  await assert.rejects(
+    withTransientRetry(
+      async () => {
+        permanentAttempts += 1;
+        throw Object.assign(new Error('Payment required'), { status: 402 });
+      },
+      { maxAttempts: 3, baseDelayMs: 1, sleep: async () => undefined },
+    ),
+  );
+  assert.equal(permanentAttempts, 1);
 });

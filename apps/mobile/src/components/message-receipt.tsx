@@ -2,27 +2,28 @@ import { RECEIPT, receiptLabel, type ReceiptPhase } from '@eevee/shared';
 import { View } from 'react-native';
 import Animated, { cubicBezier, useReducedMotion } from 'react-native-reanimated';
 import { useTheme } from '@/theme';
-import { CheckIcon, DoubleCheckIcon } from './icons';
+import { CheckIcon, ClockIcon, DoubleCheckIcon } from './icons';
 import { Txt } from './kit';
 
 const EASE_OUT = cubicBezier(0.22, 1, 0.36, 1);
+const LABELS = ['Sending', 'Sent', 'Read'] as const;
 
-/** Sent, then Read, under the last message. Takes its space while sending, so nothing jumps. */
+/** Sending (clock), Sent (one check), then Read (two blue checks) under the newest message. */
 export function MessageReceipt({ phase }: { phase: ReceiptPhase }) {
   const { colors } = useTheme();
   const reduced = useReducedMotion();
   const current = receiptLabel(phase);
+  const currentIndex = LABELS.indexOf(current);
   return (
     <View
-      accessible={current !== null}
+      accessible
       accessibilityLiveRegion="polite"
-      {...(current ? { accessibilityLabel: current } : {})}
+      accessibilityLabel={current}
       style={{ alignSelf: 'stretch', height: RECEIPT.height, marginTop: RECEIPT.marginTop }}
     >
-      {(['Sent', 'Read'] as const).map((label) => {
+      {LABELS.map((label, index) => {
         const shown = label === current;
-        // Read waits below; Sent leaves upward.
-        const offset = label === 'Read' || !current ? RECEIPT.shift : -RECEIPT.shift;
+        const offset = index < currentIndex ? -RECEIPT.shift : RECEIPT.shift;
         return (
           <Animated.View
             key={label}
@@ -45,8 +46,10 @@ export function MessageReceipt({ phase }: { phase: ReceiptPhase }) {
             </Txt>
             {label === 'Read' ? (
               <DoubleCheckIcon size={RECEIPT.icon} color={colors.userBubble} />
-            ) : (
+            ) : label === 'Sent' ? (
               <CheckIcon size={RECEIPT.icon} color={colors.muted} />
+            ) : (
+              <ClockIcon size={RECEIPT.icon - 2} color={colors.muted} />
             )}
           </Animated.View>
         );

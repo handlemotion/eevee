@@ -5,11 +5,17 @@ import {
   LIVE_INTERACTIONS_API_BASE,
   formatCurrentTimeContext,
   formatDesktopContextHint,
+  isRetryableTransportError,
+  outboxRetryDelayMs,
   parseChatLinks,
   parseDesktopClientActions,
+  type ActiveChatTurn,
   type ChatLinkAttachment,
   type DesktopClientAction,
   type DesktopContext,
+  type OutboxCallRecord,
+  type OutboxChatMessage,
+  type OutboxItem,
   parseReplyTo,
   trackReceipt,
   type ChatReceipt,
@@ -280,7 +286,13 @@ export class ChatService {
   private streamingEntryId: string | null = null;
   private streamAbort: AbortController | null = null;
   private receipt: ChatReceipt | undefined;
+  private receiptMessageId: string | null = null;
   private receiptTracker: ReceiptTracker | null = null;
+  private activeTurn: ActiveChatTurn | null = null;
+  private activeTurnPollTimer: ReturnType<typeof setInterval> | null = null;
+  private outboxFlushing = false;
+  private outboxRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly pendingDesktopContexts = new Map<string, DesktopContext | undefined>();
   private activeCallEntryId: string | null = null;
   private readonly taskTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private voicePhase: VoicePhase = 'idle';
@@ -288,6 +300,7 @@ export class ChatService {
   private voiceError: { message: string; at: number } | undefined;
   private disposed = false;
   private syncWs: WebSocket | null = null;
+  private syncWsOpen = false;
   private syncPingTimer: ReturnType<typeof setInterval> | null = null;
   private syncReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private syncReconnectAttempt = 0;
@@ -310,6 +323,234 @@ export class ChatService {
 
   private emit(): void {
     this.deps.onStateChange(this.getSnapshot());
+  }
+
+  private startOrUpdateReceipt(
+    messageId: string,
+    replyId: string,
+    initialPhase: 'sending' | 'sent' | 'read' | 'typing',
+  ): ReceiptTracker {
+    if (this.receiptMessageId === messageId && this.receiptTracker) {
+      if (initialPhase === 'sent') this.receiptTracker.delivered(replyId);
+      else if (initialPhase === 'read' || initialPhase === 'typing') this.receiptTracker.opened(replyId);
+      return this.receiptTracker;
+    }
+    this.receiptTracker?.cancel();
+    this.receiptMessageId = messageId;
+    const tracker = trackReceipt({ messageId, replyId, initialPhase }, (next) => {
+      this.receipt = next;
+      if (!this.disposed) this.emit();
+    });
+    this.receiptTracker = tracker;
+    return tracker;
+  }
+
+  private stopActiveTurnPoll(): void {
+    if (this.activeTurnPollTimer) {
+      clearInterval(this.activeTurnPollTimer);
+      this.activeTurnPollTimer = null;
+    }
+  }
+
+  private ensureActiveTurnPoll(): void {
+    if (this.activeTurnPollTimer || this.disposed) return;
+    this.activeTurnPollTimer = setInterval(() => {
+      if (this.disposed || !this.activeTurn) {
+        this.stopActiveTurnPoll();
+        return;
+      }
+      if (!this.syncWsOpen || Date.now() - this.activeTurn.startedAt > 12_000) {
+        void this.syncFromCloud();
+      }
+    }, 3_000);
+    this.activeTurnPollTimer.unref?.();
+  }
+
+  private syncActiveTurn(turn: ActiveChatTurn | null | undefined): void {
+    if (turn === undefined) return;
+    this.activeTurn = turn;
+    if (turn) {
+      this.startOrUpdateReceipt(turn.messageId, turn.replyId, turn.status === 'running' ? 'read' : 'sent');
+      this.ensureActiveTurnPoll();
+    } else {
+      this.stopActiveTurnPoll();
+      const hasPendingOutbox = this.listOutbox().some((item) => item.kind === 'message');
+      if (!hasPendingOutbox && this.receiptTracker) {
+        this.receiptTracker.replied();
+      }
+    }
+  }
+
+  private listOutbox(): OutboxItem[] {
+    return typeof this.deps.chatStore.listOutbox === 'function' ? this.deps.chatStore.listOutbox() : [];
+  }
+
+  private saveOutbox(items: OutboxItem[]): void {
+    if (typeof this.deps.chatStore.saveOutbox === 'function') {
+      this.deps.chatStore.saveOutbox(items);
+    }
+  }
+
+  private scheduleOutboxRetry(delayMs: number): void {
+    if (this.disposed) return;
+    if (this.outboxRetryTimer) clearTimeout(this.outboxRetryTimer);
+    this.outboxRetryTimer = setTimeout(() => {
+      this.outboxRetryTimer = null;
+      void this.flushOutbox(false);
+    }, Math.max(250, delayMs));
+    this.outboxRetryTimer.unref?.();
+  }
+
+  async flushOutbox(force = false): Promise<void> {
+    if (this.disposed || this.outboxFlushing) return;
+    if (this.deps.desktopStore.getCloudSession() === undefined) return;
+    const queue = this.listOutbox();
+    if (queue.length === 0) return;
+
+    this.outboxFlushing = true;
+    try {
+      const backend = this.deps.getBackend();
+      const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+      while (!this.disposed) {
+        const items = this.listOutbox();
+        if (items.length === 0) break;
+        const item = items[0]!;
+        const now = Date.now();
+        if (!force && item.nextAttemptAt > now) {
+          this.scheduleOutboxRetry(item.nextAttemptAt - now);
+          break;
+        }
+
+        if (item.kind === 'call') {
+          try {
+            await backend.saveChatMessages(
+              [
+                {
+                  id: item.id,
+                  role: 'call',
+                  source: 'voice',
+                  text: JSON.stringify({
+                    startedAt: item.startedAt,
+                    endedAt: item.endedAt,
+                    status: 'ended',
+                    ...(item.summary ? { summary: item.summary } : {}),
+                    turns: item.turns.slice(-60),
+                  }),
+                  at: item.startedAt,
+                },
+              ],
+              deviceId,
+            );
+            this.saveOutbox(this.listOutbox().filter((entry) => entry.id !== item.id));
+            continue;
+          } catch (err) {
+            if (isRetryableTransportError(err)) {
+              const attempts = item.attempts + 1;
+              const delay = outboxRetryDelayMs(attempts);
+              this.saveOutbox(
+                this.listOutbox().map((entry) =>
+                  entry.id === item.id ? { ...entry, attempts, nextAttemptAt: Date.now() + delay } : entry,
+                ),
+              );
+              this.scheduleOutboxRetry(delay);
+              break;
+            }
+            this.saveOutbox(this.listOutbox().filter((entry) => entry.id !== item.id));
+            continue;
+          }
+        }
+
+        let currentItem: OutboxChatMessage = item;
+        try {
+          if (currentItem.attachments?.length && !currentItem.images?.length) {
+            const uploaded = await this.uploadAttachmentsToCloud(
+              backend,
+              currentItem.id,
+              currentItem.attachments.map((att) => ({ ...att, kind: att.kind ?? 'image' })),
+            );
+            if (uploaded && uploaded.length > 0) {
+              currentItem = { ...currentItem, images: uploaded };
+              this.saveOutbox(
+                this.listOutbox().map((entry) => (entry.id === currentItem.id ? currentItem : entry)),
+              );
+              this.deps.chatStore.update(currentItem.id, (entry) =>
+                entry.kind === 'user' ? { ...entry, images: uploaded } : entry,
+              );
+              this.emit();
+            }
+          }
+
+          const desktopContext = this.pendingDesktopContexts.get(currentItem.id);
+          const res = await backend.sendDurableChatMessage(
+            {
+              id: currentItem.id,
+              text: currentItem.text,
+              at: currentItem.at,
+              ...(currentItem.replyTo ? { replyTo: currentItem.replyTo } : {}),
+              ...(currentItem.images?.length
+                ? { images: currentItem.images }
+                : currentItem.attachments?.length
+                  ? {
+                      attachments: currentItem.attachments.map((att) => ({
+                        name: att.name,
+                        mimeType: att.mimeType,
+                        dataBase64: att.dataBase64,
+                      })),
+                    }
+                  : {}),
+              mode: currentItem.mode ?? 'auto',
+              timeZone,
+              ...(desktopContext ? { desktopContext } : {}),
+            },
+            deviceId,
+          );
+
+          this.pendingDesktopContexts.delete(currentItem.id);
+          this.saveOutbox(this.listOutbox().filter((entry) => entry.id !== currentItem.id));
+
+          const tracker = this.startOrUpdateReceipt(currentItem.id, res.turn.replyId, 'sending');
+          tracker.delivered(res.turn.replyId);
+          if (res.turn.status === 'running') {
+            tracker.opened(res.turn.replyId);
+          }
+          if (res.turn.status !== 'completed') {
+            this.activeTurn = {
+              messageId: currentItem.id,
+              replyId: res.turn.replyId,
+              status: res.turn.status === 'running' ? 'running' : 'queued',
+              startedAt: Date.now(),
+            };
+            this.ensureActiveTurnPoll();
+          }
+        } catch (err) {
+          if (isRetryableTransportError(err)) {
+            const attempts = currentItem.attempts + 1;
+            const delay = outboxRetryDelayMs(attempts);
+            this.saveOutbox(
+              this.listOutbox().map((entry) =>
+                entry.id === currentItem.id ? { ...currentItem, attempts, nextAttemptAt: Date.now() + delay } : entry,
+              ),
+            );
+            this.scheduleOutboxRetry(delay);
+            break;
+          }
+          // Permanent client error: drop from outbox and clear Sending clock without rendering an error bubble.
+          this.pendingDesktopContexts.delete(currentItem.id);
+          this.saveOutbox(this.listOutbox().filter((entry) => entry.id !== currentItem.id));
+          if (this.receiptMessageId === currentItem.id) {
+            this.receiptTracker?.cancel();
+            this.receiptTracker = null;
+            this.receiptMessageId = null;
+            this.receipt = undefined;
+            this.emit();
+          }
+        }
+      }
+    } finally {
+      this.outboxFlushing = false;
+    }
   }
 
   setVoiceState(phase: VoicePhase, muted: boolean): void {
@@ -387,30 +628,45 @@ export class ChatService {
         : entry,
     );
 
-    // Sync finalized call card to D1 so web & other devices show the same call bubble.
+    // Queue finalized call card through the durable outbox so it never drops on transient offline blips.
     if (finalized && finalized.kind === 'call' && this.deps.desktopStore.getCloudSession() !== undefined) {
-      const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
-      void this.deps
-        .getBackend()
-        .saveChatMessages(
-          [
-            {
-              id: finalized.id,
-              role: 'call',
-              source: 'voice',
-              text: JSON.stringify({
-                startedAt: finalized.startedAt,
-                endedAt: finalized.endedAt,
-                status: finalized.status,
-                summary: finalized.summary,
-                turns: finalized.turns.slice(-60),
-              }),
-              at: finalized.startedAt,
-            },
-          ],
-          deviceId,
-        )
-        .catch(() => undefined);
+      if (typeof this.deps.chatStore.saveOutbox === 'function') {
+        const callItem: OutboxCallRecord = {
+          kind: 'call',
+          id: finalized.id,
+          startedAt: finalized.startedAt,
+          endedAt: finalized.endedAt ?? endedAt,
+          ...(finalized.summary ? { summary: finalized.summary } : {}),
+          turns: finalized.turns.slice(-60),
+          attempts: 0,
+          nextAttemptAt: 0,
+        };
+        this.saveOutbox([...this.listOutbox().filter((i) => i.id !== callItem.id), callItem]);
+        void this.flushOutbox(true);
+      } else {
+        const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
+        void this.deps
+          .getBackend()
+          .saveChatMessages(
+            [
+              {
+                id: finalized.id,
+                role: 'call',
+                source: 'voice',
+                text: JSON.stringify({
+                  startedAt: finalized.startedAt,
+                  endedAt: finalized.endedAt,
+                  status: finalized.status,
+                  summary: finalized.summary,
+                  turns: finalized.turns.slice(-60),
+                }),
+                at: finalized.startedAt,
+              },
+            ],
+            deviceId,
+          )
+          .catch(() => undefined);
+      }
     }
   }
 
@@ -459,6 +715,13 @@ export class ChatService {
       const remoteIds = new Set(remoteList.map((m) => m.id));
       const remoteEntries = remoteList.map(parseSyncedChatEntry);
 
+      if (msgRes !== null) {
+        const remainingOutbox = this.listOutbox().filter((item) => !remoteIds.has(item.id));
+        if (remainingOutbox.length !== this.listOutbox().length) {
+          this.saveOutbox(remainingOutbox);
+        }
+      }
+
       const existingTaskEntryIdByTaskId = new Map<string, string>();
       for (const entry of this.deps.chatStore.list()) {
         if (entry.kind === 'task' && entry.taskId) {
@@ -478,6 +741,9 @@ export class ChatService {
       }
       if (changed) {
         this.emit();
+      }
+      if (msgRes && 'activeTurn' in msgRes) {
+        this.syncActiveTurn(msgRes.activeTurn ?? null);
       }
 
       if (options?.backfillLocal && msgRes !== null) {
@@ -551,18 +817,31 @@ export class ChatService {
     if (this.disposed || this.deps.desktopStore.getCloudSession() === undefined) return;
     if (this.syncStarted) {
       void this.syncFromCloud();
+      void this.flushOutbox(true);
       return;
     }
     this.syncStarted = true;
     this.syncReconnectAttempt = 0;
+    const pending = this.listOutbox();
+    const lastPending = [...pending].reverse().find((item) => item.kind === 'message');
+    if (lastPending && !this.receiptTracker) {
+      this.startOrUpdateReceipt(lastPending.id, randomUUID(), 'sending');
+    }
     void this.syncFromCloud({ backfillLocal: true });
+    void this.flushOutbox(true);
     this.connectSyncWebSocket();
   }
 
   stopCloudSync(): void {
     this.syncStarted = false;
+    this.syncWsOpen = false;
     this.syncHasConnectedOnce = false;
     this.syncReconnectAttempt = 0;
+    this.stopActiveTurnPoll();
+    if (this.outboxRetryTimer) {
+      clearTimeout(this.outboxRetryTimer);
+      this.outboxRetryTimer = null;
+    }
     if (this.syncReconnectTimer) {
       clearTimeout(this.syncReconnectTimer);
       this.syncReconnectTimer = null;
@@ -605,12 +884,14 @@ export class ChatService {
 
     ws.addEventListener('open', () => {
       if (this.syncWs !== ws) return;
+      this.syncWsOpen = true;
       const isReconnect = this.syncHasConnectedOnce;
       this.syncHasConnectedOnce = true;
       this.syncReconnectAttempt = 0;
       if (isReconnect) {
         void this.syncFromCloud();
       }
+      void this.flushOutbox(true);
       if (this.syncPingTimer) clearInterval(this.syncPingTimer);
       this.syncPingTimer = setInterval(() => {
         if (this.syncWs === ws && ws.readyState === WebSocket.OPEN) {
@@ -640,6 +921,7 @@ export class ChatService {
     const onDisconnect = () => {
       if (this.syncWs !== ws) return;
       this.syncWs = null;
+      this.syncWsOpen = false;
       if (this.syncPingTimer) {
         clearInterval(this.syncPingTimer);
         this.syncPingTimer = null;
@@ -663,10 +945,91 @@ export class ChatService {
   }
 
   private handleSyncEvent(event: Record<string, unknown>): void {
+    if (event.type === 'connected') {
+      if ('activeTurn' in event) {
+        this.syncActiveTurn((event.activeTurn as ActiveChatTurn | null) ?? null);
+      }
+      return;
+    }
+    if (event.type === 'chat.turn') {
+      const status = typeof event.status === 'string' ? event.status : '';
+      const messageId = typeof event.messageId === 'string' ? event.messageId : '';
+      const replyId = typeof event.replyId === 'string' ? event.replyId : '';
+      if (status === 'opened' && messageId && replyId) {
+        this.activeTurn = { messageId, replyId, status: 'running', startedAt: Date.now() };
+        const tracker = this.startOrUpdateReceipt(messageId, replyId, 'sent');
+        tracker.opened(replyId);
+        this.ensureActiveTurnPoll();
+        return;
+      }
+      if (status === 'completed') {
+        if (!messageId || this.activeTurn?.messageId === messageId) {
+          this.activeTurn = null;
+          this.stopActiveTurnPoll();
+        }
+        if (!messageId || this.receiptMessageId === messageId) {
+          this.receiptTracker?.replied();
+        }
+        const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
+        const targetDeviceId = typeof event.targetDeviceId === 'string' ? event.targetDeviceId : undefined;
+        const clientActions = parseDesktopClientActions(event.clientActions);
+        if (clientActions.length > 0 && (!targetDeviceId || targetDeviceId === deviceId)) {
+          try {
+            this.deps.onClientActions?.(clientActions);
+          } catch {
+            // A failed local action never breaks the reply.
+          }
+        }
+        if (Array.isArray(event.startedTasks) && event.startedTasks.length > 0) {
+          let changed = false;
+          for (const raw of event.startedTasks) {
+            const t = raw as Partial<StartedTaskPayload> | null;
+            if (!t || typeof t.taskId !== 'string' || !t.taskId.trim() || typeof t.description !== 'string') continue;
+            const existing = this.deps.chatStore.list().find((e) => e.kind === 'task' && e.taskId === t.taskId);
+            if (!existing) {
+              const taskEntryId = `task-${t.taskId}`;
+              const ts = Date.now();
+              this.deps.chatStore.append({
+                id: taskEntryId,
+                kind: 'task',
+                taskId: t.taskId,
+                ...(typeof t.title === 'string' && t.title ? { title: t.title } : {}),
+                description: t.description,
+                target: t.target === 'computer' ? 'computer' : 'cloud',
+                status: mapTaskStatus(typeof t.status === 'string' ? t.status : 'provisioning'),
+                createdAt: ts,
+                updatedAt: ts,
+              });
+              this.scheduleTaskPoll(taskEntryId, t.taskId);
+              changed = true;
+            }
+          }
+          if (changed) this.emit();
+        }
+        return;
+      }
+      if (status === 'failed') {
+        if (!messageId || this.activeTurn?.messageId === messageId) {
+          this.activeTurn = null;
+          this.stopActiveTurnPoll();
+        }
+        if (!messageId || this.receiptMessageId === messageId) {
+          this.receiptTracker?.failed();
+        }
+        return;
+      }
+    }
     if (event.type === 'chat.upsert' && Array.isArray(event.messages)) {
       const entries = (event.messages as SyncedChatMessage[])
         .filter((m) => m && typeof m.id === 'string' && typeof m.at === 'number')
         .map(parseSyncedChatEntry);
+      for (const entry of entries) {
+        if (entry.kind === 'assistant' && !entry.error) {
+          if (this.activeTurn?.replyId === entry.id || this.receiptMessageId !== null) {
+            this.receiptTracker?.replied();
+          }
+        }
+      }
       if (entries.length > 0 && this.deps.chatStore.upsertMany(entries)) {
         this.emit();
       }
@@ -755,6 +1118,49 @@ export class ChatService {
     const attachments = input.attachments ?? [];
     if (!trimmed && attachments.length === 0) return;
 
+    const cloudSession = this.deps.desktopStore.getCloudSession();
+    const backend = this.deps.getBackend();
+
+    // Durable iMessage-style cloud send: persist to outbox with Sending (clock) receipt,
+    // deliver via POST /v1/chat/send, and receive Eevee's reply over WebSocket/D1 sync.
+    if (cloudSession !== undefined && typeof backend.sendDurableChatMessage === 'function') {
+      const now = Date.now();
+      const userId = randomUUID();
+      const pendingReplyId = randomUUID();
+      const userEntry: UserChatEntry = {
+        id: userId,
+        kind: 'user',
+        text: trimmed,
+        at: now,
+        source: 'text',
+        mode: 'chat',
+        ...(attachments.length > 0 ? { attachments } : {}),
+      };
+      this.deps.chatStore.append(userEntry);
+
+      const outboxItem: OutboxChatMessage = {
+        kind: 'message',
+        id: userId,
+        text: trimmed || ATTACHMENT_ONLY_TEXT,
+        at: now,
+        ...(attachments.length > 0 ? { attachments } : {}),
+        mode: input.thinking,
+        attempts: 0,
+        nextAttemptAt: 0,
+      };
+      this.saveOutbox([...this.listOutbox(), outboxItem]);
+      this.startOrUpdateReceipt(userId, pendingReplyId, 'sending');
+
+      // Sample active window after the bubble and clock receipt are already on screen.
+      const desktopContext = await Promise.resolve(input.desktopContext).catch(() => undefined);
+      if (desktopContext) {
+        this.pendingDesktopContexts.set(userId, desktopContext);
+      }
+      await this.flushOutbox(true);
+      return;
+    }
+
+    // Legacy mock-backend or local-BYOK streaming path.
     // Abort any prior in-flight stream so responses never interleave.
     if (this.streamAbort) {
       this.stopStreaming();
@@ -791,9 +1197,7 @@ export class ChatService {
     });
     this.receiptTracker = tracker;
 
-    const cloudSession = this.deps.desktopStore.getCloudSession();
     const deviceId = this.deps.desktopStore.getOrCreateDeviceId();
-    const backend = this.deps.getBackend();
     const uploadedImages =
       cloudSession !== undefined && attachments.length > 0
         ? await this.uploadAttachmentsToCloud(backend, userEntry.id, attachments)
@@ -1415,6 +1819,12 @@ export class ChatService {
   dispose(): void {
     this.disposed = true;
     this.stopCloudSync();
+    this.stopActiveTurnPoll();
+    if (this.outboxRetryTimer) {
+      clearTimeout(this.outboxRetryTimer);
+      this.outboxRetryTimer = null;
+    }
+    this.receiptTracker?.cancel();
     if (this.streamAbort) {
       this.streamAbort.abort();
       this.streamAbort = null;

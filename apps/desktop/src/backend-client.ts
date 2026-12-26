@@ -4,18 +4,21 @@
 // README (section 2.5): system browser sign-in, loopback or granola:// callback,
 // then POST /v1/auth/desktop/exchange. Keep it in the OS keychain, not a file.
 
-import type {
-  ChatLinkAttachment,
-  ConfirmationRequest,
-  DeferredToolResult,
-  DesktopClientAction,
-  DesktopContext,
-  DiscoveredTv,
-  EphemeralTokenResponse,
-  SpeakerRole,
-  SyncedTvConfig,
-  ToolResult,
-  VoiceProfile,
+import {
+  withTransientRetry,
+  type ActiveChatTurn,
+  type ChatLinkAttachment,
+  type ConfirmationRequest,
+  type DeferredToolResult,
+  type DesktopClientAction,
+  type DesktopContext,
+  type DiscoveredTv,
+  type EphemeralTokenResponse,
+  type ReplyTo,
+  type SpeakerRole,
+  type SyncedTvConfig,
+  type ToolResult,
+  type VoiceProfile,
 } from '@eevee/shared';
 import type { LiveInteractionGrant, LiveInteractionTool } from './live/interactions.js';
 import type { ChatStreamMessage, ChatThinkingMode } from './chat/types.js';
@@ -156,17 +159,25 @@ export class BackendClient {
       protectSensitiveTools?: boolean;
     };
   }): Promise<LiveInteractionGrant> {
-    return this.request('/v1/live/interactions', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
+    return withTransientRetry(
+      () =>
+        this.request<LiveInteractionGrant>('/v1/live/interactions', {
+          method: 'POST',
+          body: JSON.stringify(input),
+        }),
+      { maxAttempts: 3, baseDelayMs: 400 },
+    );
   }
 
   revokeLiveToken(interactionId: string, authToken: string): Promise<{ ok: boolean }> {
-    return this.request(`/v1/live/interactions/${encodeURIComponent(interactionId)}/revoke`, {
-      method: 'POST',
-      body: JSON.stringify({ authToken }),
-    });
+    return withTransientRetry(
+      () =>
+        this.request<{ ok: boolean }>(`/v1/live/interactions/${encodeURIComponent(interactionId)}/revoke`, {
+          method: 'POST',
+          body: JSON.stringify({ authToken }),
+        }),
+      { maxAttempts: 2, baseDelayMs: 400 },
+    );
   }
 
   exchangeDesktopCode(
@@ -244,8 +255,34 @@ export class BackendClient {
     });
   }
 
-  listChatMessages(limit = 200): Promise<{ messages: SyncedChatMessage[] }> {
+  listChatMessages(limit = 200): Promise<{ messages: SyncedChatMessage[]; activeTurn?: ActiveChatTurn | null }> {
     return this.request(`/v1/chat/messages?limit=${encodeURIComponent(String(limit))}`);
+  }
+
+  sendDurableChatMessage(
+    input: {
+      id: string;
+      text: string;
+      at: number;
+      replyTo?: ReplyTo;
+      images?: Array<{ id: string; title: string; mimeType?: string; attachmentId: string; sizeBytes?: number }>;
+      attachments?: Array<{ name?: string; mimeType: string; dataBase64: string }>;
+      mode?: ChatThinkingMode;
+      timeZone?: string;
+      desktopContext?: DesktopContext;
+    },
+    deviceId?: string,
+  ): Promise<{
+    ok: true;
+    status: 'accepted';
+    message: SyncedChatMessage;
+    turn: { id: string; userMessageId: string; replyId: string; status: 'queued' | 'running' | 'completed' };
+  }> {
+    return this.request('/v1/chat/send', {
+      method: 'POST',
+      ...(deviceId ? { headers: { 'x-eevee-device-id': deviceId } } : {}),
+      body: JSON.stringify(input),
+    });
   }
 
   async uploadChatAttachment(input: {
@@ -358,17 +395,21 @@ export class BackendClient {
       voicedMs: number;
     };
   }): Promise<ToolResult> {
-    return this.request('/v1/tools/call', {
-      method: 'POST',
-      body: JSON.stringify({
-        callId: input.callId,
-        toolName: input.toolName,
-        input: input.toolInput,
-        sessionId: input.sessionId,
-        ...(input.confirmationId !== undefined ? { confirmationId: input.confirmationId } : {}),
-        ...(input.voiceAuth !== undefined ? { voiceAuth: input.voiceAuth } : {}),
-      }),
-    });
+    return withTransientRetry(
+      () =>
+        this.request<ToolResult>('/v1/tools/call', {
+          method: 'POST',
+          body: JSON.stringify({
+            callId: input.callId,
+            toolName: input.toolName,
+            input: input.toolInput,
+            sessionId: input.sessionId,
+            ...(input.confirmationId !== undefined ? { confirmationId: input.confirmationId } : {}),
+            ...(input.voiceAuth !== undefined ? { voiceAuth: input.voiceAuth } : {}),
+          }),
+        }),
+      { maxAttempts: 3, baseDelayMs: 350 },
+    );
   }
 
   getVoiceProfile(): Promise<{ profile: VoiceProfile | null }> {

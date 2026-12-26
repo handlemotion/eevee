@@ -302,14 +302,18 @@ test('ChatService sends desktop context with cloud chat turns and applies client
     desktopStore.saveCloudSession({ token: 'tok', email: 'a@b.com', name: 'Test' });
 
     let sentContext: DesktopContext | undefined;
+    let sentMessageId = '';
     const backend = new Proxy(
       {
-        streamChat: async (
-          input: { desktopContext?: DesktopContext },
-          onDelta: (d: string, q: string[], t?: unknown[], a?: DesktopClientAction[]) => void,
-        ) => {
+        sendDurableChatMessage: async (input: { id: string; text: string; desktopContext?: DesktopContext }) => {
           sentContext = input.desktopContext;
-          onDelta('Copied it.', [], [], [{ type: 'set_clipboard', text: 'Sounds good, Thursday works.' }]);
+          sentMessageId = input.id;
+          return {
+            ok: true as const,
+            status: 'accepted' as const,
+            message: { id: input.id, role: 'user' as const, text: input.text, at: Date.now() },
+            turn: { id: 'turn-ctx', userMessageId: input.id, replyId: 'reply-ctx', status: 'queued' as const },
+          };
         },
       },
       {
@@ -335,10 +339,24 @@ test('ChatService sends desktop context with cloud chat turns and applies client
       desktopContext: Promise.resolve({ app: 'Slack', windowTitle: 'Alex (DM)', capabilities: ['set_clipboard'] }),
     });
 
+    // Simulate server delivering the durable reply and client action over the chat WebSocket.
+    (service as unknown as { handleSyncEvent: (ev: Record<string, unknown>) => void }).handleSyncEvent({
+      type: 'chat.upsert',
+      messages: [{ id: 'reply-ctx', role: 'assistant', text: 'Copied it.', source: 'text', at: Date.now() + 10 }],
+    });
+    (service as unknown as { handleSyncEvent: (ev: Record<string, unknown>) => void }).handleSyncEvent({
+      type: 'chat.turn',
+      status: 'completed',
+      messageId: sentMessageId,
+      replyId: 'reply-ctx',
+      clientActions: [{ type: 'set_clipboard', text: 'Sounds good, Thursday works.' }],
+    });
+
     assert.deepEqual(sentContext, { app: 'Slack', windowTitle: 'Alex (DM)', capabilities: ['set_clipboard'] });
     assert.deepEqual(applied, [{ type: 'set_clipboard', text: 'Sounds good, Thursday works.' }]);
     const last = chatStore.list().at(-1);
     assert.equal(last?.kind === 'assistant' ? last.text : '', 'Copied it.');
+    service.dispose();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

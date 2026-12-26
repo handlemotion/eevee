@@ -1,6 +1,7 @@
 /**
- * The line under the user's message while it is the last one: Sent once Eevee's server has it, Read
- * once she starts on it. Then her typing bubble takes over and the line goes away.
+ * The line under the user's message while it is the last one: Sending (clock) until Eevee's server
+ * has it, Sent (one check) once delivered, Read (two blue checks) once she starts on it. Then her
+ * typing bubble takes over and the line goes away.
  */
 export type ReceiptPhase = 'sending' | 'sent' | 'read' | 'typing';
 
@@ -8,6 +9,13 @@ export interface ChatReceipt {
   messageId: string;
   replyId: string;
   phase: ReceiptPhase;
+}
+
+export interface ActiveChatTurn {
+  messageId: string;
+  replyId: string;
+  status: 'queued' | 'running';
+  startedAt: number;
 }
 
 export const RECEIPT_TIMING = {
@@ -19,9 +27,9 @@ export const RECEIPT_TIMING = {
 
 export interface ReceiptTracker {
   /** The message is saved on the server. */
-  delivered(): void;
+  delivered(replyId?: string): void;
   /** Eevee started on the answer. */
-  opened(): void;
+  opened(replyId?: string): void;
   /** The answer is here. */
   replied(): void;
   /** The answer failed or was stopped. The message can still turn out to be delivered. */
@@ -35,21 +43,32 @@ declare const setTimeout: (run: () => void, ms: number) => unknown;
 declare const clearTimeout: (timer: unknown) => void;
 
 export function trackReceipt(
-  ids: { messageId: string; replyId: string },
+  ids: { messageId: string; replyId: string; initialPhase?: ReceiptPhase },
   onChange: (receipt: ChatReceipt) => void,
 ): ReceiptTracker {
-  let phase: ReceiptPhase = 'sending';
-  let sentAt = 0;
-  let started = false;
+  let replyId = ids.replyId;
+  let phase: ReceiptPhase = ids.initialPhase ?? 'sending';
+  let sentAt = phase === 'sending' ? 0 : Date.now();
+  let started = phase === 'read' || phase === 'typing';
   let cancelled = false;
   let timer: unknown;
 
+  const emit = () => {
+    if (cancelled) return;
+    onChange({ messageId: ids.messageId, replyId, phase });
+  };
   const set = (next: ReceiptPhase) => {
     if (cancelled || phase === next) return;
     phase = next;
-    onChange({ ...ids, phase });
+    emit();
   };
-  const delivered = () => {
+  const adoptReplyId = (nextReplyId?: string) => {
+    if (nextReplyId && nextReplyId !== replyId) {
+      replyId = nextReplyId;
+    }
+  };
+  const delivered = (nextReplyId?: string) => {
+    adoptReplyId(nextReplyId);
     if (phase !== 'sending') return;
     sentAt = Date.now();
     set('sent');
@@ -59,13 +78,17 @@ export function trackReceipt(
     clearTimeout(timer);
   };
 
-  onChange({ ...ids, phase });
+  emit();
+  if (phase === 'read') {
+    timer = setTimeout(() => set('typing'), RECEIPT_TIMING.typingDelayMs);
+  }
   return {
     delivered,
-    opened() {
+    opened(nextReplyId?: string) {
+      adoptReplyId(nextReplyId);
       if (started) return;
       started = true;
-      delivered();
+      delivered(nextReplyId);
       timer = setTimeout(() => {
         set('read');
         timer = setTimeout(() => set('typing'), RECEIPT_TIMING.typingDelayMs);
@@ -97,9 +120,9 @@ export function isReplyHidden(
   );
 }
 
-/** What the receipt says, once there is something to say. */
-export function receiptLabel(phase: ReceiptPhase): 'Sent' | 'Read' | null {
-  if (phase === 'sending') return null;
+/** What the receipt says under the newest user message. */
+export function receiptLabel(phase: ReceiptPhase): 'Sending' | 'Sent' | 'Read' {
+  if (phase === 'sending') return 'Sending';
   return phase === 'sent' ? 'Sent' : 'Read';
 }
 

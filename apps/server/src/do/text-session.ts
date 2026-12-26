@@ -7,8 +7,14 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
-import { EEVEE_PLAN } from '@eevee/shared';
+import { EEVEE_PLAN, type ActiveChatTurn, type UserLocation } from '@eevee/shared';
 import { checkHostedEntitlement, maybeScheduleBulkFlush, recordUsageEvent } from '../billing/store.js';
+import {
+  DURABLE_TURN_STALE_MS,
+  MAX_DURABLE_TURN_ATTEMPTS,
+  durableTurnRetryDelayMs,
+  executeDurableChatTurn,
+} from '../chat/durable-turn.js';
 import { buildAmbientContextStrings, fetchFastWeather, loadUserLocation } from '../context/ambient.js';
 import { ensureD1Columns } from '../db-schema.js';
 import type { Env } from '../env.js';
@@ -43,14 +49,51 @@ type SessionRow = {
   lastProactiveCheckAt: number | null;
 };
 
+type ChatTurnRow = {
+  [key: string]: SqlStorageValue;
+  id: string;
+  userId: string;
+  userMessageId: string;
+  replyId: string;
+  status: string;
+  mode: string;
+  timeZone: string | null;
+  locationJson: string | null;
+  serverOrigin: string | null;
+  desktopContextJson: string | null;
+  deviceId: string | null;
+  attempts: number;
+  nextRetryAt: number | null;
+  lastError: string | null;
+  createdAt: number;
+  startedAt: number | null;
+  updatedAt: number;
+  finishedAt: number | null;
+};
+
+interface EnqueueChatTurnRequest {
+  userId: string;
+  userMessageId: string;
+  replyId?: string;
+  mode?: 'auto' | 'fast' | 'deep';
+  timeZone?: string;
+  location?: UserLocation | null;
+  serverOrigin?: string;
+  desktopContext?: unknown;
+  deviceId?: string;
+}
+
 interface SessionStatePatch {
   proactiveNextCheckAt?: number | null;
   lastProactiveCheckAt?: number | null;
 }
 
+const CHAT_TURN_RETENTION_MS = 7 * 24 * 60 * 60_000;
+
 export class TextSession extends DurableObject<Env> {
   private initialized = false;
   private proactiveCheckInFlight = false;
+  private chatDrainInFlight = false;
   private proactiveStorage: DurableObjectProactiveStorage | null = null;
 
   private getProactiveStorage(): DurableObjectProactiveStorage {
@@ -70,6 +113,28 @@ export class TextSession extends DurableObject<Env> {
         proactive_next_check_at integer,
         last_proactive_check_at integer
       );
+      create table if not exists chat_turns (
+        id text primary key,
+        user_id text not null,
+        user_message_id text not null unique,
+        reply_id text not null,
+        status text not null,
+        mode text not null default 'auto',
+        time_zone text,
+        location_json text,
+        server_origin text,
+        desktop_context_json text,
+        device_id text,
+        attempts integer not null default 0,
+        next_retry_at integer,
+        last_error text,
+        created_at integer not null,
+        started_at integer,
+        updated_at integer not null,
+        finished_at integer
+      );
+      create index if not exists idx_chat_turns_status_created
+        on chat_turns(status, created_at asc);
     `);
     try {
       this.ctx.storage.sql.exec('alter table session_state add column proactive_next_check_at integer');
@@ -125,10 +190,325 @@ export class TextSession extends DurableObject<Env> {
     return next;
   }
 
+  private getEarliestChatTurnAlarmAt(now: number): number | null {
+    const queued = this.ctx.storage.sql
+      .exec<{ nextAt: number | null }>(
+        `select min(coalesce(next_retry_at, created_at)) as nextAt
+         from chat_turns
+         where status = 'queued'`,
+      )
+      .toArray()[0]?.nextAt;
+    const running = this.ctx.storage.sql
+      .exec<{ staleAt: number | null }>(
+        `select min(coalesce(started_at, updated_at) + ?) as staleAt
+         from chat_turns
+         where status = 'running'`,
+        DURABLE_TURN_STALE_MS,
+      )
+      .toArray()[0]?.staleAt;
+
+    const candidates = [queued, running].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    if (candidates.length === 0) return null;
+    return Math.max(now + 250, Math.min(...candidates));
+  }
+
   private async scheduleNextAlarm(st: SessionRow | null): Promise<void> {
-    if (!st || st.proactiveNextCheckAt === null) return;
-    const earliest = Math.max(Date.now() + 250, st.proactiveNextCheckAt);
-    await this.ctx.storage.setAlarm(earliest);
+    const now = Date.now();
+    const candidates: number[] = [];
+    if (st && st.proactiveNextCheckAt !== null) {
+      candidates.push(Math.max(now + 250, st.proactiveNextCheckAt));
+    }
+    const turnAt = this.getEarliestChatTurnAlarmAt(now);
+    if (turnAt !== null) {
+      candidates.push(turnAt);
+    }
+    if (candidates.length === 0) return;
+    await this.ctx.storage.setAlarm(Math.min(...candidates));
+  }
+
+  private getActiveChatTurn(): ActiveChatTurn | null {
+    const row = this.ctx.storage.sql
+      .exec<{
+        userMessageId: string;
+        replyId: string;
+        status: string;
+        startedAt: number | null;
+        createdAt: number;
+      }>(
+        `select user_message_id as userMessageId,
+                reply_id as replyId,
+                status,
+                started_at as startedAt,
+                created_at as createdAt
+         from chat_turns
+         where status in ('queued', 'running')
+         order by created_at desc
+         limit 1`,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      messageId: row.userMessageId,
+      replyId: row.replyId,
+      status: row.status === 'running' ? 'running' : 'queued',
+      startedAt: row.startedAt ?? row.createdAt,
+    };
+  }
+
+  private hasConnectedIosSocket(): boolean {
+    for (const ws of this.getChatClientWebSockets()) {
+      try {
+        const att = ws.deserializeAttachment() as { deviceId?: string } | null;
+        if (att?.deviceId && att.deviceId.startsWith('ios-')) return true;
+      } catch {
+        // Ignore unreadable socket metadata.
+      }
+    }
+    return false;
+  }
+
+  private async handleEnqueueChatTurn(
+    input: EnqueueChatTurnRequest,
+  ): Promise<{ id: string; userMessageId: string; replyId: string; status: string }> {
+    const userMessageId = input.userMessageId.trim();
+    const existing = this.ctx.storage.sql
+      .exec<{ id: string; userMessageId: string; replyId: string; status: string }>(
+        `select id, user_message_id as userMessageId, reply_id as replyId, status
+         from chat_turns
+         where user_message_id = ?
+         limit 1`,
+        userMessageId,
+      )
+      .toArray()[0];
+
+    if (existing) {
+      if (existing.status === 'queued' && !this.chatDrainInFlight) {
+        this.ctx.waitUntil(this.drainChatTurns());
+      }
+      return existing;
+    }
+
+    const now = Date.now();
+    const id = crypto.randomUUID();
+    const replyId = input.replyId?.trim() || crypto.randomUUID();
+    const mode = input.mode === 'deep' ? 'deep' : input.mode === 'fast' ? 'fast' : 'auto';
+    this.ctx.storage.sql.exec(
+      `insert into chat_turns (
+        id, user_id, user_message_id, reply_id, status, mode,
+        time_zone, location_json, server_origin, desktop_context_json,
+        device_id, attempts, next_retry_at, last_error,
+        created_at, started_at, updated_at, finished_at
+      ) values (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, 0, null, null, ?, null, ?, null)`,
+      id,
+      input.userId,
+      userMessageId,
+      replyId,
+      mode,
+      input.timeZone ?? null,
+      input.location ? JSON.stringify(input.location) : null,
+      input.serverOrigin ?? null,
+      input.desktopContext ? JSON.stringify(input.desktopContext) : null,
+      input.deviceId ?? null,
+      now,
+      now,
+    );
+
+    if (!this.getState()) {
+      this.upsertState(input.userId, {});
+    }
+    await this.scheduleNextAlarm(this.getState());
+    if (!this.chatDrainInFlight) {
+      this.ctx.waitUntil(this.drainChatTurns());
+    }
+    return { id, userMessageId, replyId, status: 'queued' };
+  }
+
+  private async drainChatTurns(): Promise<void> {
+    if (this.chatDrainInFlight) return;
+    this.chatDrainInFlight = true;
+    try {
+      while (true) {
+        const now = Date.now();
+        // Recover any turn orphaned by a Durable Object eviction mid-execution.
+        this.ctx.storage.sql.exec(
+          `update chat_turns
+           set status = 'queued', next_retry_at = null, updated_at = ?
+           where status = 'running' and coalesce(started_at, updated_at) < ?`,
+          now,
+          now - DURABLE_TURN_STALE_MS,
+        );
+
+        const ready = this.ctx.storage.sql
+          .exec<ChatTurnRow>(
+            `select id,
+                    user_id as userId,
+                    user_message_id as userMessageId,
+                    reply_id as replyId,
+                    status,
+                    mode,
+                    time_zone as timeZone,
+                    location_json as locationJson,
+                    server_origin as serverOrigin,
+                    desktop_context_json as desktopContextJson,
+                    device_id as deviceId,
+                    attempts,
+                    next_retry_at as nextRetryAt,
+                    last_error as lastError,
+                    created_at as createdAt,
+                    started_at as startedAt,
+                    updated_at as updatedAt,
+                    finished_at as finishedAt
+             from chat_turns
+             where status = 'queued' and (next_retry_at is null or next_retry_at <= ?)
+             order by created_at asc
+             limit 10`,
+            now,
+          )
+          .toArray();
+
+        if (ready.length === 0) break;
+
+        // Coalesce burst messages (sent back-to-back while a previous turn ran) into one reply.
+        const primary = ready[ready.length - 1]!;
+        const batchIds = ready.map((r) => r.id);
+        const placeholders = batchIds.map(() => '?').join(', ');
+        const nextAttempts = primary.attempts + 1;
+
+        this.ctx.storage.sql.exec(
+          `update chat_turns
+           set status = 'running', attempts = attempts + 1, started_at = ?, updated_at = ?, next_retry_at = null
+           where id in (${placeholders})`,
+          now,
+          now,
+          ...batchIds,
+        );
+        await this.scheduleNextAlarm(this.getState());
+
+        this.broadcastToChatClients({
+          type: 'chat.turn',
+          status: 'opened',
+          messageId: primary.userMessageId,
+          replyId: primary.replyId,
+          ts: now,
+        });
+
+        let location: UserLocation | null | undefined;
+        if (primary.locationJson) {
+          try {
+            location = JSON.parse(primary.locationJson) as UserLocation;
+          } catch {
+            location = undefined;
+          }
+        }
+        let desktopContext: unknown;
+        if (primary.desktopContextJson) {
+          try {
+            desktopContext = JSON.parse(primary.desktopContextJson);
+          } catch {
+            desktopContext = undefined;
+          }
+        }
+
+        const outcome = await executeDurableChatTurn({
+          env: this.env,
+          userId: primary.userId,
+          userMessageId: primary.userMessageId,
+          replyId: primary.replyId,
+          mode: primary.mode === 'deep' ? 'deep' : primary.mode === 'fast' ? 'fast' : 'auto',
+          ...(primary.timeZone ? { timeZone: primary.timeZone } : {}),
+          ...(location ? { location } : {}),
+          ...(primary.serverOrigin ? { serverOrigin: primary.serverOrigin } : {}),
+          ...(desktopContext ? { desktopContext } : {}),
+          waitUntil: (p) => this.ctx.waitUntil(p),
+        });
+
+        const doneAt = Date.now();
+        if (outcome.ok) {
+          this.ctx.storage.sql.exec(
+            `update chat_turns
+             set status = 'completed', finished_at = ?, updated_at = ?, last_error = null
+             where id in (${placeholders})`,
+            doneAt,
+            doneAt,
+            ...batchIds,
+          );
+          if (outcome.assistantMessage) {
+            this.broadcastToChatClients({
+              type: 'chat.upsert',
+              messages: [outcome.assistantMessage],
+            });
+          }
+          this.broadcastToChatClients({
+            type: 'chat.turn',
+            status: 'completed',
+            messageId: primary.userMessageId,
+            replyId: primary.replyId,
+            ...(outcome.startedTasks.length > 0 ? { startedTasks: outcome.startedTasks } : {}),
+            ...(outcome.inputRequests.length > 0 ? { inputRequests: outcome.inputRequests } : {}),
+            ...(outcome.mcpRequests.length > 0 ? { mcpRequests: outcome.mcpRequests } : {}),
+            ...(outcome.clientActions.length > 0 ? { clientActions: outcome.clientActions } : {}),
+            ...(primary.deviceId ? { targetDeviceId: primary.deviceId } : {}),
+            ts: doneAt,
+          });
+          if (outcome.startedTasks.length > 0) {
+            this.broadcastToChatClients({
+              type: 'task.updated',
+              taskId: outcome.startedTasks[0]!.taskId,
+              status: outcome.startedTasks[0]!.status,
+            });
+          }
+          if (outcome.pushText && !this.hasConnectedIosSocket()) {
+            this.ctx.waitUntil(
+              sendPush(this.env, primary.userId, { text: outcome.pushText, urgency: 'timely' }),
+            );
+          }
+          // Prune finished rows older than 7 days so DO SQLite stays tiny.
+          this.ctx.storage.sql.exec(
+            `delete from chat_turns where status in ('completed', 'failed') and updated_at < ?`,
+            doneAt - CHAT_TURN_RETENTION_MS,
+          );
+        } else if (outcome.retryable && nextAttempts < MAX_DURABLE_TURN_ATTEMPTS) {
+          const delayMs = durableTurnRetryDelayMs(nextAttempts);
+          const nextRetryAt = doneAt + delayMs;
+          this.ctx.storage.sql.exec(
+            `update chat_turns
+             set status = 'queued', next_retry_at = ?, last_error = ?, updated_at = ?
+             where id in (${placeholders})`,
+            nextRetryAt,
+            outcome.error.slice(0, 1000),
+            doneAt,
+            ...batchIds,
+          );
+          await this.scheduleNextAlarm(this.getState());
+          // Short backoff retries inline while DO stays warm; alarm covers eviction.
+          if (delayMs <= 4_000) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            continue;
+          }
+          break;
+        } else {
+          this.ctx.storage.sql.exec(
+            `update chat_turns
+             set status = 'failed', finished_at = ?, updated_at = ?, last_error = ?
+             where id in (${placeholders})`,
+            doneAt,
+            doneAt,
+            outcome.error.slice(0, 1000),
+            ...batchIds,
+          );
+          this.broadcastToChatClients({
+            type: 'chat.turn',
+            status: 'failed',
+            messageId: primary.userMessageId,
+            replyId: primary.replyId,
+            ts: doneAt,
+          });
+        }
+      }
+    } finally {
+      this.chatDrainInFlight = false;
+      await this.scheduleNextAlarm(this.getState()).catch(() => {});
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -147,6 +527,17 @@ export class TextSession extends DurableObject<Env> {
         };
         const delivered = this.broadcastToChatClients(body.event, body.excludeDeviceId);
         return Response.json({ ok: true, delivered });
+      }
+      if (request.method === 'POST' && url.pathname === '/chat/enqueue') {
+        const body = (await request.json()) as EnqueueChatTurnRequest;
+        if (!body.userId || !body.userMessageId) {
+          return Response.json({ error: 'invalid_request' }, { status: 400 });
+        }
+        const turn = await this.handleEnqueueChatTurn(body);
+        return Response.json({ ok: true, turn });
+      }
+      if (request.method === 'GET' && url.pathname === '/chat/active-turn') {
+        return Response.json({ activeTurn: this.getActiveChatTurn() });
       }
       if (request.method === 'POST' && url.pathname === '/proactive/schedule') {
         const body = (await request.json()) as { userId: string };
@@ -234,9 +625,15 @@ export class TextSession extends DurableObject<Env> {
       deviceId: deviceId || undefined,
     });
 
+    const activeTurn = this.getActiveChatTurn();
     try {
-      server.send(JSON.stringify({ type: 'connected', ts: Date.now() }));
+      server.send(JSON.stringify({ type: 'connected', ts: Date.now(), activeTurn }));
     } catch {}
+
+    // Resume any queued durable chat turn if the DO woke from hibernation.
+    if (activeTurn && !this.chatDrainInFlight) {
+      this.ctx.waitUntil(this.drainChatTurns());
+    }
 
     // Gently ensure the proactive watcher alarm is armed when a web/desktop client connects.
     const existing = this.getState();
@@ -914,10 +1311,15 @@ export class TextSession extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     this.ensureSchema();
-    let st = this.getState();
-    if (!st) return;
+    if (this.getActiveChatTurn() !== null && !this.chatDrainInFlight) {
+      await this.drainChatTurns().catch((err) => {
+        console.error('durable_chat_drain_failed', err instanceof Error ? err.message : String(err));
+      });
+    }
 
+    let st = this.getState();
     if (
+      st &&
       st.proactiveNextCheckAt !== null &&
       Date.now() >= st.proactiveNextCheckAt &&
       !this.proactiveCheckInFlight

@@ -1,9 +1,14 @@
 import {
   ATTACHMENT_ONLY_TEXT,
   isReplyHidden,
+  isRetryableTransportError,
+  outboxRetryDelayMs,
   trackReceipt,
-  withReplyContext,
+  type ActiveChatTurn,
   type ChatReceipt,
+  type OutboxCallRecord,
+  type OutboxChatMessage,
+  type OutboxItem,
   type ReceiptTracker,
   type ReplyTo,
 } from '@eevee/shared';
@@ -11,34 +16,45 @@ import * as Crypto from 'expo-crypto';
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 import { api, API_URL, authHeaders, errorMessage, uploadChatAttachment } from '@/api/client';
-import { streamChat, type ModelMessage } from '@/api/chat-stream';
 import type {
   Bootstrap,
   ChatAttachment,
-  ChatLinkAttachment,
   CloudTask,
   InputRequestView,
   McpConnection,
+  McpConnectRequestView,
   SessionUser,
   SyncedChatMessage,
 } from '@/api/types';
+import { loadMobileOutbox, saveMobileOutbox } from '@/utils/chat-outbox';
 import { mergeEntries, toEntry, type ChatEntry } from '@/utils/chat-timeline';
 import type { CallRecord } from '@/utils/voice-call';
 import { useToast } from './toast';
 
 const PAGE = 40;
-const CONTEXT_MESSAGES = 19;
 const DEVICE_ID = `ios-${Crypto.randomUUID()}`;
 const DEVICE_HEADERS = { 'x-eevee-device-id': DEVICE_ID };
 
 export type LoadState = { status: 'loading' } | { status: 'ready' } | { status: 'error'; message: string };
+
+interface DurableSendResponse {
+  ok: true;
+  status: 'accepted';
+  message: SyncedChatMessage;
+  turn: {
+    id: string;
+    userMessageId: string;
+    replyId: string;
+    status: 'queued' | 'running' | 'completed';
+  };
+}
 
 interface ChatApi {
   load: LoadState;
   retry(): void;
   /** What the chat shows: a reply joins once Eevee is writing it. */
   entries: ChatEntry[];
-  /** Sent and Read for the newest message. */
+  /** Sending (clock), Sent (one check), and Read (two blue checks) for the newest message. */
   receipt: ChatReceipt | null;
   hasMore: boolean;
   loadOlder(): void;
@@ -84,39 +100,165 @@ function saveMessages(messages: (SyncedChatMessage & { attachments?: ChatAttachm
   return api('/v1/chat/messages', { method: 'POST', headers: DEVICE_HEADERS, body: { messages } });
 }
 
-/** The signed-in account's live state: chat, tasks, secure input requests and connections. */
+function outboxToEntries(items: OutboxItem[]): ChatEntry[] {
+  return items.map((item) =>
+    item.kind === 'call'
+      ? {
+          id: item.id,
+          kind: 'call' as const,
+          at: item.startedAt,
+          endedAt: item.endedAt,
+          active: false,
+          callCount: 1,
+          durationMs: Math.max(0, item.endedAt - item.startedAt),
+        }
+      : {
+          id: item.id,
+          kind: 'user' as const,
+          text: item.text,
+          at: item.at,
+          ...(item.images?.length ? { images: item.images } : {}),
+          ...(item.attachments?.length
+            ? {
+                attachments: item.attachments.map(({ id, name, mimeType, dataBase64 }) => ({
+                  id,
+                  name,
+                  mimeType,
+                  dataBase64,
+                })),
+              }
+            : {}),
+          ...(item.replyTo ? { replyTo: item.replyTo } : {}),
+        },
+  );
+}
+
+/** The signed-in account's live state: durable chat outbox, tasks, secure input requests and connections. */
 export function EeveeProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const [load, setLoad] = useState<LoadState>({ status: 'loading' });
   const [user, setUser] = useState<SessionUser | null>(null);
-  const [entries, setEntries] = useState<ChatEntry[]>([]);
+  const [entries, setEntries] = useState<ChatEntry[]>(() => outboxToEntries(loadMobileOutbox()));
   const [hasMore, setHasMore] = useState(false);
-  const [streamingId, setStreamingId] = useState<string | null>(null);
   const [tasks, setTasks] = useState<CloudTask[]>([]);
   const [inputs, setInputs] = useState<InputRequestView[]>([]);
   const [connections, setConnectionList] = useState<McpConnection[]>([]);
   const [receipt, setReceipt] = useState<ChatReceipt | null>(null);
-  const abort = useRef<AbortController | null>(null);
-  const receiptTracker = useRef<ReceiptTracker | null>(null);
+
+  const userIdRef = useRef<string | undefined>(undefined);
+  const outboxRef = useRef<OutboxItem[]>(loadMobileOutbox());
+  const outboxFlushingRef = useRef(false);
+  const outboxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const receiptTrackerRef = useRef<ReceiptTracker | null>(null);
+  const receiptMessageIdRef = useRef<string | null>(null);
+  const activeTurnRef = useRef<ActiveChatTurn | null>(null);
+  const activePollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const wsOpenRef = useRef(false);
+  const mountedRef = useRef(true);
   const loadingOlder = useRef(false);
   const loaded = useRef(false);
+
+  const persistOutbox = useCallback((next: OutboxItem[]) => {
+    outboxRef.current = next;
+    saveMobileOutbox(next, userIdRef.current);
+  }, []);
+
+  const startOrUpdateReceipt = useCallback(
+    (messageId: string, replyId: string, initialPhase: 'sending' | 'sent' | 'read' | 'typing'): ReceiptTracker => {
+      if (receiptMessageIdRef.current === messageId && receiptTrackerRef.current) {
+        if (initialPhase === 'sent') receiptTrackerRef.current.delivered(replyId);
+        else if (initialPhase === 'read' || initialPhase === 'typing') receiptTrackerRef.current.opened(replyId);
+        return receiptTrackerRef.current;
+      }
+      receiptTrackerRef.current?.cancel();
+      receiptMessageIdRef.current = messageId;
+      const tracker = trackReceipt({ messageId, replyId, initialPhase }, (next) => {
+        if (mountedRef.current) setReceipt(next);
+      });
+      receiptTrackerRef.current = tracker;
+      return tracker;
+    },
+    [],
+  );
+
+  const stopActivePoll = useCallback(() => {
+    if (activePollTimerRef.current) {
+      clearInterval(activePollTimerRef.current);
+      activePollTimerRef.current = null;
+    }
+  }, []);
+
+  const bootstrapRef = useRef<() => Promise<void>>(async () => undefined);
+
+  const ensureActivePoll = useCallback(() => {
+    if (activePollTimerRef.current) return;
+    activePollTimerRef.current = setInterval(() => {
+      if (!mountedRef.current || !activeTurnRef.current) {
+        stopActivePoll();
+        return;
+      }
+      if (AppState.currentState !== 'active') return;
+      if (!wsOpenRef.current || Date.now() - activeTurnRef.current.startedAt > 12_000) {
+        void bootstrapRef.current();
+      }
+    }, 3_000);
+  }, [stopActivePoll]);
+
+  const syncActiveTurn = useCallback(
+    (turn: ActiveChatTurn | null | undefined) => {
+      if (turn === undefined) return;
+      activeTurnRef.current = turn;
+      if (turn) {
+        startOrUpdateReceipt(turn.messageId, turn.replyId, turn.status === 'running' ? 'read' : 'sent');
+        ensureActivePoll();
+      } else {
+        stopActivePoll();
+        const hasPendingOutbox = outboxRef.current.some((item) => item.kind === 'message');
+        if (!hasPendingOutbox && receiptTrackerRef.current) {
+          receiptTrackerRef.current.replied();
+        }
+      }
+    },
+    [ensureActivePoll, startOrUpdateReceipt, stopActivePoll],
+  );
 
   const bootstrap = useCallback(async () => {
     try {
       const boot = await api<Bootstrap>(`/v1/bootstrap?limit=${PAGE}`);
+      if (!mountedRef.current) return;
+      userIdRef.current = boot.user.id;
       setUser(boot.user);
-      setEntries((prev) => mergeEntries(prev, boot.messages.map(toEntry)));
+
+      // Reconcile local outbox against server state: anything already in D1 is delivered.
+      const diskOutbox = loadMobileOutbox(boot.user.id);
+      const mergedOutbox = new Map<string, OutboxItem>();
+      for (const item of diskOutbox) mergedOutbox.set(item.id, item);
+      for (const item of outboxRef.current) mergedOutbox.set(item.id, item);
+      const remoteIds = new Set(boot.messages.map((m) => m.id));
+      const remaining = [...mergedOutbox.values()].filter((item) => !remoteIds.has(item.id));
+      persistOutbox(remaining);
+
+      setEntries((prev) => mergeEntries(prev, [...boot.messages.map(toEntry), ...outboxToEntries(remaining)]));
       if (!loaded.current) setHasMore(boot.hasMoreMessages);
       setTasks(boot.tasks);
       setInputs(boot.inputs);
       if (boot.mcpConnections) setConnectionList(boot.mcpConnections);
       loaded.current = true;
       setLoad({ status: 'ready' });
+
+      const lastPending = [...remaining].reverse().find((item) => item.kind === 'message');
+      if (lastPending) {
+        startOrUpdateReceipt(lastPending.id, Crypto.randomUUID(), 'sending');
+      } else if ('activeTurn' in boot) {
+        syncActiveTurn(boot.activeTurn ?? null);
+      }
     } catch (err) {
       // A failed background refresh keeps what is on screen.
       if (!loaded.current) setLoad({ status: 'error', message: errorMessage(err, 'Could not reach Eevee.') });
     }
-  }, []);
+  }, [persistOutbox, startOrUpdateReceipt, syncActiveTurn]);
+
+  bootstrapRef.current = bootstrap;
 
   const refreshTasks = useCallback(async () => {
     const res = await api<{ tasks: CloudTask[] }>('/v1/tasks?limit=30&summary=1');
@@ -128,9 +270,164 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
     setConnectionList(res.connections);
   }, []);
 
-  // Live updates from other devices and background tasks. The socket closes in the background,
-  // so coming back to the app reloads and reconnects.
+  const flushOutboxRef = useRef<(force?: boolean) => Promise<void>>(async () => undefined);
+
+  const scheduleOutboxRetry = useCallback((delayMs: number) => {
+    if (!mountedRef.current) return;
+    if (outboxTimerRef.current) clearTimeout(outboxTimerRef.current);
+    outboxTimerRef.current = setTimeout(() => {
+      outboxTimerRef.current = null;
+      void flushOutboxRef.current(false);
+    }, Math.max(250, delayMs));
+  }, []);
+
+  const flushOutbox = useCallback(
+    async (force = false) => {
+      if (!mountedRef.current || outboxFlushingRef.current) return;
+      if (outboxRef.current.length === 0) return;
+      outboxFlushingRef.current = true;
+      try {
+        while (mountedRef.current && outboxRef.current.length > 0) {
+          const item = outboxRef.current[0]!;
+          const now = Date.now();
+          if (!force && item.nextAttemptAt > now) {
+            scheduleOutboxRetry(item.nextAttemptAt - now);
+            break;
+          }
+
+          if (item.kind === 'call') {
+            try {
+              await saveMessages([
+                {
+                  id: item.id,
+                  role: 'call',
+                  text: JSON.stringify({
+                    startedAt: item.startedAt,
+                    endedAt: item.endedAt,
+                    status: 'ended',
+                    turns: item.turns.slice(-60),
+                  }),
+                  source: 'voice',
+                  at: item.startedAt,
+                },
+              ]);
+              persistOutbox(outboxRef.current.filter((entry) => entry.id !== item.id));
+              continue;
+            } catch (err) {
+              if (isRetryableTransportError(err)) {
+                const attempts = item.attempts + 1;
+                const delay = outboxRetryDelayMs(attempts);
+                persistOutbox(
+                  outboxRef.current.map((entry) =>
+                    entry.id === item.id ? { ...entry, attempts, nextAttemptAt: Date.now() + delay } : entry,
+                  ),
+                );
+                scheduleOutboxRetry(delay);
+                break;
+              }
+              persistOutbox(outboxRef.current.filter((entry) => entry.id !== item.id));
+              continue;
+            }
+          }
+
+          let currentItem: OutboxChatMessage = item;
+          try {
+            // Upload images to R2 once so retries never re-upload large base64 payloads.
+            if (currentItem.attachments?.length && !currentItem.images?.length) {
+              const uploaded = await Promise.all(
+                currentItem.attachments.map((att) => uploadChatAttachment(att, currentItem.id)),
+              ).catch(() => null);
+              if (uploaded && uploaded.length > 0) {
+                currentItem = { ...currentItem, images: uploaded };
+                persistOutbox(
+                  outboxRef.current.map((entry) => (entry.id === currentItem.id ? currentItem : entry)),
+                );
+                setEntries((prev) =>
+                  prev.map((entry) =>
+                    entry.id === currentItem.id && entry.kind === 'user' ? { ...entry, images: uploaded } : entry,
+                  ),
+                );
+              }
+            }
+
+            const res = await api<DurableSendResponse>('/v1/chat/send', {
+              method: 'POST',
+              headers: DEVICE_HEADERS,
+              body: {
+                id: currentItem.id,
+                text: currentItem.text,
+                at: currentItem.at,
+                ...(currentItem.replyTo ? { replyTo: currentItem.replyTo } : {}),
+                ...(currentItem.images?.length
+                  ? { images: currentItem.images }
+                  : currentItem.attachments?.length
+                    ? {
+                        attachments: currentItem.attachments.map(({ name, mimeType, dataBase64 }) => ({
+                          name,
+                          mimeType,
+                          dataBase64,
+                        })),
+                      }
+                    : {}),
+                mode: currentItem.mode ?? 'auto',
+                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+              },
+            });
+
+            persistOutbox(outboxRef.current.filter((entry) => entry.id !== currentItem.id));
+
+            // Transition Sending (clock) -> Sent (one check) the moment the server accepts the message.
+            const tracker = startOrUpdateReceipt(currentItem.id, res.turn.replyId, 'sending');
+            tracker.delivered(res.turn.replyId);
+            if (res.turn.status === 'running') {
+              tracker.opened(res.turn.replyId);
+            }
+            if (res.turn.status !== 'completed') {
+              activeTurnRef.current = {
+                messageId: currentItem.id,
+                replyId: res.turn.replyId,
+                status: res.turn.status === 'running' ? 'running' : 'queued',
+                startedAt: Date.now(),
+              };
+              ensureActivePoll();
+            }
+          } catch (err) {
+            if (isRetryableTransportError(err)) {
+              // Network drop / offline / 5xx: keep clock icon and retry automatically, never an error bubble.
+              const attempts = currentItem.attempts + 1;
+              const delay = outboxRetryDelayMs(attempts);
+              persistOutbox(
+                outboxRef.current.map((entry) =>
+                  entry.id === currentItem.id ? { ...currentItem, attempts, nextAttemptAt: Date.now() + delay } : entry,
+                ),
+              );
+              scheduleOutboxRetry(delay);
+              break;
+            }
+            // Permanent 4xx error (e.g. billing limit): drop from outbox and surface a clean toast.
+            persistOutbox(outboxRef.current.filter((entry) => entry.id !== currentItem.id));
+            if (receiptMessageIdRef.current === currentItem.id) {
+              receiptTrackerRef.current?.cancel();
+              receiptTrackerRef.current = null;
+              receiptMessageIdRef.current = null;
+              setReceipt(null);
+            }
+            toast.error('Could not send message', errorMessage(err));
+          }
+        }
+      } finally {
+        outboxFlushingRef.current = false;
+      }
+    },
+    [ensureActivePoll, persistOutbox, scheduleOutboxRetry, startOrUpdateReceipt, toast],
+  );
+
+  flushOutboxRef.current = flushOutbox;
+
+  // Live updates from other devices and durable server turns. The socket closes in the background,
+  // so coming back to the app reloads, reconnects, and flushes any queued outbox messages.
   useEffect(() => {
+    mountedRef.current = true;
     let socket: WebSocket | null = null;
     let ping: ReturnType<typeof setInterval> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -139,11 +436,77 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
 
     const onEvent = (data: Record<string, unknown>) => {
       switch (data.type) {
+        case 'connected':
+          if ('activeTurn' in data) {
+            syncActiveTurn((data.activeTurn as ActiveChatTurn | null) ?? null);
+          }
+          return;
+        case 'chat.turn': {
+          const status = typeof data.status === 'string' ? data.status : '';
+          const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+          const replyId = typeof data.replyId === 'string' ? data.replyId : '';
+          if (status === 'opened' && messageId && replyId) {
+            activeTurnRef.current = { messageId, replyId, status: 'running', startedAt: Date.now() };
+            const tracker = startOrUpdateReceipt(messageId, replyId, 'sent');
+            tracker.opened(replyId);
+            ensureActivePoll();
+            return;
+          }
+          if (status === 'completed') {
+            if (!messageId || activeTurnRef.current?.messageId === messageId) {
+              activeTurnRef.current = null;
+              stopActivePoll();
+            }
+            if (!messageId || receiptMessageIdRef.current === messageId) {
+              receiptTrackerRef.current?.replied();
+            }
+            if (Array.isArray(data.inputRequests) && data.inputRequests.length > 0) {
+              setInputs((prev) => upsertInputs(prev, data.inputRequests as InputRequestView[]));
+            }
+            if (Array.isArray(data.mcpRequests) && data.mcpRequests.length > 0) {
+              const mcpReqs = data.mcpRequests as McpConnectRequestView[];
+              setEntries((prev) =>
+                mergeEntries(
+                  prev,
+                  mcpReqs.map((r) => ({
+                    id: r.id,
+                    kind: 'assistant' as const,
+                    text: '',
+                    at: r.createdAt,
+                    mcpRequest: r,
+                  })),
+                ),
+              );
+            }
+            if (Array.isArray(data.startedTasks) && data.startedTasks.length > 0) {
+              void refreshTasks().catch(() => undefined);
+            }
+            return;
+          }
+          if (status === 'failed') {
+            if (!messageId || activeTurnRef.current?.messageId === messageId) {
+              activeTurnRef.current = null;
+              stopActivePoll();
+            }
+            if (!messageId || receiptMessageIdRef.current === messageId) {
+              receiptTrackerRef.current?.failed();
+            }
+            return;
+          }
+          return;
+        }
         case 'chat.upsert':
           if (Array.isArray(data.messages)) {
             const incoming = (data.messages as SyncedChatMessage[]).filter(
               (m) => typeof m?.id === 'string' && typeof m.at === 'number',
             );
+            for (const m of incoming) {
+              if (m.role === 'assistant' && !m.error) {
+                if (activeTurnRef.current?.replyId === m.id || receiptMessageIdRef.current !== null) {
+                  receiptTrackerRef.current?.replied();
+                }
+              }
+            }
             setEntries((prev) => mergeEntries(prev, incoming.map(toEntry)));
           }
           return;
@@ -166,6 +529,7 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
       clearInterval(ping);
       clearTimeout(retry);
       retry = undefined;
+      wsOpenRef.current = false;
       const old = socket;
       socket = null;
       old?.close();
@@ -187,8 +551,10 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
       socket = current;
       current.onopen = () => {
         if (socket !== current) return;
+        wsOpenRef.current = true;
         attempt = 0;
         if (reload) void bootstrap();
+        void flushOutboxRef.current(true);
         ping = setInterval(() => {
           if (current.readyState === WebSocket.OPEN) current.send('{"type":"ping"}');
         }, 25_000);
@@ -204,16 +570,23 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
       current.onclose = () => {
         if (socket !== current || stopped) return;
         clearInterval(ping);
+        wsOpenRef.current = false;
         socket = null;
         retry = setTimeout(() => connect(true), Math.min(2_000 * 2 ** attempt++, 30_000));
       };
     };
 
     void bootstrap();
+    if (outboxRef.current.length > 0) {
+      const lastPending = [...outboxRef.current].reverse().find((item) => item.kind === 'message');
+      if (lastPending) startOrUpdateReceipt(lastPending.id, Crypto.randomUUID(), 'sending');
+      void flushOutboxRef.current(true);
+    }
     connect(false);
     const appState = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         void bootstrap();
+        void flushOutboxRef.current(true);
         attempt = 0;
         if (!socket) connect(false);
       } else if (state === 'background') {
@@ -222,11 +595,17 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
     });
     return () => {
       stopped = true;
+      mountedRef.current = false;
       appState.remove();
       disconnect();
-      abort.current?.abort();
+      stopActivePoll();
+      if (outboxTimerRef.current) {
+        clearTimeout(outboxTimerRef.current);
+        outboxTimerRef.current = null;
+      }
+      receiptTrackerRef.current?.cancel();
     };
-  }, [bootstrap, refreshTasks]);
+  }, [bootstrap, ensureActivePoll, refreshTasks, startOrUpdateReceipt, stopActivePoll, syncActiveTurn]);
 
   // Connections can lose their sign-in at any time; the avatar's dot is how the person finds out.
   useEffect(() => {
@@ -265,221 +644,67 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
     (text: string, attachments: ChatAttachment[] = [], replyTo?: ReplyTo) => {
       const prompt = text.trim();
       if (!prompt && attachments.length === 0) return;
-      abort.current?.abort();
-      const controller = new AbortController();
-      abort.current = controller;
 
       const now = Date.now();
       const userId = Crypto.randomUUID();
-      const replyId = Crypto.randomUUID();
-      const forModel = (files: ChatAttachment[] | undefined) =>
-        files?.length
-          ? { attachments: files.map(({ mimeType, dataBase64 }) => ({ mimeType, dataBase64 })) }
-          : {};
-      const historyBase: ModelMessage[] = entries
-        .filter(
-          (e) => e.kind === 'user' || (e.kind === 'assistant' && !e.error && !e.streaming && e.text.trim() !== ''),
-        )
-        .slice(-CONTEXT_MESSAGES)
-        .map((e) => {
-          if (e.kind !== 'user') {
-            return {
-              id: e.id,
-              role: 'model',
-              text: e.kind === 'assistant' ? e.text : '',
-              ...(e.kind === 'assistant' && e.replyTo ? { replyTo: e.replyTo } : {}),
-            };
-          }
-          const storedIds = (e.images ?? []).flatMap((img) => (img.attachmentId ? [img.attachmentId] : []));
-          return {
-            id: e.id,
-            role: 'user',
-            text: withReplyContext(e.text, e.replyTo),
-            ...(e.replyTo ? { replyTo: e.replyTo } : {}),
-            ...(storedIds.length > 0 ? { attachmentIds: storedIds } : forModel(e.attachments)),
-          };
-        });
+      const pendingReplyId = Crypto.randomUUID();
+
+      const outboxItem: OutboxChatMessage = {
+        kind: 'message',
+        id: userId,
+        text: prompt || ATTACHMENT_ONLY_TEXT,
+        at: now,
+        ...(replyTo ? { replyTo } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
+        mode: 'auto',
+        attempts: 0,
+        nextAttemptAt: 0,
+      };
 
       setEntries((prev) => [
         ...prev,
-        { id: userId, kind: 'user', text: prompt, at: now, ...(attachments.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}) },
-        { id: replyId, kind: 'assistant', text: '', at: now + 1, streaming: true },
+        {
+          id: userId,
+          kind: 'user',
+          text: prompt,
+          at: now,
+          ...(attachments.length ? { attachments } : {}),
+          ...(replyTo ? { replyTo } : {}),
+        },
       ]);
-      setStreamingId(replyId);
-      receiptTracker.current?.cancel();
-      const tracker = trackReceipt({ messageId: userId, replyId }, setReceipt);
-      receiptTracker.current = tracker;
 
-      const userMessage: SyncedChatMessage = {
-        id: userId,
-        role: 'user',
-        text: prompt || ATTACHMENT_ONLY_TEXT,
-        source: 'text',
-        at: now,
-        ...(replyTo ? { meta: { replyTo } } : {}),
-      };
-
-      const patchReply = (patch: {
-        text?: string;
-        at?: number;
-        streaming?: boolean;
-        error?: string;
-        replyTo?: ReplyTo;
-        links?: ChatLinkAttachment[];
-      }) =>
-        setEntries((prev) => prev.map((e) => (e.id === replyId && e.kind === 'assistant' ? { ...e, ...patch } : e)));
-
-      const run = async () => {
-        let reply = '';
-        let firstCardAt = Infinity;
-        // Eevee decides whether her answer quotes a message, so it starts without one.
-        let effectiveReplyTo: ReplyTo | undefined;
-        let attachedLinks: ChatLinkAttachment[] = [];
-
-        // Upload images to the R2 bucket first so /v1/chat/messages and /v1/chat/stream stay tiny;
-        // if an upload fails, fall back to inline base64 (server still writes to R2).
-        const uploadedImages =
-          attachments.length > 0
-            ? await Promise.all(attachments.map((att) => uploadChatAttachment(att, userId))).catch(() => null)
-            : [];
-        if (uploadedImages && uploadedImages.length > 0) {
-          setEntries((prev) =>
-            prev.map((e) => (e.id === userId && e.kind === 'user' ? { ...e, images: uploadedImages } : e)),
-          );
-        }
-        const uploadedIds = (uploadedImages ?? []).flatMap((img) => (img.attachmentId ? [img.attachmentId] : []));
-        const history: ModelMessage[] = [
-          ...historyBase,
-          {
-            id: userId,
-            role: 'user',
-            text: withReplyContext(prompt, replyTo),
-            ...(replyTo ? { replyTo } : {}),
-            ...(uploadedIds.length > 0 ? { attachmentIds: uploadedIds } : forModel(attachments)),
-          },
-        ];
-
-        // Saved right away so web and desktop show it while Eevee is still answering.
-        const userMessageWithImages =
-          uploadedImages && uploadedImages.length > 0
-            ? {
-                ...userMessage,
-                meta: {
-                  ...(replyTo ? { replyTo } : {}),
-                  images: uploadedImages,
-                },
-              }
-            : { ...userMessage, ...(attachments.length ? { attachments } : {}) };
-        const userMessageSaved = saveMessages([userMessageWithImages]).then(
-          () => {
-            tracker.delivered();
-            return true;
-          },
-          () => false,
-        );
-
-        try {
-          await streamChat(
-            history,
-            (event) => {
-              if (event.text) {
-                reply += event.text;
-              }
-              if (event.replyTo) {
-                effectiveReplyTo = event.replyTo;
-                patchReply({ replyTo: effectiveReplyTo });
-              }
-              if (event.links.length) {
-                const seen = new Set(attachedLinks.map((l) => l.url.toLowerCase()));
-                for (const link of event.links) {
-                  const key = link.url.toLowerCase();
-                  if (!seen.has(key)) {
-                    seen.add(key);
-                    attachedLinks = [...attachedLinks, link];
-                  }
-                }
-              }
-              for (const card of [...event.inputRequests, ...event.mcpRequests]) {
-                firstCardAt = Math.min(firstCardAt, card.createdAt);
-              }
-              if (event.inputRequests.length) setInputs((prev) => upsertInputs(prev, event.inputRequests));
-              if (event.mcpRequests.length) {
-                setEntries((prev) =>
-                  mergeEntries(
-                    prev,
-                    event.mcpRequests.map((r) => ({
-                      id: r.id,
-                      kind: 'assistant' as const,
-                      text: '',
-                      at: r.createdAt,
-                      mcpRequest: r,
-                    })),
-                  ),
-                );
-              }
-              if (event.startedTask) void refreshTasks().catch(() => undefined);
-            },
-            controller.signal,
-            tracker.opened,
-          );
-          tracker.replied();
-          // The reply introduces the cards it created, so it has to sort above them.
-          const at = Math.min(Date.now(), firstCardAt - 1);
-          const assistantMeta =
-            effectiveReplyTo || attachedLinks.length > 0
-              ? {
-                  ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
-                  ...(attachedLinks.length > 0 ? { links: attachedLinks } : {}),
-                }
-              : undefined;
-          patchReply({
-            text: reply,
-            at,
-            streaming: false,
-            ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
-            ...(attachedLinks.length > 0 ? { links: attachedLinks } : {}),
-          });
-          setEntries((prev) => [...prev].sort((a, b) => a.at - b.at));
-          // The images only go up again if the first save failed.
-          const savedAlready = await userMessageSaved;
-          void saveMessages([
-            savedAlready ? userMessage : userMessageWithImages,
-            ...(reply.trim() || attachedLinks.length > 0
-              ? [
-                  {
-                    id: replyId,
-                    role: 'assistant' as const,
-                    text: reply,
-                    source: 'text' as const,
-                    at,
-                    ...(assistantMeta ? { meta: assistantMeta } : {}),
-                  },
-                ]
-              : []),
-          ]).catch(() => undefined);
-        } catch (err) {
-          tracker.failed();
-          patchReply({ streaming: false, ...(controller.signal.aborted ? {} : { error: errorMessage(err) }) });
-        } finally {
-          setStreamingId((id) => (id === replyId ? null : id));
-        }
-      };
-      void run();
+      startOrUpdateReceipt(userId, pendingReplyId, 'sending');
+      persistOutbox([...outboxRef.current, outboxItem]);
+      void flushOutbox(true);
     },
-    [entries, refreshTasks],
+    [flushOutbox, persistOutbox, startOrUpdateReceipt],
   );
 
-  const saveCall = useCallback((record: CallRecord) => {
-    const message: SyncedChatMessage = {
-      id: Crypto.randomUUID(),
-      role: 'call',
-      text: JSON.stringify({ ...record, status: 'ended' }),
-      source: 'voice',
-      at: record.startedAt,
-    };
-    setEntries((prev) => mergeEntries(prev, [toEntry(message)]));
-    void saveMessages([message]).catch(() => undefined);
-  }, []);
+  const saveCall = useCallback(
+    (record: CallRecord) => {
+      const id = Crypto.randomUUID();
+      const message: SyncedChatMessage = {
+        id,
+        role: 'call',
+        text: JSON.stringify({ ...record, status: 'ended' }),
+        source: 'voice',
+        at: record.startedAt,
+      };
+      setEntries((prev) => mergeEntries(prev, [toEntry(message)]));
+      const callItem: OutboxCallRecord = {
+        kind: 'call',
+        id,
+        startedAt: record.startedAt,
+        endedAt: record.endedAt,
+        turns: record.turns,
+        attempts: 0,
+        nextAttemptAt: 0,
+      };
+      persistOutbox([...outboxRef.current, callItem]);
+      void flushOutbox(true);
+    },
+    [flushOutbox, persistOutbox],
+  );
 
   const taskAction = useCallback(
     async (task: CloudTask, action: 'pause' | 'resume' | 'cancel', message?: string) => {
@@ -503,9 +728,9 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
       setInputs((prev) => upsertInputs(prev, [request]));
       if (request.taskId) void refreshTasks().catch(() => undefined);
       // Names the request only, never the values, so Eevee can carry on.
-      else if (status === 'provided' && streamingId === null) send(`I provided ${request.title}.`);
+      else if (status === 'provided') send(`I provided ${request.title}.`);
     },
-    [refreshTasks, send, streamingId],
+    [refreshTasks, send],
   );
 
   const retry = useCallback(() => {
@@ -513,7 +738,21 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
     void bootstrap();
   }, [bootstrap]);
 
-  const shownEntries = useMemo(() => entries.filter((e) => !isReplyHidden(e, receipt)), [entries, receipt]);
+  const shownEntries = useMemo(() => {
+    const visible = entries.filter((e) => !isReplyHidden(e, receipt));
+    if (receipt?.phase === 'typing') {
+      const last = visible.at(-1);
+      const hasReply = visible.some((e) => e.id === receipt.replyId);
+      if (last && last.id === receipt.messageId && !hasReply) {
+        return [
+          ...visible,
+          { id: receipt.replyId, kind: 'assistant' as const, text: '', at: last.at + 1, streaming: true },
+        ];
+      }
+    }
+    return visible;
+  }, [entries, receipt]);
+
   const chat = useMemo<ChatApi>(
     () => ({ load, retry, entries: shownEntries, receipt, hasMore, loadOlder, send, saveCall }),
     [load, retry, shownEntries, receipt, hasMore, loadOlder, send, saveCall],

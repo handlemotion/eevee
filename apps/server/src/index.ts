@@ -143,6 +143,7 @@ import { registerPushDevice, removePushDevice } from './push/apns.js';
 import { executePlacesTool } from './reflex/places.js';
 import { executeServerTimerTool } from './reflex/timers.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
+import { executeDurableChatTurn } from './chat/durable-turn.js';
 import { supportsThinkingLevel } from './chat/edge-chat.js';
 import {
   MAX_CHAT_IMAGE_BYTES,
@@ -398,6 +399,24 @@ app.get('/v1/auth/session', async (c) => {
   return c.json({ user: session.user });
 });
 
+async function fetchActiveChatTurn(
+  env: Env,
+  userId: string,
+): Promise<{ messageId: string; replyId: string; status: 'queued' | 'running'; startedAt: number } | null> {
+  if (!env.TEXT_SESSIONS) return null;
+  try {
+    const stub = env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
+    const res = await stub.fetch('https://text-session/chat/active-turn');
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      activeTurn?: { messageId: string; replyId: string; status: 'queued' | 'running'; startedAt: number } | null;
+    };
+    return data.activeTurn ?? null;
+  } catch {
+    return null;
+  }
+}
+
 app.get('/v1/bootstrap', async (c) => {
   const session = await checkSession(c.req.raw, c.env);
   if (!session.ok) return c.json({ error: 'unauthorized', message: 'Sign in required' }, 401);
@@ -406,7 +425,7 @@ app.get('/v1/bootstrap', async (c) => {
   const rawTaskLimit = Number(c.req.query('taskLimit') ?? 30);
   const taskLimit = Number.isFinite(rawTaskLimit) ? Math.min(Math.max(Math.trunc(rawTaskLimit), 1), 100) : 30;
 
-  const [chatPage, tasks, inputs, mcpConnections, billing] = await Promise.all([
+  const [chatPage, tasks, inputs, mcpConnections, billing, activeTurn] = await Promise.all([
     fetchChatMessagesPage(c.env.DB, session.user.id, { limit: msgLimit }).catch(() => ({
       messages: [],
       hasMore: false,
@@ -415,12 +434,14 @@ app.get('/v1/bootstrap', async (c) => {
     listInputRequests(c.env, session.user.id, { limit: 30 }).catch(() => [] as InputRequestView[]),
     listMcpConnections(c.env, session.user.id).catch(() => []),
     getBillingSummary(c.env.DB, session.user.id).catch(() => null),
+    fetchActiveChatTurn(c.env, session.user.id),
   ]);
 
   return c.json({
     user: session.user,
     messages: chatPage.messages,
     hasMoreMessages: chatPage.hasMore,
+    activeTurn,
     tasks,
     inputs,
     mcpConnections,
@@ -3179,6 +3200,7 @@ app.post('/v1/tools/call', async (c) => {
       env: c.env,
       userId: user.id,
       input: toolInput,
+      callId,
       sessionId,
       ...(reqLocation ? { location: reqLocation } : {}),
       serverOrigin: new URL(c.req.url).origin,
@@ -3829,6 +3851,146 @@ app.post('/v1/agent/generate', async (c) => {
   return c.json(parsed ?? {});
 });
 
+app.post('/v1/chat/send', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{
+    id?: string;
+    replyId?: string;
+    text?: string;
+    at?: number;
+    replyTo?: unknown;
+    images?: unknown;
+    attachments?: unknown;
+    mode?: 'auto' | 'fast' | 'deep';
+    timeZone?: string;
+    desktopContext?: unknown;
+  }>(c);
+
+  const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim().slice(0, 128) : crypto.randomUUID();
+  const rawText = typeof body.text === 'string' ? body.text.trim().slice(0, 64_000) : '';
+  const replyTo = parseReplyTo(body.replyTo);
+  const createdAt = typeof body.at === 'number' && Number.isFinite(body.at) ? Math.trunc(body.at) : Date.now();
+  const deviceId = c.req.header('x-eevee-device-id')?.trim() || undefined;
+  const mode = body.mode === 'deep' ? 'deep' : body.mode === 'fast' ? 'fast' : 'auto';
+  const desktopContext = normalizeDesktopContext(body.desktopContext);
+
+  const linkedImages: StoredChatImage[] = await resolveUploadedChatImages(c.env.DB, user.id, id, body.images);
+  const inlineImages: StoredChatImage[] =
+    linkedImages.length === 0 ? await saveChatImages(c.env, user.id, id, body.attachments) : [];
+  const images = linkedImages.length > 0 ? linkedImages : inlineImages;
+  const text = rawText || (images.length > 0 ? ATTACHMENT_ONLY_TEXT : '');
+
+  if (!text && images.length === 0) {
+    return c.json({ error: 'invalid_request', message: 'Message text or attachment is required.' }, 400);
+  }
+
+  // Enforce active Eevee subscription & remaining usage allowance before accepting the turn.
+  await assertHostedEntitlement(c.env.DB, user.id, EEVEE_PLAN.rates.chatMinCredits);
+
+  const apiKey = await resolveVoiceKey(c.env, user.id).catch(() => undefined);
+  if (!apiKey) {
+    throw new TokenNotConfiguredError('Hosted chat is temporarily unavailable on this server.');
+  }
+
+  const cfLocation = extractLocationFromRequest(c.req.raw);
+  if (cfLocation) {
+    scheduleWaitUntil(c, saveUserLocation(c.env.DB, user.id, cfLocation));
+  }
+
+  await ensureChatMessagesTable(c.env.DB);
+  const meta =
+    replyTo || images.length > 0
+      ? {
+          ...(replyTo ? { replyTo } : {}),
+          ...(images.length > 0 ? { images } : {}),
+        }
+      : undefined;
+
+  await c.env.DB.prepare(
+    `insert into chat_messages (id, user_id, role, text, source, error, meta_json, created_at)
+     values (?, ?, 'user', ?, 'text', null, ?, ?)
+     on conflict(id) do update set
+       text = excluded.text,
+       error = null,
+       meta_json = case when json_extract(excluded.meta_json, '$.images') is not null
+         or json_extract(excluded.meta_json, '$.replyTo') is not null
+         then excluded.meta_json else chat_messages.meta_json end
+     where chat_messages.user_id = excluded.user_id`,
+  )
+    .bind(id, user.id, text, meta ? JSON.stringify(meta) : null, createdAt)
+    .run();
+
+  const savedMessage = {
+    id,
+    role: 'user' as const,
+    text,
+    source: 'text' as const,
+    ...(meta ? { meta } : {}),
+    at: createdAt,
+  };
+
+  broadcastChatEvent(c, user.id, { type: 'chat.upsert', messages: [savedMessage] }, deviceId);
+
+  const serverOrigin = new URL(c.req.url).origin;
+  const replyId = typeof body.replyId === 'string' && body.replyId.trim() ? body.replyId.trim().slice(0, 128) : crypto.randomUUID();
+  let turn: { id: string; userMessageId: string; replyId: string; status: string } = {
+    id,
+    userMessageId: id,
+    replyId,
+    status: 'queued',
+  };
+
+  if (c.env.TEXT_SESSIONS) {
+    const stub = c.env.TEXT_SESSIONS.get(c.env.TEXT_SESSIONS.idFromName(`user:${user.id}`));
+    const enqRes = await stub.fetch('https://text-session/chat/enqueue', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        userId: user.id,
+        userMessageId: id,
+        replyId,
+        mode,
+        ...(typeof body.timeZone === 'string' && body.timeZone.trim() ? { timeZone: body.timeZone.trim() } : {}),
+        ...(cfLocation ? { location: cfLocation } : {}),
+        serverOrigin,
+        ...(desktopContext ? { desktopContext } : {}),
+        ...(deviceId ? { deviceId } : {}),
+      }),
+    });
+    if (!enqRes.ok) {
+      return c.json({ error: 'enqueue_failed', message: 'Could not queue message turn.' }, 503);
+    }
+    const enqJson = (await enqRes.json()) as {
+      turn?: { id: string; userMessageId: string; replyId: string; status: string };
+    };
+    if (enqJson.turn) turn = enqJson.turn;
+  } else {
+    // Fallback for minimal test environments without TEXT_SESSIONS DO binding.
+    scheduleWaitUntil(
+      c,
+      executeDurableChatTurn({
+        env: c.env,
+        userId: user.id,
+        userMessageId: id,
+        replyId,
+        mode,
+        ...(typeof body.timeZone === 'string' && body.timeZone.trim() ? { timeZone: body.timeZone.trim() } : {}),
+        ...(cfLocation ? { location: cfLocation } : {}),
+        serverOrigin,
+        ...(desktopContext ? { desktopContext } : {}),
+        waitUntil: (p) => scheduleWaitUntil(c, p),
+      }).catch(() => undefined),
+    );
+  }
+
+  return c.json({
+    ok: true,
+    status: 'accepted',
+    message: savedMessage,
+    turn,
+  });
+});
+
 app.post('/v1/chat/stream', async (c) => {
   const user = c.get('user');
   const body = await readBody<{
@@ -4223,14 +4385,21 @@ app.get('/v1/chat/messages', async (c) => {
   const beforeId = c.req.query('beforeId') ?? undefined;
 
   try {
-    const page = await fetchChatMessagesPage(c.env.DB, user.id, {
-      limit,
-      ...(typeof before === 'number' && Number.isFinite(before) ? { before } : {}),
-      ...(beforeId ? { beforeId } : {}),
+    const isLatestPage = !(typeof before === 'number' && Number.isFinite(before));
+    const [page, activeTurn] = await Promise.all([
+      fetchChatMessagesPage(c.env.DB, user.id, {
+        limit,
+        ...(!isLatestPage ? { before } : {}),
+        ...(beforeId ? { beforeId } : {}),
+      }),
+      isLatestPage ? fetchActiveChatTurn(c.env, user.id) : Promise.resolve(undefined),
+    ]);
+    return c.json({
+      ...page,
+      ...(isLatestPage ? { activeTurn: activeTurn ?? null } : {}),
     });
-    return c.json(page);
   } catch {
-    return c.json({ messages: [], hasMore: false });
+    return c.json({ messages: [], hasMore: false, activeTurn: null });
   }
 });
 

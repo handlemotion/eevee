@@ -1,9 +1,11 @@
-import { DEFAULT_IDLE_TIMEOUT_MS } from '@eevee/shared';
+import { DEFAULT_IDLE_TIMEOUT_MS, withTransientRetry } from '@eevee/shared';
 import * as Crypto from 'expo-crypto';
 import { mediaDevices, RTCPeerConnection, RTCSessionDescription } from 'react-native-webrtc';
 import { api, errorMessage } from '@/api/client';
 import EeveeAudio from '../../modules/eevee-audio';
 import { isModelFarewell, userHangUpDelay } from './farewell';
+
+const WEBRTC_DISCONNECT_GRACE_MS = 6_000;
 
 export type CallPhase = 'idle' | 'connecting' | 'live';
 
@@ -94,6 +96,7 @@ export async function startVoiceCall(opts: CallOptions): Promise<CallHandle> {
   let toolCalls = 0;
   let idleTimer: ReturnType<typeof setInterval> | undefined;
   let hangUpTimer: ReturnType<typeof setTimeout> | undefined;
+  let disconnectGraceTimer: ReturnType<typeof setTimeout> | undefined;
 
   const send = (payload: Record<string, unknown>) => {
     if (channel.readyState === 'open') channel.send(JSON.stringify(payload));
@@ -104,12 +107,18 @@ export async function startVoiceCall(opts: CallOptions): Promise<CallHandle> {
     flush('user');
     flush('model');
     closed = true;
+    clearTimeout(disconnectGraceTimer);
     if (serverInteractionId) {
+      const idToEnd = serverInteractionId;
       const durationSeconds = Math.max(1, Math.round((Date.now() - (liveAt ?? lastActivityAt)) / 1000));
-      void api(`/v1/live/interactions/${encodeURIComponent(serverInteractionId)}/end`, {
-        method: 'POST',
-        body: { durationSeconds },
-      }).catch(() => {});
+      void withTransientRetry(
+        () =>
+          api(`/v1/live/interactions/${encodeURIComponent(idToEnd)}/end`, {
+            method: 'POST',
+            body: { durationSeconds },
+          }),
+        { maxAttempts: 2, baseDelayMs: 400 },
+      ).catch(() => {});
     }
     clearTimeout(hangUpTimer);
     clearInterval(idleTimer);
@@ -178,10 +187,14 @@ export async function startVoiceCall(opts: CallOptions): Promise<CallHandle> {
     toolCalls += 1;
     let output: string;
     try {
-      const res = await api('/v1/tools/call', {
-        method: 'POST',
-        body: { toolName: name, input, callId, sessionId: interactionId },
-      });
+      const res = await withTransientRetry(
+        () =>
+          api('/v1/tools/call', {
+            method: 'POST',
+            body: { toolName: name, input, callId, sessionId: interactionId },
+          }),
+        { maxAttempts: 3, baseDelayMs: 350 },
+      );
       output = JSON.stringify(res ?? { ok: true });
     } catch (err) {
       output = JSON.stringify({ ok: false, error: errorMessage(err, 'Tool execution failed') });
@@ -250,6 +263,20 @@ export async function startVoiceCall(opts: CallOptions): Promise<CallHandle> {
     }
   };
   pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') {
+      clearTimeout(disconnectGraceTimer);
+      disconnectGraceTimer = undefined;
+      return;
+    }
+    if (pc.connectionState === 'disconnected') {
+      if (!disconnectGraceTimer) {
+        disconnectGraceTimer = setTimeout(() => {
+          disconnectGraceTimer = undefined;
+          if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') cleanup();
+        }, WEBRTC_DISCONNECT_GRACE_MS);
+      }
+      return;
+    }
     if (pc.connectionState === 'failed' || pc.connectionState === 'closed') cleanup();
   };
 
@@ -259,15 +286,19 @@ export async function startVoiceCall(opts: CallOptions): Promise<CallHandle> {
     await waitForIceGathering(pc);
     const sdpOffer = pc.localDescription?.sdp || offer.sdp;
 
-    const grant = await api<LiveGrant>('/v1/live/interactions', {
-      method: 'POST',
-      body: {
-        model: 'gpt-live-1.2',
-        sdpOffer,
-        language: Intl.DateTimeFormat().resolvedOptions().locale,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      },
-    });
+    const grant = await withTransientRetry(
+      () =>
+        api<LiveGrant>('/v1/live/interactions', {
+          method: 'POST',
+          body: {
+            model: 'gpt-live-1.2',
+            sdpOffer,
+            language: Intl.DateTimeFormat().resolvedOptions().locale,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          },
+        }),
+      { maxAttempts: 3, baseDelayMs: 400 },
+    );
     if (grant.interactionId) {
       interactionId = grant.interactionId;
       serverInteractionId = grant.interactionId;
@@ -275,13 +306,22 @@ export async function startVoiceCall(opts: CallOptions): Promise<CallHandle> {
 
     let sdpAnswer = grant.sdpAnswer ?? '';
     if (!sdpAnswer && grant.protocol === 'openai-realtime' && grant.authToken) {
-      const res = await fetch('https://api.openai.com/v1/realtime/calls', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${grant.authToken}`, 'Content-Type': 'application/sdp' },
-        body: sdpOffer,
-      });
-      if (!res.ok) throw new Error(`Could not connect the call (${res.status}).`);
-      sdpAnswer = await res.text();
+      sdpAnswer = await withTransientRetry(
+        async () => {
+          const res = await fetch('https://api.openai.com/v1/realtime/calls', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${grant.authToken}`, 'Content-Type': 'application/sdp' },
+            body: sdpOffer,
+          });
+          if (!res.ok) {
+            const err = new Error(`Could not connect the call (${res.status}).`) as Error & { status?: number };
+            err.status = res.status;
+            throw err;
+          }
+          return res.text();
+        },
+        { maxAttempts: 2, baseDelayMs: 400 },
+      );
     }
     if (!sdpAnswer.trim()) throw new Error('Could not connect the call. Try again.');
     if (!closed) await pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: sdpAnswer }));

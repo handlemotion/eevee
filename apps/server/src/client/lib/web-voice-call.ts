@@ -1,7 +1,21 @@
-import { DEFAULT_IDLE_TIMEOUT_MS } from '@eevee/shared';
+import { DEFAULT_IDLE_TIMEOUT_MS, withTransientRetry } from '@eevee/shared';
 import { api } from '../api.js';
 
+const WEBRTC_DISCONNECT_GRACE_MS = 6_000;
+
 export type WebVoicePhase = 'idle' | 'connecting' | 'live';
+
+export interface WebCallTurn {
+  source: 'user' | 'model';
+  text: string;
+  at: number;
+}
+
+export interface WebCallRecord {
+  startedAt: number;
+  endedAt: number;
+  turns: WebCallTurn[];
+}
 
 const EXPLICIT_HANG_UP =
   /(?:^|[\s,¡!¿?.;:])(?:hang up|end(?: the)? call|close(?: the)? call|stop listening|colgar|cuelga(?:le)?|cu[eé]lgale|cuelga(?: la)? llamada|termina(?:r)?(?: la)? llamada|cierra(?: la)? llamada|corta(?:r)?(?: la)? llamada|deja de escuchar|(?:ya )?puedes colgar)(?=$|[\s,!.?.;:])/i;
@@ -76,11 +90,12 @@ function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 1500, candidateG
 /**
  * Connects a live WebRTC voice call directly from the web browser to Eevee's
  * `/v1/live/interactions` endpoint (OpenAI GPT-Live / Realtime) and wires
- * cloud tool execution (`/v1/tools/call`) + `end_call` + idle auto-close.
+ * durable cloud tool execution (`/v1/tools/call`) + `end_call` + idle auto-close.
  */
 export async function startWebVoiceCall(opts: {
   onPhaseChange: (phase: WebVoicePhase) => void;
   onError?: (message: string) => void;
+  onEnded?: (record: WebCallRecord | null) => void;
   idleTimeoutMs?: number;
 }): Promise<WebVoiceCallHandle> {
   if (!navigator.mediaDevices?.getUserMedia) {
@@ -126,14 +141,16 @@ export async function startWebVoiceCall(opts: {
   };
 
   const idleTimeoutMs = Math.max(10_000, Math.min(120_000, opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS));
+  const turns: WebCallTurn[] = [];
   let closed = false;
   let interactionId = `web_${Date.now()}`;
   let serverInteractionId: string | null = null;
-  let callStartedAt = Date.now();
+  let callStartedAt: number | null = null;
   let lastActivityAt = Date.now();
   let activeToolCalls = 0;
   let idleInterval: number | undefined;
   let autoCloseTimer: number | undefined;
+  let disconnectGraceTimer: number | undefined;
   const transcriptBuffers: Record<'user' | 'model', { text: string; timer: number | undefined }> = {
     user: { text: '', timer: undefined },
     model: { text: '', timer: undefined },
@@ -148,9 +165,16 @@ export async function startWebVoiceCall(opts: {
 
   const cleanup = () => {
     if (closed) return;
+    flushTranscriptTurn('user');
+    flushTranscriptTurn('model');
     closed = true;
+    if (disconnectGraceTimer !== undefined) {
+      window.clearTimeout(disconnectGraceTimer);
+      disconnectGraceTimer = undefined;
+    }
+    const endedAt = Date.now();
     if (serverInteractionId) {
-      const durationSeconds = Math.max(1, Math.round((Date.now() - callStartedAt) / 1000));
+      const durationSeconds = Math.max(1, Math.round((endedAt - (callStartedAt ?? lastActivityAt)) / 1000));
       void fetch(`/v1/live/interactions/${encodeURIComponent(serverInteractionId)}/end`, {
         method: 'POST',
         credentials: 'include',
@@ -188,6 +212,7 @@ export async function startWebVoiceCall(opts: {
     audioEl.srcObject = null;
     audioEl.remove();
     opts.onPhaseChange('idle');
+    opts.onEnded?.(callStartedAt === null ? null : { startedAt: callStartedAt, endedAt, turns });
   };
 
   const sendCloseAndCleanup = (graceMs = 250) => {
@@ -230,6 +255,7 @@ export async function startWebVoiceCall(opts: {
     const text = buf.text.trim();
     buf.text = '';
     if (!text || closed) return;
+    turns.push({ source, text, at: Date.now() });
 
     if (source === 'user') {
       if (EXPLICIT_HANG_UP.test(text)) {
@@ -247,6 +273,7 @@ export async function startWebVoiceCall(opts: {
   };
 
   const startIdleWatchdog = () => {
+    if (callStartedAt === null) callStartedAt = Date.now();
     lastActivityAt = Date.now();
     if (idleInterval !== undefined) return;
     idleInterval = window.setInterval(() => {
@@ -266,6 +293,24 @@ export async function startWebVoiceCall(opts: {
   };
 
   pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') {
+      if (disconnectGraceTimer !== undefined) {
+        window.clearTimeout(disconnectGraceTimer);
+        disconnectGraceTimer = undefined;
+      }
+      return;
+    }
+    if (pc.connectionState === 'disconnected') {
+      if (disconnectGraceTimer === undefined) {
+        disconnectGraceTimer = window.setTimeout(() => {
+          disconnectGraceTimer = undefined;
+          if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+            cleanup();
+          }
+        }, WEBRTC_DISCONNECT_GRACE_MS);
+      }
+      return;
+    }
     if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
       cleanup();
     }
@@ -300,15 +345,19 @@ export async function startWebVoiceCall(opts: {
     activeToolCalls += 1;
     let output: string;
     try {
-      const res = await api<unknown>('/v1/tools/call', {
-        method: 'POST',
-        body: JSON.stringify({
-          toolName: name,
-          input: args,
-          callId,
-          sessionId: interactionId,
-        }),
-      });
+      const res = await withTransientRetry(
+        () =>
+          api<unknown>('/v1/tools/call', {
+            method: 'POST',
+            body: JSON.stringify({
+              toolName: name,
+              input: args,
+              callId,
+              sessionId: interactionId,
+            }),
+          }),
+        { maxAttempts: 3, baseDelayMs: 350 },
+      );
       output = typeof res === 'string' ? res : JSON.stringify(res ?? { ok: true });
     } catch (err) {
       output = JSON.stringify({
@@ -416,36 +465,46 @@ export async function startWebVoiceCall(opts: {
       throw new Error('Could not create WebRTC offer.');
     }
 
-    const grant = await api<CloudLiveGrant>('/v1/live/interactions', {
-      method: 'POST',
-      body: JSON.stringify({
-        model: 'gpt-live-1.2',
-        sdpOffer,
-        language: navigator.language,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      }),
-    });
+    const grant = await withTransientRetry(
+      () =>
+        api<CloudLiveGrant>('/v1/live/interactions', {
+          method: 'POST',
+          body: JSON.stringify({
+            model: 'gpt-live-1.2',
+            sdpOffer,
+            language: navigator.language,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          }),
+        }),
+      { maxAttempts: 3, baseDelayMs: 400 },
+    );
 
     if (grant.interactionId) {
       interactionId = grant.interactionId;
       serverInteractionId = grant.interactionId;
-      callStartedAt = Date.now();
     }
 
     let sdpAnswer = grant.sdpAnswer ?? '';
     if (!sdpAnswer && grant.protocol === 'openai-realtime' && grant.authToken) {
-      const rtRes = await fetch('https://api.openai.com/v1/realtime/calls', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${grant.authToken}`,
-          'Content-Type': 'application/sdp',
+      sdpAnswer = await withTransientRetry(
+        async () => {
+          const rtRes = await fetch('https://api.openai.com/v1/realtime/calls', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${grant.authToken}`,
+              'Content-Type': 'application/sdp',
+            },
+            body: sdpOffer,
+          });
+          if (!rtRes.ok) {
+            const err = new Error(`Could not connect to OpenAI Realtime (${rtRes.status}).`) as Error & { status?: number };
+            err.status = rtRes.status;
+            throw err;
+          }
+          return rtRes.text();
         },
-        body: sdpOffer,
-      });
-      if (!rtRes.ok) {
-        throw new Error(`Could not connect to OpenAI Realtime (${rtRes.status}).`);
-      }
-      sdpAnswer = await rtRes.text();
+        { maxAttempts: 2, baseDelayMs: 400 },
+      );
     }
 
     if (!sdpAnswer.trim()) {
