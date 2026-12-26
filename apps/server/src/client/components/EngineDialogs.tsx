@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
   openOAuthUrl,
@@ -662,6 +662,7 @@ export function TaskEngineDialog({
   const [codexAuthPaste, setCodexAuthPaste] = useState('');
   const [codexShowPaste, setCodexShowPaste] = useState(false);
   const [codexError, setCodexError] = useState('');
+  const codexPollInFlightRef = useRef(false);
 
   // Google Antigravity state
   const [agyStarting, setAgyStarting] = useState(false);
@@ -675,9 +676,69 @@ export function TaskEngineDialog({
       setView('main');
       setClaudeError('');
       setCodexError('');
+      setCodexShowPaste(false);
       setAgyError('');
     }
   }, [open]);
+
+  const pollCodex = useCallback(
+    async (manual: boolean) => {
+      if (codexPollInFlightRef.current) return;
+      codexPollInFlightRef.current = true;
+      if (manual) {
+        setCodexPolling(true);
+        setCodexError('');
+      }
+      try {
+        const st = await api<CodexStatus>('/v1/codex/sign-in/poll', { method: 'POST', body: '{}' });
+        onSetCodex(st);
+        if (st.connected) {
+          setCodexError('');
+          setCodexShowPaste(false);
+          setView('main');
+          notify.success('OpenAI Codex connected', {
+            description: 'Background tasks now run on Codex with your ChatGPT subscription.',
+          });
+        } else if (st.error) {
+          setCodexError(st.error);
+        } else if (manual) {
+          setCodexError('');
+        }
+      } catch (e) {
+        if (manual) {
+          const msg = e instanceof Error ? e.message : 'Could not verify Codex sign-in';
+          setCodexError(msg);
+        }
+      } finally {
+        codexPollInFlightRef.current = false;
+        if (manual) setCodexPolling(false);
+      }
+    },
+    [onSetCodex],
+  );
+
+  // Self-resolve Codex device auth automatically once the user approves in their browser.
+  const codexWaiting =
+    open && view === 'codex' && codex?.state === 'signing_in' && !codex?.connected && !codexShowPaste;
+  useEffect(() => {
+    if (!codexWaiting) return;
+    const timer = window.setInterval(() => {
+      void pollCodex(false);
+    }, 2500);
+    const onFocus = () => {
+      void pollCodex(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void pollCodex(false);
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [codexWaiting, pollCodex]);
 
   async function handleClaudeConnect(e: React.FormEvent) {
     e.preventDefault();
@@ -729,7 +790,6 @@ export function TaskEngineDialog({
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Could not start Codex sign-in';
       setCodexError(msg);
-      setCodexShowPaste(true);
       setView('codex');
       notify.error('Could not start Codex device sign-in', { description: msg });
     } finally {
@@ -738,27 +798,7 @@ export function TaskEngineDialog({
   }
 
   async function handleCodexPoll() {
-    setCodexPolling(true);
-    setCodexError('');
-    try {
-      const st = await api<CodexStatus>('/v1/codex/sign-in/poll', { method: 'POST', body: '{}' });
-      onSetCodex(st);
-      if (st.connected) {
-        setView('main');
-        notify.success('OpenAI Codex connected', {
-          description: 'Background tasks now run on Codex with your ChatGPT subscription.',
-        });
-      } else if (st.error) {
-        setCodexError(st.error);
-      } else {
-        setCodexError('Waiting for approval in your browser. Click Check again once approved.');
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Could not verify Codex sign-in';
-      setCodexError(msg);
-    } finally {
-      setCodexPolling(false);
-    }
+    await pollCodex(true);
   }
 
   async function handleCodexImport(e: React.FormEvent) {
@@ -880,8 +920,10 @@ export function TaskEngineDialog({
       ? 'Run `claude setup-token` in your terminal and paste the OAuth token below to run tasks on your Claude Pro/Max subscription.'
       : view === 'codex'
         ? codex?.verificationUrl && codex?.userCode && !codexShowPaste
-          ? 'Open the OpenAI device link, enter the code below, then click Check status.'
-          : 'Paste your ~/.codex/auth.json from `codex login --device-auth`.'
+          ? 'Open the OpenAI device link and enter the code below. This connects automatically once you approve.'
+          : codexShowPaste
+            ? 'Optional: paste ~/.codex/auth.json from a computer where you ran `codex login --device-auth`.'
+            : 'Unable to start OpenAI Codex device sign-in.'
         : view === 'agy'
           ? agy?.url
             ? 'Open Google to authorize, then paste the authorization code or callback URL below.'
@@ -1131,7 +1173,12 @@ export function TaskEngineDialog({
               <div role="alert" className="text-[12.5px] text-[var(--err)]">
                 {codexError}
               </div>
-            ) : null}
+            ) : (
+              <div className="flex items-center gap-2 text-[12px] text-[var(--muted)]">
+                <StatusDot tone="signing_in" title="Waiting for approval" />
+                <span>Waiting for approval in your browser…</span>
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-2 pt-1">
               <Button onClick={() => setCodexShowPaste(true)}>Paste auth.json</Button>
@@ -1143,7 +1190,7 @@ export function TaskEngineDialog({
               </div>
             </div>
           </div>
-        ) : (
+        ) : codexShowPaste ? (
           <form onSubmit={(e) => void handleCodexImport(e)} className="flex flex-col gap-3">
             <TextInput
               value={codexAuthPaste}
@@ -1164,7 +1211,7 @@ export function TaskEngineDialog({
             ) : null}
 
             <div className="flex items-center justify-end gap-2 pt-1">
-              <Button disabled={codexPolling} onClick={() => setView('main')}>
+              <Button disabled={codexPolling} onClick={() => setCodexShowPaste(false)}>
                 Back
               </Button>
               <Button type="submit" variant="primary" disabled={codexPolling}>
@@ -1172,6 +1219,24 @@ export function TaskEngineDialog({
               </Button>
             </div>
           </form>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {codexError ? (
+              <div role="alert" className="text-[12.5px] text-[var(--err)]">
+                {codexError}
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <Button onClick={() => setCodexShowPaste(true)}>Paste auth.json</Button>
+              <div className="flex items-center gap-2">
+                <Button onClick={() => setView('main')}>Back</Button>
+                <Button variant="primary" disabled={codexStarting} onClick={() => void handleCodexStart()}>
+                  {codexStarting ? 'Starting…' : 'Try again'}
+                </Button>
+              </div>
+            </div>
+          </div>
         )
       ) : agy?.url ? (
         <form onSubmit={(e) => void handleAgyFinish(e)} className="flex flex-col gap-3">
@@ -1219,8 +1284,11 @@ export function TaskEngineDialog({
               {agyError}
             </div>
           ) : null}
-          <div className="flex items-center justify-end">
+          <div className="flex items-center justify-end gap-2">
             <Button onClick={() => setView('main')}>Back</Button>
+            <Button variant="primary" disabled={agyStarting} onClick={() => void handleAgyStart()}>
+              {agyStarting ? 'Starting…' : 'Try again'}
+            </Button>
           </div>
         </div>
       )}

@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import * as WebBrowser from 'expo-web-browser';
-import { useState } from 'react';
-import { Alert } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, AppState } from 'react-native';
 import { api, errorMessage } from '@/api/client';
 import type { AccountSettings, SettingsOverview } from '@/api/types';
 import { Button, Favicon, Row, Section, SelectRow } from '@/components/kit';
@@ -31,6 +31,40 @@ function Content({ overview: { settings, claude, codex, antigravity, billing } }
   const toast = useToast();
   const { update, refresh, setPart } = useSettings();
   const [busy, setBusy] = useState<string | null>(null);
+  const codexPollInFlight = useRef(false);
+
+  const checkCodex = useCallback(
+    async (quiet = false) => {
+      if (codexPollInFlight.current) return;
+      codexPollInFlight.current = true;
+      try {
+        const next = await api<NonNullable<SettingsOverview['codex']>>('/v1/codex/sign-in/poll', { method: 'POST', body: {} });
+        setPart({ codex: next });
+        if (next.connected) toast.success('OpenAI Codex connected');
+        else if (next.error && !quiet) throw new Error(next.error);
+        else if (next.error && quiet) toast.error('Could not connect OpenAI Codex', next.error);
+      } finally {
+        codexPollInFlight.current = false;
+      }
+    },
+    [setPart, toast],
+  );
+
+  // Self-resolve Codex device auth automatically once approved in the browser.
+  const codexSigningIn = !codex?.connected && codex?.state === 'signing_in';
+  useEffect(() => {
+    if (!codexSigningIn) return;
+    const timer = setInterval(() => {
+      void checkCodex(true).catch(() => {});
+    }, 3000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void checkCodex(true).catch(() => {});
+    });
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, [codexSigningIn, checkCodex]);
 
   const run = async (name: string, action: () => Promise<void>) => {
     if (busy) return;
@@ -91,7 +125,7 @@ function Content({ overview: { settings, claude, codex, antigravity, billing } }
       setPart({ codex: started });
       const { userCode, verificationUrl } = started;
       if (!userCode || !verificationUrl) throw new Error(started.error ?? 'OpenAI did not return a code. Try again.');
-      Alert.alert('Enter this code at OpenAI', userCode, [
+      Alert.alert('Enter this code at OpenAI', `${userCode}\n\nThis connects automatically once you approve.`, [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Copy and open',
@@ -100,26 +134,18 @@ function Content({ overview: { settings, claude, codex, antigravity, billing } }
             void run('OpenAI Codex', async () => {
               await Clipboard.setStringAsync(userCode);
               await WebBrowser.openBrowserAsync(verificationUrl);
-              await checkCodex();
+              await checkCodex(true);
             }),
         },
       ]);
     });
 
-  const checkCodex = async () => {
-    const next = await api<NonNullable<SettingsOverview['codex']>>('/v1/codex/sign-in/poll', { method: 'POST', body: {} });
-    setPart({ codex: next });
-    if (next.connected) toast.success('OpenAI Codex connected');
-    else if (next.error) throw new Error(next.error);
-  };
-
   const connectAntigravity = () =>
     run('Google Antigravity', async () => {
-      await api('/v1/antigravity/sign-in', { method: 'POST', body: {} });
-      const next = await api<SettingsOverview>('/v1/settings/overview');
-      setPart({ antigravity: next.antigravity });
-      if (!next.antigravity?.url) throw new Error(next.antigravity?.error ?? 'Google did not return a sign-in page. Try again.');
-      await finishByPasting('Google Antigravity', next.antigravity.url, '/v1/antigravity/sign-in/finish');
+      const next = await api<NonNullable<SettingsOverview['antigravity']>>('/v1/antigravity/sign-in', { method: 'POST', body: {} });
+      setPart({ antigravity: next });
+      if (!next?.url) throw new Error(next?.error ?? 'Google did not return a sign-in page. Try again.');
+      await finishByPasting('Google Antigravity', next.url, '/v1/antigravity/sign-in/finish');
     });
 
   const service = (options: {

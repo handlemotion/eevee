@@ -138,14 +138,17 @@ export async function startCodexSignIn(env: Env, userId: string): Promise<CodexS
 
     const detachedScript = [
       'set -euo pipefail',
-      'if ! command -v codex >/dev/null 2>&1; then',
-      '  npm install -g @openai/codex >/dev/null 2>&1',
-      'fi',
       `DIR=${shellQuote(workDir)}`,
-      'mkdir -p "$DIR/home"',
-      'chmod 700 "$DIR/home"',
+      'mkdir -p "$DIR/home/.codex"',
+      'chmod 700 "$DIR/home" "$DIR/home/.codex"',
+      'if ! command -v codex >/dev/null 2>&1; then',
+      '  if ! npm install -g @openai/codex >> "$DIR/stderr.log" 2>&1; then',
+      '    touch "$DIR/install_failed"',
+      '    exit 1',
+      '  fi',
+      'fi',
       'echo $$ > "$DIR/pid"',
-      'exec env HOME="$DIR/home" codex login --device-auth > "$DIR/stdout.log" 2> "$DIR/stderr.log"',
+      'exec env HOME="$DIR/home" CODEX_HOME="$DIR/home/.codex" codex login --device-auth > "$DIR/stdout.log" 2> "$DIR/stderr.log"',
     ].join('\n');
 
     const started = await fly.execDetached(sandboxId, detachedScript);
@@ -155,25 +158,37 @@ export async function startCodexSignIn(env: Env, userId: string): Promise<CodexS
 
     const waitPromptScript = [
       `DIR=${shellQuote(workDir)}`,
-      'for i in $(seq 1 110); do',
+      'for i in $(seq 1 95); do',
+      '  if [ -f "$DIR/install_failed" ]; then',
+      '    cat "$DIR/stderr.log" "$DIR/stdout.log" >&2 || true',
+      '    exit 2',
+      '  fi',
       '  OUT=$(cat "$DIR/stdout.log" "$DIR/stderr.log" 2>/dev/null || true)',
       '  if printf "%s" "$OUT" | grep -qE "https://auth\\.openai\\.com/"; then',
       '    printf "%s" "$OUT"',
       '    exit 0',
       '  fi',
+      '  if [ -f "$DIR/pid" ] && ! kill -0 "$(cat "$DIR/pid")" 2>/dev/null; then',
+      '    cat "$DIR/stderr.log" "$DIR/stdout.log" >&2 || true',
+      '    exit 2',
+      '  fi',
       '  sleep 0.5',
       'done',
-      'cat "$DIR/stderr.log" "$DIR/stdout.log" >&2 || true',
-      'exit 1',
+      'echo "STILL_WAITING"',
+      'exit 3',
     ].join('\n');
 
-    const res = await fly.execSync(sandboxId, waitPromptScript, 60);
+    let res = await fly.execSync(sandboxId, waitPromptScript, 55);
+    if (res.exitCode === 3) {
+      res = await fly.execSync(sandboxId, waitPromptScript, 55);
+    }
     const parsed = parseCodexDeviceAuthOutput(`${res.stdout}\n${res.stderr}`);
     if (res.exitCode !== 0 || !parsed.verificationUrl || !parsed.userCode) {
+      const detail = (res.stderr || (res.exitCode === 3 ? 'Timed out waiting for codex CLI to print a device code.' : '')).slice(0, 240);
       throw new CodexAuthError(
         502,
         'failed',
-        `Codex CLI did not return a device sign-in code.${res.stderr ? ` (${res.stderr.slice(0, 240)})` : ''}`,
+        `Codex CLI did not return a device sign-in code.${detail ? ` (${detail})` : ''}`,
       );
     }
 
@@ -230,7 +245,21 @@ export async function pollCodexSignIn(env: Env, userId: string): Promise<CodexSt
     'echo "===EEVEE_CODEX_PENDING==="',
   ].join('\n');
 
-  const res = await fly.execSync(row.sandbox_id, checkScript, 20);
+  let res;
+  try {
+    res = await fly.execSync(row.sandbox_id, checkScript, 20);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/\b404\b|not found|destroyed|stopped/i.test(message)) {
+      await env.DB.prepare(
+        "update codex_sign_ins set state = 'failed', error = ?, verification_url = null, user_code = null where user_id = ? and attempt = ?",
+      )
+        .bind('Codex sign-in session expired. Press Sign in again.', userId, row.attempt)
+        .run();
+      return getCodexStatus(env, userId);
+    }
+    throw error;
+  }
   const authMatch = /===EEVEE_CODEX_AUTH_START===\s*([\s\S]*?)\s*===EEVEE_CODEX_AUTH_END===/.exec(res.stdout);
   if (authMatch?.[1]) {
     const validated = validateCodexAuthJson(authMatch[1]);
