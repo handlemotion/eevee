@@ -72,7 +72,7 @@ const light: UiColors = {
   composerBorder: 'rgba(0,0,0,0.08)',
   userBubble: '#ffffff',
   userBubbleText: '#141416',
-  eeveeBubble: 'rgba(20,20,24,0.075)',
+  eeveeBubble: 'rgba(20,20,24,0.11)',
   eeveeBubbleText: '#141416',
   errorBubble: '#fff0f0',
   receiptRead: 'rgba(0,0,0,0.72)',
