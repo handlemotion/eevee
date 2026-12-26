@@ -237,7 +237,8 @@ function getDesktopBridge(): DesktopBridge | undefined {
 }
 
 function getDevCallPreview(): 'floating' | 'expanded' | null {
-  if (!import.meta.env.DEV || typeof window === 'undefined') return null;
+  const isDev = (import.meta as { env?: { DEV?: boolean } }).env?.DEV === true;
+  if (!isDev || typeof window === 'undefined') return null;
   const raw = new URLSearchParams(window.location.search).get('dev_call');
   if (raw === 'expanded') return 'expanded';
   if (raw === '1' || raw === 'true' || raw === 'floating') return 'floating';
