@@ -2,10 +2,19 @@ const RETRY_MIN_MS = 500;
 const RETRY_MAX_MS = 10_000;
 const PING_MS = 20_000;
 
+export interface ScreenLinkRtcSignal {
+  type: 'rtc-offer' | 'rtc-ice' | 'rtc-close';
+  viewerId: string;
+  sdp?: string;
+  iceServers?: Array<{ urls: string | string[]; username?: string; credential?: string }>;
+  candidate?: { candidate?: string; sdpMid?: string | null; sdpMLineIndex?: number | null } | null;
+}
+
 export interface ScreenLinkOptions {
   url: string;
   token: string;
   onViewer: (viewerId: string) => void;
+  onRtcSignal?: (signal: ScreenLinkRtcSignal) => void;
   captureFrame: () => Promise<Buffer | undefined>;
 }
 
@@ -33,6 +42,15 @@ export class ScreenLink {
     this.closed = true;
     clearTimeout(this.retryTimer);
     this.drop();
+  }
+
+  sendJson(payload: Record<string, unknown>): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    try {
+      this.ws.send(JSON.stringify(payload));
+    } catch {
+      // Closing; reconnect handles recovery.
+    }
   }
 
   private connect(): void {
@@ -77,7 +95,13 @@ export class ScreenLink {
   private async handle(ws: WebSocket, data: string): Promise<void> {
     this.answered = true;
     if (data === 'pong') return;
-    let message: { type?: unknown; viewerId?: unknown };
+    let message: {
+      type?: unknown;
+      viewerId?: unknown;
+      sdp?: unknown;
+      iceServers?: unknown;
+      candidate?: unknown;
+    };
     try {
       message = JSON.parse(data) as typeof message;
     } catch {
@@ -85,6 +109,21 @@ export class ScreenLink {
     }
     if (message.type === 'viewer' && typeof message.viewerId === 'string') {
       this.opts.onViewer(message.viewerId);
+    } else if (
+      (message.type === 'rtc-offer' || message.type === 'rtc-ice' || message.type === 'rtc-close') &&
+      typeof message.viewerId === 'string'
+    ) {
+      this.opts.onRtcSignal?.({
+        type: message.type,
+        viewerId: message.viewerId,
+        ...(typeof message.sdp === 'string' ? { sdp: message.sdp } : {}),
+        ...(Array.isArray(message.iceServers)
+          ? { iceServers: message.iceServers as ScreenLinkRtcSignal['iceServers'] }
+          : {}),
+        ...(message.candidate && typeof message.candidate === 'object'
+          ? { candidate: message.candidate as ScreenLinkRtcSignal['candidate'] }
+          : {}),
+      });
     } else if (message.type === 'frame') {
       const frame = await this.opts.captureFrame().catch(() => undefined);
       if (ws.readyState === WebSocket.OPEN) ws.send(frame ? new Uint8Array(frame) : new Uint8Array());

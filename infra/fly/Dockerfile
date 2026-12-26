@@ -15,7 +15,7 @@ ENV EEVEE_WORKER_CONCURRENCY=2
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gnupg git jq unzip python3 python3-venv python3-pip \
-    ripgrep sqlite3 x11-utils \
+    ripgrep sqlite3 x11-utils ffmpeg \
     tigervnc-standalone-server openbox dbus-x11 at-spi2-core xdotool scrot \
     novnc websockify \
     fonts-liberation fonts-noto-color-emoji \
@@ -97,7 +97,7 @@ RUN chmod 0755 /usr/local/bin/eevee-fly-entrypoint
 
 # Verify every prebuilt CLI and worker artifact is present and executable before shipping the image.
 RUN set -eu; \
-  for bin in node pnpm git gh op rg uv sqlite3 python3 google-chrome Xtigervnc claude codex agy cua-driver playwright-mcp; do \
+  for bin in node pnpm git gh op rg uv sqlite3 python3 ffmpeg google-chrome Xtigervnc claude codex agy cua-driver playwright-mcp; do \
     command -v "$bin" >/dev/null 2>&1 || { echo "Missing required binary: $bin" >&2; exit 1; }; \
   done; \
   test -f /app/services/vps-worker/dist/src/index.js; \

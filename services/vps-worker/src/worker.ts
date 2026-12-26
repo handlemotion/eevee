@@ -12,6 +12,7 @@ import {
 } from './executor.js';
 import { ScreenLink } from './screen-link.js';
 import { VncBridgeManager } from './vnc-bridge.js';
+import { WebRtcScreenManager } from './webrtc-bridge.js';
 
 export const VPS_WORKER_CAPABILITIES = [
   'cloud-worker',
@@ -79,6 +80,7 @@ export class VpsCloudWorker {
   private readonly logger: VpsWorkerLogger;
   private readonly onIdleShutdown: (() => void) | undefined;
   private readonly vncBridge: VncBridgeManager;
+  private readonly webrtcBridge: WebRtcScreenManager;
   private readonly activeTasks = new Map<string, AbortController>();
   private running = false;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -118,6 +120,7 @@ export class VpsCloudWorker {
     this.logger = opts.logger ?? defaultLogger;
     this.onIdleShutdown = opts.onIdleShutdown;
     this.vncBridge = new VncBridgeManager(this.config, this.logger);
+    this.webrtcBridge = new WebRtcScreenManager(this.config, this.logger);
     this.currentDelayMs = this.config.pollIntervalMs;
   }
 
@@ -194,6 +197,7 @@ export class VpsCloudWorker {
       ctrl.abort();
     }
     this.vncBridge.stopAll();
+    this.webrtcBridge.stopAll();
   }
 
   private startWatchdog(): void {
@@ -307,6 +311,17 @@ export class VpsCloudWorker {
       url: `${this.config.serverUrl.replace(/^http/, 'ws')}/v1/computers/${workerId}/tasks/${encTaskId}/screen/ws`,
       token: this.config.token,
       onViewer: (viewerId) => this.vncBridge.connectViewer(taskId, viewerId),
+      onRtcSignal: (signal) => {
+        if (signal.type === 'rtc-offer' && signal.sdp) {
+          void this.webrtcBridge.handleOffer(signal.viewerId, signal.sdp, signal.iceServers, (msg) =>
+            link.sendJson(msg as unknown as Record<string, unknown>),
+          );
+        } else if (signal.type === 'rtc-ice') {
+          void this.webrtcBridge.handleIce(signal.viewerId, signal.candidate);
+        } else if (signal.type === 'rtc-close') {
+          this.webrtcBridge.closeViewer(signal.viewerId);
+        }
+      },
       captureFrame: () => captureDisplayFrame(this.config.display, taskId),
     });
     const vncPollTimer = setInterval(() => {
@@ -341,6 +356,9 @@ export class VpsCloudWorker {
       clearInterval(vncPollTimer);
       link.close();
       this.vncBridge.closeTask(taskId);
+      if (this.activeTasks.size <= 1) {
+        this.webrtcBridge.stopAll();
+      }
     }
 
     try {
