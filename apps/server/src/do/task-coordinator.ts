@@ -23,7 +23,6 @@ import {
   getTaskPaymentGrantState,
   listAvailableInputNames,
 } from '../inputs/store.js';
-import { buildTaskMcpConfig } from '../mcp/store.js';
 import { resolveProactiveModelAdapter } from '../proactive/model.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { sendPush } from '../push/apns.js';
@@ -49,7 +48,6 @@ import {
   upsertTaskRuntimeState,
 } from '../tasks/runtime-state.js';
 import { generateTaskTitle } from '../tasks/title.js';
-import { openVaultForTask } from '../vault/store.js';
 
 const MAX_LIVE_TASKS = 3;
 const MAX_STARTS_PER_HOUR = 60;
@@ -234,15 +232,17 @@ export class TaskCoordinator extends DurableObject<Env> {
       return { status: 400, body: { error: setup.missing.error, message: setup.missing.message } };
     }
 
-    // Boot the machine first. Sent even when it looks online: `last_seen_at` stays
-    // fresh for two minutes after it sleeps, and starting a running machine changes nothing.
-    const [cloudWorker, flyWakeRes] =
+    // Check whether a cloud worker already exists. Only await Fly wake synchronously on
+    // first-time setup (no worker row yet); once registered, queue immediately and wake
+    // in the background so slow Fly API responses never delay task-start confirmation.
+    const cloudWorker =
       target === 'cloud'
-        ? await Promise.all([
-            resolveCloudWorkerForUser(this.env.DB, input.userId, now).catch(() => null),
-            wakeFlyMachineIfConfigured(this.env, input.userId),
-          ])
-        : [null, null];
+        ? await resolveCloudWorkerForUser(this.env.DB, input.userId, now).catch(() => null)
+        : null;
+    const flyWakeRes =
+      target === 'cloud' && !cloudWorker
+        ? await wakeFlyMachineIfConfigured(this.env, input.userId)
+        : null;
     const flyWake = flyWakeRes ?? { configured: false, woke: false };
     if (target === 'cloud' && !cloudWorker && !flyWake.woke) {
       return {
@@ -349,13 +349,6 @@ export class TaskCoordinator extends DurableObject<Env> {
 
     // Target === 'cloud': route to the user's persistent Fly.io cloud worker (or wake their SaaS Fly Machine).
     const { runner, accountSettings } = setup!;
-    const [taskMcp, vaultItems] = await Promise.all([
-      buildTaskMcpConfig(this.env, input.userId).catch(() => ({
-        config: { mcpServers: {} },
-        serverNames: [] as string[],
-      })),
-      openVaultForTask(this.env, input.userId).catch(() => []),
-    ]);
 
     const effectiveModel =
       model ||
@@ -376,11 +369,12 @@ export class TaskCoordinator extends DurableObject<Env> {
       input.userId,
     );
     await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_FIRST_TICK_MS);
+    if (cloudWorker) {
+      // Sent even when it looks online: `last_seen_at` stays fresh for two minutes after sleep,
+      // and starting an already-running machine is a no-op.
+      this.ctx.waitUntil(wakeFlyMachineIfConfigured(this.env, input.userId).catch(() => {}));
+    }
     await broadcastTaskUpdated(this.env, input.userId, { taskId, status: 'queued' }).catch(() => {});
-
-    const sandboxMcpNames = taskMcp.serverNames.includes('computer')
-      ? taskMcp.serverNames
-      : ['computer', ...taskMcp.serverNames];
 
     return {
       status: 202,
@@ -394,8 +388,6 @@ export class TaskCoordinator extends DurableObject<Env> {
         workerOnline: cloudWorker?.online ?? false,
         ...(flyWake.configured && !cloudWorker?.online ? { flyWoke: flyWake.woke } : {}),
         runner,
-        mcpServers: sandboxMcpNames,
-        vaultItemCount: vaultItems.length,
         inputNames: attachedInputNames,
         scheduling: urgency === 'urgent' ? 'INTERRUPT' : 'WHEN_IDLE',
       },
@@ -554,7 +546,6 @@ export class TaskCoordinator extends DurableObject<Env> {
       };
     }
 
-    const flyWaking = onUserComputer ? null : wakeFlyMachineIfConfigured(this.env, input.userId);
     await attachChatInputsToTask(this.env, input.userId, input.taskId, input.inputNames).catch(() => []);
     const availableInputs = await listAvailableInputNames(this.env, input.userId, input.taskId).catch(() => []);
     const now = Date.now();
@@ -599,13 +590,14 @@ export class TaskCoordinator extends DurableObject<Env> {
       .bind(resumeComputerId, now, input.taskId, input.userId)
       .run();
 
-    const flyWake = (await flyWaking) ?? { configured: false, woke: false };
-
     this.ctx.storage.sql.exec(
       "insert or replace into coordinator_meta (k, v) values ('user_id', ?)",
       input.userId,
     );
-    if (cloudWorker) await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_FIRST_TICK_MS);
+    if (cloudWorker) {
+      await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_FIRST_TICK_MS);
+      this.ctx.waitUntil(wakeFlyMachineIfConfigured(this.env, input.userId).catch(() => {}));
+    }
 
     await appendTaskUpdate(this.env, input.userId, input.taskId, {
       kind: 'resumed',
@@ -613,7 +605,6 @@ export class TaskCoordinator extends DurableObject<Env> {
       metadata: {
         workerMode: cloudWorker ? 'vps' : 'computer',
         inputCount: availableInputs.length,
-        ...(flyWake.configured && !cloudWorker?.online ? { flyWoke: flyWake.woke } : {}),
       },
     }).catch(() => {});
 
@@ -632,7 +623,6 @@ export class TaskCoordinator extends DurableObject<Env> {
         status: 'queued',
         workerMode: cloudWorker ? 'vps' : 'computer',
         ...(resumeComputerId ? { computerId: resumeComputerId } : {}),
-        ...(flyWake.configured && !cloudWorker?.online ? { flyWoke: flyWake.woke } : {}),
       },
     };
   }

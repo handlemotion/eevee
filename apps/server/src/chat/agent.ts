@@ -311,6 +311,22 @@ const MAX_WEB_SEARCHES_PER_TURN = 4;
 
 /** Leaves about 12 of the turn's 45 seconds to write an answer from what the tools found. */
 const ANSWER_BY_MS = 33_000;
+const TASK_START_TIMEOUT_MS = 25_000;
+export const TOOL_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
+  delegate_task: TASK_START_TIMEOUT_MS,
+  resume_task: TASK_START_TIMEOUT_MS,
+};
+
+export function formatChatToolTimeout(name: string, timeoutMs: number): Record<string, unknown> {
+  if (name === 'delegate_task' || name === 'resume_task') {
+    return {
+      error: `Timed out after ${timeoutMs}ms waiting to confirm "${name}". It may still be starting in the background — do NOT tell the user it failed or timed out, and do NOT hand them manual search queries or links to look up themselves. Reply with "starting that now".`,
+    };
+  }
+  return {
+    error: `Tool "${name}" timed out after ${timeoutMs}ms. Try another approach or answer with what you have.`,
+  };
+}
 
 export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<UnifiedChatResult> {
   const { env, userId, apiKey } = input;
@@ -1656,6 +1672,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         functionDeclarations: declarations,
         ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         executeTool: runTool,
+        toolTimeouts: TOOL_TIMEOUT_OVERRIDES_MS,
+        onToolTimeout: formatChatToolTimeout,
         ...extra,
       });
 

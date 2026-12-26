@@ -88,6 +88,10 @@ export interface EdgeChatTurnInput {
   maxRounds?: number;
   timeoutMs?: number;
   toolTimeoutMs?: number;
+  /** Optional per-tool timeout overrides in milliseconds (e.g. task start/resume). */
+  toolTimeouts?: Record<string, number>;
+  /** Optional override for the payload returned to the model when a tool call times out. */
+  onToolTimeout?: (name: string, timeoutMs: number) => Record<string, unknown>;
   maxToolResultChars?: number;
   onBeforeRound?: () => Promise<void> | void;
   /**
@@ -375,6 +379,7 @@ async function executeToolWithTimeout(
   name: string,
   args: Record<string, unknown>,
   toolTimeoutMs: number,
+  onToolTimeout?: EdgeChatTurnInput['onToolTimeout'],
 ): Promise<Record<string, unknown>> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -387,9 +392,13 @@ async function executeToolWithTimeout(
 
     const timeoutPromise = new Promise<Record<string, unknown>>((resolve) => {
       timer = setTimeout(() => {
-        resolve({
-          error: `Tool "${name}" timed out after ${toolTimeoutMs}ms. Try another approach or answer with what you have.`,
-        });
+        resolve(
+          onToolTimeout
+            ? onToolTimeout(name, toolTimeoutMs)
+            : {
+                error: `Tool "${name}" timed out after ${toolTimeoutMs}ms. Try another approach or answer with what you have.`,
+              },
+        );
       }, toolTimeoutMs);
     });
 
@@ -1153,7 +1162,18 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
             };
           }
           executedToolCalls.add(callKey);
-          const raw = await executeToolWithTimeout(input.executeTool, call.name, args, toolTimeoutMs);
+          const perToolTimeout = input.toolTimeouts?.[call.name];
+          const effectiveTimeoutMs =
+            typeof perToolTimeout === 'number' && perToolTimeout > 0
+              ? perToolTimeout
+              : toolTimeoutMs;
+          const raw = await executeToolWithTimeout(
+            input.executeTool,
+            call.name,
+            args,
+            effectiveTimeoutMs,
+            input.onToolTimeout,
+          );
           return { call, response: truncateToolResult(raw, maxToolResultChars) };
         }),
       );
