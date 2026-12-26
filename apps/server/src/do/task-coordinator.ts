@@ -363,7 +363,7 @@ export class TaskCoordinator extends DurableObject<Env> {
         ? accountSettings.claudeModel || this.env.CLAUDE_MODEL?.trim() || null
         : runner === 'codex'
           ? accountSettings.codexModel || this.env.CODEX_MODEL?.trim() || null
-          : null);
+          : accountSettings.agyModel || this.env.AGY_MODEL?.trim() || null);
 
     await this.env.DB.prepare(
       "update tasks set status = 'queued', computer_id = ?, runner = ?, model = ?, updated_at = ? where id = ?",
@@ -782,19 +782,41 @@ export class TaskCoordinator extends DurableObject<Env> {
             ? BANK_APPROVAL_STALE_HEARTBEAT_MS
             : RUNNING_STALE_HEARTBEAT_MS;
         if (ageMs >= staleLimitMs) {
-          const staleMsg = "Eevee's Machine stopped responding mid-task (crash or timeout).";
-          await this.failTask(row.id, staleMsg);
-          await deleteTaskInputValues(this.env, userId, row.id).catch(() => {});
-          await broadcastTaskUpdated(this.env, userId, { taskId: row.id, status: 'failed' });
-          await reportTaskCompletionToChat({
-            env: this.env,
-            userId,
-            taskId: row.id,
-            status: 'failed',
-            previousStatus: row.status,
-            description: row.description ?? '',
-            error: staleMsg,
-          }).catch(() => {});
+          const runtimeState = await getTaskRuntimeState(this.env, userId, row.id).catch(() => null);
+          const alreadyRecovered = (runtimeState?.resumeCount ?? 0) >= 1;
+          if (!alreadyRecovered) {
+            // Auto-recover once from a mid-task VM crash/OOM by re-queuing and resuming from /data/task-sessions.
+            await upsertTaskRuntimeState(this.env, userId, row.id, {
+              state: 'active',
+              resumeCount: (runtimeState?.resumeCount ?? 0) + 1,
+              lastResumeMessage:
+                "Eevee's Machine restarted mid-task. Resume from where you left off without repeating completed work.",
+              resumedAt: now,
+            }).catch(() => {});
+            await this.env.DB.prepare(
+              "update tasks set status = 'queued', updated_at = ? where id = ? and status = 'running'",
+            )
+              .bind(now, row.id)
+              .run();
+            await broadcastTaskUpdated(this.env, userId, { taskId: row.id, status: 'queued' });
+            needsWakeRetry = true;
+            queued++;
+            remaining++;
+          } else {
+            const staleMsg = "Eevee's Machine stopped responding mid-task (crash or timeout).";
+            await this.failTask(row.id, staleMsg);
+            await deleteTaskInputValues(this.env, userId, row.id).catch(() => {});
+            await broadcastTaskUpdated(this.env, userId, { taskId: row.id, status: 'failed' });
+            await reportTaskCompletionToChat({
+              env: this.env,
+              userId,
+              taskId: row.id,
+              status: 'failed',
+              previousStatus: row.status,
+              description: row.description ?? '',
+              error: staleMsg,
+            }).catch(() => {});
+          }
         } else {
           remaining++;
         }

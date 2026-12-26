@@ -328,7 +328,7 @@ export async function buildCloudWorkerTaskPayload(
       ? accountSettings.claudeModel || env.CLAUDE_MODEL?.trim() || null
       : runner === 'codex'
         ? accountSettings.codexModel || env.CODEX_MODEL?.trim() || null
-        : null);
+        : accountSettings.agyModel || env.AGY_MODEL?.trim() || null);
 
   const mcpConfig = withSandboxComputerMcp(taskMcp.config);
   const mcpServerNames = taskMcp.serverNames.includes('computer')

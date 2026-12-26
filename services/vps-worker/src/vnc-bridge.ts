@@ -7,6 +7,13 @@ import type { VpsWorkerLogger } from './worker.js';
 const VNC_PORT = 5900;
 const VNC_HOST = '127.0.0.1';
 const X11VNC_IDLE_STOP_MS = 60_000;
+/** Coalesce small loopback TCP chunks into fewer WebSocket frames (cuts DO relay overhead 5-10x). */
+const COALESCE_MS = 4;
+const COALESCE_MAX_BYTES = 64 * 1024;
+/** Backpressure thresholds: pause TigerVNC TCP read so stale frames merge on the server instead of queuing lag. */
+const WS_HIGH_WATER_BYTES = 256 * 1024;
+const WS_LOW_WATER_BYTES = 64 * 1024;
+const BACKPRESSURE_POLL_MS = 16;
 
 interface ActiveBridge {
   taskId: string;
@@ -109,10 +116,71 @@ export class VncBridgeManager {
     this.bridges.set(viewerId, bridge);
 
     const pendingToWs: Buffer[] = [];
+    let pendingBytes = 0;
     let wsOpen = false;
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    let backpressureTimer: ReturnType<typeof setInterval> | undefined;
+    let tcpPaused = false;
+
+    const clearTimers = () => {
+      if (flushTimer !== undefined) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      if (backpressureTimer !== undefined) {
+        clearInterval(backpressureTimer);
+        backpressureTimer = undefined;
+      }
+    };
 
     const close = () => {
+      clearTimers();
       this.teardownBridge(viewerId);
+    };
+
+    const maybeApplyBackpressure = () => {
+      if (bridge.closed || tcp.destroyed || !wsOpen) return;
+      if (!tcpPaused && ws.bufferedAmount >= WS_HIGH_WATER_BYTES) {
+        tcpPaused = true;
+        tcp.pause();
+        if (backpressureTimer === undefined) {
+          backpressureTimer = setInterval(() => {
+            if (bridge.closed || tcp.destroyed) {
+              clearTimers();
+              return;
+            }
+            if (ws.bufferedAmount <= WS_LOW_WATER_BYTES) {
+              tcpPaused = false;
+              clearInterval(backpressureTimer);
+              backpressureTimer = undefined;
+              tcp.resume();
+            }
+          }, BACKPRESSURE_POLL_MS);
+          backpressureTimer.unref?.();
+        }
+      }
+    };
+
+    const flushToWs = () => {
+      if (flushTimer !== undefined) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      if (bridge.closed || !wsOpen || pendingToWs.length === 0) return;
+      if (ws.readyState !== WebSocket.OPEN) {
+        close();
+        return;
+      }
+      const payload = pendingToWs.length === 1 ? pendingToWs[0]! : Buffer.concat(pendingToWs, pendingBytes);
+      pendingToWs.length = 0;
+      pendingBytes = 0;
+      try {
+        ws.send(payload);
+      } catch {
+        close();
+        return;
+      }
+      maybeApplyBackpressure();
     };
 
     const greeting = createRfbGreeting((data) => tcp.write(data));
@@ -126,16 +194,14 @@ export class VncBridgeManager {
         return;
       }
       if (chunk.length === 0) return;
-      if (!wsOpen) {
-        pendingToWs.push(chunk);
-        return;
-      }
-      if (ws.readyState === WebSocket.OPEN) {
-        try {
-          ws.send(chunk);
-        } catch {
-          close();
-        }
+      pendingToWs.push(chunk);
+      pendingBytes += chunk.length;
+      if (!wsOpen) return;
+      if (pendingBytes >= COALESCE_MAX_BYTES) {
+        flushToWs();
+      } else if (flushTimer === undefined) {
+        flushTimer = setTimeout(flushToWs, COALESCE_MS);
+        flushTimer.unref?.();
       }
     });
 
@@ -151,16 +217,7 @@ export class VncBridgeManager {
       }
       wsOpen = true;
       this.logger.info(`VNC live preview connected (task=${taskId}, viewer=${viewerId.slice(0, 8)})`);
-      for (const chunk of pendingToWs.splice(0)) {
-        if (ws.readyState === WebSocket.OPEN) {
-          try {
-            ws.send(chunk);
-          } catch {
-            close();
-            return;
-          }
-        }
-      }
+      flushToWs();
     });
 
     ws.addEventListener('message', (event) => {

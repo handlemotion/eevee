@@ -15,7 +15,7 @@ ENV EEVEE_WORKER_CONCURRENCY=2
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gnupg git jq unzip python3 python3-venv python3-pip \
-    ripgrep sqlite3 \
+    ripgrep sqlite3 x11-utils \
     tigervnc-standalone-server openbox dbus-x11 at-spi2-core xdotool scrot \
     novnc websockify \
     fonts-liberation fonts-noto-color-emoji \
@@ -25,7 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
 
 # Windows fill the screen, so the live view never shows a small window on a black desktop.
-RUN sed -i 's#^</applications>#<application type="normal"><maximized>yes</maximized></application>\n</applications>#' /etc/xdg/openbox/rc.xml \
+RUN sed -i 's#^</applications>#<application class="*"><maximized>yes</maximized></application>\n<application type="normal"><maximized>yes</maximized></application>\n</applications>#' /etc/xdg/openbox/rc.xml \
   && grep -q '<maximized>yes</maximized></application>' /etc/xdg/openbox/rc.xml
 
 # Node.js 22 + pnpm

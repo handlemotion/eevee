@@ -288,7 +288,10 @@ export async function executeCloudTask(
         args.push('--model', claimed.task.model.trim());
       }
     } else if (runner === 'codex') {
-      const codexHome = join(taskDir, 'codex-home');
+      // Persist Codex home under sessionsDir so `codex exec resume <threadId>` survives pauses & Fly sleep/wake.
+      const safeTaskKey = claimed.task.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'task';
+      const codexHome = join(config.sessionsDir, safeTaskKey, 'codex-home');
+      const hasExistingSession = Boolean(claimed.resumeSessionId?.trim()) && existsSync(codexHome);
       mkdirSync(codexHome, { recursive: true, mode: 0o700 });
       if (claimed.codexAuthJson) {
         writeFileSync(join(codexHome, 'auth.json'), claimed.codexAuthJson, { mode: 0o600 });
@@ -304,19 +307,30 @@ export async function executeCloudTask(
       }
       childEnv.CODEX_HOME = codexHome;
       command = config.codexBin;
-      args = ['exec', '--json', '--dangerously-bypass-approvals-and-sandbox'];
-      if (claimed.task.model?.trim()) {
-        args.push('--model', claimed.task.model.trim());
+      if (hasExistingSession && claimed.resumeSessionId?.trim()) {
+        args = ['exec', 'resume', '--json', '--dangerously-bypass-approvals-and-sandbox'];
+        if (claimed.task.model?.trim()) {
+          args.push('--model', claimed.task.model.trim());
+        }
+        args.push(claimed.resumeSessionId.trim(), prompt);
+      } else {
+        args = ['exec', '--json', '--dangerously-bypass-approvals-and-sandbox'];
+        if (claimed.task.model?.trim()) {
+          args.push('--model', claimed.task.model.trim());
+        }
+        args.push(prompt);
       }
-      args.push(prompt);
     } else {
+      const safeTaskKey = claimed.task.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'task';
+      const agyHome = join(config.sessionsDir, safeTaskKey, 'agy-home');
+      mkdirSync(agyHome, { recursive: true, mode: 0o700 });
       if (claimed.agyToken) {
-        const agyDir = join(home, '.gemini', 'antigravity-cli');
+        const agyDir = join(agyHome, '.gemini', 'antigravity-cli');
         mkdirSync(agyDir, { recursive: true, mode: 0o700 });
         writeFileSync(join(agyDir, 'antigravity-oauth-token'), claimed.agyToken, { mode: 0o600 });
       }
       if (claimed.mcpConfig) {
-        const geminiCfgDir = join(home, '.gemini', 'config');
+        const geminiCfgDir = join(agyHome, '.gemini', 'config');
         mkdirSync(geminiCfgDir, { recursive: true, mode: 0o700 });
         writeFileSync(
           join(geminiCfgDir, 'mcp_config.json'),
@@ -324,6 +338,7 @@ export async function executeCloudTask(
           { mode: 0o600 },
         );
       }
+      childEnv.HOME = agyHome;
       childEnv.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/nonexistent/no-keyring';
       command = config.agyBin;
       args = ['-p', prompt, '--output-format', 'stream-json', '--dangerously-skip-permissions'];

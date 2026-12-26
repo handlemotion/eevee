@@ -74,10 +74,14 @@ link_persist /data/local /home/eevee/.local
 
 DISPLAY_NUM="${EEVEE_DISPLAY:-:99}"
 SCREEN_GEOM="${EEVEE_SCREEN_GEOM:-1440x900x24}"
+SCREEN_WH="${SCREEN_GEOM%x*}"
+SCREEN_W="${SCREEN_WH%x*}"
+SCREEN_H="${SCREEN_WH#*x}"
 
 # The X server is its own VNC server, so the live screen sends only what changed instead of rescanning it.
-Xtigervnc "${DISPLAY_NUM}" -geometry "${SCREEN_GEOM%x*}" -depth "${SCREEN_GEOM##*x}" -rfbport 5900 -localhost \
-  -SecurityTypes None -AlwaysShared -AcceptSetDesktopSize=0 -FrameRate 30 -ac -noreset +extension GLX >/tmp/xvnc.log 2>&1 &
+# ZlibLevel=1 keeps encoding fast and low-latency on shared CPUs.
+Xtigervnc "${DISPLAY_NUM}" -geometry "${SCREEN_WH}" -depth "${SCREEN_GEOM##*x}" -rfbport 5900 -localhost \
+  -SecurityTypes None -AlwaysShared -AcceptSetDesktopSize=0 -FrameRate 30 -ZlibLevel 1 -ac -noreset +extension GLX >/tmp/xvnc.log 2>&1 &
 X_PID=$!
 # Go on as soon as the X server listens (usually well under a second), for at most 5s.
 for _ in $(seq 100); do
@@ -88,8 +92,21 @@ export DISPLAY="${DISPLAY_NUM}"
 eval "$(dbus-launch --sh-syntax)" >/dev/null 2>&1 || true
 openbox-session >/tmp/openbox.log 2>&1 &
 
+# Event-driven watcher: keep Chrome/browser windows filling the full 1440x900 screen (eliminates right black strip
+# when Chrome restores smaller saved bounds or launches with --window-size=1280,...).
+if command -v xprop >/dev/null 2>&1 && command -v xdotool >/dev/null 2>&1; then
+  (
+    xprop -root -spy _NET_CLIENT_LIST 2>/dev/null | while read -r _; do
+      for wid in $(xdotool search --onlyvisible --class "chrome|chromium|google-chrome" 2>/dev/null || true); do
+        xdotool windowmove "$wid" 0 0 windowsize "$wid" "${SCREEN_W}" "${SCREEN_H}" 2>/dev/null || true
+      done
+    done
+  ) &
+  WATCHER_PID=$!
+fi
+
 cleanup() {
-  kill "${X_PID}" 2>/dev/null || true
+  kill "${WATCHER_PID:-}" "${X_PID}" 2>/dev/null || true
 }
 trap cleanup EXIT
 

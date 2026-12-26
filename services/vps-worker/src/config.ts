@@ -75,7 +75,7 @@ export function loadVpsWorkerConfig(env: NodeJS.ProcessEnv = process.env): VpsWo
     sessionsDir,
     display: (env.EEVEE_DISPLAY || env.DISPLAY || ':99').trim(),
     maxConcurrency: readPositiveInt(env.EEVEE_WORKER_CONCURRENCY, 2, 1, 6),
-    pollIntervalMs: readPositiveInt(env.EEVEE_POLL_MS, 2_500, 500, 30_000),
+    pollIntervalMs: readPositiveInt(env.EEVEE_POLL_MS, 1_000, 500, 30_000),
     progressIntervalMs: readPositiveInt(env.EEVEE_PROGRESS_MS, 2_000, 500, 15_000),
     defaultTimeoutSeconds: readPositiveInt(env.EEVEE_DEFAULT_TIMEOUT_SECONDS, 900, 30, 3600),
     idleShutdownSeconds: readPositiveInt(env.EEVEE_IDLE_SHUTDOWN_SECONDS, 0, 0, 86_400),
