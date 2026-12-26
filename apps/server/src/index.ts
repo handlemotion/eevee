@@ -87,9 +87,11 @@ import {
 } from './inputs/store.js';
 import {
   CLOUD_WORKER_CAPABILITY,
+  CLOUD_WORKER_ONLINE_WINDOW_MS,
   buildCloudWorkerTaskPayload,
   buildDesktopTaskPrompt,
   createWorkerSessionToken,
+  isCloudWorkerDevice,
   isFlyAutoWakeConfigured,
   parseCapabilitiesList,
   resolveCloudWorkerForUser,
@@ -2166,7 +2168,9 @@ app.post('/v1/computers/register', async (c) => {
       : kind === 'mobile'
         ? ['voice', 'mobile']
         : ['voice'];
-  const capabilities = JSON.stringify(Array.isArray(body.capabilities) ? body.capabilities : defaultCaps);
+  const parsedCapabilities = Array.isArray(body.capabilities) ? body.capabilities : defaultCaps;
+  const capabilities = JSON.stringify(parsedCapabilities);
+  const isCloudWorker = isCloudWorkerDevice({ capabilities: parsedCapabilities, platform });
   const now = Date.now();
   const tvClientKey = kind === 'tv' && typeof body.tvClientKey === 'string' ? body.tvClientKey.trim() : '';
 
@@ -2210,6 +2214,18 @@ app.post('/v1/computers/register', async (c) => {
   )
     .bind(id, user.id, effectiveName, platform, capabilities, JSON.stringify(effectiveSettings), now, now)
     .run();
+
+  // Replace stale offline cloud-worker rows when a new machine ID registers (e.g. after volume
+  // replacement or migration), while leaving concurrently online duplicates visible.
+  if (isCloudWorker) {
+    const staleBefore = now - CLOUD_WORKER_ONLINE_WINDOW_MS;
+    await c.env.DB.prepare(
+      'delete from computers where user_id = ? and id != ? and last_seen_at < ? and (lower(platform) = ? or capabilities like ?)',
+    )
+      .bind(user.id, id, staleBefore, 'linux-vps', `%"${CLOUD_WORKER_CAPABILITY}"%`)
+      .run()
+      .catch(() => {});
+  }
 
   if (kind === 'tv' && tvClientKey) {
     await saveLgTvKey(c.env, user.id, {

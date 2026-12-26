@@ -1407,33 +1407,30 @@ export function SettingsPage({
                       />
                     </div>
                   </div>
-                  <RowDivider />
-                  <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                    <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                      <div className="flex items-center gap-[7px] min-w-0">
-                        <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                          Eevee&apos;s Machine
-                        </span>
-                        <StatusDot
-                          tone={billing.machine?.provisioned ? 'connected' : 'idle'}
-                          title={billing.machine?.provisioned ? 'Provisioned' : 'Ready to provision'}
-                        />
+                  {!billing.machine?.provisioned ? (
+                    <>
+                      <RowDivider />
+                      <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+                        <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                          <div className="flex items-center gap-[7px] min-w-0">
+                            <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
+                              Eevee&apos;s Machine
+                            </span>
+                            <StatusDot tone="idle" title="Ready to provision" />
+                          </div>
+                          <span className="text-[12px] text-[var(--muted)] truncate">
+                            Dedicated cloud machine · Included in your plan
+                          </span>
+                        </div>
+                        <Button
+                          disabled={machineProvisionBusy}
+                          onClick={() => void handleProvisionMachine()}
+                        >
+                          {machineProvisionBusy ? 'Provisioning…' : 'Provision'}
+                        </Button>
                       </div>
-                      <span className="text-[12px] text-[var(--muted)] truncate">
-                        {billing.machine?.provisioned
-                          ? `Dedicated cloud machine · ${billing.machine.region?.toUpperCase() || 'IAD'} · Auto-wakes`
-                          : 'Dedicated cloud machine · Included in your plan'}
-                      </span>
-                    </div>
-                    {!billing.machine?.provisioned ? (
-                      <Button
-                        disabled={machineProvisionBusy}
-                        onClick={() => void handleProvisionMachine()}
-                      >
-                        {machineProvisionBusy ? 'Provisioning…' : 'Provision'}
-                      </Button>
-                    ) : null}
-                  </div>
+                    </>
+                  ) : null}
                 </>
               ) : null}
             </SettingsCard>

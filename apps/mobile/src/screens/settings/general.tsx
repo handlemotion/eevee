@@ -176,16 +176,12 @@ export function General() {
             value={`${billing.usagePercent}% used`}
           />
         ) : null}
-        {billing?.active ? (
+        {billing?.active && !billing.machine?.provisioned ? (
           <Row
             title="Eevee's Machine"
-            subtitle={
-              billing.machine?.provisioned
-                ? `Dedicated cloud machine · ${(billing.machine.region ?? 'iad').toUpperCase()}`
-                : 'Dedicated cloud machine · Included'
-            }
-            tone={billing.machine?.provisioned ? 'ok' : 'idle'}
-            toneLabel={billing.machine?.provisioned ? 'Ready' : 'Included'}
+            subtitle="Dedicated cloud machine · Included"
+            tone="idle"
+            toneLabel="Included"
           />
         ) : null}
       </Section>
