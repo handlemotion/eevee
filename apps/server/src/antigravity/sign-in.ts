@@ -1,17 +1,17 @@
 // Adapted from handlemotion/dorks apps/cloud/src/runtime/antigravity.ts & container/entrypoint.mjs.
-// Runs unmodified `agy acp --login` inside a short-lived Boat.dev sandbox owned by the user,
+// Runs unmodified `agy acp --login` inside a short-lived Fly.io machine,
 // captures Google's OAuth consent URL, relays the pasted callback URL/code to agy, reads agy's own
 // token file (`~/.gemini/antigravity-cli/antigravity-oauth-token`), seals it per-user in D1, and
-// immediately deletes the temporary sign-in sandbox.
+// immediately deletes the temporary sign-in machine.
 //
-// Granola never handles Google's OAuth directly or calls Google with the token; only unmodified
-// `agy` reads it inside that user's own isolated task sandboxes.
+// Eevee never handles Google's OAuth directly or calls Google with the token; only unmodified
+// `agy` reads it inside isolated task machines.
 
 import { waitUntil } from 'cloudflare:workers';
-import { userBoatKey } from '../boat/auth.js';
-import { BoatClient, shellQuote } from '../boat/client.js';
+import { shellQuote } from '../boat/client.js';
 import type { Env } from '../env.js';
 import { deleteSecret, getSecret, setSecret } from '../secrets.js';
+import { createFlyEphemeralClient, type FlyEphemeralClient } from '../tasks/fly-machines.js';
 import { AGY_SLUG, AntigravityError, checkCallback, parseAgyModels } from './agy.js';
 
 export const ANTIGRAVITY_TOKEN = 'ANTIGRAVITY_OAUTH_TOKEN';
@@ -95,26 +95,23 @@ export async function getAntigravityStatus(env: Env, userId: string): Promise<Si
   };
 }
 
-async function requireBoat(env: Env, userId: string): Promise<{ boat: BoatClient; snapshot?: string }> {
-  const [accessToken, snapshot] = await Promise.all([
-    userBoatKey(env, userId),
-    getSecret(env, userId, 'BOAT_SNAPSHOT'),
-  ]);
-  if (!accessToken) {
+async function requireFly(env: Env): Promise<FlyEphemeralClient> {
+  const fly = await createFlyEphemeralClient(env);
+  if (!fly) {
     throw new AntigravityError(
-      400,
-      'boat_not_configured',
-      'Connect your Boat.dev account first so Granola can run unmodified agy in your own sandbox.',
+      503,
+      'fly_not_configured',
+      'Fly.io cloud machines are not configured on this server yet.',
     );
   }
-  return { boat: new BoatClient(accessToken), ...(snapshot ? { snapshot } : {}) };
+  return fly;
 }
 
 export async function startAntigravitySignIn(env: Env, userId: string): Promise<SignInView> {
   const existingToken = await getSecret(env, userId, ANTIGRAVITY_TOKEN).catch(() => undefined);
   if (existingToken) return getAntigravityStatus(env, userId);
 
-  const { boat, snapshot } = await requireBoat(env, userId);
+  const fly = await requireFly(env);
   const now = Date.now();
   const current = await rowOf(env, userId);
   if (current?.state === 'signing_in' && now - current.started_at < SIGN_IN_TTL_MS - 60_000) {
@@ -128,32 +125,31 @@ export async function startAntigravitySignIn(env: Env, userId: string): Promise<
   const workDir = `/tmp/granola-agy-${attempt.slice(0, 8)}`;
 
   await env.DB.prepare(
-    'insert into antigravity_sign_ins (user_id, attempt, state, provider, work_dir, started_at) values (?, ?, \'installing\', \'boat\', ?, ?) ' +
-      'on conflict (user_id) do update set attempt = excluded.attempt, state = \'installing\', provider = \'boat\', sandbox_id = null, command_id = null, work_dir = excluded.work_dir, url = null, error = null, started_at = excluded.started_at',
+    'insert into antigravity_sign_ins (user_id, attempt, state, provider, work_dir, started_at) values (?, ?, \'installing\', \'fly\', ?, ?) ' +
+      'on conflict (user_id) do update set attempt = excluded.attempt, state = \'installing\', provider = \'fly\', sandbox_id = null, command_id = null, work_dir = excluded.work_dir, url = null, error = null, started_at = excluded.started_at',
   )
     .bind(userId, attempt, workDir, now)
     .run();
 
   if (current?.sandbox_id) {
-    await boat.deleteSandbox(current.sandbox_id);
+    await fly.deleteMachine(current.sandbox_id).catch(() => {});
   }
 
   let sandboxId: string | null = null;
   try {
-    const sb = await boat.createSandbox({
-      ...(snapshot ? { snapshot } : {}),
+    const machine = await fly.createMachine({
+      namePrefix: 'eevee-agy-signin',
       ttlSeconds: 18 * 60,
-      labels: { app: 'granola', purpose: 'agy-sign-in' },
-      idempotencyKey: `granola-agy-signin-${attempt}`,
+      purpose: 'agy-sign-in',
     });
-    sandboxId = sb.id;
+    sandboxId = machine.id;
     await env.DB.prepare('update antigravity_sign_ins set sandbox_id = ? where user_id = ? and attempt = ?')
       .bind(sandboxId, userId, attempt)
       .run();
 
-    await boat.waitReady(sandboxId, 120_000);
+    await fly.waitReady(sandboxId, 120_000);
 
-    // Start `agy acp --login` as a detached Boat command so Boat keeps the process
+    // Start `agy acp --login` as a detached process so the Fly machine keeps it
     // alive while the user completes Google sign-in in their browser.
     const detachedLoginScript = [
       'set -euo pipefail',
@@ -178,14 +174,14 @@ export async function startAntigravitySignIn(env: Env, userId: string): Promise<
       'exec env -u DISPLAY -u WAYLAND_DISPLAY HOME="$DIR/home" PATH="$DIR/bin:$HOME/.local/bin:$PATH" BROWSER="$DIR/bin/open" GRANOLA_LINK_FILE="$DIR/link" DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/granola-no-keyring" agy acp --login <&3 > "$DIR/stdout.log" 2> "$DIR/stderr.log"',
     ].join('\n');
 
-    const started = await boat.execDetached(sandboxId, detachedLoginScript);
+    const started = await fly.execDetached(sandboxId, detachedLoginScript);
     await env.DB.prepare('update antigravity_sign_ins set command_id = ? where user_id = ? and attempt = ?')
       .bind(started.commandId, userId, attempt)
       .run();
 
     const waitUrlScript = [
       `DIR=${shellQuote(workDir)}`,
-      'for i in $(seq 1 120); do',
+      'for i in $(seq 1 110); do',
       '  if [ -s "$DIR/link" ]; then cat "$DIR/link"; exit 0; fi',
       `  URL=$(grep -oE 'https://accounts\\.google\\.com/[^[:space:]"<>]+' "$DIR/stdout.log" "$DIR/stderr.log" 2>/dev/null | head -n 1 || true)`,
       '  if [ -n "$URL" ]; then printf "%s" "$URL"; exit 0; fi',
@@ -196,7 +192,7 @@ export async function startAntigravitySignIn(env: Env, userId: string): Promise<
       'exit 1',
     ].join('\n');
 
-    const res = await boat.execSync(sandboxId, waitUrlScript, 75);
+    const res = await fly.execSync(sandboxId, waitUrlScript, 60);
     const url = res.stdout.trim();
     if (res.exitCode !== 0 || !url.startsWith('https://accounts.google.com/')) {
       throw new AntigravityError(
@@ -223,7 +219,7 @@ export async function startAntigravitySignIn(env: Env, userId: string): Promise<
     )
       .bind(message, userId, attempt)
       .run();
-    if (sandboxId) await boat.deleteSandbox(sandboxId);
+    if (sandboxId) await fly.deleteMachine(sandboxId).catch(() => {});
     if (error instanceof AntigravityError) throw error;
     throw new AntigravityError(502, 'failed', message);
   }
@@ -239,7 +235,7 @@ export async function finishAntigravitySignIn(env: Env, userId: string, pasted: 
   }
 
   const callback = checkCallback(row.url, pasted);
-  const { boat } = await requireBoat(env, userId);
+  const fly = await requireFly(env);
 
   try {
     const deliver =
@@ -277,7 +273,7 @@ export async function finishAntigravitySignIn(env: Env, userId: string, pasted: 
       'echo "===GRANOLA_MODELS_END==="',
     ].join('\n');
 
-    const res = await boat.execSync(row.sandbox_id, finishScript, 45);
+    const res = await fly.execSync(row.sandbox_id, finishScript, 45);
     const tokenMatch = /===GRANOLA_TOKEN_START===\s*([\s\S]*?)\s*===GRANOLA_TOKEN_END===/.exec(res.stdout);
     const token = tokenMatch?.[1]?.trim() ?? '';
     if (!token) {
@@ -311,15 +307,15 @@ export async function finishAntigravitySignIn(env: Env, userId: string, pasted: 
       .run();
     throw error instanceof AntigravityError ? error : new AntigravityError(502, 'failed', message);
   } finally {
-    waitUntil(boat.deleteSandbox(row.sandbox_id).catch(() => {}));
+    waitUntil(fly.deleteMachine(row.sandbox_id).catch(() => {}));
   }
 }
 
 export async function disconnectAntigravity(env: Env, userId: string): Promise<void> {
   const row = await rowOf(env, userId);
   if (row?.sandbox_id) {
-    const accessToken = await userBoatKey(env, userId).catch(() => undefined);
-    if (accessToken) await new BoatClient(accessToken).deleteSandbox(row.sandbox_id);
+    const fly = await createFlyEphemeralClient(env).catch(() => null);
+    if (fly) await fly.deleteMachine(row.sandbox_id).catch(() => {});
   }
   await deleteSecret(env, userId, ANTIGRAVITY_TOKEN);
   await env.DB.prepare('delete from antigravity_sign_ins where user_id = ?').bind(userId).run();

@@ -372,3 +372,163 @@ export async function suspendUserFlyMachine(
     };
   }
 }
+
+export interface FlyExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+function shellQuoteSingle(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Ephemeral Fly.io Machine client for short-lived CLI sign-in flows
+ * (Antigravity `agy acp --login` and OpenAI Codex `codex login --device-auth`).
+ */
+export class FlyEphemeralClient {
+  constructor(
+    private readonly apiBase: string,
+    private readonly apiToken: string,
+    private readonly appName: string,
+    private readonly region: string,
+    private readonly image: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  private headers(): Record<string, string> {
+    return {
+      authorization: `Bearer ${this.apiToken}`,
+      'content-type': 'application/json',
+    };
+  }
+
+  async createMachine(opts: { namePrefix: string; ttlSeconds?: number; purpose: string }): Promise<{ id: string }> {
+    const ttl = Math.max(60, Math.round(opts.ttlSeconds ?? 18 * 60));
+    const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+    const res = await this.fetchImpl(`${this.apiBase}/apps/${encodeURIComponent(this.appName)}/machines`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify({
+        name: `${opts.namePrefix}-${suffix}`,
+        region: this.region,
+        config: {
+          image: this.image,
+          auto_destroy: true,
+          guest: {
+            cpu_kind: 'shared',
+            cpus: 1,
+            memory_mb: 1024,
+          },
+          restart: {
+            policy: 'no',
+          },
+          init: {
+            cmd: ['/bin/sh', '-c', `sleep ${ttl}`],
+          },
+          metadata: {
+            app: 'eevee',
+            purpose: opts.purpose,
+          },
+        },
+      }),
+    });
+    if (!res.ok) {
+      const errText = (await res.text().catch(() => '')).slice(0, 240);
+      throw new Error(`Fly machine create failed (${res.status}): ${errText}`);
+    }
+    const data = (await res.json().catch(() => ({}))) as { id?: string };
+    if (!data.id) {
+      throw new Error('Fly machine create returned no machine id.');
+    }
+    return { id: data.id };
+  }
+
+  async waitReady(machineId: string, timeoutMs = 120_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const remainingSec = Math.max(1, Math.min(60, Math.ceil((deadline - Date.now()) / 1000)));
+      const res = await this.fetchImpl(
+        `${this.apiBase}/apps/${encodeURIComponent(this.appName)}/machines/${encodeURIComponent(machineId)}/wait?state=started&timeout=${remainingSec}`,
+        {
+          method: 'GET',
+          headers: { authorization: `Bearer ${this.apiToken}` },
+        },
+      );
+      if (res.ok) return;
+      if (res.status !== 408 && res.status !== 504) {
+        const errText = (await res.text().catch(() => '')).slice(0, 240);
+        throw new Error(`Fly machine wait failed (${res.status}): ${errText}`);
+      }
+    }
+    throw new Error('Timed out waiting for Fly machine to start.');
+  }
+
+  async execSync(machineId: string, script: string, timeoutSec = 60): Promise<FlyExecResult> {
+    const clamped = Math.max(1, Math.min(60, Math.round(timeoutSec)));
+    const res = await this.fetchImpl(
+      `${this.apiBase}/apps/${encodeURIComponent(this.appName)}/machines/${encodeURIComponent(machineId)}/exec`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({
+          cmd: ['/bin/bash', '-lc', script],
+          timeout: clamped,
+        }),
+      },
+    );
+    if (!res.ok) {
+      const errText = (await res.text().catch(() => '')).slice(0, 240);
+      throw new Error(`Fly machine exec failed (${res.status}): ${errText}`);
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      exit_code?: number;
+      stdout?: string;
+      stderr?: string;
+    };
+    return {
+      exitCode: typeof data.exit_code === 'number' ? data.exit_code : 1,
+      stdout: typeof data.stdout === 'string' ? data.stdout : '',
+      stderr: typeof data.stderr === 'string' ? data.stderr : '',
+    };
+  }
+
+  async execDetached(machineId: string, script: string): Promise<{ commandId: string }> {
+    const launch = `nohup /bin/bash -lc ${shellQuoteSingle(script)} </dev/null >/dev/null 2>&1 & echo $!`;
+    const res = await this.execSync(machineId, launch, 15);
+    if (res.exitCode !== 0) {
+      throw new Error(`Fly detached exec failed (${res.exitCode}): ${res.stderr.slice(0, 200)}`);
+    }
+    return { commandId: res.stdout.trim() || 'detached' };
+  }
+
+  async deleteMachine(machineId: string): Promise<void> {
+    const res = await this.fetchImpl(
+      `${this.apiBase}/apps/${encodeURIComponent(this.appName)}/machines/${encodeURIComponent(machineId)}?force=true`,
+      {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${this.apiToken}` },
+      },
+    );
+    if (!res.ok && res.status !== 404) {
+      const errText = (await res.text().catch(() => '')).slice(0, 200);
+      throw new Error(`Fly machine delete failed (${res.status}): ${errText}`);
+    }
+  }
+}
+
+export async function createFlyEphemeralClient(
+  env: Env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<FlyEphemeralClient | null> {
+  const apiToken = env.FLY_API_TOKEN?.trim() || '';
+  const appName = env.FLY_APP_NAME?.trim() || '';
+  if (!apiToken || !appName) return null;
+
+  const image = await resolveWorkerImage(env, appName, apiToken, fetchImpl);
+  if (!image) return null;
+
+  const region = env.FLY_REGION?.trim() || DEFAULT_FLY_REGION;
+  return new FlyEphemeralClient(flyApiBase(env), apiToken, appName, region, image, fetchImpl);
+}
