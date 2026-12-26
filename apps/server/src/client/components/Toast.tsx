@@ -1,6 +1,7 @@
 import { IconCircleCheck } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCircleCheck';
 import { IconExclamationTriangle } from '@central-icons-react/round-filled-radius-2-stroke-2/IconExclamationTriangle';
 import { toast } from 'sonner';
+import { Button, IconBadge } from './Primitives.js';
 
 type ToastTone = 'success' | 'error' | 'info';
 
@@ -15,12 +16,18 @@ export interface ToastOptions {
 }
 
 function SuccessBadgeIcon() {
-  return <IconCircleCheck size={20} aria-hidden="true" className="shrink-0 text-[var(--ok)]" />;
+  return (
+    <IconBadge>
+      <IconCircleCheck size={16} aria-hidden="true" className="text-[var(--ok)]" />
+    </IconBadge>
+  );
 }
 
 function ErrorBadgeIcon() {
   return (
-    <IconExclamationTriangle size={20} aria-hidden="true" className="shrink-0 text-[var(--err)]" />
+    <IconBadge>
+      <IconExclamationTriangle size={16} aria-hidden="true" className="text-[var(--err)]" />
+    </IconBadge>
   );
 }
 
@@ -42,7 +49,7 @@ function EeveeToast({
   return (
     <div
       role={isError ? 'alert' : 'status'}
-      className="relative flex items-center justify-between gap-3 w-full min-h-[54px] px-3.5 py-2.5 rounded-[14px] bg-[var(--surface-elevated)] border border-transparent [box-shadow:var(--toast-shadow)] select-none overflow-hidden"
+      className="relative flex items-center justify-between gap-3 w-full min-h-[56px] px-3 py-2.5 rounded-[16px] bg-[var(--surface-elevated)] border-[0.75px] border-[var(--card-border)] [box-shadow:var(--toast-shadow)] select-none overflow-hidden"
     >
       <div className="flex items-center gap-3 min-w-0 flex-1">
         {isError ? <ErrorBadgeIcon /> : tone === 'success' ? <SuccessBadgeIcon /> : null}
@@ -52,7 +59,7 @@ function EeveeToast({
           </div>
           {description ? (
             <div
-              className={`text-[12.5px] font-normal leading-[1.35] text-[var(--muted)] break-words ${
+              className={`text-[12px] font-normal leading-[1.35] text-[var(--muted)] break-words ${
                 isError ? 'line-clamp-6' : 'line-clamp-2'
               }`}
             >
@@ -63,20 +70,16 @@ function EeveeToast({
       </div>
 
       {action ? (
-        <button
-          type="button"
+        <Button
+          variant={isError ? 'ink' : 'default'}
+          className="px-3"
           onClick={() => {
             action.onClick?.();
             toast.dismiss(toastId);
           }}
-          className={`inline-flex items-center justify-center h-[28px] px-3 rounded-[8px] text-[12.5px] font-medium leading-none whitespace-nowrap cursor-pointer shrink-0 transition-[background-color,transform,opacity] duration-150 ease-out active:scale-[0.97] ${
-            isError
-              ? 'bg-[var(--ink)] text-[var(--bg)] border-0 hover:opacity-90'
-              : 'bg-[var(--btn-bg)] text-[var(--text)] border border-[var(--card-border)] hover:bg-[var(--btn-hover)]'
-          }`}
         >
           {action.label}
-        </button>
+        </Button>
       ) : null}
     </div>
   );

@@ -3027,16 +3027,16 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                   title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
                   aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
                   aria-pressed={chatState.voiceMuted}
-                  className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:enabled:scale-[0.96] disabled:cursor-default disabled:opacity-50 ${
+                  className={`inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:enabled:scale-[0.96] disabled:cursor-default disabled:opacity-50 ${
                     chatState.voiceMuted
                       ? 'bg-[var(--send-bg)] text-[var(--send-fg)] hover:enabled:bg-[var(--send-hover)]'
                       : 'bg-[var(--user-avatar-bg)] text-[var(--muted)] hover:enabled:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:enabled:text-[var(--ink)]'
                   }`}
                 >
                   {chatState.voiceMuted ? (
-                    <IconMicrophoneOff size={15} aria-hidden="true" />
+                    <IconMicrophoneOff size={19} aria-hidden="true" />
                   ) : (
-                    <IconMicrophone size={15} aria-hidden="true" />
+                    <IconMicrophone size={19} aria-hidden="true" />
                   )}
                 </button>
               ) : (
@@ -3046,9 +3046,9 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                   onClick={handleToggleCall}
                   title="Call Eevee"
                   aria-label="Call Eevee"
-                  className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--user-avatar-bg)] text-[var(--muted)] transition-[background-color,color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)] active:scale-[0.96]"
+                  className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--user-avatar-bg)] text-[var(--muted)] transition-[background-color,color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)] active:scale-[0.96]"
                 >
-                  <IconCall size={15} aria-hidden="true" />
+                  <IconCall size={19} aria-hidden="true" />
                 </button>
               )
             ) : null}

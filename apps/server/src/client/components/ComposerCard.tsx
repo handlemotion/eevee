@@ -1,6 +1,6 @@
 import { IconCrossSmall } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCrossSmall';
-import { COMPOSER_PLACEHOLDER, type ReplyTo } from '@eevee/shared';
-import { useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { COMPOSER_MAX_HEIGHT, COMPOSER_PLACEHOLDER, type ReplyTo } from '@eevee/shared';
+import { useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { ChatAttachment } from '../api.js';
 import { readChatImages } from '../lib/chat-images.js';
 import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
@@ -59,11 +59,11 @@ export function ComposerCard({
     [attachments],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 44), 132)}px`;
+    el.style.height = `${Math.max(el.scrollHeight, 44)}px`;
   }, [value, textareaRef]);
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -177,7 +177,10 @@ export function ComposerCard({
           }}
           placeholder={placeholder}
           aria-label={placeholder}
-          className="block min-h-[44px] max-h-[132px] w-full cursor-text resize-none overflow-y-auto border-0 bg-transparent px-4 py-[11px] text-[15px] leading-[22px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
+          style={{
+            maxHeight: `min(${COMPOSER_MAX_HEIGHT.desktop}px, ${COMPOSER_MAX_HEIGHT.desktopViewportFraction * 100}dvh)`,
+          }}
+          className="block min-h-[44px] w-full cursor-text resize-none overflow-y-auto border-0 bg-transparent px-4 py-[11px] text-[15px] leading-[22px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
         />
       </div>
 

@@ -1,11 +1,11 @@
-import { COMPOSER_PLACEHOLDER, MESSAGE_TEXT, type ReplyTo } from '@eevee/shared';
+import { COMPOSER_MAX_HEIGHT, COMPOSER_PLACEHOLDER, MESSAGE_TEXT, type ReplyTo } from '@eevee/shared';
 import { Host } from '@expo/ui';
 import { Button as MenuButton, Image as SymbolImage } from '@expo/ui/swift-ui';
 import { accessibilityLabel, buttonStyle, contentShape, frame, shapes } from '@expo/ui/swift-ui/modifiers';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
-import { useState, type ComponentRef, type Ref } from 'react';
-import { Pressable, TextInput, View } from 'react-native';
+import { useCallback, useRef, useState, type ComponentRef, type Ref } from 'react';
+import { Pressable, TextInput, useWindowDimensions, View } from 'react-native';
 import { errorMessage } from '@/api/client';
 import type { ChatAttachment } from '@/api/types';
 import { ArrowUpIcon, CallIcon, CrossIcon } from '@/components/icons';
@@ -17,6 +17,7 @@ import { fonts, useTheme } from '@/theme';
 import { closePhotoTray, hasNativePhotoTray, openPhotoTray, pickChatImages } from '@/utils/pick-images';
 
 const MAX_ATTACHMENTS = 6;
+const MIN_INPUT_HEIGHT = 44;
 
 interface Props {
   /** The message being answered, quoted above the text until it is sent or removed. */
@@ -39,11 +40,36 @@ export function Composer({
   onCall,
 }: Props) {
   const { colors, scheme } = useTheme();
+  const { height: windowHeight } = useWindowDimensions();
   const toast = useToast();
   const [text, setText] = useState('');
+  const [inputHeight, setInputHeight] = useState(MIN_INPUT_HEIGHT);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const textRef = useRef('');
+  const localInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const maxHeight = Math.min(
+    COMPOSER_MAX_HEIGHT.phone,
+    Math.max(150, Math.round(windowHeight * COMPOSER_MAX_HEIGHT.phoneViewportFraction)),
+  );
   const hasPayload = text.trim() !== '' || attachments.length > 0;
+
+  const setInputRef = useCallback(
+    (node: ComponentRef<typeof TextInput> | null) => {
+      localInputRef.current = node;
+      if (typeof inputRef === 'function') inputRef(node);
+      else if (inputRef && 'current' in inputRef) {
+        (inputRef as { current: ComponentRef<typeof TextInput> | null }).current = node;
+      }
+    },
+    [inputRef],
+  );
+
+  const handleChangeText = (next: string) => {
+    textRef.current = next;
+    setText(next);
+    if (next === '') setInputHeight(MIN_INPUT_HEIGHT);
+  };
 
   const attach = async (source: 'library' | 'camera') => {
     const left = MAX_ATTACHMENTS - attachments.length;
@@ -89,8 +115,12 @@ export function Composer({
     closePhotoTray();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     onSend(text, attachments);
+    textRef.current = '';
     setText('');
     setAttachments([]);
+    setInputHeight(MIN_INPUT_HEIGHT);
+    // Clear UIKit's text storage and scroll offset directly so a grown UITextView always snaps back to one line.
+    localInputRef.current?.clear();
   };
 
   return (
@@ -205,18 +235,28 @@ export function Composer({
           />
         ) : null}
         <TextInput
-          ref={inputRef}
+          ref={setInputRef}
           autoFocus={autoFocus}
           multiline
+          scrollEnabled={inputHeight >= maxHeight}
           value={text}
-          onChangeText={setText}
+          onChangeText={handleChangeText}
+          onContentSizeChange={(e) => {
+            if (textRef.current === '') {
+              setInputHeight(MIN_INPUT_HEIGHT);
+              return;
+            }
+            const next = Math.ceil(e.nativeEvent.contentSize.height);
+            setInputHeight(Math.min(maxHeight, Math.max(MIN_INPUT_HEIGHT, next)));
+          }}
           placeholder={placeholder}
           accessibilityLabel={placeholder}
           placeholderTextColor={colors.muted}
           selectionColor={colors.link}
           style={{
-            minHeight: 44,
-            maxHeight: 150,
+            height: inputHeight,
+            minHeight: MIN_INPUT_HEIGHT,
+            maxHeight,
             paddingHorizontal: 16,
             paddingTop: 11,
             paddingBottom: 11,

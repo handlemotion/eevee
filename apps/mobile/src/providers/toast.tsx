@@ -81,7 +81,7 @@ function ToastView({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }
           borderWidth: 1,
           borderColor: colors.cardBorder,
           backgroundColor: colors.surfaceElevated,
-          boxShadow: scheme === 'dark' ? '0 4px 16px rgba(0,0,0,0.22)' : '0 3px 14px rgba(0,0,0,0.055)',
+          boxShadow: scheme === 'dark' ? '0 2px 10px rgba(0,0,0,0.16)' : '0 2px 10px rgba(0,0,0,0.045)',
         }}
       >
         <View
