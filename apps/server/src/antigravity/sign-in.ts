@@ -153,13 +153,16 @@ export async function startAntigravitySignIn(env: Env, userId: string): Promise<
     // alive while the user completes Google sign-in in their browser.
     const detachedLoginScript = [
       'set -euo pipefail',
-      'if ! command -v agy >/dev/null 2>&1; then',
-      '  curl -fsSL https://antigravity.google/cli/install.sh | bash >/dev/null 2>&1',
-      '  export PATH="$HOME/.local/bin:$PATH"',
-      'fi',
       `DIR=${shellQuote(workDir)}`,
       'mkdir -p "$DIR/home" "$DIR/bin"',
       'chmod 700 "$DIR/home"',
+      'if ! command -v agy >/dev/null 2>&1; then',
+      '  if ! curl -fsSL https://antigravity.google/cli/install.sh | bash >> "$DIR/stderr.log" 2>&1; then',
+      '    touch "$DIR/install_failed"',
+      '    exit 1',
+      '  fi',
+      '  export PATH="$HOME/.local/bin:$PATH"',
+      'fi',
       'mkfifo "$DIR/stdin.fifo"',
       'cat > "$DIR/bin/open" <<\'EOF\'',
       '#!/bin/sh',
@@ -181,24 +184,35 @@ export async function startAntigravitySignIn(env: Env, userId: string): Promise<
 
     const waitUrlScript = [
       `DIR=${shellQuote(workDir)}`,
-      'for i in $(seq 1 110); do',
+      'for i in $(seq 1 95); do',
+      '  if [ -f "$DIR/install_failed" ]; then',
+      '    cat "$DIR/stderr.log" "$DIR/stdout.log" >&2 || true',
+      '    exit 2',
+      '  fi',
       '  if [ -s "$DIR/link" ]; then cat "$DIR/link"; exit 0; fi',
       `  URL=$(grep -oE 'https://accounts\\.google\\.com/[^[:space:]"<>]+' "$DIR/stdout.log" "$DIR/stderr.log" 2>/dev/null | head -n 1 || true)`,
       '  if [ -n "$URL" ]; then printf "%s" "$URL"; exit 0; fi',
+      '  if [ -f "$DIR/pid" ] && ! kill -0 "$(cat "$DIR/pid")" 2>/dev/null; then',
+      '    cat "$DIR/stderr.log" "$DIR/stdout.log" >&2 || true',
+      '    exit 2',
+      '  fi',
       '  sleep 0.5',
       'done',
-      'echo "TIMEOUT" >&2',
-      'cat "$DIR/stderr.log" "$DIR/stdout.log" >&2 || true',
-      'exit 1',
+      'echo "STILL_WAITING"',
+      'exit 3',
     ].join('\n');
 
-    const res = await fly.execSync(sandboxId, waitUrlScript, 60);
+    let res = await fly.execSync(sandboxId, waitUrlScript, 55);
+    if (res.exitCode === 3) {
+      res = await fly.execSync(sandboxId, waitUrlScript, 55);
+    }
     const url = res.stdout.trim();
     if (res.exitCode !== 0 || !url.startsWith('https://accounts.google.com/')) {
+      const detail = (res.stderr || (res.exitCode === 3 ? 'Timed out waiting for Antigravity CLI to start Google sign-in.' : '')).slice(0, 240);
       throw new AntigravityError(
         502,
         'failed',
-        `The Antigravity CLI did not start the Google sign-in.${res.stderr ? ` (${res.stderr.slice(0, 240)})` : ''}`,
+        `The Antigravity CLI did not start the Google sign-in.${detail ? ` (${detail})` : ''}`,
       );
     }
 

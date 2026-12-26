@@ -17,6 +17,14 @@ const DEFAULT_FLY_API_BASE = 'https://api.machines.dev/v1';
 const DEFAULT_FLY_REGION = 'iad';
 const DEFAULT_VOLUME_SIZE_GB = 10;
 
+function invokeFetch(
+  fetchImpl: typeof fetch | undefined,
+  input: Parameters<typeof fetch>[0],
+  init?: Parameters<typeof fetch>[1],
+): Promise<Response> {
+  return fetchImpl && fetchImpl !== globalThis.fetch ? fetchImpl(input, init) : globalThis.fetch(input, init);
+}
+
 export interface UserMachineRecord {
   userId: string;
   provider: 'fly';
@@ -106,13 +114,13 @@ async function resolveWorkerImage(
   env: Env,
   appName: string,
   apiToken: string,
-  fetchImpl: typeof fetch,
+  fetchImpl?: typeof fetch,
 ): Promise<string | null> {
   const explicit = env.FLY_WORKER_IMAGE?.trim();
   if (explicit) return explicit;
 
   try {
-    const res = await fetchImpl(`${flyApiBase(env)}/apps/${encodeURIComponent(appName)}/machines`, {
+    const res = await invokeFetch(fetchImpl, `${flyApiBase(env)}/apps/${encodeURIComponent(appName)}/machines`, {
       method: 'GET',
       headers: { authorization: `Bearer ${apiToken}` },
     });
@@ -165,7 +173,7 @@ export async function ensureUserFlyMachine(
     return { provisioned: true, created: false, machine: existing };
   }
 
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const fetchImpl = deps.fetchImpl;
   const region = env.FLY_REGION?.trim() || DEFAULT_FLY_REGION;
   const now = deps.now ?? Date.now();
   const base = flyApiBase(env);
@@ -205,7 +213,7 @@ export async function ensureUserFlyMachine(
   const slug = shortUserSlug(userId);
 
   // 1. Provision persistent 10 GB `/data` volume for this user.
-  const volRes = await fetchImpl(`${base}/apps/${encodeURIComponent(appName)}/volumes`, {
+  const volRes = await invokeFetch(fetchImpl, `${base}/apps/${encodeURIComponent(appName)}/volumes`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${apiToken}`,
@@ -259,7 +267,7 @@ export async function ensureUserFlyMachine(
     },
   };
 
-  const machRes = await fetchImpl(`${base}/apps/${encodeURIComponent(appName)}/machines`, {
+  const machRes = await invokeFetch(fetchImpl, `${base}/apps/${encodeURIComponent(appName)}/machines`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${apiToken}`,
@@ -336,7 +344,7 @@ export async function ensureUserFlyMachine(
 export async function suspendUserFlyMachine(
   env: Env,
   userId: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
 ): Promise<{ stopped: boolean; status?: number; error?: string }> {
   const apiToken = env.FLY_API_TOKEN?.trim() || '';
   const record = await getUserMachineRecord(env.DB, userId);
@@ -345,7 +353,8 @@ export async function suspendUserFlyMachine(
   }
 
   try {
-    const res = await fetchImpl(
+    const res = await invokeFetch(
+      fetchImpl,
       `${flyApiBase(env)}/apps/${encodeURIComponent(record.appName)}/machines/${encodeURIComponent(record.machineId)}/stop`,
       {
         method: 'POST',
@@ -394,7 +403,7 @@ export class FlyEphemeralClient {
     private readonly appName: string,
     private readonly region: string,
     private readonly image: string,
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl?: typeof fetch,
   ) {}
 
   private headers(): Record<string, string> {
@@ -407,7 +416,7 @@ export class FlyEphemeralClient {
   async createMachine(opts: { namePrefix: string; ttlSeconds?: number; purpose: string }): Promise<{ id: string }> {
     const ttl = Math.max(60, Math.round(opts.ttlSeconds ?? 18 * 60));
     const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
-    const res = await this.fetchImpl(`${this.apiBase}/apps/${encodeURIComponent(this.appName)}/machines`, {
+    const res = await invokeFetch(this.fetchImpl, `${this.apiBase}/apps/${encodeURIComponent(this.appName)}/machines`, {
       method: 'POST',
       headers: this.headers(),
       body: JSON.stringify({
@@ -419,13 +428,14 @@ export class FlyEphemeralClient {
           guest: {
             cpu_kind: 'shared',
             cpus: 1,
-            memory_mb: 1024,
+            memory_mb: 2048,
           },
           restart: {
             policy: 'no',
           },
           init: {
-            cmd: ['/bin/sh', '-c', `sleep ${ttl}`],
+            entrypoint: ['/bin/sh'],
+            cmd: ['-c', `sleep ${ttl}`],
           },
           metadata: {
             app: 'eevee',
@@ -449,7 +459,8 @@ export class FlyEphemeralClient {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const remainingSec = Math.max(1, Math.min(60, Math.ceil((deadline - Date.now()) / 1000)));
-      const res = await this.fetchImpl(
+      const res = await invokeFetch(
+        this.fetchImpl,
         `${this.apiBase}/apps/${encodeURIComponent(this.appName)}/machines/${encodeURIComponent(machineId)}/wait?state=started&timeout=${remainingSec}`,
         {
           method: 'GET',
@@ -467,7 +478,8 @@ export class FlyEphemeralClient {
 
   async execSync(machineId: string, script: string, timeoutSec = 60): Promise<FlyExecResult> {
     const clamped = Math.max(1, Math.min(60, Math.round(timeoutSec)));
-    const res = await this.fetchImpl(
+    const res = await invokeFetch(
+      this.fetchImpl,
       `${this.apiBase}/apps/${encodeURIComponent(this.appName)}/machines/${encodeURIComponent(machineId)}/exec`,
       {
         method: 'POST',
@@ -504,7 +516,8 @@ export class FlyEphemeralClient {
   }
 
   async deleteMachine(machineId: string): Promise<void> {
-    const res = await this.fetchImpl(
+    const res = await invokeFetch(
+      this.fetchImpl,
       `${this.apiBase}/apps/${encodeURIComponent(this.appName)}/machines/${encodeURIComponent(machineId)}?force=true`,
       {
         method: 'DELETE',
@@ -520,7 +533,7 @@ export class FlyEphemeralClient {
 
 export async function createFlyEphemeralClient(
   env: Env,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
 ): Promise<FlyEphemeralClient | null> {
   const apiToken = env.FLY_API_TOKEN?.trim() || '';
   const appName = env.FLY_APP_NAME?.trim() || '';
