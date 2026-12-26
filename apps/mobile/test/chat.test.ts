@@ -8,6 +8,7 @@ import { buildReplyThreadRows } from '../src/utils/reply-thread';
 import { shimmerChunks } from '../src/utils/shimmer';
 import { shouldCommitSwipeReply, swipeReplyConfig, swipeReplyDrag } from '../src/utils/swipe-reply';
 import { buildTimeline, mergeEntries, toEntry, toRows, type ChatEntry } from '../src/utils/chat-timeline';
+import { COMPOSER_GAP, clampProgress, dockTargetLift, dockTranslateY, restingInset, trayExtraPadding } from '../src/utils/keyboard-dock';
 
 const HOUR = 3_600_000;
 const user = (id: string, at: number, extra = {}): ChatEntry => ({ id, kind: 'user', text: id, at, ...extra });
@@ -240,4 +241,32 @@ test('reply thread falls back to the quoted root when the original message is no
       { id: 'old-root', kind: 'user', text: 'Earlier note' },
     ],
   );
+});
+
+test('keyboard dock collapses bottom safe-area slack and never double-lifts with the photo tray', () => {
+  const rest = restingInset(34, COMPOSER_GAP);
+  assert.equal(rest, 26);
+  assert.equal(restingInset(0, COMPOSER_GAP), 0);
+
+  // Closed: rests at zero translation.
+  assert.equal(dockTranslateY(0, 0, 0, rest), 0);
+  // Mid-open: half the safe-area slack collapsed.
+  assert.equal(dockTranslateY(168, 0, 0.5, rest), -155);
+  // Fully open: hugs keyboard with no extra safe-area gap.
+  assert.equal(dockTranslateY(336, 0, 1, rest), -310);
+  // Progress clamps cleanly outside [0, 1].
+  assert.equal(dockTranslateY(336, 0, 1.4, rest), -310);
+  assert.equal(dockTranslateY(0, 0, -0.2, rest), 0);
+
+  // Unified height uses max(keyboard, photo tray) so handoffs never double-lift.
+  assert.equal(dockTranslateY(336, 300, 1, rest), -310);
+  assert.equal(dockTranslateY(336, 360, 1, rest), -334);
+  assert.equal(trayExtraPadding(336, 300, rest), 0);
+  assert.equal(trayExtraPadding(336, 360, rest), 24);
+  assert.equal(trayExtraPadding(0, 300, rest), 274);
+  assert.equal(dockTargetLift(336, 300, rest), 310);
+  assert.equal(dockTargetLift(336, 360, rest), 334);
+  assert.equal(clampProgress(150, 300), 0.5);
+  assert.equal(clampProgress(0, 300), 0);
+  assert.equal(clampProgress(400, 300), 1);
 });
