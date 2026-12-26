@@ -143,6 +143,9 @@ final class PickerSession: NSObject, PHPickerViewControllerDelegate, UISheetPres
   private var finished = false
   private var trayHeight: CGFloat = 0
   private weak var host: UIViewController?
+  private var link: CADisplayLink?
+  private var lastTracked: CGFloat = -1
+  private var presentedAt = Date.distantFuture
 
   init(limit: Int, selected: [String], send: @escaping (String, [String: Any?]) -> Void, done: @escaping () -> Void) {
     self.limit = limit
@@ -225,7 +228,29 @@ final class PickerSession: NSObject, PHPickerViewControllerDelegate, UISheetPres
     // The keyboard goes, so the photo tray takes the keyboard's place directly under the composer.
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     send("onHeight", ["height": visualHeight, "duration": 280])
-    presenter.present(sheet, animated: true)
+    presenter.present(sheet, animated: true) { [weak self] in
+      self?.presentedAt = Date()
+    }
+    let link = CADisplayLink(target: self, selector: #selector(trackSheet))
+    link.add(to: .main, forMode: .common)
+    self.link = link
+  }
+
+  /** While a swipe drags the sheet down, reports its on-screen height every frame so the composer rides with it like it does with the keyboard. */
+  @objc private func trackSheet() {
+    guard !finished, #available(iOS 16, *), let host = host,
+          presentedAt < Date(),
+          let sheet = host.sheetPresentationController,
+          sheet.selectedDetentIdentifier == UISheetPresentationController.Detent.Identifier("eevee.keyboard"),
+          let container = host.presentationController?.containerView,
+          let frame = host.view.superview?.layer.presentation()?.frame ?? host.presentationController?.presentedView?.layer.presentation()?.frame
+    else { return }
+    let visible = max(0, min(trayHeight, container.bounds.height - frame.minY))
+    if abs(visible - lastTracked) < 0.5 { return }
+    // Only while dragged below its resting height; at rest the regular events apply.
+    if visible >= trayHeight - 0.5 && lastTracked < 0 { return }
+    lastTracked = visible >= trayHeight - 0.5 ? -1 : visible
+    send("onHeight", ["height": visible >= trayHeight - 0.5 ? trayHeight : visible, "duration": 0])
   }
 
   @objc private func handleCameraTap() {
@@ -245,6 +270,8 @@ final class PickerSession: NSObject, PHPickerViewControllerDelegate, UISheetPres
   func finish() {
     guard !finished else { return }
     finished = true
+    link?.invalidate()
+    link = nil
     send("onHeight", ["height": 0, "duration": 250])
     done()
   }
