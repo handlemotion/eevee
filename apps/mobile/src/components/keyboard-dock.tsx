@@ -233,13 +233,14 @@ export function useKeyboardDock(rest: number, options?: { listenPhotoTray?: bool
         trayHeight.set(withTiming(nextH, { duration, easing: IOS_KEYBOARD_EASING }));
         trayProgress.set(withTiming(nextProgress, { duration, easing: IOS_KEYBOARD_EASING }));
       } else {
+        // Dragged by hand: follow the tray's height frame by frame.
         trayHeight.set(nextH);
-        trayProgress.set(nextProgress);
+        trayProgress.set(nextH > 0 ? Math.min(1, nextH / Math.max(1, rest)) : 0);
       }
 
       emitOpenState();
     });
-  }, [listenPhotoTray, trayHeight, trayProgress, emitOpenState]);
+  }, [listenPhotoTray, trayHeight, trayProgress, emitOpenState, rest]);
 
   const dismiss = useCallback(() => {
     Keyboard.dismiss();
