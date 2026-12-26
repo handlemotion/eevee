@@ -10,7 +10,7 @@ const dark = {
   bgClear: 'rgba(28,28,31,0)',
   dangerBg: '#ed4238',
   userAvatarBg: '#36363c',
-  sendDisabledBg: '#3c3c42',
+  sendDisabledBg: '#3a3a40',
   shadow: '0 6px 24px rgba(0,0,0,0.45)',
 };
 
@@ -21,7 +21,7 @@ const light: Colors = {
   bgClear: 'rgba(250,250,250,0)',
   dangerBg: '#ff4b41',
   userAvatarBg: '#e6e6e8',
-  sendDisabledBg: '#e0e0e4',
+  sendDisabledBg: '#b5b5ba',
   shadow: '0 6px 24px rgba(0,0,0,0.12)',
 };
 

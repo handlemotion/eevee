@@ -78,7 +78,7 @@ export function EndCallButton({ onEnd }: { onEnd: () => void }) {
         style={[circle, { backgroundColor: colors.dangerBg }]}
       >
         <View style={{ transform: [{ rotate: '135deg' }] }}>
-          <CallIcon size={22} color="#fff" />
+          <CallIcon size={20} color="#fff" />
         </View>
       </PressableScale>
     </Animated.View>

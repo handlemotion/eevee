@@ -235,7 +235,7 @@ export function ReplyThreadOverlay({
         type="button"
         onClick={dismiss}
         aria-label="Close thread"
-        className={`fixed z-20 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--user-avatar-bg)] text-[var(--send-disabled-fg)] transition-[background-color,color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)] active:scale-[0.96] ${closePosClass}`}
+        className={`fixed z-20 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--user-avatar-bg)] text-[var(--muted)] transition-[background-color,color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)] active:scale-[0.96] ${closePosClass}`}
       >
         <IconCrossSmall size={17} aria-hidden="true" />
       </button>

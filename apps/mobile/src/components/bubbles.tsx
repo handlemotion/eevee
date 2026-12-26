@@ -190,7 +190,7 @@ const bubbleText = { fontFamily: fonts.regular, ...MESSAGE_TEXT.phone } as const
 
 /** A sent text message, as it looks in the chat, lifted above its menu, and inside a reply thread. */
 export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | AssistantEntry; onLongPress?: () => void }) {
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme();
   const mine = entry.kind === 'user';
   const color = mine ? colors.userBubbleText : colors.eeveeBubbleText;
   return (
@@ -206,7 +206,13 @@ export function MessageBubble({ entry, onLongPress }: { entry: UserEntry | Assis
       <RichText
         blocks={parseChatText(entry.text)}
         style={{ ...bubbleText, color }}
-        {...(mine ? { linkColor: color, leadColor: color, markerColor: 'rgba(255,255,255,0.78)' } : {})}
+        {...(mine
+          ? {
+              linkColor: color,
+              leadColor: color,
+              markerColor: scheme === 'dark' ? 'rgba(0,0,0,0.52)' : 'rgba(255,255,255,0.72)',
+            }
+          : {})}
         // Always set: without it the text becomes selectable, which fights with the hold.
         onLongPress={onLongPress ?? noop}
       />

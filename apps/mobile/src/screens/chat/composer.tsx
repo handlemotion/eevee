@@ -92,92 +92,116 @@ export function Composer({
   };
 
   return (
-    <View
-      style={{
-        gap: 6,
-        padding: 7,
-        borderRadius: 20,
-        borderCurve: 'continuous',
-        backgroundColor: colors.composerBg,
-      }}
-    >
-      {replyTo ? (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-start', borderRadius: 18, borderCurve: 'continuous', backgroundColor: colors.inputBg }}>
-          <ReplyQuote replyTo={replyTo} color={colors.text} style={{ flex: 1, paddingLeft: 14, paddingVertical: 9 }} />
-          <Pressable
-            onPress={onCancelReply}
-            accessibilityRole="button"
-            accessibilityLabel="Cancel reply"
-            hitSlop={4}
-            style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}
-          >
-            <CrossIcon size={18} color={colors.muted} />
-          </Pressable>
-        </View>
-      ) : null}
-      {attachments.length > 0 ? (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 6, paddingTop: 6, paddingBottom: 2 }}>
-          {attachments.map((a, idx) => (
-            <View key={a.id}>
-              <Pressable
-                onPress={() => setViewerIndex(idx)}
-                accessibilityRole="imagebutton"
-                accessibilityLabel={`Open ${a.name}`}
-              >
-                <Image
-                  source={`data:${a.mimeType};base64,${a.dataBase64}`}
-                  accessibilityLabel={a.name}
-                  contentFit="cover"
-                  style={{ width: 64, height: 64, borderRadius: 14, borderCurve: 'continuous' }}
-                />
-              </Pressable>
-              <Pressable
-                onPress={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
-                accessibilityRole="button"
-                accessibilityLabel={`Remove ${a.name}`}
-                hitSlop={11}
-                style={{
-                  position: 'absolute',
-                  top: -6,
-                  right: -6,
-                  width: 22,
-                  height: 22,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  borderRadius: 11,
-                  borderWidth: 1,
-                  borderColor: colors.cardBorder,
-                  backgroundColor: colors.surfaceElevated,
-                }}
-              >
-                <CrossIcon size={14} color={colors.text} />
-              </Pressable>
-            </View>
-          ))}
-        </View>
-      ) : null}
-      {viewerIndex !== null && attachments.length > 0 ? (
-        <ImageViewer
-          images={attachments.map((a) => ({
-            source: { uri: `data:${a.mimeType};base64,${a.dataBase64}` },
-            alt: a.name || 'Attached image',
-          }))}
-          index={Math.min(viewerIndex, attachments.length - 1)}
-          onShown={() => {}}
-          onClosed={() => setViewerIndex(null)}
-        />
-      ) : null}
-      <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
+    <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
+      <View
+        style={{
+          width: 44,
+          height: 44,
+          borderRadius: 22,
+          backgroundColor: colors.composerBg,
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+        }}
+      >
         <Host matchContents colorScheme={scheme}>
           <MenuButton onPress={() => void openAttach()} modifiers={[buttonStyle('plain'), accessibilityLabel('Attach image')]}>
             <SymbolImage
               systemName="plus"
-              size={18}
-              color={colors.muted}
-              modifiers={[frame({ width: 44, height: 40 }), contentShape(shapes.rectangle())]}
+              size={19}
+              color={colors.ink}
+              modifiers={[frame({ width: 44, height: 44 }), contentShape(shapes.rectangle())]}
             />
           </MenuButton>
         </Host>
+      </View>
+
+      <View
+        style={{
+          flex: 1,
+          minHeight: 44,
+          justifyContent: 'center',
+          borderRadius: 22,
+          borderCurve: 'continuous',
+          backgroundColor: colors.composerBg,
+        }}
+      >
+        {replyTo ? (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'flex-start',
+              marginHorizontal: 6,
+              marginTop: 6,
+              borderRadius: 16,
+              borderCurve: 'continuous',
+              backgroundColor: colors.inputBg,
+            }}
+          >
+            <ReplyQuote replyTo={replyTo} color={colors.text} style={{ flex: 1, paddingLeft: 12, paddingVertical: 8 }} />
+            <Pressable
+              onPress={onCancelReply}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel reply"
+              hitSlop={4}
+              style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
+            >
+              <CrossIcon size={18} color={colors.muted} />
+            </Pressable>
+          </View>
+        ) : null}
+        {attachments.length > 0 ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 2 }}>
+            {attachments.map((a, idx) => (
+              <View key={a.id}>
+                <Pressable
+                  onPress={() => setViewerIndex(idx)}
+                  accessibilityRole="imagebutton"
+                  accessibilityLabel={`Open ${a.name}`}
+                >
+                  <Image
+                    source={`data:${a.mimeType};base64,${a.dataBase64}`}
+                    accessibilityLabel={a.name}
+                    contentFit="cover"
+                    style={{ width: 64, height: 64, borderRadius: 14, borderCurve: 'continuous' }}
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${a.name}`}
+                  hitSlop={11}
+                  style={{
+                    position: 'absolute',
+                    top: -6,
+                    right: -6,
+                    width: 22,
+                    height: 22,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    borderRadius: 11,
+                    borderWidth: 1,
+                    borderColor: colors.cardBorder,
+                    backgroundColor: colors.surfaceElevated,
+                  }}
+                >
+                  <CrossIcon size={14} color={colors.text} />
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        {viewerIndex !== null && attachments.length > 0 ? (
+          <ImageViewer
+            images={attachments.map((a) => ({
+              source: { uri: `data:${a.mimeType};base64,${a.dataBase64}` },
+              alt: a.name || 'Attached image',
+            }))}
+            index={Math.min(viewerIndex, attachments.length - 1)}
+            onShown={() => {}}
+            onClosed={() => setViewerIndex(null)}
+          />
+        ) : null}
         <TextInput
           ref={inputRef}
           autoFocus={autoFocus}
@@ -189,36 +213,34 @@ export function Composer({
           placeholderTextColor={colors.muted}
           selectionColor={colors.link}
           style={{
-            flex: 1,
-            minHeight: 40,
+            minHeight: 44,
             maxHeight: 150,
-            paddingHorizontal: 2,
-            paddingTop: 9,
-            paddingBottom: 9,
+            paddingHorizontal: 16,
+            paddingTop: 11,
+            paddingBottom: 11,
             fontFamily: fonts.regular,
             ...MESSAGE_TEXT.phone,
             color: colors.ink,
           }}
         />
-        <PressableScale
-          onPress={submit}
-          disabled={!hasPayload}
-          hitSlop={6}
-          accessibilityLabel="Send"
-          style={{
-            width: 48,
-            height: 38,
-            marginLeft: 6,
-            marginBottom: 1,
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderRadius: 19,
-            backgroundColor: hasPayload ? colors.sendBg : colors.sendDisabledBg,
-          }}
-        >
-          <ArrowUpIcon size={20} color={hasPayload ? colors.sendFg : colors.sendDisabledFg} />
-        </PressableScale>
       </View>
+
+      <PressableScale
+        onPress={submit}
+        disabled={!hasPayload}
+        hitSlop={6}
+        accessibilityLabel="Send"
+        style={{
+          width: 44,
+          height: 44,
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderRadius: 22,
+          backgroundColor: hasPayload ? colors.sendBg : colors.sendDisabledBg,
+        }}
+      >
+        <ArrowUpIcon size={20} color={hasPayload ? colors.sendFg : colors.sendDisabledFg} />
+      </PressableScale>
     </View>
   );
 }

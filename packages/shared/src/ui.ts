@@ -29,8 +29,8 @@ const dark = {
   err: '#ff453a',
   composerBg: '#2a2a2f',
   composerBorder: 'rgba(255,255,255,0.08)',
-  userBubble: '#0a84ff',
-  userBubbleText: '#ffffff',
+  userBubble: '#ededf0',
+  userBubbleText: '#141416',
   eeveeBubble: '#2c2c31',
   eeveeBubbleText: 'rgba(255,255,255,0.92)',
   errorBubble: 'rgba(255,69,58,0.14)',
@@ -69,15 +69,15 @@ const light: UiColors = {
   err: '#d70015',
   composerBg: '#f0f0f2',
   composerBorder: 'rgba(0,0,0,0.08)',
-  userBubble: '#0a84ff',
+  userBubble: '#171717',
   userBubbleText: '#ffffff',
   eeveeBubble: '#f0f0f2',
   eeveeBubbleText: '#141416',
   errorBubble: '#fff0f0',
   receiptRead: 'rgba(0,0,0,0.72)',
-  sendBg: '#1c1c1e',
+  sendBg: '#171717',
   sendFg: '#ffffff',
-  sendDisabledFg: '#717177',
+  sendDisabledFg: 'rgba(255,255,255,0.85)',
   link: '#2f5fd6',
   authBg: '#ffffff',
   authFieldBg: '#ffffff',
@@ -260,7 +260,7 @@ export const TYPING_DOTS = {
 } as const;
 
 /** "Sent · 9:15 AM" and "Read · 9:15 AM" under the newest message, icon on the left. Sent rolls up and out as Read rolls in from below. */
-export const RECEIPT = { fontSize: 12, height: 16, icon: 15, gap: 4, marginTop: 6, endInset: 8, swapMs: 320, shift: 8 } as const;
+export const RECEIPT = { fontSize: 12, height: 16, icon: 15, gap: 4, marginTop: 8, endInset: 8, swapMs: 320, shift: 8 } as const;
 
 /** The empty composer. Eevee is someone you message, not a prompt box. */
 export const COMPOSER_PLACEHOLDER = 'Message Eevee';
@@ -276,7 +276,7 @@ export const VOICE_CALL_UI = {
   floatingSize: { phone: 68, desktop: 64 },
   expandedSize: { phone: 164, desktop: 184 },
   floatingGap: { phone: 16, desktop: 18 },
-  endButtonSize: { phone: 56, desktop: 48, mobileWeb: 52 },
+  endButtonSize: { phone: 44, desktop: 44, mobileWeb: 44 },
   composerGap: 8,
   /** Drag progress threshold (fraction of travel) to commit expand or collapse without a flick. */
   commitProgress: 0.32,
