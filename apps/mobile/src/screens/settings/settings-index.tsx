@@ -1,8 +1,7 @@
-import { useRouter, type Href } from 'expo-router';
-import { useEffect, type ComponentType } from 'react';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useCallback, type ComponentType } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { PageHeader } from '@/components/header';
 import {
   BrainIcon,
   ChevronRightIcon,
@@ -14,6 +13,7 @@ import {
 } from '@/components/icons';
 import { Avatar, Card, Row, Section, Txt } from '@/components/kit';
 import { PressableScale } from '@/components/pressable-scale';
+import { SheetHeader } from '@/components/sheet-chrome';
 import { useAccount } from '@/providers/eevee';
 import { useSession } from '@/providers/session';
 import { useSettings } from '@/providers/settings';
@@ -31,8 +31,12 @@ interface Entry {
   toneLabel?: string;
 }
 
-/** The page behind the avatar: every settings section, grouped. */
-export function SettingsIndex({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+/**
+ * Native iOS `formSheet` settings drawer behind the avatar: every settings section, grouped.
+ * Renders directly as a root ScrollView with SheetHeader inside so react-native-screens sizes
+ * the sheet cleanly to each detent on iOS 26.
+ */
+export function SettingsIndex() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -40,9 +44,21 @@ export function SettingsIndex({ visible, onClose }: { visible: boolean; onClose:
   const { user, connections } = useAccount();
   const { overview, refresh } = useSettings();
 
-  useEffect(() => {
-    if (visible) void refresh();
-  }, [visible, refresh]);
+  useFocusEffect(
+    useCallback(() => {
+      void refresh();
+    }, [refresh]),
+  );
+
+  const close = () => {
+    if (router.canDismiss()) router.dismiss();
+    else if (router.canGoBack()) router.back();
+  };
+
+  const open = (href: Href) => {
+    if (router.canDismiss()) router.dismiss();
+    router.push(href);
+  };
 
   const connected = connections.filter((c) => c.enabled && c.state === 'connected').length;
   const needsSignIn = connections.some((c) => c.enabled && c.state === 'auth_required');
@@ -81,18 +97,25 @@ export function SettingsIndex({ visible, onClose }: { visible: boolean; onClose:
   ];
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <PageHeader title="Settings" backLabel="Back to chat" onBack={onClose} />
-      <ScrollView
-        contentContainerStyle={{ gap: 24, paddingHorizontal: 16, paddingTop: 12, paddingBottom: insets.bottom + 24 }}
-      >
+    <ScrollView
+      style={{ flex: 1, backgroundColor: colors.bg }}
+      contentContainerStyle={{ flexGrow: 1, paddingBottom: Math.max(insets.bottom, 16) + 12 }}
+      showsVerticalScrollIndicator={false}
+    >
+      <SheetHeader title="Settings" closeLabel="Close settings" onClose={close} />
+      <View style={{ gap: 24, paddingHorizontal: 16 }}>
         <Card>
-          <ProfileRow name={user?.name ?? ''} email={user?.email ?? ''} avatar={<Avatar user={user} size={44} />} onPress={() => router.push('/settings/general')} />
+          <ProfileRow
+            name={user?.name ?? ''}
+            email={user?.email ?? ''}
+            avatar={<Avatar user={user} size={44} />}
+            onPress={() => open('/settings/general')}
+          />
         </Card>
         {groups.map((group) => (
           <Section key={group.title} title={group.title}>
             {group.entries.map(({ Icon, href, ...entry }) => (
-              <Row key={entry.title} {...entry} icon={<Icon size={18} color={colors.muted} />} onPress={() => router.push(href)} />
+              <Row key={entry.title} {...entry} icon={<Icon size={18} color={colors.muted} />} onPress={() => open(href)} />
             ))}
           </Section>
         ))}
@@ -106,8 +129,8 @@ export function SettingsIndex({ visible, onClose }: { visible: boolean; onClose:
             }
           />
         </Card>
-      </ScrollView>
-    </View>
+      </View>
+    </ScrollView>
   );
 }
 

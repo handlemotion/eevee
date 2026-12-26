@@ -4,6 +4,7 @@ import { parseChatSse } from '../src/utils/chat-sse';
 import { parseChatText, parseMarkdown, plainText } from '../src/utils/chat-text';
 import { menuPosition } from '../src/utils/menu-position';
 import { shimmerChunks } from '../src/utils/shimmer';
+import { shouldCommitSwipeReply, swipeReplyConfig, swipeReplyDrag } from '../src/utils/swipe-reply';
 import { buildTimeline, mergeEntries, toEntry, toRows, type ChatEntry } from '../src/utils/chat-timeline';
 
 const HOUR = 3_600_000;
@@ -177,4 +178,25 @@ test('link attachments stream over SSE and hydrate onto synced assistant entries
   if (entry.kind === 'assistant') {
     assert.deepEqual(entry.links, [link]);
   }
+});
+
+test('swipe-to-reply pulls Eevee messages right and user messages left', () => {
+  const eeveeCfg = swipeReplyConfig(false);
+  assert.deepEqual(eeveeCfg, { dir: 1, activeOffsetX: 20, failOffsetX: -10 });
+  assert.deepEqual(swipeReplyDrag(40, eeveeCfg.dir, 52, 72), { raw: 40, dragX: 40 });
+  assert.deepEqual(swipeReplyDrag(60, eeveeCfg.dir, 52, 72), { raw: 60, dragX: 54 });
+  assert.deepEqual(swipeReplyDrag(300, eeveeCfg.dir, 52, 72), { raw: 300, dragX: 72 });
+  assert.deepEqual(swipeReplyDrag(-30, eeveeCfg.dir, 52, 72), { raw: 0, dragX: 0 });
+  assert.equal(shouldCommitSwipeReply(false, 30, 700, eeveeCfg.dir), true);
+  assert.equal(shouldCommitSwipeReply(false, -30, -700, eeveeCfg.dir), false);
+
+  const selfCfg = swipeReplyConfig(true);
+  assert.deepEqual(selfCfg, { dir: -1, activeOffsetX: -20, failOffsetX: 10 });
+  assert.deepEqual(swipeReplyDrag(-40, selfCfg.dir, 52, 72), { raw: 40, dragX: -40 });
+  assert.deepEqual(swipeReplyDrag(-60, selfCfg.dir, 52, 72), { raw: 60, dragX: -54 });
+  assert.deepEqual(swipeReplyDrag(-300, selfCfg.dir, 52, 72), { raw: 300, dragX: -72 });
+  assert.deepEqual(swipeReplyDrag(30, selfCfg.dir, 52, 72), { raw: 0, dragX: 0 });
+  assert.equal(shouldCommitSwipeReply(false, -30, -700, selfCfg.dir), true);
+  assert.equal(shouldCommitSwipeReply(false, 30, 700, selfCfg.dir), false);
+  assert.equal(shouldCommitSwipeReply(true, -10, 0, selfCfg.dir), true);
 });
