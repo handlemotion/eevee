@@ -1,34 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dropCannedLines, splitChatBubbles } from '@eevee/shared';
+import { dropCannedLines } from '@eevee/shared';
+import { runUnifiedChatTurn } from '../src/chat/agent.js';
+import type { Env } from '../src/env.js';
 
-test('short paragraphs become separate bubbles', () => {
-  assert.deepEqual(splitChatBubbles('insane shader usage\n\nthe home screen stutters though'), [
-    'insane shader usage',
-    'the home screen stutters though',
-  ]);
-  assert.deepEqual(splitChatBubbles('one line\nand another'), ['one line\nand another']);
-});
+function fakeEnv(): Env {
+  const stmt = { all: async () => ({ results: [] }), first: async () => null, run: async () => ({ success: true, meta: {} }) };
+  return { DB: { prepare: () => ({ ...stmt, bind: () => stmt }), batch: async () => [] } } as unknown as Env;
+}
 
-test('lists, code, long paragraphs and long answers stay in one bubble', () => {
-  for (const text of [
-    'run this\n\n```sh\nls\n\npwd\n```',
-    `short\n\n${'long '.repeat(80).trim()}`,
-    'a\n\nb\n\nc\n\nd\n\ne',
-    'two options:\n\n- a: cheap\n- b: nice',
-  ]) {
-    assert.deepEqual(splitChatBubbles(text), [text]);
-  }
-});
-
-test('a list gets its own bubble, together with its intro', () => {
-  assert.deepEqual(splitChatBubbles('all good\n\nhere is the setup:\n\n- board: ESP32\n\n- amp: MAX98357A\n\naround $600 all in'), [
-    'all good',
-    'here is the setup:\n\n- board: ESP32\n\n- amp: MAX98357A',
-    'around $600 all in',
-  ]);
-  assert.deepEqual(splitChatBubbles('i would get b\n\n- a: cheap\n- b: nice'), ['i would get b', '- a: cheap\n- b: nice']);
-});
+const modelReply = (...parts: unknown[]) =>
+  Response.json({ candidates: [{ content: { role: 'model', parts } }] });
 
 test('canned openers and closers go, real content stays', () => {
   assert.equal(dropCannedLines('Great question! mac mini, easily'), 'mac mini, easily');
@@ -38,4 +20,79 @@ test('canned openers and closers go, real content stays', () => {
   assert.equal(dropCannedLines('of course!'), 'of course!');
   assert.equal(dropCannedLines('sure, 8pm works'), 'sure, 8pm works');
   assert.equal(dropCannedLines('let me know if you want the 8pm show instead'), 'let me know if you want the 8pm show instead');
+});
+
+test('Eevee can text in separate messages via send_message followed by her final reply', async () => {
+  let round = 0;
+  const result = await runUnifiedChatTurn({
+    env: fakeEnv(),
+    userId: 'user-1',
+    apiKey: 'test-key',
+    enableDecisionRouting: false,
+    messages: [{ id: 'u1', role: 'user', text: 'we finally shipped the redesign today!!' }],
+    fetchImpl: async (input) => {
+      if (!/enerateContent/.test(String(input))) return new Response(null, { status: 404 });
+      round += 1;
+      return round === 1
+        ? modelReply({ functionCall: { name: 'send_message', args: { text: '**huge**, congrats' } } })
+        : modelReply({ text: "how's it holding up out there so far" });
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.reply, "how's it holding up out there so far");
+  assert.deepEqual(result.messages, [
+    { text: 'huge, congrats' },
+    { text: "how's it holding up out there so far" },
+  ]);
+});
+
+test('send_message supports [NO_REPLY] as final turn and per-message reply_to_message_id', async () => {
+  let round = 0;
+  const result = await runUnifiedChatTurn({
+    env: fakeEnv(),
+    userId: 'user-1',
+    apiKey: 'test-key',
+    enableDecisionRouting: false,
+    messages: [
+      { id: 'u1', role: 'user', text: 'what time is my flight?' },
+      { id: 'u2', role: 'user', text: 'also should i name it Nimbus or Fernway?' },
+    ],
+    fetchImpl: async (input) => {
+      if (!/enerateContent/.test(String(input))) return new Response(null, { status: 404 });
+      round += 1;
+      if (round === 1) {
+        return modelReply(
+          { functionCall: { name: 'send_message', args: { text: '8:05 am, gate b14', reply_to_message_id: 'u1' } } },
+          { functionCall: { name: 'send_message', args: { text: 'fernway, easily' } } },
+        );
+      }
+      return modelReply({ text: '[NO_REPLY]' });
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.reply, '');
+  assert.deepEqual(result.messages, [
+    { text: '8:05 am, gate b14', replyTo: { id: 'u1', role: 'user', text: 'what time is my flight?' } },
+    { text: 'fernway, easily' },
+  ]);
+});
+
+test('a normal multi-paragraph reply stays one single message', async () => {
+  const multiParagraph = "four things and you're set:\n\n- board: ESP32-S3\n- amp: MAX98357A\n\naround $700 MXN all in";
+  const result = await runUnifiedChatTurn({
+    env: fakeEnv(),
+    userId: 'user-1',
+    apiKey: 'test-key',
+    enableDecisionRouting: false,
+    messages: [{ id: 'u1', role: 'user', text: 'which parts do i order?' }],
+    fetchImpl: async (input) => {
+      if (!/enerateContent/.test(String(input))) return new Response(null, { status: 404 });
+      return modelReply({ text: multiParagraph });
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.messages, [{ text: multiParagraph }]);
 });

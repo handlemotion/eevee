@@ -4112,9 +4112,11 @@ app.post('/v1/chat/stream', async (c) => {
           return;
         }
 
+        const turnMessages = result.messages ?? [];
         const hasVisibleOutcome =
           streamedChars > 0 ||
           result.reply.trim().length > 0 ||
+          turnMessages.length > 0 ||
           (result.links?.length ?? 0) > 0 ||
           result.startedTasks.length > 0 ||
           result.inputRequests.length > 0 ||
@@ -4128,6 +4130,13 @@ app.post('/v1/chat/stream', async (c) => {
           controller.enqueue(encoder.encode('data: [DONE]\n\n'));
           controller.close();
           return;
+        }
+        if (streamedChars === 0 && turnMessages.length > 0) {
+          const fallbackText = turnMessages.map((m) => m.text).join('\n\n');
+          streamedChars += fallbackText.length;
+          sendData({
+            candidates: [{ content: { role: 'model', parts: [{ text: fallbackText }] } }],
+          });
         }
 
         const chatCredits = computeChatTurnCredits({

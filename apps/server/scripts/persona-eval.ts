@@ -4,7 +4,7 @@
  *
  *   doppler run -p eevee -c dev -- pnpm eval:persona
  */
-import { EEVEE_CHAT_SYSTEM_INSTRUCTION, splitChatBubbles } from '@eevee/shared';
+import { EEVEE_CHAT_SYSTEM_INSTRUCTION } from '@eevee/shared';
 import { DEFAULT_EDGE_CHAT_MODEL } from '../src/chat/constants.js';
 import { runEdgeChatTurn } from '../src/chat/edge-chat.js';
 
@@ -41,24 +41,44 @@ const ASSISTANT_SPEAK =
 
 let flagged = 0;
 for (const chat of CHATS) {
+  const sent: string[] = [];
   const result = await runEdgeChatTurn({
     apiKey,
     model: DEFAULT_EDGE_CHAT_MODEL,
     thinkingLevel: 'low',
     systemInstruction: EEVEE_CHAT_SYSTEM_INSTRUCTION,
     contents: chat.map((text, i) => ({ role: i % 2 === 0 ? 'user' : 'model', parts: [{ text }] })),
-    functionDeclarations: [],
-    executeTool: async () => ({ error: 'No tools in this eval' }),
+    functionDeclarations: [
+      {
+        name: 'send_message',
+        description: 'Send a separate short chat message right now before continuing.',
+        parameters: {
+          type: 'OBJECT',
+          properties: { text: { type: 'STRING', description: 'The short message to send.' } },
+          required: ['text'],
+        },
+      },
+    ],
+    executeTool: async (name, args) => {
+      if (name === 'send_message' && typeof args.text === 'string' && args.text.trim()) {
+        sent.push(args.text.trim());
+        return { ok: true, sentCount: sent.length };
+      }
+      return { error: 'No other tools in this eval' };
+    },
   });
-  const reply = result.reply;
+  const messages = [...sent, ...(result.reply.trim() ? [result.reply.trim()] : [])];
+  const combined = messages.join('\n\n');
   const wantsDetail = /full parts list/.test(chat.at(-1) ?? '');
-  const tooLong = !wantsDetail && (reply.length > MAX_REPLY_CHARS || splitChatBubbles(reply).length > 3);
+  const tooLong = !wantsDetail && (combined.length > MAX_REPLY_CHARS || messages.length > 3);
   // Asked for everything, a short summary is the failure.
-  const tooThin = wantsDetail && !['ESP32-S3', 'INMP441', 'MAX98357A', '57.2'].every((part) => reply.includes(part));
-  const bad = !result.ok || ASSISTANT_SPEAK.test(reply) || tooLong || tooThin;
+  const tooThin = wantsDetail && !['ESP32-S3', 'INMP441', 'MAX98357A', '57.2'].every((part) => combined.includes(part));
+  const bad = !result.ok || ASSISTANT_SPEAK.test(combined) || tooLong || tooThin;
   if (bad) flagged += 1;
   console.log(`\n${bad ? 'FLAG' : 'ok  '} > ${chat.at(-1)}`);
-  for (const part of splitChatBubbles(reply || result.error || '(empty)')) console.log(`       [ ${part.replace(/\n/g, ' / ')} ]`);
+  for (const part of messages.length > 0 ? messages : [result.error || '(empty)']) {
+    console.log(`       [ ${part.replace(/\n/g, ' / ')} ]`);
+  }
 }
 console.log(`\n${CHATS.length} chats, ${flagged} flagged`);
 if (flagged > 0) process.exitCode = 1;

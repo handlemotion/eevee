@@ -73,41 +73,6 @@ export function splitChatLinesIntoBlocks(lines: string[]): RawChatTextBlock[] {
   return blocks;
 }
 
-/** Longer than this, a paragraph is something to read, not a quick text. */
-const BUBBLE_MAX_CHARS = 280;
-/** She aims for 1 to 3. The fourth is room for a list between what she says before and after it. */
-const MAX_BUBBLES = 4;
-
-/**
- * One reply as the bubbles it is shown in: each short paragraph gets its own, like a friend hitting
- * send twice. A list gets one bubble, with the line that introduces it. Code, headings, tables and
- * long answers keep the whole reply in one. It is still one message: it is stored, copied, held and
- * replied to as one.
- */
-export function splitChatBubbles(text: string): string[] {
-  const parts = text
-    .replace(/\r\n/g, '\n')
-    .split(/\n[ \t]*\n/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-  const bubbles: string[] = [];
-  let previous: { list: boolean; intro: boolean } | null = null;
-  for (const part of parts) {
-    if (/```|^#{1,6}\s|^\s*\|/m.test(part)) return [text];
-    const blocks = splitChatLinesIntoBlocks(part.split('\n'));
-    const list = blocks.some((block) => block.kind === 'list');
-    if (!list && part.length > BUBBLE_MAX_CHARS) return [text];
-    // A list stays with its intro, and items spaced out by blank lines are still one list.
-    if (previous && blocks[0]?.kind === 'list' && (previous.intro || previous.list)) {
-      bubbles.push(`${bubbles.pop()}\n\n${part}`);
-    } else {
-      bubbles.push(part);
-    }
-    previous = { list: blocks.at(-1)?.kind === 'list', intro: part.endsWith(':') };
-  }
-  return bubbles.length > 1 && bubbles.length <= MAX_BUBBLES ? bubbles : [text];
-}
-
 const CANNED_OPENER_RE =
   /^(?:(?:great|good|excellent) question|sure(?: thing)?|of course|certainly|absolutely|¡?claro(?: que sí)?|¡?por supuesto)[!.]+\s+/i;
 const CANNED_CLOSER_RE =

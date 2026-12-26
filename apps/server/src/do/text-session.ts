@@ -432,10 +432,12 @@ export class TextSession extends DurableObject<Env> {
             doneAt,
             ...batchIds,
           );
-          if (outcome.assistantMessage) {
+          const persistedMessages =
+            outcome.assistantMessages ?? (outcome.assistantMessage ? [outcome.assistantMessage] : []);
+          if (persistedMessages.length > 0) {
             this.broadcastToChatClients({
               type: 'chat.upsert',
-              messages: [outcome.assistantMessage],
+              messages: persistedMessages,
             });
           }
           this.broadcastToChatClients({

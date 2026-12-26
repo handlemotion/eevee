@@ -522,20 +522,30 @@ const MESSAGES: SeedMessage[] = [
     text: 'grab f5, f6, f7 for the 9:45 pm dune show at cinemex manacar',
     ago: 4 * MIN,
   },
-  // Small talk: a blank line in a reply starts a new bubble.
+  // Small talk: Eevee sends separate messages when a reply naturally splits in two.
   { role: 'user', text: 'we finally shipped the redesign today!!', ago: 75_000 },
   {
     role: 'assistant',
-    text: "huge, congrats\n\nhow's it holding up out there so far",
+    text: 'huge, congrats',
     ago: 70_000,
+  },
+  {
+    role: 'assistant',
+    text: "how's it holding up out there so far",
+    ago: 69_000,
   },
   { role: 'user', text: 'good! should i name the next app Nimbus or Fernway?', ago: 50_000 },
   {
     role: 'assistant',
-    text: 'fernway\n\nnimbus sounds like every cloud tool from 2015, fernway actually sticks in your head',
+    text: 'fernway',
     ago: 45_000,
   },
-  // A list gets its own bubble, with the line that introduces it.
+  {
+    role: 'assistant',
+    text: 'nimbus sounds like every cloud tool from 2015, fernway actually sticks in your head',
+    ago: 44_000,
+  },
+  // A multi-paragraph message with a list stays in one bubble (never forcefully split).
   { role: 'user', text: 'nice. which parts do i order for the speaker?', ago: 30_000 },
   {
     role: 'assistant',

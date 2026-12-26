@@ -225,23 +225,33 @@ export async function executeSendChatFromVoice(
         ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
       });
 
-      const replyText = result.ok
-        ? stripChatMarkdown(result.reply ?? '', { preserveLinks: true }).trim()
-        : '';
+      const replyMessages = result.ok
+        ? (result.messages && result.messages.length > 0
+            ? result.messages.map((m) => stripChatMarkdown(m.text, { preserveLinks: true }).trim()).filter(Boolean)
+            : [stripChatMarkdown(result.reply ?? '', { preserveLinks: true }).trim()].filter(Boolean))
+        : [];
       const replyLinks = result.ok && Array.isArray(result.links) ? result.links : [];
 
-      if (replyText || replyLinks.length > 0) {
-        const posted = await postMessage(env, userId, replyText, {
-          ...(deterministicId ? { id: deterministicId } : {}),
-          ...(replyLinks.length > 0 ? { links: replyLinks } : {}),
-        });
+      if (replyMessages.length > 0 || replyLinks.length > 0) {
+        const toPost = replyMessages.length > 0 ? replyMessages : [''];
+        let firstPosted: { id: string; at: number } | null = null;
+        for (let i = 0; i < toPost.length; i += 1) {
+          const isLast = i === toPost.length - 1;
+          const msgId = deterministicId ? (i === 0 ? deterministicId : `${deterministicId}:${i + 1}`) : undefined;
+          const posted = await postMessage(env, userId, toPost[i]!, {
+            ...(msgId ? { id: msgId } : {}),
+            ...(isLast && replyLinks.length > 0 ? { links: replyLinks } : {}),
+          });
+          if (i === 0) firstPosted = posted;
+        }
+        const preview = replyMessages.join(' ') || replyLinks[0]?.title || '';
         return {
           ok: true,
           delivered: true,
           status: 'sent',
           mode: 'chat_eevee',
-          ...(posted ? { messageId: posted.id } : deterministicId ? { messageId: deterministicId } : {}),
-          preview: (replyText || replyLinks[0]?.title || '').slice(0, 240),
+          ...(firstPosted ? { messageId: firstPosted.id } : deterministicId ? { messageId: deterministicId } : {}),
+          preview: preview.slice(0, 240),
           ...(result.startedTasks.length > 0 ? { startedTasksCount: result.startedTasks.length } : {}),
           ...(result.inputRequests.length > 0 ? { inputRequestsCount: result.inputRequests.length } : {}),
           note: 'Sent through chat Eevee. Confirm briefly in 2-5 words (e.g. "Sent it to chat.").',

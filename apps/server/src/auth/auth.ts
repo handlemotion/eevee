@@ -17,6 +17,7 @@ function trustedOrigins(env: Env): string[] {
           'http://127.0.0.1:8787',
           'http://localhost:5173',
           'http://127.0.0.1:5173',
+          'http://localhost:*',
           'https://*.on.boat.dev',
         ]
       : [];
