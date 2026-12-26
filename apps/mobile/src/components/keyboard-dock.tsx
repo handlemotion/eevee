@@ -87,6 +87,8 @@ export function useSettledHeight(initial: number) {
 export interface KeyboardDockController {
   /** Animated style applied to the floating composer dock wrapper. */
   dockLiftStyle: ReturnType<typeof useAnimatedStyle>;
+  /** UI-thread vertical lift in pixels above the closed resting position. */
+  dockLift: SharedValue<number>;
   /** UI-thread 0..1 progress of whichever dock (keyboard or photo tray) is active. */
   dockProgress: SharedValue<number>;
   /** Extra scroll-view bottom padding for the photo tray beyond any native keyboard lift. */
@@ -118,16 +120,18 @@ export function useKeyboardDock(rest: number, options?: { listenPhotoTray?: bool
 
   const dockProgress = useDerivedValue(() => Math.max(kbProgress.get(), trayProgress.get(), handoffHold.get()));
 
-  const dockLiftStyle = useAnimatedStyle(() => {
+  const dockLift = useDerivedValue(() => {
     const kbH = Math.max(0, -kbNegHeight.get());
     const tH = Math.max(0, trayHeight.get());
     const p = dockProgress.get();
     const offset = interpolate(p, [0, 1], [0, rest], Extrapolation.CLAMP);
     const h = Math.max(kbH, tH);
-    return {
-      transform: [{ translateY: -(h - offset) }],
-    };
+    return Math.max(0, h - offset);
   }, [rest]);
+
+  const dockLiftStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: -dockLift.get() }],
+  }));
 
   const extraContentPadding = useDerivedValue(() => {
     const kbH = Math.max(0, -kbNegHeight.get());
@@ -243,6 +247,7 @@ export function useKeyboardDock(rest: number, options?: { listenPhotoTray?: bool
 
   return {
     dockLiftStyle,
+    dockLift,
     dockProgress,
     extraContentPadding,
     dockOpenListeners,

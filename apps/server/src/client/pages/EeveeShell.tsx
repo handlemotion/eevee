@@ -65,6 +65,7 @@ import { ImageDropZone } from '../components/ImageDropZone.js';
 import { MessageMenu } from '../components/MessageMenu.js';
 import { ReplyThreadOverlay, type ActiveReplyThread } from '../components/ReplyThreadOverlay.js';
 import { ScrollToBottomButton } from '../components/ScrollToBottomButton.js';
+import { VoiceCallStage } from '../components/VoiceCallStage.js';
 import { MAX_CHAT_IMAGES, readChatImages } from '../lib/chat-images.js';
 import { loadWebOutbox, saveWebOutbox } from '../lib/chat-outbox.js';
 import { markMcpVerified, MCP_CONNECTIONS_UPDATED_EVENT, publishMcpConnections } from '../lib/mcp-events.js';
@@ -233,6 +234,14 @@ type ActiveSection = 'chat' | SettingsTab;
 
 function getDesktopBridge(): DesktopBridge | undefined {
   return (window as unknown as { granola?: DesktopBridge }).granola;
+}
+
+function getDevCallPreview(): 'floating' | 'expanded' | null {
+  if (!import.meta.env.DEV || typeof window === 'undefined') return null;
+  const raw = new URLSearchParams(window.location.search).get('dev_call');
+  if (raw === 'expanded') return 'expanded';
+  if (raw === '1' || raw === 'true' || raw === 'floating') return 'floating';
+  return null;
 }
 
 function getInitialSection(): ActiveSection {
@@ -711,13 +720,15 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     return startMobileDeviceHeartbeat();
   }, [isDesktop, activeUser?.id]);
 
-  const [chatState, setChatState] = useState<DesktopChatSnapshot>({
+  const initialDevCall = !bridge ? getDevCallPreview() : null;
+  const [chatState, setChatState] = useState<DesktopChatSnapshot>(() => ({
     entries: [],
     streamingEntryId: null,
     activeTaskIds: [],
-    voicePhase: 'idle',
+    voicePhase: initialDevCall ? 'live' : 'idle',
     voiceMuted: false,
-  });
+  }));
+  const [voiceExpanded, setVoiceExpanded] = useState(() => initialDevCall === 'expanded');
   const [inputRequests, setInputRequests] = useState<InputRequestView[]>([]);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
@@ -753,6 +764,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     return initial !== 'chat';
   });
 
+  const chatContainerRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const threadContentRef = useRef<HTMLDivElement | null>(null);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
@@ -896,6 +908,10 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
   const voiceActive = chatState.voicePhase === 'live' || chatState.voicePhase === 'connecting';
   const webCallRef = useRef<WebVoiceCallHandle | null>(null);
+
+  useEffect(() => {
+    if (!voiceActive) setVoiceExpanded(false);
+  }, [voiceActive]);
 
   useEffect(() => {
     return () => {
@@ -2577,7 +2593,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
           {/* Chat view */}
           {activeSection === 'chat' ? (
-            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div ref={chatContainerRef} className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
               <div ref={topFadeRef} className="chat-top-fade" aria-hidden="true">
                 <FadeLayers />
               </div>
@@ -2617,7 +2633,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               >
                 <div
                   ref={threadContentRef}
-                  style={{ paddingBottom: composerHeight + 16 }}
+                  style={{ paddingBottom: composerHeight + (voiceActive ? 32 : 16) }}
                   className="mx-auto flex min-h-full w-full max-w-[600px] shrink-0 flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px] md:max-w-[776px] md:px-[112px]"
                 >
                   {conversation.length === 0 &&
@@ -2805,7 +2821,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               </div>
 
               <ScrollToBottomButton
-                active={!stickToBottom && conversation.length > 0}
+                active={!stickToBottom && conversation.length > 0 && !voiceActive}
                 bottomOffset={composerHeight + 12}
                 onClick={() => {
                   const el = viewportRef.current;
@@ -2815,77 +2831,24 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 }}
               />
 
+              <VoiceCallStage
+                active={voiceActive}
+                live={chatState.voicePhase === 'live'}
+                muted={chatState.voiceMuted}
+                expanded={voiceExpanded}
+                onExpandedChange={setVoiceExpanded}
+                composerHeight={composerHeight}
+                isMobileWeb={isMobileWeb}
+                chatViewportRef={viewportRef}
+                containerRef={chatContainerRef}
+              />
+
               <div
                 ref={composerWrapRef}
                 className="pointer-events-none absolute inset-x-0 bottom-0 z-10 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5"
               >
                 <div ref={bottomFadeRef} className="chat-bottom-fade" aria-hidden="true">
                   <FadeLayers />
-                </div>
-                <div
-                  aria-hidden={!voiceActive}
-                  className={`relative grid transition-[grid-template-rows,margin-bottom,opacity] duration-250 ease-[var(--ease-out)] motion-reduce:transition-none ${
-                    voiceActive ? 'mb-6 grid-rows-[1fr] opacity-100' : 'mb-0 grid-rows-[0fr] opacity-0'
-                  }`}
-                >
-                  <div className={`min-h-0 ${voiceActive ? 'overflow-visible' : 'overflow-hidden'}`}>
-                    <div
-                      className={`flex items-center justify-center gap-4.5 transition-[transform,opacity] duration-250 ease-[var(--ease-out)] motion-reduce:transition-none ${
-                        voiceActive
-                          ? 'translate-y-0 scale-100 opacity-100'
-                          : 'pointer-events-none translate-y-3 scale-90 opacity-0'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={handleToggleMute}
-                        tabIndex={voiceActive ? 0 : -1}
-                        title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
-                        aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
-                        aria-pressed={chatState.voiceMuted}
-                        className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
-                          voiceActive ? 'pointer-events-auto' : 'pointer-events-none'
-                        } ${
-                          chatState.voiceMuted
-                            ? 'bg-[var(--send-bg)] text-[var(--send-fg)] hover:bg-[var(--send-hover)]'
-                            : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
-                        }`}
-                      >
-                        {chatState.voiceMuted ? (
-                          <IconMicrophoneOff size={16} aria-hidden="true" />
-                        ) : (
-                          <IconMicrophone size={16} aria-hidden="true" />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleToggleMute}
-                        tabIndex={voiceActive ? 0 : -1}
-                        title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
-                        aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
-                        aria-pressed={chatState.voiceMuted}
-                        className={`cursor-pointer rounded-full border-0 bg-transparent p-0 transition-[transform,opacity] duration-200 ease-[var(--ease-out)] active:scale-[0.96] ${
-                          voiceActive ? 'pointer-events-auto' : 'pointer-events-none'
-                        } ${chatState.voiceMuted ? 'opacity-60' : 'opacity-100'}`}
-                      >
-                        <MiniOrb size="call" live={voiceActive && !chatState.voiceMuted} />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleToggleCall}
-                        tabIndex={voiceActive ? 0 : -1}
-                        title="End call"
-                        aria-label="End call"
-                        className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--danger-bg)] text-[var(--danger-fg)] transition-[background-color,transform] duration-150 hover:bg-[var(--danger-hover)] active:scale-[0.96] ${
-                          voiceActive ? 'pointer-events-auto' : 'pointer-events-none'
-                        }`}
-                      >
-                        <IconCall size={16} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
                 </div>
                 <div className="pointer-events-auto relative mx-auto w-full max-w-[600px] px-3 sm:px-6">
                   {billing && !billing.active ? (
@@ -2929,17 +2892,46 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                       </Button>
                     </div>
                   ) : (
-                    <ComposerCard
-                      inputRef={inputRef}
-                      value={draft}
-                      onChange={setDraft}
-                      attachments={attachments}
-                      onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
-                      onPickImages={() => void handlePickImages()}
-                      onAddImages={addImages}
-                      onSubmit={() => void handleSubmit()}
-                      autoFocus={!isMobileWeb}
-                    />
+                    <div className="flex items-end">
+                      <div className="min-w-0 flex-1">
+                        <ComposerCard
+                          inputRef={inputRef}
+                          value={draft}
+                          onChange={setDraft}
+                          attachments={attachments}
+                          onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+                          onPickImages={() => void handlePickImages()}
+                          onAddImages={addImages}
+                          onSubmit={() => {
+                            if (voiceExpanded) setVoiceExpanded(false);
+                            void handleSubmit();
+                          }}
+                          autoFocus={!isMobileWeb}
+                        />
+                      </div>
+                      <div
+                        aria-hidden={!voiceActive}
+                        className={`grid shrink-0 transition-[grid-template-columns,margin-left,opacity] duration-220 ease-[var(--ease-out)] motion-reduce:transition-none ${
+                          voiceActive ? 'ml-2 grid-cols-[1fr] opacity-100' : 'ml-0 grid-cols-[0fr] opacity-0'
+                        }`}
+                      >
+                        <div className="min-w-0 overflow-hidden">
+                          <button
+                            type="button"
+                            data-testid="end-call-button"
+                            onClick={handleToggleCall}
+                            tabIndex={voiceActive ? 0 : -1}
+                            title="End call"
+                            aria-label="End call"
+                            className={`inline-flex h-[52px] w-[52px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--danger-bg)] text-[var(--danger-fg)] transition-[background-color,transform] duration-150 hover:bg-[var(--danger-hover)] active:scale-[0.96] sm:h-12 sm:w-12 ${
+                              voiceActive ? 'pointer-events-auto scale-100' : 'pointer-events-none scale-90'
+                            }`}
+                          >
+                            <IconCall size={20} className="rotate-[135deg]" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>
@@ -3035,19 +3027,37 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               </button>
             ) : null}
             {activeSection === 'chat' ? (
-              <button
-                type="button"
-                onClick={handleToggleCall}
-                title={voiceActive ? 'End call' : 'Call Eevee'}
-                aria-label={voiceActive ? 'End call' : 'Call Eevee'}
-                className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
-                  voiceActive
-                    ? 'bg-[var(--danger-bg)] text-[var(--danger-fg)] hover:bg-[var(--danger-hover)]'
-                    : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <IconCall size={15} aria-hidden="true" />
-              </button>
+              voiceActive ? (
+                <button
+                  type="button"
+                  onClick={handleToggleMute}
+                  disabled={chatState.voicePhase !== 'live'}
+                  title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                  aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                  aria-pressed={chatState.voiceMuted}
+                  className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform,opacity] duration-150 active:enabled:scale-[0.96] disabled:cursor-default disabled:opacity-50 ${
+                    chatState.voiceMuted
+                      ? 'bg-[var(--send-bg)] text-[var(--send-fg)] hover:bg-[var(--send-hover)]'
+                      : 'bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {chatState.voiceMuted ? (
+                    <IconMicrophoneOff size={15} aria-hidden="true" />
+                  ) : (
+                    <IconMicrophone size={15} aria-hidden="true" />
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleToggleCall}
+                  title="Call Eevee"
+                  aria-label="Call Eevee"
+                  className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-disabled-bg)] text-[var(--send-disabled-fg)] transition-[background-color,color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--send-disabled-bg),var(--ink)_6%)] hover:text-[var(--ink)] active:scale-[0.96]"
+                >
+                  <IconCall size={15} aria-hidden="true" />
+                </button>
+              )
             ) : null}
           </>
         }

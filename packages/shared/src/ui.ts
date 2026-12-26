@@ -258,3 +258,22 @@ export const RECEIPT = { fontSize: 12, height: 16, icon: 16, gap: 3, marginTop: 
 
 /** The empty composer. Eevee is someone you message, not a prompt box. */
 export const COMPOSER_PLACEHOLDER = 'Message Eevee';
+
+/**
+ * Active voice call orb & stage sizing across phone (iOS/mobile web) and desktop.
+ * - `floatingSize`: compact orb floating centered over the chat right above the composer.
+ * - `expandedSize`: big orb centered in the full-screen voice stage when tapped or dragged up.
+ * - `floatingGap`: clearance between the floating orb's bottom edge and the composer's top edge.
+ * - `endButtonSize`: circular red End Call button beside the composer (matches single-line height).
+ */
+export const VOICE_CALL_UI = {
+  floatingSize: { phone: 68, desktop: 64 },
+  expandedSize: { phone: 164, desktop: 184 },
+  floatingGap: { phone: 16, desktop: 18 },
+  endButtonSize: { phone: 56, desktop: 48, mobileWeb: 52 },
+  composerGap: 8,
+  /** Drag progress threshold (fraction of travel) to commit expand or collapse without a flick. */
+  commitProgress: 0.32,
+  /** Vertical flick velocity (px/s) that commits expand (negative) or collapse (positive). */
+  commitVelocity: 420,
+} as const;
