@@ -16,7 +16,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { createContext, memo, use, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, useWindowDimensions, View } from 'react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import { GestureDetector, useLongPressGesture, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
   cubicBezier,
   interpolate,
@@ -46,7 +46,7 @@ import { RichText } from './rich-text';
 import { TaskPill } from './task/task-pill';
 
 /** Opens the blurred reply thread overlay for a message or existing thread root. */
-export const ReplyThreadContext = createContext<(target: { root: ReplyTo; autoFocus: boolean; originY?: number }) => void>(
+export const ReplyThreadContext = createContext<(target: { root: ReplyTo; autoFocus: boolean }) => void>(
   () => undefined,
 );
 
@@ -224,32 +224,45 @@ function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; e
   const openThread = use(ReplyThreadContext);
   const ref = useRef<ComponentRef<typeof View>>(null);
   const [lifted, setLifted] = useState(false);
+  const liftedRef = useRef(false);
 
   // A reply still being written has nothing final to copy or quote.
   const interactive = !(entry.kind === 'assistant' && entry.streaming);
 
   const hold = () => {
+    if (liftedRef.current) return;
     ref.current?.measureInWindow((x, y, width, height) => {
+      if (liftedRef.current) return;
+      liftedRef.current = true;
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       setLifted(true);
-      holdMessage({ entry, frame: { x, y, width, height }, onClosed: () => setLifted(false) });
+      holdMessage({
+        entry,
+        frame: { x, y, width, height },
+        onClosed: () => {
+          liftedRef.current = false;
+          setLifted(false);
+        },
+      });
     });
   };
 
   const commitReply = () => {
-    const root = rootForEntry(entry);
-    if (ref.current) {
-      ref.current.measureInWindow((_x, y) => {
-        openThread({ root, autoFocus: true, originY: y });
-      });
-    } else {
-      openThread({ root, autoFocus: true });
-    }
+    openThread({ root: rootForEntry(entry), autoFocus: true });
   };
 
   const { dir, activeOffsetX, failOffsetX } = swipeReplyConfig(mine);
   const dragX = useSharedValue(0);
   const crossed = useSharedValue(false);
+
+  const longPress = useLongPressGesture({
+    enabled: interactive,
+    minDuration: 360,
+    maxDistance: 12,
+    onActivate: () => {
+      scheduleOnRN(hold);
+    },
+  });
 
   const pan = usePanGesture({
     enabled: interactive,
@@ -268,10 +281,14 @@ function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; e
       }
     },
     onDeactivate: (e) => {
-      const shouldReply = shouldCommitSwipeReply(crossed.get(), e.translationX, e.velocityX, dir);
+      const wasCrossed = crossed.get();
+      const shouldReply = shouldCommitSwipeReply(wasCrossed, e.translationX, e.velocityX, dir);
       crossed.set(false);
       dragX.set(withSpring(0, { ...SNAP_BACK, velocity: e.velocityX }));
-      if (shouldReply) scheduleOnRN(commitReply);
+      if (shouldReply) {
+        if (!wasCrossed) scheduleOnRN(triggerSwipeHaptic);
+        scheduleOnRN(commitReply);
+      }
     },
   });
 
@@ -308,9 +325,11 @@ function HoldableBubble({ entry, elbow }: { entry: UserEntry | AssistantEntry; e
         </Animated.View>
         {elbow && mine ? <ReplyElbow to="right" /> : null}
         <Animated.View style={[{ maxWidth: '86%' }, bubbleMoveStyle]}>
-          <View ref={ref} collapsable={false} style={{ opacity: lifted ? 0 : 1 }}>
-            <MessageBubble entry={entry} {...(interactive ? { onLongPress: hold } : {})} />
-          </View>
+          <GestureDetector gesture={longPress}>
+            <View ref={ref} collapsable={false} style={{ opacity: lifted ? 0 : 1 }}>
+              <MessageBubble entry={entry} />
+            </View>
+          </GestureDetector>
         </Animated.View>
         {elbow && !mine ? <ReplyElbow to="left" /> : null}
       </View>

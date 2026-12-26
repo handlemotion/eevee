@@ -18,7 +18,6 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useTheme } from '@/theme';
 import type { AssistantEntry, UserEntry } from '@/utils/chat-timeline';
 import { MENU_GAP, menuPosition } from '@/utils/menu-position';
-import { TopEdgeBlur } from '../../modules/eevee-blur';
 import { CopyIcon, ReplyIcon } from './icons';
 import { Txt } from './kit';
 
@@ -33,25 +32,25 @@ export interface HeldMessage {
 /** Opens the menu for a held bubble. */
 export const HoldMessageContext = createContext<(held: HeldMessage) => void>(() => undefined);
 
-/**
- * The header's native blur fades out towards its bottom, but its top quarter is even. Drawn this
- * many times taller than the screen and cropped, only that part shows.
- */
-const BLUR_STRETCH = 4.2;
-const ENTER_SPRING = { damping: 24, stiffness: 320, mass: 0.85, reduceMotion: ReduceMotion.System } as const;
-const EXIT_TIMING = { duration: 180, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System } as const;
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+const ENTER_SPRING = { duration: 320, dampingRatio: 0.82, reduceMotion: ReduceMotion.System } as const;
+const EXIT_TIMING = { duration: 180, easing: EASE_OUT, reduceMotion: ReduceMotion.System } as const;
+const REDUCED_TIMING = { duration: 120, easing: EASE_OUT } as const;
 
 /** The held bubble lifted over the blurred chat, with when it was sent and what can be done with it. */
 export function MessageMenu({
   held,
   onReply,
   onCopy,
+  onClosing,
   onClose,
   children,
 }: {
   held: HeldMessage;
   onReply: () => void;
   onCopy: () => void;
+  /** Fired the moment dismissal starts so the shared blur fades out in lockstep. */
+  onClosing: () => void;
   onClose: () => void;
   /** A copy of the bubble. */
   children: ReactNode;
@@ -71,41 +70,31 @@ export function MessageMenu({
     bottom: window.height - Math.max(insets.bottom, keyboard) - 8,
   });
   const edge = mine ? { right: window.width - frame.x - frame.width } : { left: frame.x };
-  const progress = useSharedValue(reduced ? 1 : 0);
+  const progress = useSharedValue(0);
   const closing = useRef(false);
 
   useEffect(() => {
-    if (reduced) {
-      progress.set(1);
-      return;
-    }
-    progress.set(withSpring(1, ENTER_SPRING));
+    progress.set(reduced ? withTiming(1, REDUCED_TIMING) : withSpring(1, ENTER_SPRING));
   }, [progress, reduced]);
 
   const dismiss = (after?: () => void) => {
     if (closing.current) return;
     closing.current = true;
+    onClosing();
     const finish = () => {
       if (after) after();
       else onClose();
     };
-    if (reduced) {
-      finish();
-      return;
-    }
     progress.set(
-      withTiming(0, EXIT_TIMING, () => {
-        scheduleOnRN(finish);
+      withTiming(0, reduced ? REDUCED_TIMING : EXIT_TIMING, (finished) => {
+        if (finished) scheduleOnRN(finish);
       }),
     );
   };
 
-  const backdropStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.get(), [0, 1], [0, 1], Extrapolation.CLAMP),
-  }));
-
   const bubbleStyle = useAnimatedStyle(() => {
     const p = progress.get();
+    if (reduced) return { opacity: interpolate(p, [0, 1], [0, 1], Extrapolation.CLAMP) };
     return {
       transform: [
         { translateY: interpolate(p, [0, 1], [frame.y - y, 0]) },
@@ -116,28 +105,20 @@ export function MessageMenu({
 
   const menuStyle = useAnimatedStyle(() => {
     const p = progress.get();
+    const opacity = interpolate(p, [0, 0.35, 1], [0, 0.7, 1], Extrapolation.CLAMP);
+    if (reduced) return { opacity };
     return {
-      opacity: interpolate(p, [0, 0.35, 1], [0, 0.65, 1], Extrapolation.CLAMP),
+      opacity,
       transform: [
         { translateY: interpolate(p, [0, 1], [-6, 0]) },
-        { scale: interpolate(p, [0, 1], [0.9, 1]) },
+        { scale: interpolate(p, [0, 1], [0.92, 1]) },
       ],
     };
   });
 
   return (
     <View accessibilityViewIsModal onAccessibilityEscape={() => dismiss()} style={{ position: 'absolute', inset: 0 }}>
-      {/* Outside the fade: iOS draws no blur inside a view that is partly transparent. */}
-      <View pointerEvents="none" style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
-        <TopEdgeBlur style={{ position: 'absolute', top: 0, left: 0, right: 0, height: window.height * BLUR_STRETCH }} />
-      </View>
-      <Animated.View style={[{ position: 'absolute', inset: 0 }, backdropStyle]}>
-        <Pressable
-          onPress={() => dismiss()}
-          accessibilityLabel="Close menu"
-          style={{ position: 'absolute', inset: 0, backgroundColor: colors.backdropBg }}
-        />
-      </Animated.View>
+      <Pressable onPress={() => dismiss()} accessibilityLabel="Close menu" style={{ position: 'absolute', inset: 0 }} />
       <Animated.View
         pointerEvents="none"
         style={[

@@ -7,6 +7,7 @@ import Animated, { Easing, FadeIn, FadeOut, ReduceMotion, useAnimatedStyle, useS
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MessageBubble, ReplyThreadContext, TimelineRowView } from '@/components/bubbles';
 import { PausedTaskCard } from '@/components/cards/paused-task-card';
+import { FocusBackdrop, type BackdropMode } from '@/components/focus-backdrop';
 import { GlassSurface } from '@/components/glass';
 import { HEADER, HEADER_BUTTON, HeaderButton } from '@/components/header';
 import { ArrowDownIcon, CallIcon } from '@/components/icons';
@@ -39,11 +40,25 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const [footerHeight, setFooterHeight] = useState(70 + insets.bottom);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [activeThread, setActiveThread] = useState<ActiveReplyThread | null>(null);
-  const openThread = useCallback((target: ActiveReplyThread) => setActiveThread(target), []);
   const [held, setHeld] = useState<HeldMessage | null>(null);
-  const holdMessage = useCallback((message: HeldMessage) => setHeld(message), []);
+  const [backdropActive, setBackdropActive] = useState(false);
+  const [backdropMode, setBackdropMode] = useState<BackdropMode>('menu');
+  const openThread = useCallback((target: ActiveReplyThread) => {
+    setBackdropMode('thread');
+    setBackdropActive(true);
+    setActiveThread(target);
+  }, []);
+  const holdMessage = useCallback((message: HeldMessage) => {
+    setBackdropMode('menu');
+    setBackdropActive(true);
+    setHeld(message);
+  }, []);
   const [atEnd, setAtEnd] = useState(true);
   const [mountedAt] = useState(Date.now);
+
+  useEffect(() => {
+    if (!held && !activeThread) setBackdropActive(false);
+  }, [held, activeThread]);
 
   const idleTimeoutMs = overview?.settings.idleTimeoutMs;
   const call = useVoiceCall({ ...(idleTimeoutMs ? { idleTimeoutMs } : {}), onRecord: chat.saveCall });
@@ -253,19 +268,22 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         </Animated.View>
       </KeyboardStickyView>
 
+      <FocusBackdrop active={backdropActive} mode={backdropMode} />
+
       {held ? (
         <MessageMenu
           held={held}
           onReply={() => {
-            const { entry, frame } = held;
+            const { entry } = held;
             const root = entry.replyTo ?? toReplyTo({ id: entry.id, role: entry.kind, text: entry.text });
             closeMenu();
-            setActiveThread({ root, autoFocus: true, originY: frame.y });
+            openThread({ root, autoFocus: true });
           }}
           onCopy={() => {
             void Clipboard.setStringAsync(messageCopyText(held.entry.kind, held.entry.text));
             closeMenu();
           }}
+          onClosing={() => setBackdropActive(false)}
           onClose={closeMenu}
         >
           <MessageBubble entry={held.entry} />
@@ -280,6 +298,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
           onSend={(text, attachments, root) => {
             chat.send(text, attachments, root);
           }}
+          onClosing={() => setBackdropActive(false)}
           onClose={() => setActiveThread(null)}
         />
       ) : null}
