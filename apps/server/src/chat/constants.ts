@@ -17,6 +17,16 @@ export const LIGHT_UTILITY_MODEL = 'gemini-3.5-flash-lite';
 export const DECISION_MODEL = 'gemini-decision-2';
 export const FALLBACK_EDGE_CHAT_MODEL = 'gemini-3.8-flash';
 
+/**
+ * Gemini 4 bills new implicit cache writes at 1.25x input from January 12, 2027.
+ * One-shot calls with no reusable prefix pass `cacheControl: { mode: 'OFF' }` to
+ * stay at 1.0x input while still reading any already-warm prefix.
+ */
+export const CACHE_CONTROL_OFF = { mode: 'OFF' as const };
+export function isGemini4Model(model: string): boolean {
+  return model.trim().toLowerCase().includes('helium');
+}
+
 export const NO_REPLY_SENTINEL = '[NO_REPLY]';
 
 /** Returns true ONLY when the model explicitly returned the [NO_REPLY] sentinel (never for empty output). */

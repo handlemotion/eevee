@@ -12,9 +12,11 @@
 
 import { EEVEE_CHARACTER, EEVEE_TEXTING_RULES, LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
 import {
+  CACHE_CONTROL_OFF,
   DEFAULT_EDGE_CHAT_MODEL,
   DEFAULT_EDGE_THINKING_LEVEL,
   FALLBACK_EDGE_CHAT_MODEL,
+  isGemini4Model,
   standardAgentModel,
   LIGHT_UTILITY_MODEL,
   isNoReplySentinel,
@@ -520,6 +522,7 @@ async function callGenerateContent(opts: {
   tools?: Array<Record<string, unknown>>;
   temperature?: number;
   maxOutputTokens?: number;
+  cacheControl?: { mode: 'OFF' };
   signal: AbortSignal;
 }): Promise<{ ok: true; data: GenerateContentResponse } | { ok: false; status: number; message: string }> {
   const generationConfig: Record<string, unknown> = {};
@@ -536,6 +539,7 @@ async function callGenerateContent(opts: {
     contents: opts.contents,
     ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+    ...(opts.cacheControl ? { cacheControl: opts.cacheControl } : {}),
   };
 
   const res = await invokeFetch(
@@ -1261,10 +1265,10 @@ export async function runEdgeWebSearch(
   }
 
   const fetchImpl = opts?.fetchImpl;
-  const fallbackModel = opts?.fallbackModel ?? LIGHT_UTILITY_MODEL;
+  const fallbackModel = opts?.fallbackModel ?? standardAgentModel(now);
   const today = new Date(now).toISOString().slice(0, 10);
   const systemInstruction = `Search the web and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Today is ${today}: "last", "latest" and "current" mean as of today. Plain text only.`;
-  let activeModel = opts?.model?.trim() || standardAgentModel(now);
+  let activeModel = opts?.model?.trim() || LIGHT_UTILITY_MODEL;
   // Grounded lookup summaries should always stay fast (`low` thinking unless explicitly overridden).
   let activeThinkingLevel: ThinkingLevel | undefined = opts?.thinkingLevel ?? 'low';
 
@@ -1282,20 +1286,23 @@ export async function runEdgeWebSearch(
       contents: [{ role: 'user', parts: [{ text: cleaned }] }],
       tools: [{ google_search: {} }],
       maxOutputTokens: 2_048,
+      ...(isGemini4Model(activeModel) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
       signal: controller.signal,
     });
 
     if (!res.ok && activeModel !== fallbackModel && (res.status === 400 || res.status === 404)) {
       activeModel = fallbackModel;
-      activeThinkingLevel = undefined;
+      activeThinkingLevel = supportsThinkingLevel(activeModel) ? 'low' : undefined;
       res = await callGenerateContent({
         fetchImpl,
         apiKey,
         model: activeModel,
+        thinkingLevel: activeThinkingLevel,
         systemInstruction,
         contents: [{ role: 'user', parts: [{ text: cleaned }] }],
         tools: [{ google_search: {} }],
         maxOutputTokens: 2_048,
+        ...(isGemini4Model(activeModel) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
         signal: controller.signal,
       });
     }

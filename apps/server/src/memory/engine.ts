@@ -1,5 +1,5 @@
 import { runChatGptTextCompletion } from '../openai/responses-chat.js';
-import { LIGHT_UTILITY_MODEL } from '../chat/constants.js';
+import { CACHE_CONTROL_OFF, isGemini4Model, LIGHT_UTILITY_MODEL } from '../chat/constants.js';
 import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from '../telemetry/llm-usage.js';
 import {
   cosineSimilarity,
@@ -912,6 +912,7 @@ export class MemoryEngine {
               responseMimeType: 'application/json',
               thinkingConfig: { thinkingLevel: 'low' },
             },
+            ...(isGemini4Model(model) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
           }),
         },
       );

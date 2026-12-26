@@ -60,16 +60,25 @@ const LIGHT_MIN_CONFIDENCE = 0.7;
 const LIGHT_MAX_DEEP = 0.3;
 const LIGHT_MAX_CARE = 0.3;
 
+export interface WarmRoute {
+  model: string;
+  thinkingLevel: ThinkingLevel;
+  at: number;
+}
+
 /**
  * The model and thinking level each user's last full-size turn ran on. Switching either throws away
  * the cached prompt (tools, instructions, history), which costs more than the turn itself, so
- * follow-ups stay on it while the cache is likely warm. Per isolate: a miss only costs the saving.
+ * follow-ups stay on it while the cache is likely warm. Mirrored in `TextSession` DO so it survives
+ * Worker isolate switches.
  */
-const warmRoutes = new Map<string, { model: string; thinkingLevel: ThinkingLevel; at: number }>();
-const WARM_ROUTE_TTL_MS = 5 * 60_000;
+const warmRoutes = new Map<string, WarmRoute>();
+export const WARM_ROUTE_TTL_MS = 5 * 60_000;
 const MAX_WARM_ROUTES = 500;
 
 export function rememberWarmRoute(userId: string, model: string, thinkingLevel: ThinkingLevel, now = Date.now()): void {
+  const existing = warmRoutes.get(userId);
+  if (existing && existing.at > now) return;
   warmRoutes.delete(userId);
   if (warmRoutes.size >= MAX_WARM_ROUTES) {
     const oldest = warmRoutes.keys().next().value;
@@ -79,10 +88,14 @@ export function rememberWarmRoute(userId: string, model: string, thinkingLevel: 
 }
 
 /** Only medium Helium is worth staying on: high thinking costs more than the cache saves. */
-function warmStandardRoute(userId: string | undefined, now: number): { model: string; thinkingLevel: ThinkingLevel } | null {
+export function isWarmStandardRoute(warm: WarmRoute | null | undefined, now = Date.now()): warm is WarmRoute {
+  if (!warm || typeof warm.at !== 'number' || now - warm.at > WARM_ROUTE_TTL_MS) return false;
+  return warm.model === DEFAULT_EDGE_CHAT_MODEL && warm.thinkingLevel === 'medium';
+}
+
+function warmStandardRoute(userId: string | undefined, now: number): WarmRoute | null {
   const warm = userId ? warmRoutes.get(userId) : undefined;
-  if (!warm || now - warm.at > WARM_ROUTE_TTL_MS) return null;
-  return warm.model === DEFAULT_EDGE_CHAT_MODEL && warm.thinkingLevel === 'medium' ? warm : null;
+  return isWarmStandardRoute(warm, now) ? warm : null;
 }
 
 function buildRouterInput(

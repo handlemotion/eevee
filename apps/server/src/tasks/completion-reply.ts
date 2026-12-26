@@ -15,7 +15,7 @@ import {
   LIVE_INTERACTIONS_API_BASE,
   stripChatMarkdown,
 } from '@eevee/shared';
-import { LIGHT_UTILITY_MODEL, standardAgentModel } from '../chat/constants.js';
+import { CACHE_CONTROL_OFF, isGemini4Model, LIGHT_UTILITY_MODEL, standardAgentModel } from '../chat/constants.js';
 import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from '../telemetry/llm-usage.js';
 import { resolveEdgeGeminiModel, type ThinkingLevel } from '../chat/edge-chat.js';
 import { resolveChatLinkAttachments, type LinkAttachmentInput } from '../chat/link-preview.js';
@@ -330,6 +330,7 @@ async function callGeminiCompletion(input: {
         systemInstruction: { parts: [{ text: input.systemInstruction }] },
         contents: [{ role: 'user', parts: [{ text: input.userPrompt }] }],
         generationConfig,
+        ...(isGemini4Model(input.model) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
       }),
       signal: input.signal,
     },
@@ -457,23 +458,24 @@ export async function reportTaskCompletionToChat(
   }
 
   if (!reply && parsedLinks.length === 0 && geminiKey) {
-    const resolved = resolveEdgeGeminiModel(standardAgentModel(), standardAgentModel());
+    const fallbackModel = resolveEdgeGeminiModel(standardAgentModel(), standardAgentModel()).model;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SYNTHESIS_TIMEOUT_MS);
     try {
       let res = await callGeminiCompletion({
         apiKey: geminiKey,
-        model: resolved.model,
+        model: LIGHT_UTILITY_MODEL,
         thinkingLevel: 'low',
         systemInstruction,
         userPrompt,
         signal: controller.signal,
         fetchImpl: doFetch,
       });
-      if (!res.ok && resolved.model !== LIGHT_UTILITY_MODEL && (res.status === 400 || res.status === 404)) {
+      if (!res.ok && fallbackModel !== LIGHT_UTILITY_MODEL && (res.status === 400 || res.status === 404)) {
         res = await callGeminiCompletion({
           apiKey: geminiKey,
-          model: LIGHT_UTILITY_MODEL,
+          model: fallbackModel,
+          thinkingLevel: 'low',
           systemInstruction,
           userPrompt,
           signal: controller.signal,

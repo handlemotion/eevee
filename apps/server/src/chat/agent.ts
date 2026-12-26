@@ -58,14 +58,17 @@ import {
   DEFAULT_EDGE_CHAT_MODEL,
   FALLBACK_EDGE_CHAT_MODEL,
   isNoReplySentinel,
+  LIGHT_UTILITY_MODEL,
   standardAgentModel,
 } from './constants.js';
 import {
   HAND_OVER_TOOL,
   isLightReplyGood,
+  isWarmStandardRoute,
   LIGHT_TURN_TOOLS,
   rememberWarmRoute,
   routeChatTurnWithDecision,
+  type WarmRoute,
 } from './decision-router.js';
 import { logLlmUsage, type LlmUsageMetrics } from '../telemetry/llm-usage.js';
 import {
@@ -345,15 +348,33 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
             .fetch('https://text-session/proactive/context')
             .then((res) =>
               res.ok
-                ? (res.json() as Promise<{ watches?: ProactiveWatchRecord[]; recentAlerts?: ProactiveAlertRecord[] }>)
-                : { watches: [], recentAlerts: [] },
+                ? (res.json() as Promise<{
+                    watches?: ProactiveWatchRecord[];
+                    recentAlerts?: ProactiveAlertRecord[];
+                    warmRoute?: WarmRoute;
+                  }>)
+                : ({ watches: [], recentAlerts: [] } as {
+                    watches?: ProactiveWatchRecord[];
+                    recentAlerts?: ProactiveAlertRecord[];
+                    warmRoute?: WarmRoute;
+                  }),
             )
-            .catch(() => ({ watches: [], recentAlerts: [] })),
-          new Promise<{ watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[] }>((resolve) =>
-            setTimeout(() => resolve({ watches: [], recentAlerts: [] }), 250),
+            .catch(
+              () =>
+                ({ watches: [], recentAlerts: [] }) as {
+                  watches?: ProactiveWatchRecord[];
+                  recentAlerts?: ProactiveAlertRecord[];
+                  warmRoute?: WarmRoute;
+                },
+            ),
+          new Promise<{ watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[]; warmRoute?: WarmRoute }>(
+            (resolve) => setTimeout(() => resolve({ watches: [], recentAlerts: [] }), 250),
           ),
         ])
-      : Promise.resolve({ watches: [] as ProactiveWatchRecord[], recentAlerts: [] as ProactiveAlertRecord[] }),
+      : Promise.resolve({
+          watches: [] as ProactiveWatchRecord[],
+          recentAlerts: [] as ProactiveAlertRecord[],
+        } as { watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[]; warmRoute?: WarmRoute }),
     (input.enableDecisionRouting ?? input.fetchImpl === undefined)
       ? routeChatTurnWithDecision({
           ...(apiKey ? { apiKey } : {}),
@@ -373,6 +394,19 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   ]);
   let model = routeDecision.model;
   let thinkingLevel = routeDecision.thinkingLevel;
+  // Hydrate warm Helium route from TextSession DO so implicit cache warmth survives Worker isolate hops.
+  if (proactiveCtx.warmRoute) {
+    rememberWarmRoute(userId, proactiveCtx.warmRoute.model, proactiveCtx.warmRoute.thinkingLevel, proactiveCtx.warmRoute.at);
+    if (
+      routeDecision.tier === 'standard' &&
+      routeDecision.source === 'decision_model' &&
+      isWarmStandardRoute(proactiveCtx.warmRoute) &&
+      (model !== proactiveCtx.warmRoute.model || thinkingLevel === 'low')
+    ) {
+      model = proactiveCtx.warmRoute.model;
+      thinkingLevel = proactiveCtx.warmRoute.thinkingLevel;
+    }
+  }
 
   const {
     mcpToolset,
@@ -980,8 +1014,9 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           searchQueries.push(query);
         }
         return runEdgeWebSearch(apiKey, query, {
-          model: standardAgentModel(),
+          model: LIGHT_UTILITY_MODEL,
           thinkingLevel: 'low',
+          fallbackModel: standardAgentModel(),
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         });
       }
@@ -1442,7 +1477,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         return executePlacesTool(env, userId, name, args, {
           location,
           ...(apiKey ? { geminiApiKey: apiKey } : {}),
-          model: standardAgentModel(),
+          model: LIGHT_UTILITY_MODEL,
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         });
       }
@@ -1698,7 +1733,21 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         // Complex turns may think for as long as the turn allows.
         ...(routeDecision.tier === 'complex' ? {} : { answerByMs: ANSWER_BY_MS }),
       });
-      if (result.ok) rememberWarmRoute(userId, result.modelUsed, thinkingLevel);
+      if (result.ok) {
+        const now = Date.now();
+        rememberWarmRoute(userId, result.modelUsed, thinkingLevel, now);
+        if (env.TEXT_SESSIONS && input.waitUntil) {
+          input.waitUntil(
+            env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`))
+              .fetch('https://text-session/chat/warm-route', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ model: result.modelUsed, thinkingLevel, at: now }),
+              })
+              .catch(() => {}),
+          );
+        }
+      }
     }
     flushStreamCleaner();
     if (result.usage) {

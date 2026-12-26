@@ -632,3 +632,210 @@ test('runProactiveCheck filters out noisy deltas per-item using Decision 2 befor
   assert.match(stage1Prompt, /UA123 delayed/);
   assert.doesNotMatch(stage1Prompt, /50% off socks/, 'Noisy delta must be stripped before Stage 1 sees it');
 });
+
+test('runProactiveCheck skips Stage 1 generative triage when Decision 2 returns structured delta decisions', async () => {
+  const storage = createInMemoryProactiveStorage();
+  const now = Date.parse('2026-12-22T18:00:00Z'); // noon CDMX, outside pulse windows
+  let generateJsonCalls = 0;
+  let stage2Prompt = '';
+  let sentDecisionQuestions: string[] = [];
+
+  const gmailTool = {
+    name: 'gmail_list',
+    qualifiedName: 'mcp_gmail_list',
+    originalName: 'gmail_list',
+    description: 'List recent emails',
+    inputSchema: { type: 'object', properties: {} },
+    readOnlyHint: true,
+    destructiveHint: false,
+    enabled: true,
+  };
+
+  const mockFetch: typeof fetch = async (url, init) => {
+    const u = String(url);
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    if (u.endsWith('/decisions')) {
+      sentDecisionQuestions = Object.keys((body.questions as Record<string, unknown>) ?? {});
+      return Response.json({
+        answers: {
+          worth_notifying: { noul: 0.91, confidence: 0.95 },
+          delta_0: { noul: 0.03 },
+          delta_0_urgency: { choice: 'fyi' },
+          delta_0_category: { choice: 'other' },
+          delta_1: { noul: 0.94 },
+          delta_1_urgency: { choice: 'critical' },
+          delta_1_category: { choice: 'travel' },
+        },
+        usageMetadata: { promptTokenCount: 380 },
+      });
+    }
+    const genCfg = (body.generationConfig as Record<string, unknown> | undefined) ?? {};
+    if (genCfg.responseMimeType === 'application/json') {
+      generateJsonCalls += 1;
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ calls: [{ toolName: 'mcp_gmail_list', args: {}, description: 'List' }] }) }] } }],
+      });
+    }
+    stage2Prompt = JSON.stringify(body.contents ?? '');
+    return Response.json({
+      candidates: [{ content: { parts: [{ text: 'Heads up, UA123 is delayed 2 hours.' }] } }],
+      usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 10 },
+    });
+  };
+
+  const adapter = new GeminiProactiveAdapter({ apiKey: 'test-key', fetchImpl: mockFetch });
+  const sources = [{ id: 'conn-gmail', name: 'Gmail', enabledTools: [gmailTool], readOnlyTools: [gmailTool] }];
+  let pollCount = 0;
+  const callMcpTool = async () => {
+    pollCount += 1;
+    return {
+      result: {
+        items:
+          pollCount === 1
+            ? [{ id: 'msg-0', subject: 'Baseline email' }]
+            : [
+                { id: 'msg-0', subject: 'Baseline email' },
+                { id: 'msg-1', subject: 'Promo: 50% off socks' },
+                { id: 'msg-2', subject: 'United Flight UA123 delayed 2 hours' },
+              ],
+      },
+    };
+  };
+
+  await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool,
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Current local time: Friday 12:30 PM',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    force: true,
+    now: now - 60_000,
+  });
+
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool,
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Current local time: Friday 12:31 PM',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    force: true,
+    now,
+  });
+
+  assert.equal(generateJsonCalls, 1, 'Only initial source planning should call generateJson; Stage 1 triage must be skipped');
+  assert.equal(summary.triaged, false);
+  assert.equal(summary.candidates, 1);
+  assert.equal(summary.sent, 1);
+  assert.ok(sentDecisionQuestions.includes('delta_1_urgency'));
+  assert.ok(sentDecisionQuestions.includes('delta_1_category'));
+  assert.match(stage2Prompt, /\[critical\]/);
+  assert.match(stage2Prompt, /UA123 delayed/);
+});
+
+test('ambient pulse uses light gather + Decision 2 judgePulse to stay silent on routine days', async () => {
+  const storage = createInMemoryProactiveStorage();
+  const morningUtc = Date.parse('2026-12-22T14:30:00Z'); // 8:30 AM Mexico City
+  const models: string[] = [];
+  let decisionCalls = 0;
+
+  const calTool = {
+    name: 'cal_list',
+    qualifiedName: 'mcp_cal_list',
+    originalName: 'cal_list',
+    description: 'List events',
+    inputSchema: { type: 'object', properties: {} },
+    readOnlyHint: true,
+    destructiveHint: false,
+    enabled: true,
+  };
+  const { computeToolsHash } = await import('../src/proactive/mcp-generic.js');
+  storage.saveSourcePlan({
+    connectionId: 'conn-cal',
+    serverName: 'Calendar',
+    toolsHash: await computeToolsHash([calTool]),
+    enabled: true,
+    calls: [],
+    failureCount: 0,
+    backoffUntil: null,
+    updatedAt: morningUtc,
+  });
+
+  const mockFetch: typeof fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/decisions')) {
+      decisionCalls += 1;
+      return Response.json({
+        answers: {
+          worth_notifying: { noul: 0.08 },
+          looked_there: { noul: 0.95 },
+        },
+        usageMetadata: { promptTokenCount: 150 },
+      });
+    }
+    const model = /models\/([^:]+):/.exec(u)![1]!;
+    models.push(model);
+    if (models.length === 1) {
+      return Response.json({
+        candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'mcp_cal_list', args: {} } }] } }],
+      });
+    }
+    return Response.json({
+      candidates: [{ content: { role: 'model', parts: [{ text: '[NO_REPLY]' }] } }],
+    });
+  };
+
+  const adapter = new GeminiProactiveAdapter({ apiKey: 'test-key', fetchImpl: mockFetch });
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources: [{ id: 'conn-cal', name: 'Calendar', enabledTools: [calTool], readOnlyTools: [calTool] }],
+    callMcpTool: async () => ({ result: { events: [] } }),
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Tue Dec 22 2026 8:30 AM (America/Mexico_City)',
+    timeZone: 'America/Mexico_City',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    now: morningUtc,
+  });
+
+  assert.equal(summary.ambientPulse, 'morning');
+  assert.equal(summary.gatedSilent, true);
+  assert.equal(summary.sent, 0);
+  assert.equal(decisionCalls, 1);
+  assert.deepEqual(models, ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
+});
+
+test('runEdgeWebSearch defaults to flash-lite and disables cache writes on Gemini 4 models', async () => {
+  const seen: Array<{ url: string; cacheControl?: unknown }> = [];
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    seen.push({ url: String(url), cacheControl: body.cacheControl });
+    return Response.json({
+      candidates: [{ content: { parts: [{ text: '22C and sunny.' }] } }],
+    });
+  };
+  const { runEdgeWebSearch, clearEdgeWebSearchCache } = await import('../src/chat/edge-chat.js');
+  clearEdgeWebSearchCache();
+  await runEdgeWebSearch('test-key', 'weather in cdmx', { fetchImpl, bypassCache: true });
+  await runEdgeWebSearch('test-key', 'weather in nyc', { model: 'gemini-helium', fetchImpl, bypassCache: true });
+
+  assert.match(seen[0]!.url, /gemini-3\.5-flash-lite:generateContent/);
+  assert.equal(seen[0]!.cacheControl, undefined);
+  assert.match(seen[1]!.url, /gemini-helium:generateContent/);
+  assert.deepEqual(seen[1]!.cacheControl, { mode: 'OFF' });
+});
