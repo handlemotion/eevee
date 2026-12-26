@@ -70,7 +70,7 @@ function MarkdownPreview({ body, loading }: { body: string; loading: boolean }) 
         overflow: 'hidden',
         borderRadius: MARKDOWN_CARD.previewRadius,
         borderCurve: 'continuous',
-        backgroundColor: colors.eeveeBubble,
+        backgroundColor: colors.surfaceMuted,
       }}
     >
       <View
@@ -87,7 +87,7 @@ function MarkdownPreview({ body, loading }: { body: string; loading: boolean }) 
             right: 0,
             bottom: 0,
             height: MARKDOWN_CARD.fadeHeight,
-            experimental_backgroundImage: `linear-gradient(to bottom, ${colors.eeveeBubble}00, ${colors.eeveeBubble} 90%)`,
+            experimental_backgroundImage: `linear-gradient(to bottom, ${colors.surfaceMuted}00, ${colors.surfaceMuted} 90%)`,
           }}
         />
       ) : null}
@@ -185,7 +185,7 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
     borderWidth: 1,
     borderColor: colors.cardBorder,
     // The iPhone's stand-in for the web's hover fill. The page stays white on top of it.
-    backgroundColor: pressed ? (scheme === 'dark' ? 'rgba(255,255,255,0.025)' : '#fafafa') : colors.bg,
+    backgroundColor: pressed ? (scheme === 'dark' ? '#2c2c31' : '#fafafa') : colors.cardBg,
     overflow: 'hidden',
   } as const;
 

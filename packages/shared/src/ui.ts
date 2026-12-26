@@ -7,8 +7,8 @@
  */
 
 const dark = {
-  bg: '#232327',
-  cardBg: '#252526',
+  bg: '#1c1c1f',
+  cardBg: '#252529',
   cardBorder: 'rgba(255,255,255,0.08)',
   rowDivider: 'rgba(255,255,255,0.075)',
   rowPressed: 'rgba(255,255,255,0.055)',
@@ -17,21 +17,24 @@ const dark = {
   btnProminent: 'rgba(255,255,255,0.18)',
   inputBg: 'rgba(255,255,255,0.08)',
   surfaceElevated: '#2c2c2e',
-  backdropBg: 'rgba(28,28,32,0.76)',
+  surfaceMuted: '#2e2e33',
+  backdropBg: 'rgba(22,22,26,0.78)',
   text: 'rgba(255,255,255,0.92)',
   ink: '#ffffff',
   muted: 'rgba(255,255,255,0.55)',
   tertiary: 'rgba(255,255,255,0.3)',
-  replyLine: '#48484d',
+  replyLine: '#45454b',
   ok: '#30d158',
   warn: '#ff9f0a',
   err: '#ff453a',
-  composerBorder: 'rgba(255,255,255,0.09)',
-  userBubble: '#0a84ff',
-  userBubbleText: '#ffffff',
-  eeveeBubble: '#2d2d32',
+  composerBg: '#2a2a2f',
+  composerBorder: 'rgba(255,255,255,0.08)',
+  userBubble: '#ededf0',
+  userBubbleText: '#141416',
+  eeveeBubble: '#2c2c31',
   eeveeBubbleText: 'rgba(255,255,255,0.92)',
   errorBubble: 'rgba(255,69,58,0.14)',
+  receiptRead: 'rgba(255,255,255,0.78)',
   sendBg: '#f4f4f5',
   sendFg: '#141416',
   sendDisabledFg: 'rgba(255,255,255,0.42)',
@@ -44,7 +47,7 @@ const dark = {
 export type UiColors = typeof dark;
 
 const light: UiColors = {
-  bg: '#ffffff',
+  bg: '#fafafa',
   cardBg: '#ffffff',
   cardBorder: 'rgba(0,0,0,0.075)',
   rowDivider: 'rgba(0,0,0,0.07)',
@@ -54,7 +57,8 @@ const light: UiColors = {
   btnProminent: 'rgba(0,0,0,0.11)',
   inputBg: 'rgba(0,0,0,0.055)',
   surfaceElevated: '#ffffff',
-  backdropBg: 'rgba(255,255,255,0.78)',
+  surfaceMuted: '#f0f0f2',
+  backdropBg: 'rgba(250,250,250,0.82)',
   text: 'rgba(0,0,0,0.88)',
   ink: '#000000',
   muted: 'rgba(0,0,0,0.52)',
@@ -63,15 +67,17 @@ const light: UiColors = {
   ok: '#28a745',
   warn: '#d97706',
   err: '#d70015',
-  composerBorder: 'rgba(0,0,0,0.09)',
-  userBubble: '#0a84ff',
+  composerBg: '#f0f0f2',
+  composerBorder: 'rgba(0,0,0,0.08)',
+  userBubble: '#171717',
   userBubbleText: '#ffffff',
-  eeveeBubble: '#f2f2f4',
+  eeveeBubble: '#f0f0f2',
   eeveeBubbleText: '#141416',
   errorBubble: '#fff0f0',
-  sendBg: '#1c1c1e',
+  receiptRead: 'rgba(0,0,0,0.72)',
+  sendBg: '#171717',
   sendFg: '#ffffff',
-  sendDisabledFg: '#717177',
+  sendDisabledFg: 'rgba(255,255,255,0.85)',
   link: '#2f5fd6',
   authBg: '#ffffff',
   authFieldBg: '#ffffff',
@@ -93,7 +99,7 @@ export const MESSAGE_TYPOGRAPHY = {
 } as const;
 
 /** `minWidth` keeps a word like "hi" a pill instead of a circle; its text is centered. */
-export const MESSAGE_BUBBLE = { paddingX: 16, paddingY: 14, borderRadius: 24, minWidth: 58 } as const;
+export const MESSAGE_BUBBLE = { paddingX: 14, paddingY: 10, borderRadius: 18, minWidth: 50 } as const;
 
 /** Cards fill the chat's width on phones, up to this. Desktop caps them at 380 (`CHAT_CARD_WIDTH_CLASS`). */
 export const CHAT_CARD_PHONE_MAX_WIDTH = 440;
@@ -232,13 +238,13 @@ export function menuPosition(input: {
  */
 export const REPLY_THREAD = {
   strokeWidth: 2,
-  cornerRadius: 18,
-  edgeInset: 22,
+  cornerRadius: 16,
+  edgeInset: 18,
   gap: 16,
   endGap: 6,
   /** With less space than this beside a card or album, the line goes straight down onto it instead. */
   minElbowRoom: 36,
-  quote: { paddingX: 14, paddingY: 9, borderRadius: 20 },
+  quote: { paddingX: 12, paddingY: 8, borderRadius: 16 },
   swipeThreshold: 52,
   swipeMax: 72,
 } as const;
@@ -253,8 +259,8 @@ export const TYPING_DOTS = {
   staggerMs: 150,
 } as const;
 
-/** "Sent" and "Read" under the newest message, with their checks. Sent rolls up and out as Read rolls in from below. */
-export const RECEIPT = { fontSize: 12, height: 16, icon: 16, gap: 3, marginTop: 8, endInset: 6, swapMs: 320, shift: 8 } as const;
+/** "Sent · 9:15 AM" and "Read · 9:15 AM" under the newest message, icon on the left. Sent rolls up and out as Read rolls in from below. */
+export const RECEIPT = { fontSize: 12, height: 16, icon: 15, gap: 4, marginTop: 8, endInset: 8, swapMs: 320, shift: 8 } as const;
 
 /** The empty composer. Eevee is someone you message, not a prompt box. */
 export const COMPOSER_PLACEHOLDER = 'Message Eevee';
@@ -270,7 +276,7 @@ export const VOICE_CALL_UI = {
   floatingSize: { phone: 68, desktop: 64 },
   expandedSize: { phone: 164, desktop: 184 },
   floatingGap: { phone: 16, desktop: 18 },
-  endButtonSize: { phone: 56, desktop: 48, mobileWeb: 52 },
+  endButtonSize: { phone: 44, desktop: 44, mobileWeb: 44 },
   composerGap: 8,
   /** Drag progress threshold (fraction of travel) to commit expand or collapse without a flick. */
   commitProgress: 0.32,

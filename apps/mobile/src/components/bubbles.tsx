@@ -168,7 +168,7 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
           <McpConnectCard request={item.request} />
         )}
 
-        {row.receipt ? <MessageReceipt phase={row.receipt} /> : null}
+        {row.receipt ? <MessageReceipt phase={row.receipt} at={item.at} /> : null}
 
         {row.threadCount > 0 && openExistingThread ? (
           <ReplyCountLink count={row.threadCount} side={side} onPress={openExistingThread} />
@@ -200,7 +200,7 @@ export function MessageBubble({
   whole?: boolean;
   onLongPress?: () => void;
 }) {
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme();
   const mine = entry.kind === 'user';
   const color = mine ? colors.userBubbleText : colors.eeveeBubbleText;
   const parts = mine || whole || entry.streaming ? [entry.text] : splitChatBubbles(entry.text);
@@ -218,7 +218,13 @@ export function MessageBubble({
       <RichText
         blocks={parseChatText(text)}
         style={{ ...bubbleText, color }}
-        {...(mine ? { linkColor: color, leadColor: color, markerColor: 'rgba(255,255,255,0.78)' } : {})}
+        {...(mine
+          ? {
+              linkColor: color,
+              leadColor: color,
+              markerColor: scheme === 'dark' ? 'rgba(0,0,0,0.52)' : 'rgba(255,255,255,0.72)',
+            }
+          : {})}
         // Always set: without it the text becomes selectable, which fights with the hold.
         onLongPress={onLongPress ?? noop}
       />
@@ -415,7 +421,15 @@ export function TypingBubble() {
       accessibilityLabel="Eevee is typing"
       style={[
         bubble,
-        { alignSelf: 'flex-start', justifyContent: 'center', height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2, flexDirection: 'row', alignItems: 'center', gap: TYPING_DOTS.gap, backgroundColor: colors.eeveeBubble },
+        {
+          alignSelf: 'flex-start',
+          justifyContent: 'center',
+          height: MESSAGE_TEXT.phone.lineHeight + MESSAGE_BUBBLE.paddingY * 2,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: TYPING_DOTS.gap,
+          backgroundColor: colors.eeveeBubble,
+        },
       ]}
     >
       {[0, 1, 2].map((i) => (

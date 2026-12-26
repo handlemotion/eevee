@@ -13,7 +13,6 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { GlassSurface } from '@/components/glass';
 import { CallIcon } from '@/components/icons';
 import { Orb } from '@/components/orb';
 import { PressableScale } from '@/components/pressable-scale';
@@ -76,13 +75,11 @@ export function EndCallButton({ onEnd }: { onEnd: () => void }) {
         }}
         hitSlop={4}
         accessibilityLabel="End call"
-        style={circle}
+        style={[circle, { backgroundColor: colors.dangerBg }]}
       >
-        <GlassSurface interactive tintColor={colors.dangerBg} fallbackBg={colors.dangerBg} style={circle}>
-          <View style={{ transform: [{ rotate: '135deg' }] }}>
-            <CallIcon size={22} color="#fff" />
-          </View>
-        </GlassSurface>
+        <View style={{ transform: [{ rotate: '135deg' }] }}>
+          <CallIcon size={20} color="#fff" />
+        </View>
       </PressableScale>
     </Animated.View>
   );

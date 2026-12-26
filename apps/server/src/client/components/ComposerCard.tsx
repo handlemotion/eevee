@@ -1,6 +1,6 @@
 import { IconCrossSmall } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconCrossSmall';
 import { COMPOSER_PLACEHOLDER, type ReplyTo } from '@eevee/shared';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { ChatAttachment } from '../api.js';
 import { readChatImages } from '../lib/chat-images.js';
 import { ImageLightbox, ImageTrigger, type LightboxImage } from './ImageLightbox.js';
@@ -21,11 +21,13 @@ export interface ComposerCardProps {
   onEscape?: () => void;
   autoFocus?: boolean;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  /** Extra round action button sitting beside Send (e.g. red hang-up during a call). */
+  trailing?: ReactNode;
 }
 
 /**
- * Single-row concentric pill composer:
- *   [ + ]  Message Eevee                           [  ↑  ]
+ * Split pill composer:
+ *   ( + )  [ Message Eevee                       ]  ( ↑ )  [optional trailing]
  */
 export function ComposerCard({
   value,
@@ -41,11 +43,10 @@ export function ComposerCard({
   onEscape,
   autoFocus = true,
   inputRef: externalRef,
+  trailing,
 }: ComposerCardProps) {
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalRef ?? internalRef;
-
-  const [focused, setFocused] = useState(false);
 
   const hasPayload = value.trim().length > 0 || attachments.length > 0;
   const lightboxImages = useMemo<LightboxImage[]>(
@@ -62,7 +63,7 @@ export function ComposerCard({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 32), 128)}px`;
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 44), 132)}px`;
   }, [value, textareaRef]);
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -76,20 +77,41 @@ export function ComposerCard({
   };
 
   return (
-    <div className="flex flex-col">
+    <div data-floating-hit="true" className="flex items-end gap-2">
+      <button
+        type="button"
+        onClick={onPickImages}
+        title="Attach image"
+        aria-label="Attach image"
+        className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--composer-bg)] text-[var(--ink)] transition-[background-color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--composer-bg),var(--ink)_6%)] active:scale-[0.96]"
+      >
+        <svg
+          width="19"
+          height="19"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+      </button>
+
       <div
-        data-floating-hit="true"
         onMouseDown={(event) => {
           if ((event.target as HTMLElement).closest('button, textarea') === null) {
             event.preventDefault();
             textareaRef.current?.focus();
           }
         }}
-        style={focused ? { borderColor: 'var(--composer-border-focus)' } : undefined}
-        className="relative flex cursor-text flex-col gap-1.5 rounded-[18px] border border-[var(--composer-border)] bg-[var(--composer-bg)] p-[7px] transition-colors duration-150"
+        className="relative flex min-h-11 min-w-0 flex-1 cursor-text flex-col justify-center rounded-[22px] bg-[var(--composer-bg)] transition-colors duration-150"
       >
         {replyTo ? (
-          <div className="flex items-start gap-1 rounded-[11px] bg-[var(--input-bg)] pl-3">
+          <div className="mx-1.5 mt-1.5 flex items-start gap-1 rounded-[16px] bg-[var(--input-bg)] pl-3">
             <ReplyQuote replyTo={replyTo} className="flex-1 py-2" />
             <button
               type="button"
@@ -103,7 +125,7 @@ export function ComposerCard({
         ) : null}
         {attachments.length > 0 ? (
           <ImageLightbox images={lightboxImages} label="Attached images">
-            <div className="flex flex-wrap gap-2 px-1.5 pt-1.5 pb-0.5" data-testid="composer-attachments">
+            <div className="flex flex-wrap gap-2 px-3 pt-2.5 pb-0.5" data-testid="composer-attachments">
               {attachments.map((att, index) => (
                 <div key={att.id} className="group/att relative size-16 shrink-0">
                   <ImageTrigger
@@ -135,80 +157,55 @@ export function ComposerCard({
           </ImageLightbox>
         ) : null}
 
-        <div className="flex items-end gap-1">
-            <button
-              type="button"
-              onClick={onPickImages}
-              title="Attach image"
-              aria-label="Attach image"
-              className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-[var(--muted)] transition-colors hover:bg-[var(--row-hover)] hover:text-[var(--text)] active:scale-[0.96] sm:h-8 sm:w-8"
-            >
-              <svg
-                width="17"
-                height="17"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-            </button>
-
-            <textarea
-              ref={textareaRef}
-              autoFocus={autoFocus}
-              rows={1}
-              value={value}
-              onChange={(e) => onChange(e.target.value)}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              onPaste={handlePaste}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  if (hasPayload) onSubmit();
-                  return;
-                }
-                if (event.key === 'Escape' && onEscape) {
-                  event.preventDefault();
-                  onEscape();
-                }
-              }}
-              placeholder={placeholder}
-              aria-label={placeholder}
-              className="min-h-[36px] max-h-[128px] flex-1 cursor-text resize-none overflow-y-auto border-0 bg-transparent px-1 py-[7px] text-[15px] leading-[22px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none sm:min-h-[32px] sm:py-[6px] sm:leading-[20px]"
-            />
-
-            <button
-              type="button"
-              onClick={onSubmit}
-              disabled={!hasPayload}
-              title="Send"
-              aria-label="Send"
-              className="ml-0.5 inline-flex h-9 min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] px-2.5 text-[var(--send-fg)] transition-[background-color,color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:bg-[var(--send-disabled-bg)] disabled:text-[var(--send-disabled-fg)] sm:h-8 sm:min-w-[41px]"
-            >
-              <svg
-                width="17"
-                height="17"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <line x1="12" y1="19" x2="12" y2="5" />
-                <polyline points="6 11 12 5 18 11" />
-              </svg>
-            </button>
-          </div>
+        <textarea
+          ref={textareaRef}
+          autoFocus={autoFocus}
+          rows={1}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onPaste={handlePaste}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault();
+              if (hasPayload) onSubmit();
+              return;
+            }
+            if (event.key === 'Escape' && onEscape) {
+              event.preventDefault();
+              onEscape();
+            }
+          }}
+          placeholder={placeholder}
+          aria-label={placeholder}
+          className="block min-h-[44px] max-h-[132px] w-full cursor-text resize-none overflow-y-auto border-0 bg-transparent px-4 py-[11px] text-[15px] leading-[22px] tracking-normal text-[var(--ink)] placeholder:text-[var(--muted)] outline-none"
+        />
       </div>
+
+      <button
+        type="button"
+        onClick={onSubmit}
+        disabled={!hasPayload}
+        title="Send"
+        aria-label="Send"
+        className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--send-bg)] text-[var(--send-fg)] transition-[background-color,color,transform] duration-150 hover:enabled:bg-[var(--send-hover)] active:enabled:scale-[0.96] disabled:cursor-default disabled:bg-[var(--send-disabled-bg)] disabled:text-[var(--send-disabled-fg)]"
+      >
+        <svg
+          width="19"
+          height="19"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <line x1="12" y1="19" x2="12" y2="5" />
+          <polyline points="6 11 12 5 18 11" />
+        </svg>
+      </button>
+
+      {trailing}
     </div>
   );
 }
