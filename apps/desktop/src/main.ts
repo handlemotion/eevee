@@ -151,6 +151,7 @@ const CHAT_APP_WIDTH = 1200;
 const CHAT_APP_HEIGHT = 800;
 const CHAT_APP_MIN_WIDTH = 900;
 const CHAT_APP_MIN_HEIGHT = 600;
+const CHAT_APP_SCREEN_FRACTION = 0.85;
 const GLOBAL_SHORTCUT = process.env.EEVEE_CALL_SHORTCUT?.trim() || 'CommandOrControl+Shift+G';
 const SHORTCUT_LABEL =
   GLOBAL_SHORTCUT === 'CommandOrControl+Shift+G'
@@ -321,8 +322,14 @@ function positionChatAppWindow(win: BrowserWindow): void {
   chatWindowPositioned = true;
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const workArea = display.workArea;
-  const width = Math.min(CHAT_APP_WIDTH, Math.max(CHAT_APP_MIN_WIDTH, workArea.width - 80));
-  const height = Math.min(CHAT_APP_HEIGHT, Math.max(CHAT_APP_MIN_HEIGHT, workArea.height - 80));
+  const width = Math.min(
+    workArea.width,
+    Math.max(CHAT_APP_MIN_WIDTH, Math.round(workArea.width * CHAT_APP_SCREEN_FRACTION)),
+  );
+  const height = Math.min(
+    workArea.height,
+    Math.max(CHAT_APP_MIN_HEIGHT, Math.round(workArea.height * CHAT_APP_SCREEN_FRACTION)),
+  );
   const x = Math.round(workArea.x + (workArea.width - width) / 2);
   const y = Math.round(workArea.y + (workArea.height - height) / 2);
   win.setBounds({ x, y, width, height }, false);
