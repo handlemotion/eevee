@@ -85,7 +85,7 @@ export function RichText({
                 {block.items.map((item, n) => (
                   <View key={n} style={{ flexDirection: 'row', gap: 8 }}>
                     <Text style={[style, { color: marker }]}>{block.ordered ? `${n + 1}.` : '•'}</Text>
-                    <Text selectable={selectable} onLongPress={onLongPress} suppressHighlighting style={[style, { flex: 1 }]}>
+                    <Text selectable={selectable} onLongPress={onLongPress} suppressHighlighting style={[style, { flexShrink: 1 }]}>
                       <Spans spans={item} link={link} leadColor={lead} />
                     </Text>
                   </View>

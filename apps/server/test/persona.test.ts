@@ -12,13 +12,22 @@ test('short paragraphs become separate bubbles', () => {
 
 test('lists, code, long paragraphs and long answers stay in one bubble', () => {
   for (const text of [
-    'two options:\n\n- a: cheap\n- b: nice\n\ni would get b',
     'run this\n\n```sh\nls\n\npwd\n```',
     `short\n\n${'long '.repeat(80).trim()}`,
-    'a\n\nb\n\nc\n\nd',
+    'a\n\nb\n\nc\n\nd\n\ne',
+    'two options:\n\n- a: cheap\n- b: nice',
   ]) {
     assert.deepEqual(splitChatBubbles(text), [text]);
   }
+});
+
+test('a list gets its own bubble, together with its intro', () => {
+  assert.deepEqual(splitChatBubbles('all good\n\nhere is the setup:\n\n- board: ESP32\n\n- amp: MAX98357A\n\naround $600 all in'), [
+    'all good',
+    'here is the setup:\n\n- board: ESP32\n\n- amp: MAX98357A',
+    'around $600 all in',
+  ]);
+  assert.deepEqual(splitChatBubbles('i would get b\n\n- a: cheap\n- b: nice'), ['i would get b', '- a: cheap\n- b: nice']);
 });
 
 test('canned openers and closers go, real content stays', () => {
