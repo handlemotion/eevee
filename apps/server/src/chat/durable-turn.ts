@@ -68,6 +68,7 @@ export type DurableTurnOutcome =
   | {
       ok: true;
       assistantMessage: PersistedAssistantMessage | null;
+      assistantMessages: PersistedAssistantMessage[];
       startedTasks: StartedTaskNotice[];
       inputRequests: InputRequestView[];
       mcpRequests: McpConnectRequestView[];
@@ -268,8 +269,14 @@ export async function executeDurableChatTurn(input: DurableTurnInput): Promise<D
     const links = result.links ?? [];
     const mcpRequests = result.mcpRequests ?? [];
     const clientActions = result.clientActions ?? [];
+    const rawMessages =
+      result.messages && result.messages.length > 0
+        ? result.messages.filter((m) => m.text.trim().length > 0)
+        : result.reply.trim().length > 0
+          ? [{ text: result.reply, ...(result.replyTo ? { replyTo: result.replyTo } : {}) }]
+          : [];
     const hasVisibleOutcome =
-      result.reply.trim().length > 0 ||
+      rawMessages.length > 0 ||
       links.length > 0 ||
       result.startedTasks.length > 0 ||
       result.inputRequests.length > 0 ||
@@ -291,37 +298,53 @@ export async function executeDurableChatTurn(input: DurableTurnInput): Promise<D
       }
     }
     const rawReplyAt = Date.now();
-    const replyAt = Number.isFinite(earliestCardAt) ? Math.min(rawReplyAt, earliestCardAt - 1) : rawReplyAt;
+    const messageCount = Math.max(rawMessages.length, links.length > 0 ? 1 : 0);
+    const replyAt = Number.isFinite(earliestCardAt)
+      ? Math.min(rawReplyAt, earliestCardAt - Math.max(1, messageCount))
+      : rawReplyAt;
 
-    let assistantMessage: PersistedAssistantMessage | null = null;
-    if (result.reply.trim() || links.length > 0) {
-      const meta =
-        result.replyTo || links.length > 0
-          ? {
-              ...(result.replyTo ? { replyTo: result.replyTo } : {}),
-              ...(links.length > 0 ? { links } : {}),
-            }
-          : undefined;
-      assistantMessage = {
-        id: replyId,
-        role: 'assistant',
-        text: result.reply,
-        source: 'text',
-        at: replyAt,
-        ...(meta ? { meta } : {}),
-      };
+    const assistantMessages: PersistedAssistantMessage[] = [];
+    if (rawMessages.length > 0 || links.length > 0) {
       await ensureChatMessagesTable(env.DB);
-      await env.DB.prepare(
-        `insert into chat_messages (id, user_id, role, text, source, error, meta_json, created_at)
-         values (?, ?, 'assistant', ?, 'text', null, ?, ?)
-         on conflict(id) do update set
-           text = excluded.text,
-           error = null,
-           meta_json = excluded.meta_json
-         where chat_messages.user_id = excluded.user_id`,
-      )
-        .bind(replyId, userId, result.reply.slice(0, 64_000), meta ? JSON.stringify(meta) : null, replyAt)
-        .run();
+      const toPersist =
+        rawMessages.length > 0
+          ? rawMessages
+          : [{ text: '', ...(result.replyTo ? { replyTo: result.replyTo } : {}) }];
+
+      for (let i = 0; i < toPersist.length; i += 1) {
+        const msg = toPersist[i]!;
+        const isLast = i === toPersist.length - 1;
+        const msgId = i === 0 ? replyId : `${replyId}:${i + 1}`;
+        const msgAt = replyAt + i;
+        const msgLinks = isLast && links.length > 0 ? links : undefined;
+        const meta =
+          msg.replyTo || msgLinks
+            ? {
+                ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
+                ...(msgLinks ? { links: msgLinks } : {}),
+              }
+            : undefined;
+        const persisted: PersistedAssistantMessage = {
+          id: msgId,
+          role: 'assistant',
+          text: msg.text,
+          source: 'text',
+          at: msgAt,
+          ...(meta ? { meta } : {}),
+        };
+        await env.DB.prepare(
+          `insert into chat_messages (id, user_id, role, text, source, error, meta_json, created_at)
+           values (?, ?, 'assistant', ?, 'text', null, ?, ?)
+           on conflict(id) do update set
+             text = excluded.text,
+             error = null,
+             meta_json = excluded.meta_json
+           where chat_messages.user_id = excluded.user_id`,
+        )
+          .bind(msgId, userId, msg.text.slice(0, 64_000), meta ? JSON.stringify(meta) : null, msgAt)
+          .run();
+        assistantMessages.push(persisted);
+      }
     }
 
     const chatCredits = computeChatTurnCredits({
@@ -350,12 +373,16 @@ export async function executeDurableChatTurn(input: DurableTurnInput): Promise<D
     console.info('[durable-turn] done', JSON.stringify(telemetry));
 
     const pushText =
-      result.reply.trim() ||
+      assistantMessages
+        .map((m) => m.text.trim())
+        .filter(Boolean)
+        .join('\n') ||
       (links.length > 0 ? `Sent ${links[0]!.title}` : null);
 
     return {
       ok: true,
-      assistantMessage,
+      assistantMessage: assistantMessages[0] ?? null,
+      assistantMessages,
       startedTasks: result.startedTasks,
       inputRequests: result.inputRequests,
       mcpRequests,

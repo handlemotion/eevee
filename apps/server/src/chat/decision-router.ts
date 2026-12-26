@@ -40,6 +40,7 @@ export const LIGHT_TURN_TOOLS: ReadonlySet<string> = new Set([
   'lookup_person',
   'list_check_ins',
   'reply_to_message',
+  'send_message',
   'tv_control',
   'set_clipboard',
 ]);

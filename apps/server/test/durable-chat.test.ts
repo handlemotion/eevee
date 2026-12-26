@@ -146,6 +146,67 @@ test('executeDurableChatTurn loads history from D1, persists Eevee reply to D1, 
   });
 });
 
+test('executeDurableChatTurn persists each message from send_message as its own chat_messages row', async () => {
+  const { db, raw } = createFakeD1();
+  const env = { DB: db, GEMINI_API_KEY: 'test-key' } as unknown as Env;
+
+  raw
+    .prepare(
+      `insert into chat_messages (id, user_id, role, text, source, error, meta_json, created_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run('u1', 'user-1', 'user', 'we finally shipped the redesign!!', 'text', null, null, 1_000);
+
+  const outcome = await executeDurableChatTurn({
+    env,
+    userId: 'user-1',
+    userMessageId: 'u1',
+    replyId: 'a1',
+    resolveApiKeyImpl: async () => 'test-key',
+    runChatTurnImpl: async () => ({
+      ok: true,
+      reply: "how's it holding up out there so far",
+      messages: [
+        { text: 'huge, congrats' },
+        { text: "how's it holding up out there so far" },
+      ],
+      links: [{ id: 'link-1', url: 'https://example.com', title: 'Example' }],
+      modelUsed: 'gemini-helium',
+      thinkingLevel: 'low',
+      searchQueries: [],
+      startedTasks: [],
+      inputRequests: [],
+      mcpRequests: [],
+      roundsUsed: 2,
+      toolCallsUsed: 1,
+    }),
+  });
+
+  assert.equal(outcome.ok, true);
+  if (outcome.ok) {
+    assert.equal(outcome.assistantMessages.length, 2);
+    assert.equal(outcome.assistantMessages[0]?.id, 'a1');
+    assert.equal(outcome.assistantMessages[0]?.text, 'huge, congrats');
+    assert.equal(outcome.assistantMessages[0]?.meta, undefined);
+    assert.equal(outcome.assistantMessages[1]?.id, 'a1:2');
+    assert.equal(outcome.assistantMessages[1]?.text, "how's it holding up out there so far");
+    assert.equal(outcome.assistantMessages[1]?.meta?.links?.[0]?.url, 'https://example.com');
+    assert.equal(outcome.assistantMessages[1]!.at, outcome.assistantMessages[0]!.at + 1);
+    assert.equal(outcome.pushText, "huge, congrats\nhow's it holding up out there so far");
+  }
+
+  const rows = raw
+    .prepare('select id, role, text from chat_messages where role = ? order by created_at asc, id asc')
+    .all('assistant') as Array<{ id: string; role: string; text: string }>;
+  assert.deepEqual(
+    rows.map((r) => ({ ...r })),
+    [
+      { id: 'a1', role: 'assistant', text: 'huge, congrats' },
+      { id: 'a1:2', role: 'assistant', text: "how's it holding up out there so far" },
+    ],
+  );
+});
+
 test('executeDurableChatTurn marks transient upstream failures retryable and never writes an error bubble to D1', async () => {
   const { db, raw } = createFakeD1();
   const env = { DB: db, GEMINI_API_KEY: 'test-key' } as unknown as Env;

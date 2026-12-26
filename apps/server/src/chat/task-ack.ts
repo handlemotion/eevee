@@ -49,6 +49,7 @@ export class TaskAckFilter {
 
   flush(taskStarted: boolean): void {
     if (taskStarted) this.held = withoutTaskAck(this.held);
+    else if (isNoReplySentinel(this.held)) this.held = '';
     this.release();
   }
 

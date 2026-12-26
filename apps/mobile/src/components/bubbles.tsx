@@ -8,7 +8,6 @@ import {
   replyOpening,
   REPLY_THREAD,
   sentMessageText,
-  splitChatBubbles,
   TIMELINE_GAP,
   toReplyTo,
   TYPING_DOTS,
@@ -187,13 +186,10 @@ const bubbleText = { fontFamily: fonts.regular, ...MESSAGE_TEXT.phone } as const
 /** A sent text message, as it looks in the chat, lifted above its menu, and inside a reply thread. */
 export function MessageBubble({
   entry,
-  whole = false,
   fromDots = false,
   onLongPress,
 }: {
   entry: UserEntry | AssistantEntry;
-  /** Keeps a reply in one bubble: a line curving in from the side stops at the widest one. */
-  whole?: boolean;
   /** It takes the place of her typing bubble and grows out of it. */
   fromDots?: boolean;
   onLongPress?: () => void;
@@ -201,51 +197,43 @@ export function MessageBubble({
   const { colors } = useTheme();
   const mine = entry.kind === 'user';
   const color = mine ? colors.userBubbleText : colors.eeveeBubbleText;
-  const parts = mine || whole || entry.streaming ? [entry.text] : splitChatBubbles(entry.text);
-  const bubbles = parts.map((text, i) => {
-    const grows = fromDots && i === 0;
-    const body = (
-      <RichText
-        blocks={parseChatText(text)}
-        style={{ ...bubbleText, color }}
-        {...(mine
-          ? {
-              linkColor: color,
-              leadColor: color,
-              markerColor: 'rgba(0,0,0,0.52)',
-            }
-          : {})}
-        // Always set: without it the text becomes selectable, which fights with the hold.
-        onLongPress={onLongPress ?? noop}
-      />
-    );
-    const shown = (
-      <Pressable
-        key={i}
-        accessible={false}
-        onLongPress={onLongPress}
-        style={[
-          bubble,
-          { flexShrink: 1, backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
-          text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
-        ]}
-      >
-        {grows ? <Animated.View entering={replyTextEnter} style={{ transformOrigin: 'top left' }}>{body}</Animated.View> : body}
-      </Pressable>
-    );
-    if (!grows) return shown;
-    return (
-      <Animated.View
-        key={i}
-        entering={growFromDots}
-        style={{ flexShrink: 1, overflow: 'hidden', borderRadius: MESSAGE_BUBBLE.borderRadius, borderCurve: 'continuous' }}
-      >
-        {shown}
-      </Animated.View>
-    );
-  });
-  if (bubbles.length === 1) return bubbles[0];
-  return <View style={{ flexShrink: 1, alignItems: 'flex-start', gap: MESSAGE_GAP.sameSender }}>{bubbles}</View>;
+  const body = (
+    <RichText
+      blocks={parseChatText(entry.text)}
+      style={{ ...bubbleText, color }}
+      {...(mine
+        ? {
+            linkColor: color,
+            leadColor: color,
+            markerColor: 'rgba(0,0,0,0.52)',
+          }
+        : {})}
+      // Always set: without it the text becomes selectable, which fights with the hold.
+      onLongPress={onLongPress ?? noop}
+    />
+  );
+  const shown = (
+    <Pressable
+      accessible={false}
+      onLongPress={onLongPress}
+      style={[
+        bubble,
+        { flexShrink: 1, backgroundColor: mine ? colors.userBubble : colors.eeveeBubble },
+        entry.text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
+      ]}
+    >
+      {fromDots ? <Animated.View entering={replyTextEnter} style={{ transformOrigin: 'top left' }}>{body}</Animated.View> : body}
+    </Pressable>
+  );
+  if (!fromDots) return shown;
+  return (
+    <Animated.View
+      entering={growFromDots}
+      style={{ flexShrink: 1, overflow: 'hidden', borderRadius: MESSAGE_BUBBLE.borderRadius, borderCurve: 'continuous' }}
+    >
+      {shown}
+    </Animated.View>
+  );
 }
 
 function noop() {}
@@ -272,7 +260,6 @@ function HoldableBubble({ entry, elbow, fromDots = false }: { entry: UserEntry |
       setLifted(true);
       holdMessage({
         entry,
-        whole: elbow,
         frame: { x, y, width, height },
         onClosed: () => {
           liftedRef.current = false;
@@ -362,7 +349,7 @@ function HoldableBubble({ entry, elbow, fromDots = false }: { entry: UserEntry |
         <Animated.View style={[{ maxWidth: '86%' }, bubbleMoveStyle]}>
           <GestureDetector gesture={longPress}>
             <View ref={ref} collapsable={false} style={{ opacity: lifted ? 0 : 1 }}>
-              <MessageBubble entry={entry} whole={elbow} fromDots={fromDots} />
+              <MessageBubble entry={entry} fromDots={fromDots} />
             </View>
           </GestureDetector>
         </Animated.View>

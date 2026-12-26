@@ -17,13 +17,11 @@ import {
   LINK_GROUP,
   linkHostOf,
   MESSAGE_BUBBLE,
-  MESSAGE_GAP,
   MESSAGE_TEXT,
   replyJoin,
   replyOpening,
   REPLY_THREAD,
   sentMessageText,
-  splitChatBubbles,
   TASK_PILL,
   taskHasScreen,
   taskStatusLine,
@@ -1181,13 +1179,8 @@ export const AssistantBubble = memo(function AssistantBubble({
   }`;
 
   const join = replyJoin({ link: replyLink, parentSide: replyParentSide, replyTo: entry.replyTo, flushTop: afterCall });
-  // A line curving in from the side stops at the widest bubble, so that reply stays in one.
-  const whole = entry.error || entry.streaming || join?.from === 'right';
-  const parts = useMemo(
-    () => (entry.text ? (whole ? [entry.text] : splitChatBubbles(entry.text)).map(renderChatText) : ['']),
-    [entry.text, whole],
-  );
-  const renderBody = (html: string) => entry.error ? (
+  const html = useMemo(() => (entry.text ? renderChatText(entry.text) : ''), [entry.text]);
+  const bubbleBody = entry.error ? (
     entry.error
   ) : typing ? (
     <TypingDots />
@@ -1227,22 +1220,14 @@ export const AssistantBubble = memo(function AssistantBubble({
 
           {hasTextBubble ? (
             <div
+              ref={bubbleRef}
               data-selectable
               {...(entry.streaming ? {} : { 'data-msg-id': entry.id })}
               {...handlers}
-              style={{ gap: MESSAGE_GAP.sameSender }}
-              className={`flex min-w-0 flex-col items-start ${cardFirst ? MESSAGE_MAX_WIDTH_CLASS : 'max-w-full'} ${canHold ? HOLDABLE_CLASS : ''}`}
+              style={MESSAGE_BUBBLE_STYLE}
+              className={`${bubbleClass} ${cardFirst ? MESSAGE_MAX_WIDTH_CLASS : 'max-w-full'} ${typing ? 'eevee-typing-in' : ''} ${canHold ? HOLDABLE_CLASS : ''}`}
             >
-              {parts.map((html, i) => (
-                <div
-                  key={i}
-                  ref={i === 0 ? bubbleRef : undefined}
-                  style={MESSAGE_BUBBLE_STYLE}
-                  className={`${bubbleClass} ${typing ? 'eevee-typing-in' : ''}`}
-                >
-                  {renderBody(html)}
-                </div>
-              ))}
+              {bubbleBody}
             </div>
           ) : null}
         </MessageWithTime>

@@ -57,6 +57,7 @@ import {
 import {
   DEFAULT_EDGE_CHAT_MODEL,
   FALLBACK_EDGE_CHAT_MODEL,
+  isNoReplySentinel,
   standardAgentModel,
 } from './constants.js';
 import {
@@ -164,9 +165,19 @@ export interface StartedTaskNotice {
   status: string;
 }
 
+export interface SentChatMessage {
+  text: string;
+  replyTo?: ReplyTo;
+}
+
 export interface UnifiedChatResult {
   ok: boolean;
   reply: string;
+  /**
+   * All assistant messages produced in this turn, in send order (any `send_message`
+   * calls followed by the final reply text, if non-empty).
+   */
+  messages?: SentChatMessage[];
   modelUsed: string;
   thinkingLevel: ThinkingLevel;
   searchQueries: string[];
@@ -741,6 +752,26 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       }),
     },
     {
+      name: 'send_message',
+      description:
+        'Send a separate chat message right now before continuing. Use this only when a reply naturally splits into 2 or 3 short texts like a friend hitting send twice (for example a quick reaction in one message and a follow-up in the next, or answering two different user messages separately). Do not call this for a normal single message, a list, or a multi-paragraph answer — just reply normally for those. After calling send_message, send your next message as your normal reply, call send_message again if needed, or reply with [NO_REPLY] if you have nothing more to say.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          text: {
+            type: 'string',
+            description: 'The short message to send.',
+          },
+          reply_to_message_id: {
+            type: 'string',
+            description:
+              'Optional ID of an earlier message to quote on this message, only when several topics are open and the user could not tell which message it answers.',
+          },
+        },
+        required: ['text'],
+      }),
+    },
+    {
       name: 'attach_links',
       description:
         'Attach 1 to 6 verified https:// links as rich Open Graph preview cards directly below your chat message. ONLY attach links that genuinely match what the user asked for (e.g. articles, docs, places, or real store/product buy pages). NEVER attach wiki, datasheet, PDF, documentation, or search-result URLs as a substitute when the user asked for a store/buy/product link or exact shipped price — call delegate_task instead so a real browser opens the store. Do NOT paste attached URLs or markdown links inline in your reply text.',
@@ -856,7 +887,43 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const inputRequests: InputRequestView[] = [];
   const mcpRequests: McpConnectRequestView[] = [];
   const attachedLinks: ChatLinkAttachment[] = [];
+  const sentMessages: SentChatMessage[] = [];
+  const MAX_SENT_MESSAGES_PER_TURN = 3;
   let selectedReplyTo: ReplyTo | undefined;
+  const resolveReplyTarget = async (messageId: string): Promise<ReplyTo | null> => {
+    const fromHistory = input.messages.find((m) => m.id === messageId);
+    if (fromHistory && fromHistory.text.trim()) {
+      return (
+        fromHistory.replyTo ??
+        toReplyTo({
+          id: messageId,
+          role: fromHistory.role === 'model' ? 'assistant' : 'user',
+          text: fromHistory.text,
+        })
+      );
+    }
+    try {
+      const row = await env.DB.prepare(
+        'select id, role, text, meta_json as metaJson from chat_messages where id = ? and user_id = ? limit 1',
+      )
+        .bind(messageId, userId)
+        .first<{ id: string; role: string; text: string; metaJson: string | null }>();
+      if (row && (row.role === 'user' || row.role === 'assistant') && row.text.trim()) {
+        let existingReplyTo: ReplyTo | undefined;
+        if (row.metaJson) {
+          try {
+            existingReplyTo = parseReplyTo((JSON.parse(row.metaJson) as { replyTo?: unknown })?.replyTo);
+          } catch {
+            // Ignore malformed meta_json
+          }
+        }
+        return existingReplyTo ?? toReplyTo({ id: row.id, role: row.role, text: row.text });
+      }
+    } catch {
+      // Non-fatal in minimal test envs
+    }
+    return null;
+  };
   const quoteMessage = (messageId: string, quote: ReplyTo) => {
     if (!replyNeedsQuote(input.messages, [messageId, quote.id])) {
       return { ok: true, quoted: false, note: 'No quote needed: your response already lands right under this message. Just answer.' };
@@ -1090,39 +1157,35 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       if (name === 'reply_to_message') {
         const messageId = typeof args.message_id === 'string' ? args.message_id.trim() : '';
         if (!messageId) return { error: 'message_id is required' };
-        const fromHistory = input.messages.find((m) => m.id === messageId);
-        if (fromHistory && fromHistory.text.trim()) {
-          return quoteMessage(
-            messageId,
-            fromHistory.replyTo ??
-              toReplyTo({
-                id: messageId,
-                role: fromHistory.role === 'model' ? 'assistant' : 'user',
-                text: fromHistory.text,
-              }),
-          );
-        }
-        try {
-          const row = await env.DB.prepare(
-            'select id, role, text, meta_json as metaJson from chat_messages where id = ? and user_id = ? limit 1',
-          )
-            .bind(messageId, userId)
-            .first<{ id: string; role: string; text: string; metaJson: string | null }>();
-          if (row && (row.role === 'user' || row.role === 'assistant') && row.text.trim()) {
-            let existingReplyTo: ReplyTo | undefined;
-            if (row.metaJson) {
-              try {
-                existingReplyTo = parseReplyTo((JSON.parse(row.metaJson) as { replyTo?: unknown })?.replyTo);
-              } catch {
-                // Ignore malformed meta_json
-              }
-            }
-            return quoteMessage(messageId, existingReplyTo ?? toReplyTo({ id: row.id, role: row.role, text: row.text }));
-          }
-        } catch {
-          // Non-fatal in minimal test envs
-        }
+        const resolved = await resolveReplyTarget(messageId);
+        if (resolved) return quoteMessage(messageId, resolved);
         return { error: `Message "${messageId}" was not found.` };
+      }
+
+      if (name === 'send_message') {
+        const rawText = typeof args.text === 'string' ? args.text : '';
+        const cleaned = dropCannedLines(stripChatMarkdown(rawText, { preserveLinks: true })).trim();
+        if (!cleaned) return { error: 'text is required' };
+        if (sentMessages.length >= MAX_SENT_MESSAGES_PER_TURN) {
+          return {
+            ok: false,
+            error: `Message limit (${MAX_SENT_MESSAGES_PER_TURN}) reached for this turn. Put anything remaining in your final reply, or reply with [NO_REPLY].`,
+          };
+        }
+        const entry: SentChatMessage = { text: cleaned };
+        sentMessages.push(entry);
+        const replyToId = typeof args.reply_to_message_id === 'string' ? args.reply_to_message_id.trim() : '';
+        if (replyToId) {
+          const resolved = await resolveReplyTarget(replyToId);
+          if (resolved && replyNeedsQuote(input.messages, [replyToId, resolved.id])) {
+            entry.replyTo = resolved;
+          }
+        }
+        return {
+          ok: true,
+          sentCount: sentMessages.length,
+          note: 'Sent as a separate message. Send your next message as your normal reply, call send_message again if needed, or reply with [NO_REPLY] if you are done.',
+        };
       }
 
       if (name === 'attach_links') {
@@ -1417,8 +1480,10 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       })
     : null;
   const emitStreamDelta = ackFilter ? (rawDelta: string) => ackFilter.push(rawDelta) : undefined;
-  const visibleReply = (raw: string) =>
-    dropCannedLines(stripChatMarkdown(startedTasks.length > 0 ? withoutTaskAck(raw) : raw, { preserveLinks: true }));
+  const visibleReply = (raw: string) => {
+    if (isNoReplySentinel(raw)) return '';
+    return dropCannedLines(stripChatMarkdown(startedTasks.length > 0 ? withoutTaskAck(raw) : raw, { preserveLinks: true }));
+  };
 
   const flushStreamCleaner = () => {
     ackFilter?.flush(startedTasks.length > 0);
@@ -1470,6 +1535,17 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     }
   };
 
+  const buildTurnMessages = (cleanReply: string): SentChatMessage[] => {
+    const out: SentChatMessage[] = [...sentMessages];
+    if (cleanReply.trim()) {
+      out.push({
+        text: cleanReply,
+        ...(selectedReplyTo ? { replyTo: selectedReplyTo } : {}),
+      });
+    }
+    return out;
+  };
+
   try {
     if (useChatGpt && input.chatgptAccessToken) {
       const cgModel = input.chatgptModel?.trim() || env.CHATGPT_MODEL?.trim() || DEFAULT_CHATGPT_MODEL;
@@ -1486,8 +1562,9 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       });
       flushStreamCleaner();
       const cleanCgReply = visibleReply(cgResult.reply);
+      const turnMessages = buildTurnMessages(cleanCgReply);
       if (cgResult.ok) {
-        schedulePostTurnTasks(cleanCgReply, cgModel);
+        schedulePostTurnTasks(turnMessages.map((m) => m.text).join('\n\n'), cgModel);
       }
       for (const q of cgResult.searchQueries) {
         if (!searchQueries.includes(q)) searchQueries.push(q);
@@ -1495,6 +1572,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       return {
         ok: cgResult.ok,
         reply: cleanCgReply,
+        ...(turnMessages.length > 0 ? { messages: turnMessages } : {}),
         modelUsed: cgResult.modelUsed,
         thinkingLevel,
         searchQueries,
@@ -1568,8 +1646,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       );
       const good =
         light.ok &&
-        !light.suppressed &&
-        light.reply.trim() !== '' &&
+        ((!light.suppressed && light.reply.trim() !== '') || sentMessages.length > 0) &&
         (done.length > 0 ||
           (await isLightReplyGood({
             apiKey,
@@ -1580,8 +1657,10 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           })));
       if (good) {
         result = light;
-        emitStreamDelta?.(light.reply);
+        if (light.reply) emitStreamDelta?.(light.reply);
       } else {
+        sentMessages.length = 0;
+        selectedReplyTo = undefined;
         // Logged on its own and left out of the turn's usage: the user does not pay for our second try.
         if (light.usage) {
           logLlmUsage({
@@ -1639,13 +1718,15 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       });
     }
     const cleanReply = visibleReply(result.reply);
+    const turnMessages = buildTurnMessages(cleanReply);
     if (result.ok) {
-      schedulePostTurnTasks(cleanReply);
+      schedulePostTurnTasks(turnMessages.map((m) => m.text).join('\n\n'));
     }
 
     return {
       ok: result.ok,
       reply: cleanReply,
+      ...(turnMessages.length > 0 ? { messages: turnMessages } : {}),
       modelUsed: result.modelUsed,
       thinkingLevel,
       searchQueries,
