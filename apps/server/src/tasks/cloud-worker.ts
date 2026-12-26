@@ -207,8 +207,8 @@ export function buildCloudTaskPrompt(opts: {
   const interactiveSection = buildSecureInputsAndPausePromptSection(opts.inputNames ?? []);
   const machineHint =
     '\n\nEnvironment (Eevee\'s Machine):\n' +
-    '- You are running on a persistent Linux machine (`DISPLAY=:99`) with Google Chrome (persistent cookies/profile), `git`, `gh`, `op`, and `cua-driver` exposed as the `computer` MCP server for real browser/GUI interaction.\n' +
-    '- Persistent files and cloned repos live in your working directory (`/data/workspace` or `~/eevee-workspace`).\n' +
+    '- You are running on a persistent Linux machine (`DISPLAY=:99`) with Google Chrome (persistent cookies/profile), `git`, `gh`, `op`, `rg`, `uv`, `sqlite3`, `node`/`pnpm`, and `cua-driver` exposed as the `computer` MCP server for real browser/GUI interaction.\n' +
+    '- Persistent files and cloned repos live in your working directory (`/data/workspace` or `~/eevee-workspace`). Any user-level tools or packages you install (`npm i -g`, `uv tool install`, `pip install --user`, or binaries in `~/.local/bin`) persist under `/data/local` across sleeps and image updates. Always verify builds/tests pass before finishing code or setup changes.\n' +
     '- The user watches this screen live, and it freezes on its last frame when you finish. Leave Chrome open and in front on the page that shows the outcome, scrolled to it with popups dismissed (do not close the tab/browser), so if the user replies to buy, book, or continue, this exact task can re-wake right on the same page without starting over.' +
     (opts.accountEmail
       ? `\n- The user's own email is ${opts.accountEmail}. Use it for receipts and contact fields without asking.`

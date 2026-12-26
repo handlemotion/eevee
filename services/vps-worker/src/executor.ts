@@ -211,6 +211,15 @@ export async function executeCloudTask(
       TERM: process.env.TERM || 'xterm-256color',
       ...(process.env.TZ ? { TZ: process.env.TZ } : {}),
       ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
+      ...(process.env.XDG_DATA_HOME ? { XDG_DATA_HOME: process.env.XDG_DATA_HOME } : {}),
+      ...(process.env.XDG_CACHE_HOME ? { XDG_CACHE_HOME: process.env.XDG_CACHE_HOME } : {}),
+      ...(process.env.NPM_CONFIG_PREFIX ? { NPM_CONFIG_PREFIX: process.env.NPM_CONFIG_PREFIX } : {}),
+      ...(process.env.UV_TOOL_DIR ? { UV_TOOL_DIR: process.env.UV_TOOL_DIR } : {}),
+      ...(process.env.UV_TOOL_BIN_DIR ? { UV_TOOL_BIN_DIR: process.env.UV_TOOL_BIN_DIR } : {}),
+      ...(process.env.UV_CACHE_DIR ? { UV_CACHE_DIR: process.env.UV_CACHE_DIR } : {}),
+      ...(process.env.PIP_USER ? { PIP_USER: process.env.PIP_USER } : {}),
+      ...(process.env.PYTHONUSERBASE ? { PYTHONUSERBASE: process.env.PYTHONUSERBASE } : {}),
+      ...(process.env.NODE_OPTIONS ? { NODE_OPTIONS: process.env.NODE_OPTIONS } : {}),
     };
 
     const childEnv: NodeJS.ProcessEnv = {
