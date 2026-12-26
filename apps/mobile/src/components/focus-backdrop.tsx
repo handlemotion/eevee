@@ -12,8 +12,14 @@ const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const ENTER_MS = 220;
 const EXIT_MS = 200;
 const REDUCED_MS = 120;
-/** Calibrated over SwiftUI's ultraThin material so the blur reads cleanly in light and dark mode. */
-const TINT_OPACITY: Record<BackdropMode, number> = { menu: 0.72, thread: 0.9 };
+/**
+ * Calibrated over SwiftUI's ultraThin material so the blur reads cleanly in light and dark mode.
+ * Light mode uses a lighter veil for the reply thread so the chat gradient still glows through.
+ */
+const TINT_OPACITY: Record<'dark' | 'light', Record<BackdropMode, number>> = {
+  dark: { menu: 0.72, thread: 0.9 },
+  light: { menu: 0.72, thread: 0.36 },
+};
 
 /**
  * Full-screen frosted blur behind the hold menu and reply thread.
@@ -37,7 +43,7 @@ export function FocusBackdrop({ active, mode }: { active: boolean; mode: Backdro
         setMounted(true);
         return;
       }
-      const target = TINT_OPACITY[mode];
+      const target = TINT_OPACITY[scheme][mode];
       tint.set(withTiming(target, { duration: reduced ? REDUCED_MS : ENTER_MS, easing: EASE_OUT, reduceMotion: ReduceMotion.System }));
       // Wait one frame after mounting so SwiftUI commits opacity(0) before animating to 1.
       let cancelled = false;
@@ -55,7 +61,7 @@ export function FocusBackdrop({ active, mode }: { active: boolean; mode: Backdro
     if (!mounted) return;
     const timer = setTimeout(() => setMounted(false), (reduced ? REDUCED_MS : EXIT_MS) + 30);
     return () => clearTimeout(timer);
-  }, [active, mode, mounted, reduced, tint]);
+  }, [active, mode, mounted, reduced, scheme, tint]);
 
   const tintStyle = useAnimatedStyle(() => ({
     opacity: tint.get(),

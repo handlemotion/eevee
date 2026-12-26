@@ -39,10 +39,10 @@ const BUBBLE_STYLE = {
 
 /**
  * Full-screen frosted reply thread overlay:
- * - Same exact column width (`max-w-[600px] px-3.5 sm:px-6`) as the main chat
+ * - Same exact column width (`max-w-[600px] px-3.5 sm:px-6 md:max-w-[776px] md:px-[112px]`) as the main chat
  * - Close button sits in the exact top-right slot of the user avatar
- * - FLIP-animates the clicked/swiped message from its spot in the chat into the thread while
- *   neighboring messages and the Reply composer glide smoothly into place
+ * - FLIP-animates the clicked/swiped message strictly along Y from its spot in the chat into the
+ *   thread while neighboring messages and the Reply composer glide smoothly into place
  */
 export function ReplyThreadOverlay({
   thread,
@@ -120,7 +120,7 @@ export function ReplyThreadOverlay({
     backdropRef.current?.animate(
       [
         { opacity: 0, backdropFilter: 'blur(0px)' },
-        { opacity: 1, backdropFilter: 'blur(24px)' },
+        { opacity: 1, backdropFilter: 'blur(20px)' },
       ],
       { duration: 240, easing: EASE_OUT },
     );
@@ -147,12 +147,12 @@ export function ReplyThreadOverlay({
       const el = msgRefs.current.get(m.id);
       if (!el) return;
       if (sourceRect && m.id === sourceId) {
-        const targetRect = el.getBoundingClientRect();
-        const dx = sourceRect.left - targetRect.left;
+        const bubble = el.querySelector<HTMLElement>('[data-thread-bubble]') ?? el;
+        const targetRect = bubble.getBoundingClientRect();
         const dy = sourceRect.top - targetRect.top;
         el.animate(
           [
-            { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+            { transform: `translate3d(0, ${dy}px, 0)` },
             { transform: 'translate3d(0, 0, 0)' },
           ],
           { duration: 340, easing: EASE_OUT },
@@ -222,7 +222,7 @@ export function ReplyThreadOverlay({
         if (e.target === e.currentTarget) dismiss();
       }}
       style={{ backgroundColor: 'var(--thread-backdrop)' }}
-      className="fixed inset-0 z-50 flex flex-col backdrop-blur-xl"
+      className="fixed inset-0 z-50 flex flex-col backdrop-blur-[20px]"
     >
       {/* Centered Orb in the exact same header slot as the main chat */}
       <div className="pointer-events-none fixed inset-x-0 top-0 z-10 flex h-[68px] items-center justify-center select-none">
@@ -252,7 +252,7 @@ export function ReplyThreadOverlay({
           onClick={(e) => {
             if (e.target === e.currentTarget) dismiss();
           }}
-          className="mx-auto flex w-full max-w-[600px] flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px]"
+          className="mx-auto flex w-full max-w-[600px] flex-col px-3.5 pt-[72px] sm:px-6 sm:pt-[76px] md:max-w-[776px] md:px-[112px]"
         >
           {messages.map((entry, index) => {
             const prev = messages[index - 1];
@@ -286,8 +286,9 @@ export function ReplyThreadOverlay({
                   ) : entry.text ? (
                     <div
                       data-selectable
+                      data-thread-bubble
                       style={BUBBLE_STYLE}
-                      className={`max-w-[86%] break-words sm:max-w-[80%] ${
+                      className={`max-w-[86%] min-w-0 [overflow-wrap:anywhere] sm:max-w-[80%] ${
                         mine
                           ? 'whitespace-pre-wrap bg-[var(--user-bubble)] text-[var(--user-bubble-fg)]'
                           : 'bg-[var(--dork-bubble-fill,var(--dork-bubble))] text-[var(--dork-bubble-fg)] [backdrop-filter:var(--dork-bubble-backdrop,blur(12px))]'

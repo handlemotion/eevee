@@ -46,9 +46,9 @@ import { RichText } from './rich-text';
 import { TaskPill } from './task/task-pill';
 
 /** Opens the blurred reply thread overlay for a message or existing thread root. */
-export const ReplyThreadContext = createContext<(target: { root: ReplyTo; autoFocus: boolean }) => void>(
-  () => undefined,
-);
+export const ReplyThreadContext = createContext<
+  (target: { root: ReplyTo; autoFocus: boolean; sourceId?: string; sourceY?: number }) => void
+>(() => undefined);
 
 /** Rows that already came in: scrolling away and back mounts them again. */
 const entered = new Set<string>();
@@ -112,6 +112,7 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
     entered.add(row.item.id);
   }, [row.item.id]);
   const openThread = use(ReplyThreadContext);
+  const messageRef = useRef<ComponentRef<typeof View>>(null);
   const { width: windowWidth } = useWindowDimensions();
   const { item } = row;
   const divider =
@@ -131,7 +132,16 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
   const side: 'left' | 'right' = item.kind === 'user' ? 'right' : 'left';
   const openExistingThread =
     replyTo
-      ? () => openThread({ root: replyTo, autoFocus: false })
+      ? () => {
+          const node = messageRef.current;
+          if (!node) {
+            openThread({ root: replyTo, autoFocus: false, sourceId: item.id });
+            return;
+          }
+          node.measureInWindow((_x, y) => {
+            openThread({ root: replyTo, autoFocus: false, sourceId: item.id, sourceY: y });
+          });
+        }
       : undefined;
 
   const join = replyJoin({ link: row.replyLink, parentSide: row.replyParentSide, replyTo, flushTop: row.flushTop });
@@ -147,7 +157,7 @@ export const TimelineRowView = memo(function TimelineRowView({ row, freshAfter }
   return (
     <Animated.View {...(entering ? { entering: rowEnter } : {})}>
       {divider}
-      <View style={{ marginTop: topGap }}>
+      <View ref={messageRef} collapsable={false} style={{ marginTop: topGap }}>
         {join ? <ReplyLead {...join} stem={!elbow} onPress={openExistingThread} /> : null}
 
         {item.kind === 'user' ? (
@@ -270,7 +280,15 @@ function HoldableBubble({ entry, elbow, fromDots = false }: { entry: UserEntry |
   };
 
   const commitReply = () => {
-    openThread({ root: rootForEntry(entry), autoFocus: true });
+    const root = rootForEntry(entry);
+    const node = ref.current;
+    if (!node) {
+      openThread({ root, autoFocus: true, sourceId: entry.id });
+      return;
+    }
+    node.measureInWindow((_x, y) => {
+      openThread({ root, autoFocus: true, sourceId: entry.id, sourceY: y });
+    });
   };
 
   const { dir, activeOffsetX, failOffsetX } = swipeReplyConfig(mine);

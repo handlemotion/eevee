@@ -1,4 +1,4 @@
-import { chatBackdropGradient, chatBackdropRgb, messageCopyText, toReplyTo } from '@eevee/shared';
+import { chatBackdropGradient, chatBackdropRgb, MESSAGE_MENU, menuPosition, messageCopyText, toReplyTo } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
 import { useCallback, useEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { ActivityIndicator, type FlatList, useWindowDimensions, View, type ScrollView, type ScrollViewProps, type TextInput } from 'react-native';
@@ -351,10 +351,18 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         <MessageMenu
           held={held}
           onReply={() => {
-            const { entry } = held;
+            const { entry, frame } = held;
             const root = entry.replyTo ?? toReplyTo({ id: entry.id, role: entry.kind, text: entry.text });
+            const keyboard = KeyboardController.isVisible() ? KeyboardController.state().height : 0;
+            const { y: sourceY } = menuPosition({
+              y: frame.y,
+              height: frame.height,
+              menuHeight: MESSAGE_MENU.height,
+              top: insets.top + 8,
+              bottom: windowHeight - Math.max(insets.bottom, keyboard) - 8,
+            });
             closeMenu();
-            openThread({ root, autoFocus: true });
+            openThread({ root, autoFocus: true, sourceId: entry.id, sourceY });
           }}
           onCopy={() => {
             void Clipboard.setStringAsync(messageCopyText(held.entry.kind, held.entry.text));
