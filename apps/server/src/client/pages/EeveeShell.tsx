@@ -1,4 +1,6 @@
 import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/IconCall';
+import { IconMicrophone } from '@central-icons-react/round-filled-radius-2-stroke-2/IconMicrophone';
+import { IconMicrophoneOff } from '@central-icons-react/round-filled-radius-2-stroke-2/IconMicrophoneOff';
 import { IconArrowDown } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowDown';
 import { IconArrowLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowLeft';
 import { IconArrowRotateClockwise } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowRotateClockwise';
@@ -2905,6 +2907,20 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                       onAddImages={addImages}
                       onSubmit={() => void handleSubmit()}
                       autoFocus={!isMobileWeb}
+                      trailing={
+                        voiceActive ? (
+                          <button
+                            type="button"
+                            data-testid="composer-end-call-button"
+                            onClick={handleToggleCall}
+                            title="End call"
+                            aria-label="End call"
+                            className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--danger-bg)] text-[var(--danger-fg)] transition-[background-color,transform] duration-150 hover:bg-[var(--danger-hover)] active:scale-[0.96]"
+                          >
+                            <IconCall size={19} className="rotate-[135deg]" aria-hidden="true" />
+                          </button>
+                        ) : null
+                      }
                     />
                   )}
                 </div>
@@ -3001,20 +3017,39 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
               </button>
             ) : null}
             {activeSection === 'chat' ? (
-              <button
-                type="button"
-                data-testid="header-call-button"
-                onClick={handleToggleCall}
-                title={voiceActive ? 'End call' : 'Call Eevee'}
-                aria-label={voiceActive ? 'End call' : 'Call Eevee'}
-                className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:scale-[0.96] ${
-                  voiceActive
-                    ? 'bg-[var(--danger-bg)] text-[var(--danger-fg)] hover:bg-[var(--danger-hover)]'
-                    : 'bg-[var(--user-avatar-bg)] text-[var(--send-disabled-fg)] hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <IconCall size={15} className={voiceActive ? 'rotate-[135deg]' : undefined} aria-hidden="true" />
-              </button>
+              voiceActive ? (
+                <button
+                  type="button"
+                  data-testid="header-call-button"
+                  onClick={handleToggleMute}
+                  disabled={chatState.voicePhase !== 'live'}
+                  title={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                  aria-label={chatState.voiceMuted ? 'Unmute' : 'Mute'}
+                  aria-pressed={chatState.voiceMuted}
+                  className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 transition-[background-color,color,transform] duration-150 active:enabled:scale-[0.96] disabled:cursor-default disabled:opacity-50 ${
+                    chatState.voiceMuted
+                      ? 'bg-[var(--send-bg)] text-[var(--send-fg)] hover:enabled:bg-[var(--send-hover)]'
+                      : 'bg-[var(--user-avatar-bg)] text-[var(--muted)] hover:enabled:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:enabled:text-[var(--ink)]'
+                  }`}
+                >
+                  {chatState.voiceMuted ? (
+                    <IconMicrophoneOff size={15} aria-hidden="true" />
+                  ) : (
+                    <IconMicrophone size={15} aria-hidden="true" />
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="header-call-button"
+                  onClick={handleToggleCall}
+                  title="Call Eevee"
+                  aria-label="Call Eevee"
+                  className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--user-avatar-bg)] text-[var(--muted)] transition-[background-color,color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--user-avatar-bg),var(--ink)_6%)] hover:text-[var(--ink)] active:scale-[0.96]"
+                >
+                  <IconCall size={15} aria-hidden="true" />
+                </button>
+              )
             ) : null}
           </>
         }
