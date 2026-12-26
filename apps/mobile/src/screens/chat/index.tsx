@@ -21,7 +21,7 @@ import { MessageBubble, ReplyThreadContext, TimelineRowView } from '@/components
 import { PausedTaskCard } from '@/components/cards/paused-task-card';
 import { FocusBackdrop, type BackdropMode } from '@/components/focus-backdrop';
 import { HEADER, HEADER_BUTTON, HeaderButton } from '@/components/header';
-import { ArrowDownIcon, CallIcon, MicIcon, MicOffIcon } from '@/components/icons';
+import { ArrowDownIcon, MicIcon, MicOffIcon } from '@/components/icons';
 import { KeyboardDock, useKeyboardDock, useSettledHeight } from '@/components/keyboard-dock';
 import { Avatar, Notice, Txt } from '@/components/kit';
 import { HoldMessageContext, MessageMenu, type HeldMessage } from '@/components/message-menu';
@@ -187,7 +187,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
               scrollIndicatorInsets={{ top: footerHeight, bottom: insets.top + HEADER }}
               contentContainerStyle={{
                 paddingHorizontal: 14,
-                paddingTop: footerHeight + (call.active ? 32 : 12),
+                paddingTop: footerHeight + (call.active ? 32 : 0),
                 paddingBottom: insets.top + HEADER + 16,
               }}
             />
@@ -250,12 +250,9 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
           >
             {call.muted ? <MicOffIcon size={19} color={colors.sendFg} /> : <MicIcon size={19} color={colors.text} />}
           </HeaderButton>
+        ) : isEmpty ? (
+          <View style={{ width: HEADER_BUTTON, height: HEADER_BUTTON }} />
         ) : (
-          <HeaderButton label="Call Eevee" onPress={() => void call.start()}>
-            <CallIcon size={20} color={colors.text} />
-          </HeaderButton>
-        )}
-        {isEmpty || call.active ? null : (
           <Animated.View
             entering={FadeIn.duration(200).reduceMotion(ReduceMotion.System)}
             exiting={FadeOut.duration(150).reduceMotion(ReduceMotion.System)}
@@ -323,6 +320,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
           >
             <Composer
               inputRef={input}
+              onCall={call.active ? undefined : () => void call.start()}
               onSend={(text, attachments) => {
                 if (callExpanded) collapseCall();
                 chat.send(text, attachments);

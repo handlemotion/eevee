@@ -61,7 +61,7 @@
   --sidebar-nav-icon: rgba(255, 255, 255, 0.36);
   --sidebar-nav-icon-active: rgba(255, 255, 255, 0.64);
   --sidebar-search: rgba(255, 255, 255, 0.42);
-  --composer-bg: rgba(255, 255, 255, 0.11);
+  --composer-bg: #4c3935;
   --composer-border: rgba(255, 255, 255, 0.08);
   --composer-border-focus: rgba(255, 255, 255, 0.18);
   --user-avatar-bg: rgba(255, 255, 255, 0.11);

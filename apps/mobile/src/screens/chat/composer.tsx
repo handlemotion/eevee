@@ -8,7 +8,7 @@ import { useState, type ComponentRef, type Ref } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 import { errorMessage } from '@/api/client';
 import type { ChatAttachment } from '@/api/types';
-import { ArrowUpIcon, CrossIcon } from '@/components/icons';
+import { ArrowUpIcon, CallIcon, CrossIcon } from '@/components/icons';
 import { ImageViewer } from '@/components/image-viewer';
 import { PressableScale } from '@/components/pressable-scale';
 import { ReplyQuote } from '@/components/reply-quote';
@@ -26,6 +26,7 @@ interface Props {
   autoFocus?: boolean;
   inputRef: Ref<ComponentRef<typeof TextInput>>;
   onSend: (text: string, attachments: ChatAttachment[]) => void;
+  onCall?: () => void;
 }
 
 export function Composer({
@@ -35,6 +36,7 @@ export function Composer({
   autoFocus = false,
   inputRef,
   onSend,
+  onCall,
 }: Props) {
   const { colors, scheme } = useTheme();
   const toast = useToast();
@@ -225,22 +227,40 @@ export function Composer({
         />
       </View>
 
-      <PressableScale
-        onPress={submit}
-        disabled={!hasPayload}
-        hitSlop={6}
-        accessibilityLabel="Send"
-        style={{
-          width: 44,
-          height: 44,
-          alignItems: 'center',
-          justifyContent: 'center',
-          borderRadius: 22,
-          backgroundColor: hasPayload ? colors.sendBg : colors.sendDisabledBg,
-        }}
-      >
-        <ArrowUpIcon size={20} color={hasPayload ? colors.sendFg : colors.sendDisabledFg} />
-      </PressableScale>
+      {!hasPayload && onCall ? (
+        <PressableScale
+          onPress={onCall}
+          hitSlop={6}
+          accessibilityLabel="Call Eevee"
+          style={{
+            width: 44,
+            height: 44,
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: 22,
+            backgroundColor: colors.composerBg,
+          }}
+        >
+          <CallIcon size={20} color={colors.text} />
+        </PressableScale>
+      ) : (
+        <PressableScale
+          onPress={submit}
+          disabled={!hasPayload}
+          hitSlop={6}
+          accessibilityLabel="Send"
+          style={{
+            width: 44,
+            height: 44,
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: 22,
+            backgroundColor: hasPayload ? colors.sendBg : colors.sendDisabledBg,
+          }}
+        >
+          <ArrowUpIcon size={20} color={hasPayload ? colors.sendFg : colors.sendDisabledFg} />
+        </PressableScale>
+      )}
     </View>
   );
 }
