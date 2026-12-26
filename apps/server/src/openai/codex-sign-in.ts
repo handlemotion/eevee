@@ -1,21 +1,21 @@
 /**
- * Unmodified OpenAI Codex CLI (`@openai/codex`) device-auth sign-in via Boat.dev.
+ * Unmodified OpenAI Codex CLI (`@openai/codex`) device-auth sign-in via Fly.io.
  *
  * Mirrors `antigravity/sign-in.ts`:
- * - Runs `codex login --device-auth` inside a short-lived Boat sandbox owned by the user.
+ * - Runs `codex login --device-auth` inside a short-lived Fly.io machine.
  * - Captures OpenAI's device verification URL (`https://auth.openai.com/codex/device`) and
  *   one-time user code (`XXXX-YYYY`).
  * - When the user approves in their browser, polls for `~/.codex/auth.json`, seals it
- *   per-user in D1 (`CODEX_AUTH_JSON`), and immediately deletes the temporary sandbox.
+ *   per-user in D1 (`CODEX_AUTH_JSON`), and immediately deletes the temporary machine.
  * - Also supports direct import of an existing `~/.codex/auth.json` for users already
  *   signed in locally.
  */
 
 import { waitUntil } from 'cloudflare:workers';
-import { userBoatKey } from '../boat/auth.js';
-import { BoatClient, shellQuote } from '../boat/client.js';
+import { shellQuote } from '../boat/client.js';
 import type { Env } from '../env.js';
 import { deleteSecret, getSecret, setSecret } from '../secrets.js';
+import { createFlyEphemeralClient, type FlyEphemeralClient } from '../tasks/fly-machines.js';
 import {
   buildCodexMcpConfigToml,
   CodexAuthError,
@@ -82,26 +82,23 @@ export async function getCodexStatus(env: Env, userId: string): Promise<CodexSta
   };
 }
 
-async function requireBoat(env: Env, userId: string): Promise<{ boat: BoatClient; snapshot?: string }> {
-  const [accessToken, snapshot] = await Promise.all([
-    userBoatKey(env, userId),
-    getSecret(env, userId, 'BOAT_SNAPSHOT'),
-  ]);
-  if (!accessToken) {
+async function requireFly(env: Env): Promise<FlyEphemeralClient> {
+  const fly = await createFlyEphemeralClient(env);
+  if (!fly) {
     throw new CodexAuthError(
-      400,
-      'boat_not_configured',
-      'Connect your Boat.dev account first so Eevee can run unmodified Codex CLI in your own sandbox.',
+      503,
+      'fly_not_configured',
+      'Fly.io cloud machines are not configured on this server yet.',
     );
   }
-  return { boat: new BoatClient(accessToken), ...(snapshot ? { snapshot } : {}) };
+  return fly;
 }
 
 export async function startCodexSignIn(env: Env, userId: string): Promise<CodexStatusView> {
   const existing = await getSecret(env, userId, CODEX_AUTH_SECRET).catch(() => undefined);
   if (existing) return getCodexStatus(env, userId);
 
-  const { boat, snapshot } = await requireBoat(env, userId);
+  const fly = await requireFly(env);
   const now = Date.now();
   const current = await rowOf(env, userId).catch(() => null);
   if (current?.state === 'signing_in' && now - current.started_at < CODEX_SIGN_IN_TTL_MS - 60_000) {
@@ -122,23 +119,22 @@ export async function startCodexSignIn(env: Env, userId: string): Promise<CodexS
     .run();
 
   if (current?.sandbox_id) {
-    await boat.deleteSandbox(current.sandbox_id).catch(() => {});
+    await fly.deleteMachine(current.sandbox_id).catch(() => {});
   }
 
   let sandboxId: string | null = null;
   try {
-    const sb = await boat.createSandbox({
-      ...(snapshot ? { snapshot } : {}),
+    const machine = await fly.createMachine({
+      namePrefix: 'eevee-codex-signin',
       ttlSeconds: 18 * 60,
-      labels: { app: 'eevee', purpose: 'codex-sign-in' },
-      idempotencyKey: `eevee-codex-signin-${attempt}`,
+      purpose: 'codex-sign-in',
     });
-    sandboxId = sb.id;
+    sandboxId = machine.id;
     await env.DB.prepare('update codex_sign_ins set sandbox_id = ? where user_id = ? and attempt = ?')
       .bind(sandboxId, userId, attempt)
       .run();
 
-    await boat.waitReady(sandboxId, 120_000);
+    await fly.waitReady(sandboxId, 120_000);
 
     const detachedScript = [
       'set -euo pipefail',
@@ -152,14 +148,14 @@ export async function startCodexSignIn(env: Env, userId: string): Promise<CodexS
       'exec env HOME="$DIR/home" codex login --device-auth > "$DIR/stdout.log" 2> "$DIR/stderr.log"',
     ].join('\n');
 
-    const started = await boat.execDetached(sandboxId, detachedScript);
+    const started = await fly.execDetached(sandboxId, detachedScript);
     await env.DB.prepare('update codex_sign_ins set command_id = ? where user_id = ? and attempt = ?')
       .bind(started.commandId, userId, attempt)
       .run();
 
     const waitPromptScript = [
       `DIR=${shellQuote(workDir)}`,
-      'for i in $(seq 1 120); do',
+      'for i in $(seq 1 110); do',
       '  OUT=$(cat "$DIR/stdout.log" "$DIR/stderr.log" 2>/dev/null || true)',
       '  if printf "%s" "$OUT" | grep -qE "https://auth\\.openai\\.com/"; then',
       '    printf "%s" "$OUT"',
@@ -171,7 +167,7 @@ export async function startCodexSignIn(env: Env, userId: string): Promise<CodexS
       'exit 1',
     ].join('\n');
 
-    const res = await boat.execSync(sandboxId, waitPromptScript, 75);
+    const res = await fly.execSync(sandboxId, waitPromptScript, 60);
     const parsed = parseCodexDeviceAuthOutput(`${res.stdout}\n${res.stderr}`);
     if (res.exitCode !== 0 || !parsed.verificationUrl || !parsed.userCode) {
       throw new CodexAuthError(
@@ -195,7 +191,7 @@ export async function startCodexSignIn(env: Env, userId: string): Promise<CodexS
     )
       .bind(message, userId, attempt)
       .run();
-    if (sandboxId) await boat.deleteSandbox(sandboxId).catch(() => {});
+    if (sandboxId) await fly.deleteMachine(sandboxId).catch(() => {});
     if (error instanceof CodexAuthError) throw error;
     throw new CodexAuthError(502, 'failed', message);
   }
@@ -210,12 +206,12 @@ export async function pollCodexSignIn(env: Env, userId: string): Promise<CodexSt
     return getCodexStatus(env, userId);
   }
   if (Date.now() - row.started_at > CODEX_SIGN_IN_TTL_MS) {
-    const boatKey = await userBoatKey(env, userId).catch(() => undefined);
-    if (boatKey) waitUntil(new BoatClient(boatKey).deleteSandbox(row.sandbox_id).catch(() => {}));
+    const fly = await createFlyEphemeralClient(env).catch(() => null);
+    if (fly) waitUntil(fly.deleteMachine(row.sandbox_id).catch(() => {}));
     return getCodexStatus(env, userId);
   }
 
-  const { boat } = await requireBoat(env, userId);
+  const fly = await requireFly(env);
   const checkScript = [
     `DIR=${shellQuote(row.work_dir)}`,
     'AUTH_FILE="$DIR/home/.codex/auth.json"',
@@ -234,13 +230,13 @@ export async function pollCodexSignIn(env: Env, userId: string): Promise<CodexSt
     'echo "===EEVEE_CODEX_PENDING==="',
   ].join('\n');
 
-  const res = await boat.execSync(row.sandbox_id, checkScript, 20);
+  const res = await fly.execSync(row.sandbox_id, checkScript, 20);
   const authMatch = /===EEVEE_CODEX_AUTH_START===\s*([\s\S]*?)\s*===EEVEE_CODEX_AUTH_END===/.exec(res.stdout);
   if (authMatch?.[1]) {
     const validated = validateCodexAuthJson(authMatch[1]);
     await setSecret(env, userId, CODEX_AUTH_SECRET, validated);
     await env.DB.prepare('delete from codex_sign_ins where user_id = ?').bind(userId).run();
-    waitUntil(boat.deleteSandbox(row.sandbox_id).catch(() => {}));
+    waitUntil(fly.deleteMachine(row.sandbox_id).catch(() => {}));
     return getCodexStatus(env, userId);
   }
 
@@ -252,7 +248,7 @@ export async function pollCodexSignIn(env: Env, userId: string): Promise<CodexSt
     )
       .bind(errMsg, userId, row.attempt)
       .run();
-    waitUntil(boat.deleteSandbox(row.sandbox_id).catch(() => {}));
+    waitUntil(fly.deleteMachine(row.sandbox_id).catch(() => {}));
     return getCodexStatus(env, userId);
   }
 
@@ -263,8 +259,8 @@ export async function importCodexAuthJson(env: Env, userId: string, rawJson: str
   const validated = validateCodexAuthJson(rawJson);
   const row = await rowOf(env, userId).catch(() => null);
   if (row?.sandbox_id) {
-    const boatKey = await userBoatKey(env, userId).catch(() => undefined);
-    if (boatKey) waitUntil(new BoatClient(boatKey).deleteSandbox(row.sandbox_id).catch(() => {}));
+    const fly = await createFlyEphemeralClient(env).catch(() => null);
+    if (fly) waitUntil(fly.deleteMachine(row.sandbox_id).catch(() => {}));
   }
   await setSecret(env, userId, CODEX_AUTH_SECRET, validated);
   await env.DB.prepare('delete from codex_sign_ins where user_id = ?').bind(userId).run();
@@ -274,8 +270,8 @@ export async function importCodexAuthJson(env: Env, userId: string, rawJson: str
 export async function disconnectCodex(env: Env, userId: string): Promise<void> {
   const row = await rowOf(env, userId).catch(() => null);
   if (row?.sandbox_id) {
-    const accessToken = await userBoatKey(env, userId).catch(() => undefined);
-    if (accessToken) await new BoatClient(accessToken).deleteSandbox(row.sandbox_id).catch(() => {});
+    const fly = await createFlyEphemeralClient(env).catch(() => null);
+    if (fly) await fly.deleteMachine(row.sandbox_id).catch(() => {});
   }
   await deleteSecret(env, userId, CODEX_AUTH_SECRET);
   await env.DB.prepare('delete from codex_sign_ins where user_id = ?').bind(userId).run();
