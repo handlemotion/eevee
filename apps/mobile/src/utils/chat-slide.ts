@@ -1,9 +1,9 @@
 import { CHAT_MOTION, MESSAGE_BUBBLE, MESSAGE_TEXT, TYPING_DOTS } from '@eevee/shared';
 import {
   Easing,
-  FadeIn,
   makeMutable,
   ReduceMotion,
+  withDelay,
   withTiming,
   type EntryAnimationsValues,
   type LayoutAnimationsValues,
@@ -16,6 +16,12 @@ import {
 const TIMING = {
   duration: CHAT_MOTION.slideMs,
   easing: Easing.bezier(...CHAT_MOTION.ease),
+  reduceMotion: ReduceMotion.System,
+} as const;
+
+const TEXT_FADE = {
+  duration: CHAT_MOTION.textFadeMs,
+  easing: Easing.out(Easing.ease),
   reduceMotion: ReduceMotion.System,
 } as const;
 
@@ -101,6 +107,14 @@ export const growFromDots = (values: EntryAnimationsValues) => {
   };
 };
 
-export const replyTextEnter = FadeIn.delay(CHAT_MOTION.textDelayMs)
-  .duration(CHAT_MOTION.textFadeMs)
-  .reduceMotion(ReduceMotion.System);
+/** Its words scale up with it, and fade in once it is mostly open. Needs `transformOrigin: 'top left'`. */
+export const replyTextEnter = () => {
+  'worklet';
+  return {
+    initialValues: { opacity: 0, transform: [{ scale: CHAT_MOTION.textScale }] },
+    animations: {
+      opacity: withDelay(CHAT_MOTION.textDelayMs, withTiming(1, TEXT_FADE), ReduceMotion.System),
+      transform: [{ scale: withTiming(1, TIMING) }],
+    },
+  };
+};

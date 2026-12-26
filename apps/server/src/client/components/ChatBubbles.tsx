@@ -1193,7 +1193,7 @@ export const AssistantBubble = memo(function AssistantBubble({
     <TypingDots />
   ) : (
     <div
-      className={`eevee-md mx-auto w-fit ${fromDots ? 'animate-text-in' : ''}`}
+      className={`eevee-md mx-auto w-fit ${fromDots ? 'eevee-reply-in' : ''}`}
       onClick={onBubbleClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />

@@ -230,7 +230,7 @@ export function MessageBubble({
           text.length <= SHORT_TEXT ? { alignItems: 'center' } : null,
         ]}
       >
-        {grows ? <Animated.View entering={replyTextEnter}>{body}</Animated.View> : body}
+        {grows ? <Animated.View entering={replyTextEnter} style={{ transformOrigin: 'top left' }}>{body}</Animated.View> : body}
       </Pressable>
     );
     if (!grows) return shown;

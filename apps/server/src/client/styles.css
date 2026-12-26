@@ -763,6 +763,7 @@
   .orb,
   .eevee-typing-dot,
   .eevee-typing-in,
+  .eevee-reply-in,
   .animate-text-in {
     animation: none;
   }
@@ -990,7 +991,7 @@
   animation: eevee-typing-in 420ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
 }
 
-/* First words of a reply fade in as the typing bubble grows into the message. */
+/* Text that changes in place fades in. */
 @keyframes text-in {
   from {
     opacity: 0;
@@ -1000,7 +1001,20 @@
   }
 }
 .animate-text-in {
-  animation: text-in 200ms 80ms ease-out both;
+  animation: text-in 200ms 60ms ease-out both;
+}
+
+/* The reply's words scale up with the bubble that grows out of the typing dots (CHAT_MOTION). */
+@keyframes eevee-reply-scale {
+  from {
+    transform: scale(0.85);
+  }
+}
+.eevee-reply-in {
+  transform-origin: 0 0;
+  animation:
+    eevee-reply-scale 420ms cubic-bezier(0.32, 0.72, 0, 1) backwards,
+    text-in 220ms 120ms ease-out backwards;
 }
 
 /* Inline chat task pill: clean dark surface with subtle glass inner highlight */

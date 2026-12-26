@@ -70,10 +70,11 @@ test('the task pill and its shimmer match the shared colors', () => {
 
 test('the typing bubble moves with the chat slide', () => {
   const css = squash(web);
-  const { slideMs, ease, dotsScale, textFadeMs, textDelayMs } = CHAT_MOTION;
+  const { slideMs, ease, dotsScale, textScale, textFadeMs, textDelayMs } = CHAT_MOTION;
   assert.ok(css.includes(squash(`animation: eevee-typing-in ${slideMs}ms cubic-bezier(${ease.join(',')}) backwards;`)));
   assert.ok(css.includes(`@keyframeseevee-typing-in{from{opacity:0;transform:scale(${dotsScale});}}`));
-  assert.ok(css.includes(squash(`animation: text-in ${textFadeMs}ms ${textDelayMs}ms ease-out both;`)));
+  assert.ok(css.includes(`@keyframeseevee-reply-scale{from{transform:scale(${textScale});}}`));
+  assert.ok(css.includes(squash(`eevee-reply-scale ${slideMs}ms cubic-bezier(${ease.join(',')}) backwards, text-in ${textFadeMs}ms ${textDelayMs}ms ease-out backwards;`)));
 });
 
 test('the pill mark has even space around it', () => {

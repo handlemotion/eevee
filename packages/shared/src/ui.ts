@@ -271,9 +271,11 @@ export const CHAT_MOTION = {
   ease: [0.32, 0.72, 0, 1],
   /** The typing bubble pops in from this scale, out of its bottom left corner. */
   dotsScale: 0.6,
-  /** The reply's words fade in while the bubble grows around them. */
-  textDelayMs: 80,
-  textFadeMs: 200,
+  /** The reply's words scale up with the bubble from its top left corner. */
+  textScale: 0.85,
+  /** They fade in once the bubble is mostly open, or its edge would visibly cut through them. */
+  textDelayMs: 120,
+  textFadeMs: 220,
 } as const;
 
 /** "Sent · 9:15 AM" and "Read · 9:15 AM" under the newest message, icon on the left. Sent rolls up and out as Read rolls in from below. */
