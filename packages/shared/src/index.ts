@@ -17,7 +17,6 @@ export * from './mcp-presets.js';
 export * from './desktop-context.js';
 export * from './speaker.js';
 export * from './ui.js';
-export * from './call-stage.js';
 export * from './chat-time.js';
 export * from './chat-receipt.js';
 export * from './chat-outbox.js';

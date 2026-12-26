@@ -1,17 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import {
-  callChatOpacity,
-  computeCallStageMetrics,
-  rubberbandCallProgress,
-  shouldExpandCallStage,
-  TASK_PILL,
-  TASK_SHIMMER,
-  UI_COLORS,
-  VOICE_CALL_UI,
-  type UiColors,
-} from '@eevee/shared';
+import { TASK_PILL, TASK_SHIMMER, UI_COLORS, VOICE_CALL_UI, type UiColors } from '@eevee/shared';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const web = read('../src/client/styles.css');
@@ -84,23 +74,7 @@ test('the pill mark has even space around it', () => {
   }
 });
 
-test('voice call stage math keeps the floating and expanded orb aligned across viewports', () => {
-  const m = computeCallStageMetrics({
-    viewportHeight: 900,
-    topBoundary: 56,
-    composerTopFromBottom: 72,
-    floatingSize: VOICE_CALL_UI.floatingSize.desktop,
-    expandedSize: VOICE_CALL_UI.expandedSize.desktop,
-    floatingGap: VOICE_CALL_UI.floatingGap.desktop,
-  });
-  assert.equal(m.stageHeight, 772);
-  assert.equal(m.floatingCenterY, 72 + 18 + 32);
-  assert.equal(m.expandedCenterY, 72 + 386);
-  assert.equal(m.expandedScale, 1);
-  assert.equal(callChatOpacity(0), 1);
-  assert.equal(callChatOpacity(0.5), 1);
-  assert.equal(callChatOpacity(1), 0);
-  assert.equal(rubberbandCallProgress(0.5), 0.5);
-  assert.equal(shouldExpandCallStage(0.15, -500, false), true);
-  assert.equal(shouldExpandCallStage(0.85, 500, true), false);
+test('voice call UI tokens define valid orb and end-button proportions', () => {
+  assert.ok(VOICE_CALL_UI.floatingSize.phone > 0 && VOICE_CALL_UI.expandedSize.phone > VOICE_CALL_UI.floatingSize.phone);
+  assert.ok(VOICE_CALL_UI.endButtonSize.phone >= 44 && VOICE_CALL_UI.endButtonSize.desktop >= 44);
 });

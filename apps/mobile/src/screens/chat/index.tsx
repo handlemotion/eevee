@@ -269,6 +269,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
       <KeyboardDock
         controller={dock}
         paddingBottom={bottomInset}
+        bottomFadeLift={call.active && !callExpanded ? 76 : 0}
         onLayout={onFooterLayout}
         above={
           !atEnd && !call.active ? (
