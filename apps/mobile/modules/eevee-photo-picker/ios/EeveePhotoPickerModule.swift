@@ -165,45 +165,59 @@ final class PickerSession: NSObject, PHPickerViewControllerDelegate, UISheetPres
       config.selection = .continuous
       config.preselectedAssetIdentifiers = selected
       known = Set(selected)
-      // No Cancel or Add: every tap already counts, and a swipe down closes the sheet.
-      config.disabledCapabilities = [.selectionActions]
+      // No Cancel/Add or staging bar: every tap already counts, and the floating X or swipe down closes the sheet.
+      config.disabledCapabilities = [.selectionActions, .stagingArea]
     } else {
       config.selection = .ordered
     }
     let picker = PHPickerViewController(configuration: config)
     picker.delegate = self
-    // Combined attachment dock: compact native Camera action card on top + embedded Photos picker directly underneath.
+
+    // Clean edge-to-edge photos tray with floating circular glass controls (Close top-left, Camera bottom-left).
     let sheet = UIViewController()
     sheet.view.backgroundColor = .systemBackground
 
-    let cameraBtn = UIButton(type: .system)
-    var btnConfig = UIButton.Configuration.filled()
-    btnConfig.image = UIImage(systemName: "camera.fill")
-    btnConfig.title = "Camera"
-    btnConfig.imagePadding = 8
-    btnConfig.baseBackgroundColor = .secondarySystemBackground
-    btnConfig.baseForegroundColor = .label
-    btnConfig.cornerStyle = .medium
-    btnConfig.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
-    cameraBtn.configuration = btnConfig
-    cameraBtn.translatesAutoresizingMaskIntoConstraints = false
-    cameraBtn.addTarget(self, action: #selector(handleCameraTap), for: .touchUpInside)
-
-    sheet.view.addSubview(cameraBtn)
     sheet.addChild(picker)
     sheet.view.addSubview(picker.view)
     picker.view.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
-      cameraBtn.topAnchor.constraint(equalTo: sheet.view.topAnchor, constant: 20),
-      cameraBtn.leadingAnchor.constraint(equalTo: sheet.view.leadingAnchor, constant: 16),
-      cameraBtn.trailingAnchor.constraint(equalTo: sheet.view.trailingAnchor, constant: -16),
-      cameraBtn.heightAnchor.constraint(equalToConstant: 44),
-      picker.view.topAnchor.constraint(equalTo: cameraBtn.bottomAnchor, constant: 8),
+      picker.view.topAnchor.constraint(equalTo: sheet.view.topAnchor),
       picker.view.bottomAnchor.constraint(equalTo: sheet.view.bottomAnchor),
       picker.view.leadingAnchor.constraint(equalTo: sheet.view.leadingAnchor),
       picker.view.trailingAnchor.constraint(equalTo: sheet.view.trailingAnchor),
     ])
     picker.didMove(toParent: sheet)
+
+    let closeBtn = makeFloatingCircleButton(
+      systemName: "xmark",
+      size: 40,
+      iconSize: 16,
+      darkTint: true,
+      accessibilityLabel: "Close photos",
+      action: #selector(handleCloseTap)
+    )
+    let cameraBtn = makeFloatingCircleButton(
+      systemName: "camera",
+      size: 48,
+      iconSize: 20,
+      darkTint: false,
+      accessibilityLabel: "Camera",
+      action: #selector(handleCameraTap)
+    )
+    sheet.view.addSubview(closeBtn)
+    sheet.view.addSubview(cameraBtn)
+    NSLayoutConstraint.activate([
+      closeBtn.topAnchor.constraint(equalTo: sheet.view.topAnchor, constant: 12),
+      closeBtn.leadingAnchor.constraint(equalTo: sheet.view.leadingAnchor, constant: 12),
+      closeBtn.widthAnchor.constraint(equalToConstant: 40),
+      closeBtn.heightAnchor.constraint(equalToConstant: 40),
+
+      cameraBtn.leadingAnchor.constraint(equalTo: sheet.view.leadingAnchor, constant: 16),
+      cameraBtn.bottomAnchor.constraint(equalTo: sheet.view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+      cameraBtn.widthAnchor.constraint(equalToConstant: 48),
+      cameraBtn.heightAnchor.constraint(equalToConstant: 48),
+    ])
+
     sheet.modalPresentationStyle = .pageSheet
     let bottomInset = presenter.view.safeAreaInsets.bottom
     let visualHeight = min(350, max(280, (presenter.view.bounds.height * 0.41).rounded()))
@@ -217,11 +231,11 @@ final class PickerSession: NSObject, PHPickerViewControllerDelegate, UISheetPres
         presentation.selectedDetentIdentifier = keyboardId
         presentation.largestUndimmedDetentIdentifier = keyboardId
         presentation.prefersScrollingExpandsWhenScrolledToEdge = false
-        presentation.preferredCornerRadius = 24
+        presentation.preferredCornerRadius = 32
       } else {
         presentation.detents = [.medium(), .large()]
       }
-      presentation.prefersGrabberVisible = true
+      presentation.prefersGrabberVisible = false
       presentation.delegate = self
     }
     host = sheet
@@ -251,6 +265,69 @@ final class PickerSession: NSObject, PHPickerViewControllerDelegate, UISheetPres
     if visible >= trayHeight - 0.5 && lastTracked < 0 { return }
     lastTracked = visible >= trayHeight - 0.5 ? -1 : visible
     send("onHeight", ["height": visible >= trayHeight - 0.5 ? trayHeight : visible, "duration": 0])
+  }
+
+  private func makeFloatingCircleButton(
+    systemName: String,
+    size: CGFloat,
+    iconSize: CGFloat,
+    darkTint: Bool,
+    accessibilityLabel: String,
+    action: Selector
+  ) -> UIView {
+    let container = UIView()
+    container.translatesAutoresizingMaskIntoConstraints = false
+    container.layer.shadowColor = UIColor.black.cgColor
+    container.layer.shadowOpacity = darkTint ? 0.22 : 0.14
+    container.layer.shadowRadius = 10
+    container.layer.shadowOffset = CGSize(width: 0, height: 3)
+
+    let effectView: UIVisualEffectView
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *) {
+      let glass = UIGlassEffect()
+      glass.isInteractive = true
+      if darkTint {
+        glass.tintColor = UIColor.black.withAlphaComponent(0.38)
+      }
+      effectView = UIVisualEffectView(effect: glass)
+    } else {
+      effectView = UIVisualEffectView(effect: UIBlurEffect(style: darkTint ? .systemThinMaterialDark : .systemChromeMaterial))
+    }
+    #else
+    effectView = UIVisualEffectView(effect: UIBlurEffect(style: darkTint ? .systemThinMaterialDark : .systemChromeMaterial))
+    #endif
+    effectView.translatesAutoresizingMaskIntoConstraints = false
+    effectView.clipsToBounds = true
+    effectView.layer.cornerRadius = size / 2
+    effectView.layer.borderWidth = 1.0 / UIScreen.main.scale
+    effectView.layer.borderColor = (darkTint ? UIColor.white.withAlphaComponent(0.18) : UIColor.black.withAlphaComponent(0.08)).cgColor
+
+    let button = UIButton(type: .system)
+    button.translatesAutoresizingMaskIntoConstraints = false
+    let symbolConfig = UIImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
+    button.setImage(UIImage(systemName: systemName, withConfiguration: symbolConfig), for: .normal)
+    button.tintColor = darkTint ? .white : .label
+    button.accessibilityLabel = accessibilityLabel
+    button.addTarget(self, action: action, for: .touchUpInside)
+
+    effectView.contentView.addSubview(button)
+    container.addSubview(effectView)
+    NSLayoutConstraint.activate([
+      effectView.topAnchor.constraint(equalTo: container.topAnchor),
+      effectView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+      effectView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      effectView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      button.topAnchor.constraint(equalTo: effectView.contentView.topAnchor),
+      button.bottomAnchor.constraint(equalTo: effectView.contentView.bottomAnchor),
+      button.leadingAnchor.constraint(equalTo: effectView.contentView.leadingAnchor),
+      button.trailingAnchor.constraint(equalTo: effectView.contentView.trailingAnchor),
+    ])
+    return container
+  }
+
+  @objc private func handleCloseTap() {
+    dismiss()
   }
 
   @objc private func handleCameraTap() {

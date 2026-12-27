@@ -1,7 +1,7 @@
 import { COMPOSER_MAX_HEIGHT, COMPOSER_PLACEHOLDER, MESSAGE_TEXT, type ReplyTo } from '@eevee/shared';
 import { Host } from '@expo/ui';
-import { Button as MenuButton, Image as SymbolImage } from '@expo/ui/swift-ui';
-import { accessibilityLabel, buttonStyle, contentShape, frame, shapes } from '@expo/ui/swift-ui/modifiers';
+import { Button as MenuButton, Image as SymbolImage, Menu } from '@expo/ui/swift-ui';
+import { accessibilityLabel, contentShape, frame, shapes } from '@expo/ui/swift-ui/modifiers';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { useCallback, useRef, useState, type ComponentRef, type Ref } from 'react';
@@ -69,6 +69,7 @@ export function Composer({
       toast.error(`You can send up to ${MAX_ATTACHMENTS} images at a time`);
       return;
     }
+    if (source === 'camera') closePhotoTray();
     try {
       const picked = await pickChatImages(source, left);
       setAttachments((prev) => [...prev, ...picked].slice(0, MAX_ATTACHMENTS));
@@ -127,14 +128,20 @@ export function Composer({
         }}
       >
         <Host matchContents colorScheme={scheme}>
-          <MenuButton onPress={() => void openAttach()} modifiers={[buttonStyle('plain'), accessibilityLabel('Attach image')]}>
-            <SymbolImage
-              systemName="plus"
-              size={19}
-              color={colors.ink}
-              modifiers={[frame({ width: 44, height: 44 }), contentShape(shapes.rectangle())]}
-            />
-          </MenuButton>
+          <Menu
+            label={
+              <SymbolImage
+                systemName="plus"
+                size={19}
+                color={colors.ink}
+                modifiers={[frame({ width: 44, height: 44 }), contentShape(shapes.rectangle())]}
+              />
+            }
+            modifiers={[accessibilityLabel('Add attachment')]}
+          >
+            <MenuButton label="Camera" systemImage="camera" onPress={() => void attach('camera')} />
+            <MenuButton label="Photos" systemImage="photo.on.rectangle" onPress={() => void openAttach()} />
+          </Menu>
         </Host>
       </View>
 
