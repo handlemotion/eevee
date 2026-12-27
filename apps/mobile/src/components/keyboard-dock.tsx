@@ -32,8 +32,8 @@ import { TopEdgeBlur } from '../../modules/eevee-blur';
 /** Matches UIKit's native iOS keyboard animation curve (`UIView.AnimationOptions.curveKeyboard`). */
 export const IOS_KEYBOARD_EASING = Easing.bezier(0.38, 0.7, 0.125, 1);
 
-/** How far above the composer the bottom progressive blur and fade extend. */
-const BOTTOM_FADE_ABOVE = 24;
+/** How far above the composer dock the bottom blur and fade lift during an active call. */
+const BOTTOM_FADE_CALL_ABOVE = 24;
 
 const KeyboardOpenContext = createContext(false);
 const DockProgressContext = createContext<SharedValue<number> | null>(null);
@@ -306,7 +306,7 @@ export function KeyboardDock({
             onLayout={onLayout}
             style={[{ paddingHorizontal, paddingTop, paddingBottom }, contentStyle]}
           >
-            {bottomFade ? <BottomFade lift={bottomFadeLift} /> : null}
+            {bottomFade ? <BottomFade top={paddingTop} lift={bottomFadeLift} /> : null}
             {children}
           </Animated.View>
         </KeyboardOpenScope>
@@ -363,14 +363,14 @@ function KeyboardOpenScope({
 }
 
 /**
- * Progressive blur and fade anchored to the composer inside the dock container, matching TopFade.
- * Uses the same rotated native TopEdgeBlur and gradient curve, sampling the chat backdrop at each
- * stop so it melts seamlessly into the orb-colored background with zero banding.
+ * Progressive blur and fade anchored behind the composer inside the dock container (never above
+ * the composer at rest, so messages stay crisp until they slide behind it). Uses the rotated
+ * native TopEdgeBlur and samples the chat backdrop at each stop so it melts into the background.
  */
-export function BottomFade({ lift = 0 }: { lift?: number }) {
+export function BottomFade({ top = 0, lift = 0 }: { top?: number; lift?: number }) {
   const { scheme } = useTheme();
   const { height: windowHeight } = useWindowDimensions();
-  const [height, setHeight] = useState(120);
+  const [height, setHeight] = useState(84);
   // Mirror of TopFade's curve, sampling the backdrop's own color at each height.
   const tint = (opacity: number, up: number) =>
     `rgba(${chatBackdropRgb(scheme, 1 - (up * height) / windowHeight)},${opacity}) ${(1 - up) * 100}%`;
@@ -378,7 +378,7 @@ export function BottomFade({ lift = 0 }: { lift?: number }) {
     <View
       pointerEvents="none"
       onLayout={(e) => setHeight(e.nativeEvent.layout.height)}
-      style={[s.fadeRoot, lift > 0 ? { top: -(BOTTOM_FADE_ABOVE + lift) } : undefined]}
+      style={[s.fadeRoot, { top: lift > 0 ? -(BOTTOM_FADE_CALL_ABOVE + lift) : top }]}
     >
       <View style={{ position: 'absolute', inset: 0, transform: [{ rotate: '180deg' }] }}>
         <TopEdgeBlur style={{ position: 'absolute', inset: 0 }} />
@@ -397,5 +397,5 @@ export function BottomFade({ lift = 0 }: { lift?: number }) {
 const s = StyleSheet.create({
   dockColumn: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   dockAbove: { zIndex: 1 },
-  fadeRoot: { position: 'absolute', top: -BOTTOM_FADE_ABOVE, left: 0, right: 0, bottom: 0 },
+  fadeRoot: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
 });

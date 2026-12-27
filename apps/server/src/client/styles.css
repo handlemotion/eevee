@@ -668,16 +668,16 @@
   height: 108px;
 }
 
-/* Covers the single-line composer plus a soft progressive feather above it — stays pinned from the
-   bottom edge as the composer grows or resets so the blur never shifts or lags. During a call,
-   lifts smoothly behind the floating orb so messages blur and soften cleanly beneath the ball. */
+/* Stays strictly behind the single-line composer (never extending above it, so messages stay crisp
+   until they slide behind the bar). During a call, lifts smoothly behind the floating orb so
+   messages blur and soften cleanly beneath the ball. */
 .chat-bottom-fade {
   bottom: 0;
-  height: calc(max(0.75rem, env(safe-area-inset-bottom)) + 76px);
+  height: calc(max(0.75rem, env(safe-area-inset-bottom)) + 44px);
 }
 @media (min-width: 640px) {
   .chat-bottom-fade {
-    height: 88px;
+    height: 64px;
   }
 }
 .chat-bottom-fade.chat-bottom-fade-call {
