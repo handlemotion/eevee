@@ -391,7 +391,7 @@ test('fetchFastWeather and runEdgeWebSearch hit in-isolate caches on repeated ca
     now: now + 5_000,
   });
   assert.equal(searchFetches, 1);
-  assert.equal(capturedThinking, 'low');
+  assert.equal(capturedThinking, 'minimal');
   assert.deepEqual(s1, s2);
 });
 

@@ -70,11 +70,9 @@ RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @openai/codex @playwright/
 # cua-driver (computer-use MCP server)
 RUN tmp_cua="$(mktemp)" \
   && curl -fsSL https://cua.ai/driver/install.sh -o "$tmp_cua" \
-  && bash "$tmp_cua" --no-connect --no-test \
+  && CUA_DRIVER_RS_HOME=/opt/cua-driver bash "$tmp_cua" --bin-dir /usr/local/bin --no-modify-path --no-permissions \
   && rm -f "$tmp_cua" \
-  && if [ -f /root/.local/bin/cua-driver ] && [ ! -f /usr/local/bin/cua-driver ]; then \
-       install -m 0755 /root/.local/bin/cua-driver /usr/local/bin/cua-driver; \
-     fi
+  && chmod -R a+rX /opt/cua-driver
 
 # Non-root user required for Claude Code (--dangerously-skip-permissions) and Chrome sandboxing
 RUN useradd -m -s /bin/bash eevee
