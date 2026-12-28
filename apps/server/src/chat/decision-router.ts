@@ -2,16 +2,24 @@
  * Picks the cheapest model that can answer a chat turn well, using `gemini-decision-2`
  * ($0.10/1M input, $0 output, one ~120ms forward pass).
  *
- * - `simple`: clearly easy and harmless -> 3.5 Flash-Lite. Its reply is checked by
+ * - `simple`: clearly easy and harmless -> GPT-6 Luna. Its reply is checked by
  *   `isLightReplyGood` before the user sees it, and redone by the standard model if weak.
- * - `standard`: everything else -> `standardAgentModel()` at low or medium thinking.
+ * - `standard`: everything else -> GPT-6.1 Terra at low or medium thinking.
  * - `complex` -> Helium at medium or high thinking.
+ *
+ * Without an OpenAI key, simple turns run on 3.5 Flash-Lite and standard ones on `standardAgentModel()`.
  *
  * When unsure, a turn goes up a tier, never down. Explicit overrides (`mode`, a custom
  * `CHAT_MODEL`) are respected.
  */
 
-import { DEFAULT_EDGE_CHAT_MODEL, LIGHT_UTILITY_MODEL, standardAgentModel } from './constants.js';
+import {
+  DEFAULT_EDGE_CHAT_MODEL,
+  LIGHT_CHAT_MODEL,
+  LIGHT_UTILITY_MODEL,
+  STANDARD_CHAT_MODEL,
+  standardAgentModel,
+} from './constants.js';
 import type { ThinkingLevel } from './edge-chat.js';
 import { runGeminiDecision } from '../proactive/decision-model.js';
 
@@ -122,6 +130,8 @@ function buildRouterInput(
  */
 export async function routeChatTurnWithDecision(input: {
   apiKey?: string;
+  /** True when OpenAI models can run. */
+  openai?: boolean;
   userId?: string;
   mode?: 'auto' | 'fast' | 'deep';
   envModel?: string;
@@ -131,7 +141,7 @@ export async function routeChatTurnWithDecision(input: {
   now?: number;
 }): Promise<ChatTurnRouteDecision> {
   const now = input.now ?? Date.now();
-  const standardModel = standardAgentModel(now);
+  const standardModel = input.openai ? STANDARD_CHAT_MODEL : standardAgentModel(now);
   // Explicit deep mode always uses Helium at high thinking.
   if (input.mode === 'deep') {
     return {
@@ -237,7 +247,7 @@ export async function routeChatTurnWithDecision(input: {
   if (isLight) {
     return {
       tier: 'simple',
-      model: LIGHT_UTILITY_MODEL,
+      model: input.openai ? LIGHT_CHAT_MODEL : LIGHT_UTILITY_MODEL,
       thinkingLevel: 'low',
       source: 'decision_model',
       confidence: decision?.answers.tier?.confidence,
@@ -260,7 +270,7 @@ export async function routeChatTurnWithDecision(input: {
   // If Decisions API is unavailable/unreachable, fall back cleanly to default chat model & heuristic thinking.
   return {
     tier: 'standard',
-    model: DEFAULT_EDGE_CHAT_MODEL,
+    model: input.openai ? STANDARD_CHAT_MODEL : DEFAULT_EDGE_CHAT_MODEL,
     thinkingLevel: input.fallbackThinkingLevel,
     source: 'heuristic_fallback',
   };

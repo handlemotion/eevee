@@ -29,6 +29,8 @@ export type LlmFeature =
 export interface GeminiUsageMetadata {
   promptTokenCount?: number;
   cachedContentTokenCount?: number;
+  /** Only OpenAI reports these. */
+  cacheWriteTokenCount?: number;
   candidatesTokenCount?: number;
   thoughtsTokenCount?: number;
   totalTokenCount?: number;
@@ -46,6 +48,8 @@ export interface LlmUsageMetrics {
 export interface ModelPricingPer1M {
   inputUsd: number;
   cachedInputUsd: number;
+  /** Input written to the cache, when it costs more than plain input. */
+  cacheWriteUsd?: number;
   outputUsd: number;
 }
 
@@ -63,7 +67,8 @@ const MODEL_PRICING_PER_1M: Record<string, ModelPricingPer1M> = {
   'gemini-2.5-flash': { inputUsd: 0.3, cachedInputUsd: 0.075, outputUsd: 2.5 },
   'gemini-2.5-flash-lite': { inputUsd: 0.1, cachedInputUsd: 0.025, outputUsd: 0.4 },
   'gemini-embedding-1': { inputUsd: 0.15, cachedInputUsd: 0.15, outputUsd: 0 },
-  'gpt-6-luna': { inputUsd: 0.1, cachedInputUsd: 0.01, outputUsd: 0.5 },
+  'gpt-6-luna': { inputUsd: 0.1, cachedInputUsd: 0.01, cacheWriteUsd: 0.125, outputUsd: 0.5 },
+  'gpt-6.1-terra': { inputUsd: 1, cachedInputUsd: 0.05, cacheWriteUsd: 1.25, outputUsd: 5 },
 };
 
 /** 3.8 Flash from `FAST_AGENT_PRICE_CHANGE_AT`. */
@@ -104,6 +109,7 @@ export function estimateLlmCostUsd(
   usage: {
     inputTokens: number;
     cachedInputTokens?: number;
+    cacheWriteTokens?: number;
     outputTokens: number;
   },
   now = Date.now(),
@@ -111,11 +117,13 @@ export function estimateLlmCostUsd(
   const pricing = getModelPricing(model, now);
   const input = Math.max(0, usage.inputTokens);
   const cached = Math.min(input, Math.max(0, usage.cachedInputTokens ?? 0));
-  const uncached = Math.max(0, input - cached);
+  const written = Math.min(input - cached, Math.max(0, usage.cacheWriteTokens ?? 0));
+  const uncached = input - cached - written;
   const output = Math.max(0, usage.outputTokens);
   const cost =
     (uncached / 1_000_000) * pricing.inputUsd +
     (cached / 1_000_000) * pricing.cachedInputUsd +
+    (written / 1_000_000) * (pricing.cacheWriteUsd ?? pricing.inputUsd) +
     (output / 1_000_000) * pricing.outputUsd;
   return roundUsd(cost);
 }
@@ -148,7 +156,12 @@ export function extractGeminiUsage(
     outputTokens,
     thoughtTokens,
     totalTokens,
-    estimatedCostUsd: estimateLlmCostUsd(model, { inputTokens, cachedInputTokens, outputTokens }),
+    estimatedCostUsd: estimateLlmCostUsd(model, {
+      inputTokens,
+      cachedInputTokens,
+      cacheWriteTokens: safeNonNegInt(meta.cacheWriteTokenCount),
+      outputTokens,
+    }),
   };
 }
 

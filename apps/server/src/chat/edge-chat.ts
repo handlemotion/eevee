@@ -28,6 +28,7 @@ import {
   logLlmUsage,
   type LlmUsageMetrics,
 } from '../telemetry/llm-usage.js';
+import { callOpenAiRound, isOpenAiEdgeModel, withoutOpenAiParts } from '../openai/edge-adapter.js';
 
 /** What a retry falls back to when the full prompt was refused: still Eevee, with none of the tool rules. */
 const MINIMAL_CHAT_INSTRUCTION = `You are Eevee, texting the user 1-on-1. ${EEVEE_CHARACTER} ${EEVEE_TEXTING_RULES} Plain text only.`;
@@ -78,6 +79,8 @@ export interface ResolvedEdgeModel {
 
 export interface EdgeChatTurnInput {
   apiKey: string;
+  /** Needed to run `gpt-` models. Without it they fall back to `fallbackModel`. */
+  openaiApiKey?: string;
   model?: string;
   thinkingLevel?: ThinkingLevel;
   fallbackModel?: string;
@@ -504,6 +507,7 @@ interface GenerateContentResponse {
   usageMetadata?: {
     promptTokenCount?: number;
     cachedContentTokenCount?: number;
+    cacheWriteTokenCount?: number;
     candidatesTokenCount?: number;
     thoughtsTokenCount?: number;
     totalTokenCount?: number;
@@ -524,6 +528,7 @@ function invokeFetch(
 async function callGenerateContent(opts: {
   fetchImpl?: typeof fetch;
   apiKey: string;
+  openaiApiKey?: string;
   model: string;
   thinkingLevel?: ThinkingLevel;
   systemInstruction: string;
@@ -534,6 +539,7 @@ async function callGenerateContent(opts: {
   cacheControl?: { mode: 'OFF' };
   signal: AbortSignal;
 }): Promise<{ ok: true; data: GenerateContentResponse } | { ok: false; status: number; message: string }> {
+  if (isOpenAiEdgeModel(opts.model)) return callOpenAiRound(opts);
   const generationConfig: Record<string, unknown> = {};
   if (opts.temperature !== undefined) generationConfig.temperature = opts.temperature;
   if (opts.maxOutputTokens !== undefined) generationConfig.maxOutputTokens = opts.maxOutputTokens;
@@ -545,7 +551,7 @@ async function callGenerateContent(opts: {
     systemInstruction: {
       parts: [{ text: opts.systemInstruction }],
     },
-    contents: opts.contents,
+    contents: withoutOpenAiParts(opts.contents),
     ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
     ...(opts.cacheControl ? { cacheControl: opts.cacheControl } : {}),
@@ -586,6 +592,7 @@ async function callGenerateContent(opts: {
 async function callGenerateContentStream(opts: {
   fetchImpl?: typeof fetch;
   apiKey: string;
+  openaiApiKey?: string;
   model: string;
   thinkingLevel?: ThinkingLevel;
   systemInstruction: string;
@@ -596,6 +603,7 @@ async function callGenerateContentStream(opts: {
   onTextDelta: (delta: string) => void;
   signal: AbortSignal;
 }): Promise<{ ok: true; data: GenerateContentResponse } | { ok: false; status: number; message: string }> {
+  if (isOpenAiEdgeModel(opts.model)) return callOpenAiRound(opts);
   const generationConfig: Record<string, unknown> = {};
   if (opts.temperature !== undefined) generationConfig.temperature = opts.temperature;
   if (opts.maxOutputTokens !== undefined) generationConfig.maxOutputTokens = opts.maxOutputTokens;
@@ -607,7 +615,7 @@ async function callGenerateContentStream(opts: {
     systemInstruction: {
       parts: [{ text: opts.systemInstruction }],
     },
-    contents: opts.contents,
+    contents: withoutOpenAiParts(opts.contents),
     ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
   };
@@ -852,6 +860,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
       ? callGenerateContentStream({
           fetchImpl,
           apiKey: input.apiKey,
+          openaiApiKey: input.openaiApiKey,
           model: modelName,
           thinkingLevel: thinking,
           systemInstruction: input.systemInstruction,
@@ -863,6 +872,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
       : callGenerateContent({
           fetchImpl,
           apiKey: input.apiKey,
+          openaiApiKey: input.openaiApiKey,
           model: modelName,
           thinkingLevel: thinking,
           systemInstruction: input.systemInstruction,
@@ -940,7 +950,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           toolCallsUsed,
           modelUsed: activeModel,
           ...usageSnapshot(),
-          error: `Gemini error (${apiRes.status}): ${apiRes.message}`,
+          error: `${isOpenAiEdgeModel(activeModel) ? 'OpenAI' : 'Gemini'} error (${apiRes.status}): ${apiRes.message}`,
         };
       }
 
@@ -1028,6 +1038,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
             const stageRes = await callGenerateContent({
               fetchImpl,
               apiKey: input.apiKey,
+              openaiApiKey: input.openaiApiKey,
               model: activeModel,
               thinkingLevel: retryThinking,
               systemInstruction: s.systemInstruction,
@@ -1055,6 +1066,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           const retryRes = await callGenerateContent({
             fetchImpl,
             apiKey: input.apiKey,
+            openaiApiKey: input.openaiApiKey,
             model: activeModel,
             thinkingLevel: retryThinking,
             systemInstruction: input.systemInstruction,
@@ -1077,6 +1089,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           const fbRes = await callGenerateContent({
             fetchImpl,
             apiKey: input.apiKey,
+            openaiApiKey: input.openaiApiKey,
             model: fallbackModel,
             // Helium thinks at `high` when no level is sent.
             ...(fallbackModel === DEFAULT_EDGE_CHAT_MODEL ? { thinkingLevel: 'low' as const } : {}),
@@ -1194,6 +1207,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
     const finalRes = await callGenerateContent({
       fetchImpl,
       apiKey: input.apiKey,
+      openaiApiKey: input.openaiApiKey,
       model: activeModel,
       thinkingLevel: activeThinkingLevel,
       systemInstruction: input.systemInstruction,

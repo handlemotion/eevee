@@ -1,0 +1,284 @@
+/**
+ * Lets `runEdgeChatTurn` run a round on an OpenAI model. It speaks Gemini's request and response
+ * shapes on the outside, so the tool loop, timeouts and fallbacks are the same for every model.
+ */
+import type { GeminiContent, GeminiContentPart, ThinkingLevel } from '../chat/edge-chat.js';
+
+const RESPONSES_URL = 'https://api.openai.com/v1/responses';
+
+export function isOpenAiEdgeModel(model: string): boolean {
+  return model.trim().toLowerCase().startsWith('gpt-');
+}
+
+type Item = Record<string, unknown>;
+
+export interface OpenAiRoundData {
+  candidates: Array<{ content: { role: string; parts: GeminiContentPart[] }; finishReason?: string }>;
+  usageMetadata?: {
+    promptTokenCount: number;
+    cachedContentTokenCount: number;
+    cacheWriteTokenCount: number;
+    candidatesTokenCount: number;
+    thoughtsTokenCount: number;
+    totalTokenCount: number;
+  };
+}
+
+export type OpenAiRoundResult =
+  | { ok: true; data: OpenAiRoundData }
+  | { ok: false; status: number; message: string };
+
+const CACHE_BREAKPOINT = { prompt_cache_breakpoint: { mode: 'explicit' } };
+
+/** The output item a part came from. Replayed as is, so the model keeps its reasoning between tool rounds. */
+function sourceItem(part: GeminiContentPart): Item | undefined {
+  const item = part.openaiItem;
+  return typeof item === 'object' && item !== null ? (item as Item) : undefined;
+}
+
+export function toOpenAiInput(systemInstruction: string, contents: GeminiContent[]): Item[] {
+  // The last typed message carries this turn's clock and context, so the reusable prefix ends before it.
+  const typed = contents.flatMap((c, i) => (c.role === 'user' && c.parts.some((p) => typeof p.text === 'string') ? [i] : []));
+  const lastStable = typed.at(-2);
+
+  const items: Item[] = [
+    { type: 'message', role: 'developer', content: [{ type: 'input_text', text: systemInstruction, ...CACHE_BREAKPOINT }] },
+  ];
+  contents.forEach((turn, index) => {
+    const isModel = turn.role === 'model';
+    let content: Item[] = [];
+    const flush = () => {
+      if (content.length > 0) items.push({ type: 'message', role: isModel ? 'assistant' : 'user', content });
+      content = [];
+    };
+    for (const part of turn.parts) {
+      const item = sourceItem(part);
+      if (item) {
+        flush();
+        items.push(item);
+      } else if (part.functionCall?.name) {
+        flush();
+        items.push({
+          type: 'function_call',
+          call_id: part.functionCall.id ?? part.functionCall.name,
+          name: part.functionCall.name,
+          arguments: JSON.stringify(part.functionCall.args ?? {}),
+        });
+      } else if (part.functionResponse) {
+        flush();
+        items.push({
+          type: 'function_call_output',
+          call_id: part.functionResponse.id ?? part.functionResponse.name,
+          output: JSON.stringify(part.functionResponse.response),
+        });
+      } else if (part.thought !== true && typeof part.text === 'string' && part.text.trim()) {
+        content.push({ type: isModel ? 'output_text' : 'input_text', text: part.text });
+      } else if (part.inlineData?.data && part.inlineData.mimeType?.startsWith('image/') && !isModel) {
+        content.push({ type: 'input_image', image_url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}` });
+      }
+    }
+    if (index === lastStable) {
+      const last = content.filter((c) => c.type === 'input_text').at(-1);
+      if (last) Object.assign(last, CACHE_BREAKPOINT);
+    }
+    flush();
+  });
+  return items;
+}
+
+function toOpenAiTools(tools: Array<Record<string, unknown>> | undefined): Item[] {
+  return (tools ?? []).flatMap((group) =>
+    Array.isArray(group.functionDeclarations)
+      ? (group.functionDeclarations as Array<{ name: string; description?: string; parameters?: unknown }>).map((d) => ({
+          type: 'function',
+          name: d.name,
+          description: d.description || d.name,
+          parameters: d.parameters ?? { type: 'object', properties: {} },
+          strict: false,
+        }))
+      : [],
+  );
+}
+
+function toParts(output: Item[]): GeminiContentPart[] {
+  return output.map((item): GeminiContentPart => {
+    if (item.type === 'function_call') {
+      let args: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(String(item.arguments || '{}'));
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+      } catch {
+        // The tool answers with what is missing, and the model tries again.
+      }
+      return { functionCall: { name: String(item.name), args, id: String(item.call_id) }, openaiItem: item };
+    }
+    if (item.type === 'message') {
+      const content = Array.isArray(item.content) ? (item.content as Item[]) : [];
+      const text = content.map((c) => (typeof c.text === 'string' ? c.text : typeof c.refusal === 'string' ? c.refusal : '')).join('');
+      return { text, openaiItem: item };
+    }
+    return { thought: true, openaiItem: item };
+  });
+}
+
+function toRoundData(response: Item): OpenAiRoundData {
+  const usage = response.usage as
+    | {
+        input_tokens?: number;
+        output_tokens?: number;
+        input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+        output_tokens_details?: { reasoning_tokens?: number };
+      }
+    | undefined;
+  const input = usage?.input_tokens ?? 0;
+  const output = usage?.output_tokens ?? 0;
+  const reasoning = usage?.output_tokens_details?.reasoning_tokens ?? 0;
+  return {
+    candidates: [
+      {
+        content: { role: 'model', parts: toParts(Array.isArray(response.output) ? (response.output as Item[]) : []) },
+        ...(typeof response.status === 'string' ? { finishReason: response.status } : {}),
+      },
+    ],
+    ...(usage
+      ? {
+          usageMetadata: {
+            promptTokenCount: input,
+            cachedContentTokenCount: usage.input_tokens_details?.cached_tokens ?? 0,
+            cacheWriteTokenCount: usage.input_tokens_details?.cache_write_tokens ?? 0,
+            candidatesTokenCount: Math.max(0, output - reasoning),
+            thoughtsTokenCount: reasoning,
+            totalTokenCount: input + output,
+          },
+        }
+      : {}),
+  };
+}
+
+async function readStream(body: ReadableStream<Uint8Array>, onTextDelta: (delta: string) => void): Promise<OpenAiRoundResult> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const output: Item[] = [];
+  let final: Item | undefined;
+  let error: string | undefined;
+  let buffer = '';
+  let sawToolCall = false;
+  const onLine = (line: string) => {
+    if (!line.startsWith('data:')) return;
+    let event: Item;
+    try {
+      event = JSON.parse(line.slice(5)) as Item;
+    } catch {
+      return;
+    }
+    if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
+      if (!sawToolCall && event.delta) onTextDelta(event.delta);
+    } else if (event.type === 'response.output_item.added') {
+      if ((event.item as Item | undefined)?.type === 'function_call') sawToolCall = true;
+    } else if (event.type === 'response.output_item.done' && event.item) {
+      output.push(event.item as Item);
+    } else if (event.type === 'response.completed' || event.type === 'response.incomplete') {
+      final = event.response as Item;
+    } else if (event.type === 'response.failed' || event.type === 'error') {
+      const failed = ((event.response as Item | undefined)?.error ?? event.error ?? event) as Item;
+      error = typeof failed.message === 'string' ? failed.message : 'OpenAI response failed';
+    }
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = done ? '' : (lines.pop() ?? '');
+      lines.forEach(onLine);
+      if (done) break;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (error || !final) return { ok: false, status: 502, message: error ?? 'OpenAI stream ended early' };
+  return { ok: true, data: toRoundData({ ...final, output: output.length > 0 ? output : final.output }) };
+}
+
+export async function callOpenAiRound(opts: {
+  fetchImpl?: typeof fetch;
+  openaiApiKey?: string;
+  model: string;
+  thinkingLevel?: ThinkingLevel;
+  systemInstruction: string;
+  contents: GeminiContent[];
+  tools?: Array<Record<string, unknown>>;
+  maxOutputTokens?: number;
+  onTextDelta?: (delta: string) => void;
+  signal: AbortSignal;
+}): Promise<OpenAiRoundResult> {
+  if (!opts.openaiApiKey) return { ok: false, status: 503, message: 'OPENAI_API_KEY is not set' };
+  const tools = toOpenAiTools(opts.tools);
+  let streamed = false;
+  try {
+    const res = await (opts.fetchImpl ?? globalThis.fetch)(RESPONSES_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.openaiApiKey}` },
+      body: JSON.stringify({
+        model: opts.model,
+        input: toOpenAiInput(opts.systemInstruction, opts.contents),
+        ...(tools.length > 0 ? { tools } : {}),
+        reasoning: { effort: opts.thinkingLevel ?? 'low' },
+        ...(opts.maxOutputTokens !== undefined ? { max_output_tokens: opts.maxOutputTokens } : {}),
+        store: false,
+        ...(opts.onTextDelta ? { stream: true } : {}),
+      }),
+      signal: opts.signal,
+    });
+    if (!res.ok) {
+      const raw = await res.text().catch(() => '');
+      let message = raw.slice(0, 260) || `HTTP ${res.status}`;
+      try {
+        message = (JSON.parse(raw) as { error?: { message?: string } }).error?.message ?? message;
+      } catch {
+        // Not JSON: keep the raw text.
+      }
+      // A bad or revoked key must not take the chat down: report it as an outage so Gemini takes over.
+      return { ok: false, status: res.status === 401 || res.status === 403 ? 503 : res.status, message };
+    }
+    if (opts.onTextDelta && res.body && (res.headers.get('content-type') ?? '').includes('text/event-stream')) {
+      const onTextDelta = opts.onTextDelta;
+      const result = await readStream(res.body, (delta) => {
+        streamed = true;
+        onTextDelta(delta);
+      });
+      // Text already on screen cannot be taken back, so another model must not start over.
+      if (!result.ok && streamed) throw new Error(result.message);
+      return result;
+    }
+    const data = toRoundData((await res.json()) as Item);
+    const parts = data.candidates[0]!.content.parts;
+    if (opts.onTextDelta && !parts.some((p) => p.functionCall)) {
+      const text = parts.map((p) => p.text ?? '').join('');
+      if (text) opts.onTextDelta(text);
+    }
+    return { ok: true, data };
+  } catch (err) {
+    if (opts.signal.aborted || streamed) throw err;
+    return { ok: false, status: 502, message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Prepares a conversation for Gemini after an OpenAI model ran some of its rounds: drops what only
+ * OpenAI can read, and marks its tool calls so Gemini does not reject them for having no signature.
+ */
+export function withoutOpenAiParts(contents: GeminiContent[]): GeminiContent[] {
+  if (!contents.some((c) => c.parts.some(sourceItem))) return contents;
+  return contents
+    .map((c) => ({
+      role: c.role,
+      parts: c.parts.flatMap((part): GeminiContentPart[] => {
+        if (!sourceItem(part)) return [part];
+        const { openaiItem: _item, ...rest } = part;
+        if (rest.thought) return [];
+        return [rest.functionCall ? { ...rest, thoughtSignature: 'skip_thought_signature_validator' } : rest];
+      }),
+    }))
+    .filter((c) => c.parts.length > 0);
+}

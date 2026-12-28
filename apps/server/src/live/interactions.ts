@@ -41,8 +41,8 @@ import { PROACTIVE_FOLLOW_THROUGH_GUIDANCE, PROACTIVE_LIVE_TOOLS } from '../proa
 import { getSecret } from '../secrets.js';
 import { TokenNotConfiguredError } from '../token.js';
 
-/** Default Responses delegation model for GPT-Live (`gpt-5.4-mini` is ~3.3x cheaper and faster than `gpt-5.4`). */
-export const DEFAULT_GPT_LIVE_DELEGATION_MODEL = 'gpt-5.4-mini';
+/** Runs the tools behind a voice call. OpenAI's own starting point for GPT-Live ($0.10/$0.50 per 1M). */
+export const DEFAULT_GPT_LIVE_DELEGATION_MODEL = 'gpt-6-luna';
 /** Seconds of silence before GPT-Live drops from $0.05/min active billing to $0.02/min WebRTC standby. */
 export const DEFAULT_GPT_LIVE_STANDBY_IDLE_SECONDS = 10;
 /** Cap per-tool description length sent in OpenAI voice schemas to reduce delegated input tokens. */

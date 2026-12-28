@@ -58,7 +58,9 @@ import {
   DEFAULT_EDGE_CHAT_MODEL,
   FALLBACK_EDGE_CHAT_MODEL,
   isNoReplySentinel,
+  LIGHT_CHAT_MODEL,
   LIGHT_UTILITY_MODEL,
+  STANDARD_CHAT_MODEL,
   standardAgentModel,
 } from './constants.js';
 import {
@@ -331,6 +333,7 @@ export function formatChatToolTimeout(name: string, timeoutMs: number): Record<s
 
 export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<UnifiedChatResult> {
   const { env, userId, apiKey } = input;
+  const openaiApiKey = env.OPENAI_API_KEY?.trim();
   const fallbackThinkingLevel = resolveChatThinkingLevel(input.mode, input.messages);
   const resolved = resolveEdgeGeminiModel(env.CHAT_MODEL ?? DEFAULT_EDGE_CHAT_MODEL, DEFAULT_EDGE_CHAT_MODEL);
   const memoryEngine = new MemoryEngine(env.DB, userId, {
@@ -395,6 +398,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     (input.enableDecisionRouting ?? input.fetchImpl === undefined)
       ? routeChatTurnWithDecision({
           ...(apiKey ? { apiKey } : {}),
+          openai: Boolean(openaiApiKey),
           userId,
           mode: input.mode,
           envModel: env.CHAT_MODEL?.trim() ? resolved.model : undefined,
@@ -1705,9 +1709,15 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     ) =>
       runEdgeChatTurn({
         apiKey,
+        ...(openaiApiKey ? { openaiApiKey } : {}),
         model,
         thinkingLevel,
-        fallbackModel: model === DEFAULT_EDGE_CHAT_MODEL ? FALLBACK_EDGE_CHAT_MODEL : DEFAULT_EDGE_CHAT_MODEL,
+        fallbackModel:
+          model === LIGHT_CHAT_MODEL
+            ? LIGHT_UTILITY_MODEL
+            : model === DEFAULT_EDGE_CHAT_MODEL
+              ? FALLBACK_EDGE_CHAT_MODEL
+              : DEFAULT_EDGE_CHAT_MODEL,
         systemInstruction,
         contents: turnContents,
         functionDeclarations: declarations,
@@ -1769,7 +1779,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           });
         }
         chatStartedAt = Date.now();
-        model = standardAgentModel();
+        model = openaiApiKey ? STANDARD_CHAT_MODEL : standardAgentModel();
         thinkingLevel = 'low';
         if (done.length > 0) {
           const lastContent = contents[contents.length - 1]!;
