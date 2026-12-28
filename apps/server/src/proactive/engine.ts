@@ -1287,12 +1287,11 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
       } else if (gate && Array.isArray(gate.deltas) && gate.deltas.length > 0 && slicedDeltas.length > 0) {
         skipGenerativeTriage = true;
         const ranked = gate.deltas
-          .filter((d) => d.notify && slicedDeltas[d.index])
+          .filter((d) => d.notify && d.urgency !== 'fyi' && slicedDeltas[d.index])
           .sort((a, b) => b.probability - a.probability);
         directCandidates = ranked.map((d) => {
           const item = slicedDeltas[d.index]!;
-          const urgency: ProactiveUrgency =
-            d.urgency === 'critical' ? 'critical' : 'timely';
+          const urgency: ProactiveUrgency = d.urgency === 'critical' ? 'critical' : 'timely';
           const title = `[${item.serverName}] ${item.snippet.replace(/\s+/g, ' ').trim()}`.slice(0, 120);
           const summaryText = item.snippet.replace(/\s+/g, ' ').trim().slice(0, 320);
           return {
@@ -1342,12 +1341,12 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
       systemInstruction: [
         'You are the quiet ambient triage brain for Eevee, a sharp personal assistant.',
         'Your job is to decide whether any new update, weather/schedule interaction, or approaching deadline genuinely deserves interrupting the user right now.',
-        'DEFAULT to {"decision": "silent", "candidates": []} for newsletters, marketing, routine receipts with no issue, normal chatter, spam, automated info emails, already-handled items, or anything the user can safely ignore.',
+        'DEFAULT to {"decision": "silent", "candidates": []} for newsletters, marketing, routine receipts with no issue, upcoming auto-renewals with no payment failure, automated vendor reminders weeks before any deadline, trial/upgrade nags, normal chatter, spam, automated info emails, already-handled items, or anything the user can safely ignore.',
         'Interrupt ONLY for genuinely high-signal, concrete, actionable changes:',
         '- Urgent emails or messages from real people waiting on the user',
         '- Schedule conflicts, double-bookings, last-minute reschedules, or missing travel legs',
         '- Weather directly impacting an upcoming plan, outdoor event, commute, or flight',
-        '- Expiring deadlines or windows (24h free cancellation ending, overdue bill, failing charge, expiring domain/token/auth)',
+        '- Imminent deadlines or billing failures (24h free cancellation ending, overdue bill, failing charge, domain/token/auth expiring within a few days without auto-renew)',
         '- Status flips on tracked items (flight delay/gate change, package delivery exception, PR review/CI failure, broken deploy, outage, security alert)',
         '- Time-sensitive updates directly connected to the user\'s active memory or recent conversation',
         'Assign urgency:',
@@ -1419,6 +1418,7 @@ export async function runProactiveCheck(input: RunProactiveCheckInput): Promise<
             'Rules (strict):',
             '- Read-only verification first: use your connected read-only tools when helpful to double-check dates, conflicts, full email/thread details, weather, or deadlines before messaging.',
             '- Check the recent conversation and recent messages you already sent: if checking reveals this is a false alarm, already handled by the user, or already flagged with no material change, reply with exactly [NO_REPLY] (and call resolve_watch if an approaching deadline is already handled).',
+            '- Also reply with [NO_REPLY] if reading the full email or context shows it is routine automated noise that does not need action soon (such as an upcoming auto-renewal with no failed payment, a vendor notice weeks before any deadline, or a trial/plan upsell).',
             '- Sound like a sharp friend texting: 1 to 3 crisp plain-text lines max. NO **bold**, *italics*, # headings, `inline code`, or em-dashes. At most 2–3 short `- ` lines if flagging two distinct issues.',
             '- Include clickable markdown links like [SAN→DEN](https://...) ONLY when a real URL was returned by a tool. Never invent or guess URLs.',
             '- Lead directly with the exact issue + deadline/time, then finish with one brief natural offer to handle it (e.g. "free 24h cancel runs until tomorrow morning, want me to pull it up or help cancel?").',

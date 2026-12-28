@@ -60,7 +60,7 @@ function supportsThinking(model: string): boolean {
   return lower.includes('helium') || lower.includes('gemini-3') || lower.includes('gemini-2.5');
 }
 
-export const PROACTIVE_DECISION_NOTIFY_THRESHOLD = 0.3;
+export const PROACTIVE_DECISION_NOTIFY_THRESHOLD = 0.6;
 
 export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   readonly id: string;
@@ -123,9 +123,9 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
           'Do any of these updates contain a genuinely urgent, time-sensitive, or actionable change worth interrupting the user right now (urgent personal message/email, schedule conflict, weather impacting an upcoming plan, expiring deadline/bill/cancel window, flight/delivery/CI/security alert, or update tied to active user memory)?',
         criteria: {
           true_description:
-            'Concrete, actionable, time-sensitive change or urgent message from a real person that has real consequences if missed.',
+            'Concrete, actionable, time-sensitive change or urgent message from a real person that has real consequences if missed soon (e.g. failed payment, imminent deadline within days, active disruption, or direct human message).',
           false_description:
-            'Newsletters, marketing, promotions, routine receipts with no issue, automated FYI notifications, spam, already-handled items, or normal chatter the user can safely ignore.',
+            'Newsletters, marketing, promotions, routine receipts with no issue, upcoming auto-renewals with no payment failure, automated reminders weeks before a deadline, trial-ending upsells, automated FYI notifications, spam, already-handled items, or normal chatter the user can safely ignore.',
         },
       },
     };
@@ -135,15 +135,21 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
       const label = d.summary.slice(0, 140);
       questions[`delta_${d.index}`] = {
         type: 'noul',
-        instructions: `Is update #${d.index + 1} (${label}) genuinely urgent, time-sensitive, or actionable enough to notify the user (not a newsletter, promo, routine receipt, or spam)?`,
+        instructions: `Is update #${d.index + 1} (${label}) genuinely urgent, time-sensitive, or actionable enough to interrupt the user right now?`,
+        criteria: {
+          true_description:
+            'Needs attention soon with real consequence: urgent message from a real person, failed payment/charge, imminent deadline within days, schedule conflict, travel/delivery/security/CI issue.',
+          false_description:
+            'Routine vendor notice, upcoming auto-renewal with no failure, reminder weeks away, trial/upgrade nag, newsletter, promo, routine receipt, or spam.',
+        },
       };
       questions[`delta_${d.index}_urgency`] = {
         type: 'choice',
         instructions: `Urgency of update #${d.index + 1}:`,
         criteria: {
-          critical: 'Imminent loss/risk, <24h cancel window, outage, security alert, missed flight/deadline, customs hold.',
-          timely: 'Concrete change worth flagging today with real consequence or clear help.',
-          fyi: 'Low urgency, routine notice, promo, or safe to ignore.',
+          critical: 'Imminent loss/risk, <24h cancel window, failed payment, outage, security alert, missed flight/deadline, customs hold.',
+          timely: 'Concrete issue requiring action within the next few days or an urgent message from a real person.',
+          fyi: 'Low urgency, routine notice, upcoming auto-renewal with no payment failure, reminder weeks away, trial upsell, promo, or safe to ignore.',
         },
       };
       questions[`delta_${d.index}_category`] = {
@@ -196,7 +202,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
         const category = typeof rawCat === 'string' && rawCat.trim() ? rawCat.trim() : undefined;
         return {
           index: d.index,
-          notify: prob >= PROACTIVE_DECISION_NOTIFY_THRESHOLD,
+          notify: prob >= PROACTIVE_DECISION_NOTIFY_THRESHOLD && urgency !== 'fyi',
           probability: prob,
           ...(urgency ? { urgency } : {}),
           ...(category ? { category } : {}),
@@ -210,8 +216,10 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     }
 
     const notify =
-      ans.noul >= PROACTIVE_DECISION_NOTIFY_THRESHOLD ||
-      (keepDeltaIndices !== undefined && keepDeltaIndices.length > 0);
+      deltaDecisions !== undefined
+        ? (keepDeltaIndices?.length ?? 0) > 0
+        : ans.noul >= PROACTIVE_DECISION_NOTIFY_THRESHOLD ||
+          (keepDeltaIndices !== undefined && keepDeltaIndices.length > 0);
 
     return {
       notify,

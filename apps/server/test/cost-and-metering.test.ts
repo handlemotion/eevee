@@ -744,6 +744,113 @@ test('runProactiveCheck skips Stage 1 generative triage when Decision 2 returns 
   assert.match(stage2Prompt, /UA123 delayed/);
 });
 
+test('Decision 2 gate drops fyi deltas and weak scores below 0.6 instead of coercing to timely', async () => {
+  const storage = createInMemoryProactiveStorage();
+  const now = Date.parse('2026-12-22T18:00:00Z');
+  let stage2Calls = 0;
+
+  const gmailTool = {
+    name: 'gmail_list',
+    qualifiedName: 'mcp_gmail_list',
+    originalName: 'gmail_list',
+    description: 'List recent emails',
+    inputSchema: { type: 'object', properties: {} },
+    readOnlyHint: true,
+    destructiveHint: false,
+    enabled: true,
+  };
+
+  const mockFetch: typeof fetch = async (url, init) => {
+    const u = String(url);
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    if (u.endsWith('/decisions')) {
+      return Response.json({
+        answers: {
+          worth_notifying: { noul: 0.72, confidence: 0.85 },
+          // High score but classified as fyi (e.g. routine auto-renew notice)
+          delta_0: { noul: 0.72 },
+          delta_0_urgency: { choice: 'fyi' },
+          delta_0_category: { choice: 'billing' },
+          // Timely urgency but weak probability (would have passed old 0.3 threshold)
+          delta_1: { noul: 0.45 },
+          delta_1_urgency: { choice: 'timely' },
+          delta_1_category: { choice: 'email' },
+        },
+        usageMetadata: { promptTokenCount: 300 },
+      });
+    }
+    const genCfg = (body.generationConfig as Record<string, unknown> | undefined) ?? {};
+    if (genCfg.responseMimeType === 'application/json') {
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ calls: [{ toolName: 'mcp_gmail_list', args: {}, description: 'List' }] }) }] } }],
+      });
+    }
+    stage2Calls += 1;
+    return Response.json({
+      candidates: [{ content: { parts: [{ text: 'Should not have been drafted' }] } }],
+    });
+  };
+
+  const adapter = new GeminiProactiveAdapter({ apiKey: 'test-key', fetchImpl: mockFetch });
+  const sources = [{ id: 'conn-gmail', name: 'Gmail', enabledTools: [gmailTool], readOnlyTools: [gmailTool] }];
+  let pollCount = 0;
+  const callMcpTool = async () => {
+    pollCount += 1;
+    return {
+      result: {
+        items:
+          pollCount === 1
+            ? [{ id: 'msg-0', subject: 'Baseline email' }]
+            : [
+                { id: 'msg-0', subject: 'Baseline email' },
+                { id: 'msg-1', subject: 'Cloudflare: domain auto-renews in 28 days' },
+                { id: 'msg-2', subject: 'Trial ends in 10 days — upgrade now' },
+              ],
+      },
+    };
+  };
+
+  await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool,
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Current local time: Monday 5:00 PM',
+    recentChatMessages: [],
+    onDeliver: async () => {},
+    force: true,
+    now: now - 60_000,
+  });
+
+  let delivered = 0;
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool,
+    memoryTools: [],
+    executeMemoryTool: async () => ({}),
+    memoryContext: '',
+    timeContext: 'Current local time: Monday 5:01 PM',
+    recentChatMessages: [],
+    onDeliver: async () => {
+      delivered += 1;
+    },
+    force: true,
+    now,
+  });
+
+  assert.equal(summary.gatedSilent, true);
+  assert.equal(summary.sent, 0);
+  assert.equal(delivered, 0);
+  assert.equal(stage2Calls, 0);
+});
+
 test('ambient pulse uses light gather + Decision 2 judgePulse to stay silent on routine days', async () => {
   const storage = createInMemoryProactiveStorage();
   const morningUtc = Date.parse('2026-12-22T14:30:00Z'); // 8:30 AM Mexico City
