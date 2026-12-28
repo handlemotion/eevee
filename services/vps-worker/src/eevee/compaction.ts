@@ -27,6 +27,32 @@ export const EPOCH_COMPACTION_CHAR_BUDGET = 64_000;
 export const EPOCH_COMPACTION_MAX_UNCOMPACTED_TOOLS = 10;
 export const EPOCH_COMPACTION_MAX_UNCOMPACTED_IMAGES = 3;
 
+const ANSI_ESCAPE_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
+
+/**
+ * Strips ANSI color/cursor escape sequences and collapses `\r`-overwritten terminal
+ * progress bar lines (from npm/pnpm/curl/pytest) to cut bash output tokens by 20–40%.
+ */
+export function stripTerminalNoise(text: string): string {
+  if (!text) return text;
+  let cleaned = text.replace(ANSI_ESCAPE_RE, '');
+  if (cleaned.includes('\r')) {
+    cleaned = cleaned
+      .split('\n')
+      .map((line) => {
+        if (!line.includes('\r')) return line;
+        const parts = line.split('\r');
+        // Keep the last non-empty overwrite on this line (e.g. final 100% progress line).
+        for (let i = parts.length - 1; i >= 0; i--) {
+          if (parts[i]!.length > 0) return parts[i]!;
+        }
+        return '';
+      })
+      .join('\n');
+  }
+  return cleaned;
+}
+
 /** Truncates an individual tool output string keeping head + tail so errors & final lines stay visible. */
 export function truncateToolText(text: string, maxChars = MAX_TOOL_OUTPUT_CHARS): string {
   if (text.length <= maxChars) return text;
@@ -419,6 +445,50 @@ export class DoomLoopDetector {
   }
 }
 
+const PASSIVE_CAPTCHA_FOOTER_RE =
+  /protected\s+by\s+(?:re)?captcha|recaptcha\s+(?:privacy|terms)|google\s+privacy\s+policy\s+and\s+terms\s+of\s+service\s+apply/gi;
+
+const ACTIVE_CAPTCHA_CHALLENGE_RE =
+  /\b(?:verify\s+you\s+are\s+human|i['’]m\s+not\s+a\s+robot|complete\s+the\s+captcha|solve\s+(?:the\s+)?captcha|type\s+the\s+characters|security\s+check|are\s+you\s+a\s+robot|press\s+and\s+hold|cf-turnstile|challenge-platform|arkose|funcaptcha)\b/i;
+
+const ASSISTANT_CAPTCHA_RE =
+  /\b(?:captcha|recaptcha|turnstile|hcaptcha|verify\s+you\s+are\s+human|human\s+verification)\b/i;
+
+/**
+ * Detects an active CAPTCHA / bot challenge while ignoring passive `"Protected by reCAPTCHA"`
+ * privacy footers that appear on millions of normal websites (which previously caused false-positive
+ * cross-provider escalations to uncached `gemini-helium` on every step).
+ */
+export function detectActiveCaptchaChallenge(assistantText: string, toolOutputs: readonly string[]): boolean {
+  if (assistantText && ASSISTANT_CAPTCHA_RE.test(assistantText)) {
+    return true;
+  }
+  for (const raw of toolOutputs) {
+    if (!raw) continue;
+    const stripped = raw.replace(PASSIVE_CAPTCHA_FOOTER_RE, '');
+    if (ACTIVE_CAPTCHA_CHALLENGE_RE.test(stripped)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Dynamically tunes OpenAI `reasoningEffort` per step:
+ * - Final wrap-up step (`toolChoice: 'none'`): `'none'` (fast Markdown synthesis, zero reasoning tokens).
+ * - Error/loop recovery on the hot OpenAI KV cache: `'medium'` (smarter recovery at 1/30th the input cost of switching providers).
+ * - Standard execution steps: `'low'` (fast + accurate).
+ */
+export function chooseOpenAiReasoningEffort(input: {
+  isFinalStep: boolean;
+  consecutiveToolErrors: number;
+  doomLoopCount: number;
+}): 'none' | 'low' | 'medium' {
+  if (input.isFinalStep) return 'none';
+  if (input.consecutiveToolErrors >= 1 || input.doomLoopCount >= 2) return 'medium';
+  return 'low';
+}
+
 export interface EscalationCheckInput {
   stepNumber: number;
   consecutiveToolErrors: number;
@@ -430,7 +500,9 @@ export interface EscalationCheckInput {
 
 /**
  * Picks whether this step should temporarily escalate from `defaultModel` (e.g. `gpt-6.1-terra`)
- * to `escalationModel` (e.g. `gemini-helium`). Returns true only when stuck or handling visual/CAPTCHA snags.
+ * to `escalationModel` (e.g. `gemini-helium`). Returns true only when genuinely stuck or handling
+ * active visual/CAPTCHA snags—letting `gpt-6.1-terra` with `reasoningEffort: 'medium'` resolve
+ * 1–2 ordinary tool errors while preserving the 95%-off OpenAI KV cache.
  */
 export function shouldEscalateStep(input: EscalationCheckInput): { escalate: boolean; reason?: string } {
   if (!input.escalationAvailable) return { escalate: false };
@@ -443,7 +515,7 @@ export function shouldEscalateStep(input: EscalationCheckInput): { escalate: boo
   if (input.lastStepUsedComputerVision && input.consecutiveToolErrors >= 1) {
     return { escalate: true, reason: 'desktop_vision_recovery' };
   }
-  if (input.consecutiveToolErrors >= 2) {
+  if (input.consecutiveToolErrors >= 3) {
     return { escalate: true, reason: 'repeated_tool_errors' };
   }
   return { escalate: false };

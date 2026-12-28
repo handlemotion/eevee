@@ -8,16 +8,24 @@ import { tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai';
 import { z } from 'zod/v4';
 import type { VpsWorkerConfig } from '../src/config.js';
 import {
+  chooseOpenAiReasoningEffort,
   compactMessagesForStep,
+  detectActiveCaptchaChallenge,
   DoomLoopDetector,
   EpochContextCompactor,
   shouldEscalateStep,
+  stripTerminalNoise,
 } from '../src/eevee/compaction.js';
 import { WarmMcpPool } from '../src/eevee/mcp-pool.js';
 import { runEeveeTask } from '../src/eevee/runner.js';
 import { EeveeSecretGuard } from '../src/eevee/secrets.js';
-import { buildEeveeSystemPrompt, selectInitialSkills } from '../src/eevee/skills.js';
-import { cleanTrackingUrl, prunePlaywrightMcpText } from '../src/eevee/snapshot-pruner.js';
+import { buildEeveeStaticSystemPrompt, buildEeveeSystemPrompt, selectInitialSkills } from '../src/eevee/skills.js';
+import {
+  cleanTrackingUrl,
+  PlaywrightSnapshotTracker,
+  prunePlaywrightMcpText,
+  readImageDimensions,
+} from '../src/eevee/snapshot-pruner.js';
 import { shouldDeferToolForOpenAi } from '../src/eevee/tools.js';
 import type { ClaimedCloudTask } from '../src/executor.js';
 
@@ -186,6 +194,16 @@ test('shouldEscalateStep escalates only on repeated tool errors or CAPTCHA', () 
     shouldEscalateStep({
       stepNumber: 4,
       consecutiveToolErrors: 2,
+      lastStepUsedComputerVision: false,
+      lastStepMentionedCaptcha: false,
+      escalationAvailable: true,
+    }).escalate,
+    false,
+  );
+  assert.equal(
+    shouldEscalateStep({
+      stepNumber: 4,
+      consecutiveToolErrors: 3,
       lastStepUsedComputerVision: false,
       lastStepMentionedCaptcha: false,
       escalationAvailable: true,
@@ -806,13 +824,131 @@ test('runEeveeTask sends explicit OpenAI prompt caching, low reasoning/verbosity
     assert.deepEqual(lunaBody.reasoning, { effort: 'none' });
     assert.deepEqual(lunaBody.text, { verbosity: 'low' });
 
-    // Inspect Step 3 (soft budget wrap-up at 92% cap): tool_choice forced to 'none'!
+    // Inspect Step 3 (soft budget wrap-up at 92% cap): tool_choice forced to 'none' & reasoning effort 'none'!
     const step3 = capturedBodies[3]!;
     assert.equal(step3.tool_choice, 'none');
+    assert.deepEqual(step3.reasoning, { effort: 'none' });
 
     const parsed = parseTaskStream(res.stdout);
     assert.match(parsed.result ?? '', /\$42 MXN/);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('PlaywrightSnapshotTracker emits 1-line unchanged notices, ref-preserving deltas, and full snapshots on ref shift or URL change', () => {
+  const tracker = new PlaywrightSnapshotTracker();
+  const baseRows = Array.from({ length: 45 }, (_, i) => `  - link "Item ${i + 1} — $19.99 MXN in stock" [ref=e${i + 10}]`);
+  const page1 = [
+    '### Page',
+    '- Page URL: https://shop.example.com/checkout',
+    '- Page Title: Checkout',
+    '```yaml',
+    '- main:',
+    '  - textbox "Email" [ref=e1]',
+    ...baseRows,
+    '  - button "Continue" [ref=e99]',
+    '```',
+  ].join('\n');
+
+  // 1. First snapshot on URL -> full pruned snapshot.
+  const out1 = tracker.process(page1);
+  assert.match(out1, /Item 1 — \$19\.99/);
+  assert.match(out1, /\[ref=e99\]/);
+
+  // 2. Identical snapshot on same URL -> 1-line unchanged notice (>95% token savings).
+  const out2 = tracker.process(page1);
+  assert.match(out2, /Page snapshot unchanged/);
+  assert.ok(out2.length < out1.length * 0.15, `expected unchanged notice to be tiny, got ${out2.length} vs ${out1.length}`);
+
+  // 3. Single textbox filled on same URL (all other [ref=eN] unchanged) -> compact delta!
+  const page1Typed = page1.replace('  - textbox "Email" [ref=e1]', '  - textbox "Email" [ref=e1]: rodrigo@handlemotion.com');
+  const out3 = tracker.process(page1Typed);
+  assert.match(out3, /Snapshot delta on https:\/\/shop\.example\.com\/checkout: 1 changed line/);
+  assert.match(out3, /rodrigo@handlemotion\.com/);
+  assert.ok(out3.length < out1.length * 0.35, `expected delta to save >65% chars, got ${out3.length} vs ${out1.length}`);
+
+  // 4. Refs shifted across the whole tree -> falls back to full pruned snapshot (zero stale-ref risk).
+  const shiftedRows = Array.from({ length: 45 }, (_, i) => `  - link "Item ${i + 1} — $19.99 MXN in stock" [ref=e${i + 200}]`);
+  const page1Shifted = [
+    '### Page',
+    '- Page URL: https://shop.example.com/checkout',
+    '```yaml',
+    '- main:',
+    ...shiftedRows,
+    '```',
+  ].join('\n');
+  const out4 = tracker.process(page1Shifted);
+  assert.doesNotMatch(out4, /Snapshot delta/);
+  assert.match(out4, /\[ref=e200\]/);
+});
+
+test('detectActiveCaptchaChallenge ignores passive reCAPTCHA footers and catches real challenges', () => {
+  // Passive footer on normal sites must NOT trigger expensive cross-provider escalation.
+  assert.equal(
+    detectActiveCaptchaChallenge('Filling out the shipping form.', [
+      'This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.',
+    ]),
+    false,
+  );
+  // Real active challenge in tool output or assistant text DOES trigger escalation.
+  assert.equal(
+    detectActiveCaptchaChallenge('Checking page.', ['Please verify you are human to continue.']),
+    true,
+  );
+  assert.equal(
+    detectActiveCaptchaChallenge('I hit a Cloudflare Turnstile challenge.', ['ok']),
+    true,
+  );
+});
+
+test('chooseOpenAiReasoningEffort, stripTerminalNoise, readImageDimensions, static prompt, coding deferral, and WarmMcpPool.prewarm', async () => {
+  // Dynamic reasoning effort
+  assert.equal(chooseOpenAiReasoningEffort({ isFinalStep: true, consecutiveToolErrors: 0, doomLoopCount: 0 }), 'none');
+  assert.equal(chooseOpenAiReasoningEffort({ isFinalStep: false, consecutiveToolErrors: 0, doomLoopCount: 0 }), 'low');
+  assert.equal(chooseOpenAiReasoningEffort({ isFinalStep: false, consecutiveToolErrors: 1, doomLoopCount: 0 }), 'medium');
+  assert.equal(chooseOpenAiReasoningEffort({ isFinalStep: false, consecutiveToolErrors: 0, doomLoopCount: 2 }), 'medium');
+
+  // ANSI & \r terminal noise stripping
+  const rawBash = '\x1b[32mInstalling...\x1b[0m\n10%\r50%\r100% done!\n\x1b[1;31merror\x1b[0m';
+  assert.equal(stripTerminalNoise(rawBash), 'Installing...\n100% done!\nerror');
+
+  // O(1) PNG header dimension parsing (1920x1080)
+  const fakePng = Buffer.alloc(24);
+  fakePng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  fakePng.writeUInt32BE(1920, 16);
+  fakePng.writeUInt32BE(1080, 20);
+  assert.deepEqual(readImageDimensions(fakePng), { width: 1920, height: 1080 });
+
+  // Static system prompt has zero user/task/resume variables
+  const staticPrompt = buildEeveeStaticSystemPrompt();
+  assert.doesNotMatch(
+    staticPrompt,
+    /rodrigo@|Available Vault items|Task secure inputs already provided|Loaded skills for this task/,
+  );
+
+  // Pure coding tasks defer browser_* tools to save ~1.8K tokens/step
+  assert.equal(shouldDeferToolForOpenAi('browser_navigate', new Set(['coding'])), true);
+  assert.equal(shouldDeferToolForOpenAi('bash', new Set(['coding'])), false);
+
+  // WarmMcpPool.prewarm deduplicates in-flight spawns when acquire() arrives concurrently
+  const pool = new WarmMcpPool();
+  let spawns = 0;
+  let resolveSpawn!: (val: { client: { close: () => Promise<void> }; tools: Record<string, never> }) => void;
+  const factory = () => {
+    spawns += 1;
+    return new Promise<{ client: { close: () => Promise<void> }; tools: Record<string, never> }>((r) => {
+      resolveSpawn = r;
+    });
+  };
+  const prewarmPromise = pool.prewarm('browser-key', factory as never);
+  const acquirePromise = pool.acquire('browser-key', factory as never);
+  assert.equal(spawns, 1, 'acquire should attach to in-flight prewarm instead of double-spawning');
+  resolveSpawn({ client: { close: async () => {} }, tools: {} });
+  const lease = await acquirePromise;
+  await prewarmPromise;
+  assert.equal(pool.idleCount, 0);
+  await lease.release(true);
+  assert.equal(pool.idleCount, 1);
+  await pool.closeAll();
 });

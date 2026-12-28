@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { VpsWorkerConfig } from './config.js';
 import { closeWarmMcpPool } from './eevee/mcp-pool.js';
+import { prewarmDefaultLocalMcpServers } from './eevee/tools.js';
 import {
   executeCloudTask,
   type ClaimedCloudTask,
@@ -180,6 +181,14 @@ export class VpsCloudWorker {
     this.running = true;
     this.lastActivityAt = Date.now();
     this.startWatchdog();
+    if (this.executeTask === executeCloudTask) {
+      // Pre-warm local Playwright & CUA MCP servers in parallel with worker registration
+      // so even the very first task after a cold boot skips 2–4s of MCP startup latency.
+      prewarmDefaultLocalMcpServers({
+        cuaDriverBin: this.config.cuaDriverBin,
+        display: this.config.display,
+      });
+    }
     await this.register();
     this.scheduleNextPoll(100);
   }

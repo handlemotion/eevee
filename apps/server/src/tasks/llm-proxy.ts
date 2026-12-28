@@ -122,12 +122,17 @@ export function extractOpenAiTaskUsage(model: string, payload: unknown): LlmUsag
     inputTokens - cachedInputTokens,
     Math.max(0, Math.trunc(Number(inDetails?.cache_write_tokens ?? 0) || 0)),
   );
+  const cacheWrite12hTokens = Math.min(
+    cacheWriteTokens,
+    Math.max(0, Math.trunc(Number(inDetails?.cache_write_12h_tokens ?? 0) || 0)),
+  );
   const thoughtTokens = Math.max(0, Math.trunc(Number(outDetails?.reasoning_tokens ?? 0) || 0));
   const totalTokens = Math.max(inputTokens + outputTokens, Math.trunc(Number(usage.total_tokens ?? 0) || 0));
   const estimatedCostUsd = estimateLlmCostUsd(model, {
     inputTokens,
     cachedInputTokens,
     cacheWriteTokens,
+    cacheWrite12hTokens,
     outputTokens,
   });
   return {
@@ -182,16 +187,42 @@ function getTaskSpendCacheMap(db: D1Database): Map<string, CachedTaskSpendEntry>
   return map;
 }
 
-function getTrackedTaskCredits(db: D1Database, userId: string, taskId: string, now = Date.now()): number {
+function getTrackedTaskCreditsEntry(
+  db: D1Database,
+  userId: string,
+  taskId: string,
+  now = Date.now(),
+): CachedTaskSpendEntry | null {
   const map = getTaskSpendCacheMap(db);
   const key = `${userId}:${taskId}`;
   const entry = map.get(key);
-  if (!entry) return 0;
+  if (!entry) return null;
   if (now - entry.updatedAt > TASK_SPEND_CACHE_TTL_MS) {
     map.delete(key);
-    return 0;
+    return null;
   }
-  return entry.credits;
+  return entry;
+}
+
+function getTrackedTaskCredits(db: D1Database, userId: string, taskId: string, now = Date.now()): number {
+  return getTrackedTaskCreditsEntry(db, userId, taskId, now)?.credits ?? 0;
+}
+
+function setTrackedTaskCredits(
+  db: D1Database,
+  userId: string,
+  taskId: string,
+  credits: number,
+  now = Date.now(),
+): void {
+  const map = getTaskSpendCacheMap(db);
+  const key = `${userId}:${taskId}`;
+  map.set(key, { credits: Math.max(0, credits), updatedAt: now });
+  if (map.size > 256) {
+    for (const [k, v] of map) {
+      if (now - v.updatedAt > TASK_SPEND_CACHE_TTL_MS) map.delete(k);
+    }
+  }
 }
 
 function addTrackedTaskCredits(
@@ -202,16 +233,9 @@ function addTrackedTaskCredits(
   addedCredits: number,
   now = Date.now(),
 ): number {
-  const map = getTaskSpendCacheMap(db);
-  const key = `${userId}:${taskId}`;
   const prev = getTrackedTaskCredits(db, userId, taskId, now);
   const next = Math.max(prev, baseSpentCredits) + Math.max(0, addedCredits);
-  map.set(key, { credits: next, updatedAt: now });
-  if (map.size > 256) {
-    for (const [k, v] of map) {
-      if (now - v.updatedAt > TASK_SPEND_CACHE_TTL_MS) map.delete(k);
-    }
-  }
+  setTrackedTaskCredits(db, userId, taskId, next, now);
   // Decrement cached user entitlement headroom so rapid steps never overshoot silently.
   const entMap = getEntitlementCacheMap(db);
   const ent = entMap.get(userId);
@@ -240,12 +264,17 @@ async function checkTaskBudgetAndEntitlement(
       cachedEnt.expiresAt > now &&
       cachedEnt.remainingCredits >= ENTITLEMENT_HOT_CACHE_MIN_REMAINING_CREDITS,
   );
+  const cachedTaskSpend = getTrackedTaskCreditsEntry(env.DB, auth.userId, auth.taskId, now);
 
-  // Run entitlement check and task spend query in parallel to cut pre-call latency in half.
+  // Run only uncached pre-call checks in parallel; steps 1..N in the same isolate skip D1 entirely.
   const [ent, dbSpentCredits] = await Promise.all([
     enforceBilling && !skipEntQuery ? checkHostedEntitlement(env.DB, auth.userId, 1) : Promise.resolve(null),
-    getTaskLlmCreditsSpent(env.DB, auth.userId, auth.taskId),
+    cachedTaskSpend ? Promise.resolve(cachedTaskSpend.credits) : getTaskLlmCreditsSpent(env.DB, auth.userId, auth.taskId),
   ]);
+
+  if (!cachedTaskSpend) {
+    setTrackedTaskCredits(env.DB, auth.userId, auth.taskId, dbSpentCredits, now);
+  }
 
   if (ent) {
     if (!ent.allowed) {
