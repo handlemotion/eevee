@@ -519,3 +519,35 @@ test('createCloudLiveInteraction routes gpt-realtime to /v1/realtime/client_secr
   const gemBody = calls[1]!.body.generation_config as { speech_config: Array<{ voice: string }> };
   assert.equal(gemBody.speech_config[0]!.voice, 'Fola');
 });
+
+test('createCloudLiveInteraction routes voice web_search through backend function tool when EXA_API_KEY is set', async () => {
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    calls.push({ url, body });
+    return Response.json({
+      session: { id: 'live_sess_exa' },
+      transport: { type: 'webrtc', sdp: 'v=0\r\ns=answer\r\n' },
+    });
+  };
+
+  const env = {
+    ...makeStubEnv(),
+    OPENAI_API_KEY: 'sk-test-openai',
+    EXA_API_KEY: 'exa-test-key',
+  } as Env;
+
+  await createCloudLiveInteraction(env, 'user-1', {
+    model: 'gpt-live-1.2',
+    sdpOffer: 'v=0\r\ns=offer\r\n',
+    fetchImpl: fakeFetch,
+  });
+
+  const session = calls[0]!.body.session as {
+    delegation: { responses: { tools: Array<Record<string, unknown>> } };
+  };
+  const tools = session.delegation.responses.tools;
+  assert.equal(tools.some((t) => t.type === 'web_search'), false, 'must drop expensive OpenAI built-in web_search');
+  assert.equal(tools.some((t) => t.type === 'function' && t.name === 'web_search'), true);
+});
