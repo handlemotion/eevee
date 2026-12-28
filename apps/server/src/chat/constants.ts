@@ -11,7 +11,14 @@ export const FAST_AGENT_PRICE_CHANGE_AT = Date.UTC(2027, 0, 1);
 export function standardAgentModel(now = Date.now()): string {
   return now < FAST_AGENT_PRICE_CHANGE_AT ? FAST_AGENT_MODEL : DEFAULT_EDGE_CHAT_MODEL;
 }
-/** Lightest generative model: simple chat turns, triage, titles and memory extraction ($0.30/$2.50 per 1M). */
+/**
+ * Chat turns run on these when `OPENAI_API_KEY` is set, and on the Gemini models above and below when it
+ * is not or OpenAI fails. Chosen with `pnpm eval:models`: as right as Helium on standard and hard turns.
+ */
+export const STANDARD_CHAT_MODEL = 'gpt-6.1-terra';
+/** Simple chat turns ($0.10/$0.50 per 1M). It slips on turns with several steps, so it only gets light ones. */
+export const LIGHT_CHAT_MODEL = 'gpt-6-luna';
+/** Lightest Gemini model: triage, titles and web searches ($0.30/$2.50 per 1M). */
 export const LIGHT_UTILITY_MODEL = 'gemini-3.5-flash-lite';
 /** Zero-output-token calibrated decision model for yes/no & rubric gates ($0.10/1M input). */
 export const DECISION_MODEL = 'gemini-decision-2';

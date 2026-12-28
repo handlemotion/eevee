@@ -445,7 +445,7 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
     };
   };
   assert.equal(delegation.type, 'responses');
-  assert.equal(delegation.responses.model, 'gpt-5.4-mini');
+  assert.equal(delegation.responses.model, 'gpt-6-luna');
   assert.deepEqual(delegation.responses.reasoning, { effort: 'low' });
   assert.equal(delegation.responses.max_output_tokens, 1024);
   // Semi-static memory must appear before volatile Current local time so prompt caching stays warm.
