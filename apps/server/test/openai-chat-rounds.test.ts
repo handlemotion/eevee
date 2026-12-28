@@ -71,10 +71,51 @@ for (const stream of [false, true]) {
   });
 }
 
-test('the cached prefix ends before the message that carries the clock', async () => {
+test('the cached prefix ends before the message that carries the clock and uses explicit cache mode', async () => {
   const { openai } = await run([[message('ok')]]);
   const marked = openai[0]!.input.flatMap((i: Item) => i.content.filter((c: Item) => c.prompt_cache_breakpoint).map((c: Item) => c.text));
   assert.deepEqual(marked, ['You are Eevee', 'hi']);
+  assert.deepEqual(openai[0]!.prompt_cache_options, { mode: 'explicit' });
+});
+
+test('OpenAI forwards prompt_cache_key and drops breakpoints when cacheControlOff is set', async () => {
+  const sent: Item[] = [];
+  const makeFetch = (): typeof fetch => async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body ?? '{}')) as Item);
+    return Response.json({ status: 'completed', output: [message('ok')] });
+  };
+  await runEdgeChatTurn({
+    apiKey: 'g',
+    openaiApiKey: 'o',
+    model: STANDARD_CHAT_MODEL,
+    thinkingLevel: 'low',
+    promptCacheKey: 'user:u1:chat',
+    systemInstruction: 'You are Eevee',
+    contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+    functionDeclarations: [],
+    executeTool: async () => ({}),
+    fetchImpl: makeFetch(),
+  });
+  await runEdgeChatTurn({
+    apiKey: 'g',
+    openaiApiKey: 'o',
+    model: STANDARD_CHAT_MODEL,
+    thinkingLevel: 'low',
+    promptCacheKey: 'user:u1:chat',
+    cacheControlOff: true,
+    systemInstruction: 'You are Eevee',
+    contents: [{ role: 'user', parts: [{ text: 'one-shot' }] }],
+    functionDeclarations: [],
+    executeTool: async () => ({}),
+    fetchImpl: makeFetch(),
+  });
+  assert.deepEqual(sent[0]!.prompt_cache_options, { mode: 'explicit' });
+  assert.equal(sent[0]!.prompt_cache_key, 'user:u1:chat');
+  assert.equal(sent[0]!.input[0].content[0].prompt_cache_breakpoint?.mode, 'explicit');
+
+  assert.deepEqual(sent[1]!.prompt_cache_options, { mode: 'explicit' });
+  assert.equal(sent[1]!.prompt_cache_key, undefined);
+  assert.equal(sent[1]!.input[0].content[0].prompt_cache_breakpoint, undefined);
 });
 
 test('cache writes are priced above plain input', async () => {

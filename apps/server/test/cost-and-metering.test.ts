@@ -820,11 +820,12 @@ test('ambient pulse uses light gather + Decision 2 judgePulse to stay silent on 
   assert.deepEqual(models, ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
 });
 
-test('runEdgeWebSearch defaults to flash-lite and disables cache writes on Gemini 4 models', async () => {
-  const seen: Array<{ url: string; cacheControl?: unknown }> = [];
+test('runEdgeWebSearch defaults to flash-lite minimal thinking and disables cache writes on Gemini 4 models', async () => {
+  const seen: Array<{ url: string; cacheControl?: unknown; thinkingLevel?: unknown }> = [];
   const fetchImpl: typeof fetch = async (url, init) => {
     const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-    seen.push({ url: String(url), cacheControl: body.cacheControl });
+    const genCfg = (body.generationConfig as { thinkingConfig?: { thinkingLevel?: unknown } } | undefined);
+    seen.push({ url: String(url), cacheControl: body.cacheControl, thinkingLevel: genCfg?.thinkingConfig?.thinkingLevel });
     return Response.json({
       candidates: [{ content: { parts: [{ text: '22C and sunny.' }] } }],
     });
@@ -835,12 +836,14 @@ test('runEdgeWebSearch defaults to flash-lite and disables cache writes on Gemin
   await runEdgeWebSearch('test-key', 'weather in nyc', { model: 'gemini-helium', fetchImpl, bypassCache: true });
 
   assert.match(seen[0]!.url, /gemini-3\.5-flash-lite:generateContent/);
+  assert.equal(seen[0]!.thinkingLevel, 'minimal');
   assert.equal(seen[0]!.cacheControl, undefined);
   assert.match(seen[1]!.url, /gemini-helium:generateContent/);
+  assert.equal(seen[1]!.thinkingLevel, 'low');
   assert.deepEqual(seen[1]!.cacheControl, { mode: 'OFF' });
 });
 
-test('gpt-6-luna pricing and runOpenAiLunaCompletion use /v1/responses with reasoning effort none', async () => {
+test('gpt-6-luna pricing and runOpenAiLunaCompletion use /v1/responses with reasoning none and explicit cache opt-out', async () => {
   const { estimateLlmCostUsd } = await import('../src/telemetry/llm-usage.js');
   const { runOpenAiLunaCompletion } = await import('../src/openai/responses-chat.js');
 
@@ -850,24 +853,36 @@ test('gpt-6-luna pricing and runOpenAiLunaCompletion use /v1/responses with reas
   );
 
   let sentBody: Record<string, unknown> | null = null;
+  let observedCost = 0;
   const okText = await runOpenAiLunaCompletion({
     apiKey: 'sk-test',
     systemInstruction: 'Output JSON',
     prompt: 'hi',
     jsonMode: true,
     feature: 'memory_consolidation',
+    onUsage: (u) => {
+      observedCost = u.estimatedCostUsd;
+    },
     fetchImpl: async (_url, init) => {
       sentBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       return Response.json({
         output: [{ content: [{ type: 'output_text', text: '{"ops":[]}' }] }],
-        usage: { input_tokens: 100, output_tokens: 20, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+        usage: {
+          input_tokens: 1_000,
+          output_tokens: 20,
+          input_tokens_details: { cached_tokens: 0, cache_write_tokens: 400 },
+          output_tokens_details: { reasoning_tokens: 0 },
+        },
       });
     },
   });
   assert.equal(okText, '{"ops":[]}');
   assert.equal(sentBody?.['model'], 'gpt-6-luna');
   assert.deepEqual(sentBody?.['reasoning'], { effort: 'none' });
+  assert.deepEqual(sentBody?.['prompt_cache_options'], { mode: 'explicit' });
   assert.deepEqual(sentBody?.['text'], { format: { type: 'json_object' } });
+  // (600 * 0.1 + 400 * 0.125 + 20 * 0.5) / 1e6 = 0.00012
+  assert.equal(observedCost, 0.00012);
 
   const failText = await runOpenAiLunaCompletion({
     apiKey: 'sk-test',
@@ -877,4 +892,140 @@ test('gpt-6-luna pricing and runOpenAiLunaCompletion use /v1/responses with reas
     fetchImpl: async () => new Response('boom', { status: 500 }),
   });
   assert.equal(failText, null);
+});
+
+test('GeminiProactiveAdapter prefers OpenAI Luna/Terra when openaiApiKey is set and falls back to Gemini', async () => {
+  const calls: Array<{ url: string; model?: unknown; reasoning?: unknown; promptCacheOptions?: unknown; cacheControl?: unknown }> = [];
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const u = String(url);
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    calls.push({
+      url: u,
+      model: body.model,
+      reasoning: body.reasoning,
+      promptCacheOptions: body.prompt_cache_options,
+      cacheControl: body.cacheControl,
+    });
+    if (u.includes('api.openai.com')) {
+      return Response.json({
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{"title":"Check flights"}' }] }],
+        usage: { input_tokens: 200, output_tokens: 15, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } },
+      });
+    }
+    return Response.json({
+      candidates: [{ content: { role: 'model', parts: [{ text: '{"title":"Fallback"}' }] } }],
+    });
+  };
+
+  const adapter = new GeminiProactiveAdapter({
+    apiKey: 'gemini-key',
+    openaiApiKey: 'openai-key',
+    fetchImpl,
+  });
+
+  const titled = await adapter.generateJson<{ title: string }>({
+    systemInstruction: 'Name task',
+    prompt: 'Check flights to Tokyo',
+    effort: 'low',
+    feature: 'task_title',
+  });
+  assert.equal(titled?.title, 'Check flights');
+  assert.equal(calls[0]!.model, 'gpt-6-luna');
+  assert.deepEqual(calls[0]!.reasoning, { effort: 'none' });
+  assert.deepEqual(calls[0]!.promptCacheOptions, { mode: 'explicit' });
+
+  await adapter.generateJson({
+    systemInstruction: 'Plan',
+    prompt: 'Tools list',
+    effort: 'low',
+    feature: 'proactive_plan',
+  });
+  assert.equal(calls[1]!.model, 'gpt-6.1-terra');
+  assert.deepEqual(calls[1]!.reasoning, { effort: 'low' });
+
+  await adapter.runWithTools({
+    systemInstruction: 'Watch',
+    prompt: 'Check inbox',
+    tools: [],
+    executeTool: async () => ({}),
+    effort: 'low',
+    light: true,
+  });
+  assert.equal(calls[2]!.model, 'gpt-6-luna');
+  assert.deepEqual(calls[2]!.promptCacheOptions, { mode: 'explicit' });
+
+  await adapter.runWithTools({
+    systemInstruction: 'Verify',
+    prompt: 'Verify alert',
+    tools: [],
+    executeTool: async () => ({}),
+    effort: 'medium',
+    light: false,
+  });
+  assert.equal(calls[3]!.model, 'gpt-6.1-terra');
+});
+
+test('embedText prefers OpenAI text-embedding-3-small over Gemini unless preferredModel requests Gemini', async () => {
+  const { embedText, DEFAULT_GEMINI_EMBEDDING_MODEL, DEFAULT_OPENAI_EMBEDDING_MODEL } = await import('../src/memory/embeddings.js');
+  const seenUrls: string[] = [];
+  const fetchImpl: typeof fetch = async (url) => {
+    const u = String(url);
+    seenUrls.push(u);
+    if (u.includes('api.openai.com')) {
+      return Response.json({ data: [{ embedding: [0.6, 0.8] }] });
+    }
+    return Response.json({ embedding: { values: [0.8, 0.6] } });
+  };
+
+  const first = await embedText('hello world', { openaiApiKey: 'sk-o', geminiApiKey: 'sk-g', fetchImpl });
+  assert.equal(first?.model, DEFAULT_OPENAI_EMBEDDING_MODEL);
+  assert.match(seenUrls[0]!, /api\.openai\.com\/v1\/embeddings/);
+
+  const legacy = await embedText(
+    'hello world',
+    { openaiApiKey: 'sk-o', geminiApiKey: 'sk-g', fetchImpl },
+    { preferredModel: DEFAULT_GEMINI_EMBEDDING_MODEL },
+  );
+  assert.equal(legacy?.model, DEFAULT_GEMINI_EMBEDDING_MODEL);
+  assert.match(seenUrls[1]!, /gemini-embedding-001:embedContent/);
+});
+
+test('createCloudLiveInteraction enables standby_config on gemini-live-duplex-1', async () => {
+  const { createCloudLiveInteraction } = await import('../src/live/interactions.js');
+  let createPayload: Record<string, unknown> | undefined;
+  const fakeStmt = {
+    bind() {
+      return this;
+    },
+    async first() {
+      return null;
+    },
+    async all() {
+      return { results: [] };
+    },
+    async run() {
+      return { success: true };
+    },
+  };
+  const env = {
+    DB: { prepare: () => fakeStmt },
+    GEMINI_API_KEY: 'gk-test',
+  } as unknown as import('../src/env.js').Env;
+
+  const grant = await createCloudLiveInteraction(env, 'u1', {
+    model: 'gemini-live-duplex-1',
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      if (u.endsWith('/interactions')) {
+        createPayload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return Response.json({ id: 'int_1' });
+      }
+      return Response.json({ auth_token: 'tok_1', expires_at: new Date(Date.now() + 60_000).toISOString() });
+    },
+  });
+
+  assert.equal(grant.model, 'gemini-live-duplex-1');
+  const genCfg = createPayload?.generation_config as Record<string, unknown> | undefined;
+  assert.deepEqual(genCfg?.audio_config, { standby_config: { idle_timeout_seconds: 10 } });
 });

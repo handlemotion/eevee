@@ -219,7 +219,6 @@ export async function executeFindPlaces(
       .join(' ');
     const searchRes = await runEdgeWebSearch(geminiKey ?? '', searchQuery, {
       model: opts.model,
-      thinkingLevel: 'low',
       ...(exaApiKey ? { exaApiKey } : {}),
       ...(env.DB ? { db: env.DB } : {}),
       fetchImpl,
@@ -397,7 +396,6 @@ export async function executeGetTravelTime(
       .join(' ');
     const searchRes = await runEdgeWebSearch(geminiKey ?? '', searchQuery, {
       model: opts.model,
-      thinkingLevel: 'low',
       ...(exaApiKey ? { exaApiKey } : {}),
       ...(env.DB ? { db: env.DB } : {}),
       fetchImpl,

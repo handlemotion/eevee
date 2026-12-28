@@ -9,7 +9,14 @@
 
 import { LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
 import type { Env } from '../env.js';
-import { CACHE_CONTROL_OFF, isGemini4Model, LIGHT_UTILITY_MODEL, standardAgentModel } from '../chat/constants.js';
+import {
+  CACHE_CONTROL_OFF,
+  isGemini4Model,
+  LIGHT_CHAT_MODEL,
+  LIGHT_UTILITY_MODEL,
+  STANDARD_CHAT_MODEL,
+  standardAgentModel,
+} from '../chat/constants.js';
 import {
   resolveEdgeGeminiModel,
   runEdgeChatTurn,
@@ -26,7 +33,11 @@ import {
   type LlmUsageMetrics,
 } from '../telemetry/llm-usage.js';
 import { runGeminiDecision, type DecisionQuestionSpec } from './decision-model.js';
-import { DEFAULT_CHATGPT_MODEL, runChatGptResponsesTurn } from '../openai/responses-chat.js';
+import {
+  DEFAULT_CHATGPT_MODEL,
+  runChatGptResponsesTurn,
+  runOpenAiLunaCompletion,
+} from '../openai/responses-chat.js';
 import type { AccountSettings } from '../settings.js';
 import type { ProactiveEffort, ProactiveModelAdapter } from './types.js';
 
@@ -55,6 +66,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   readonly id: string;
   private readonly model: string;
   private readonly apiKey: string;
+  private readonly openaiApiKey?: string;
   private readonly exaApiKey?: string;
   private readonly db?: D1Database;
   private readonly userId?: string;
@@ -63,6 +75,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
 
   constructor(opts: {
     apiKey: string;
+    openaiApiKey?: string;
     exaApiKey?: string;
     db?: D1Database;
     model?: string;
@@ -76,6 +89,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     this.model = resolved.model;
     this.id = `google:${this.model}`;
     this.apiKey = opts.apiKey;
+    this.openaiApiKey = opts.openaiApiKey?.trim() || undefined;
     this.exaApiKey = opts.exaApiKey;
     this.db = opts.db;
     this.userId = opts.userId;
@@ -209,6 +223,30 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   }
 
   async generateJson<T>(input: Parameters<ProactiveModelAdapter['generateJson']>[0]): Promise<T | null> {
+    // Prefer cheaper OpenAI models when configured (`gpt-6-luna` $0.10/$0.50 for titles/triage,
+    // `gpt-6.1-terra` $1.00/$5.00 for source planning) with explicit cache opt-out and Gemini fallback.
+    if (this.openaiApiKey) {
+      const isPlan = input.feature === 'proactive_plan';
+      const raw = await runOpenAiLunaCompletion({
+        apiKey: this.openaiApiKey,
+        model: isPlan ? STANDARD_CHAT_MODEL : LIGHT_CHAT_MODEL,
+        reasoningEffort: isPlan ? 'low' : 'none',
+        systemInstruction: input.systemInstruction,
+        prompt: input.prompt,
+        maxOutputTokens: input.maxOutputTokens ?? 1200,
+        jsonMode: true,
+        feature: input.feature,
+        ...(this.userId ? { userId: this.userId } : {}),
+        onUsage: (u) => {
+          this.usage = addLlmUsage(this.usage, u);
+        },
+        timeoutMs: 20_000,
+        ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+      });
+      const parsed = raw ? parseJsonLoose<T>(raw) : null;
+      if (parsed !== null) return parsed;
+    }
+
     if (input.feature === 'proactive_plan') return this.generateJsonWith<T>(this.model, input);
     // An unusable light answer is retried once, so an update that matters is not lost to it.
     return (
@@ -227,7 +265,9 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
       maxOutputTokens: input.maxOutputTokens ?? 1200,
     };
     if (supportsThinking(model)) {
-      generationConfig.thinkingConfig = { thinkingLevel: input.effort };
+      const thinkingLevel: ThinkingLevel =
+        model === LIGHT_UTILITY_MODEL && input.effort === 'low' ? 'minimal' : input.effort;
+      generationConfig.thinkingConfig = { thinkingLevel };
     }
 
     const controller = new AbortController();
@@ -283,7 +323,6 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   async webSearch(query: string): Promise<Record<string, unknown>> {
     return runEdgeWebSearch(this.apiKey, query, {
       model: LIGHT_UTILITY_MODEL,
-      thinkingLevel: 'low',
       fallbackModel: this.model,
       ...(this.exaApiKey ? { exaApiKey: this.exaApiKey } : {}),
       ...(this.db ? { db: this.db } : {}),
@@ -402,10 +441,26 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   }> {
     const thinkingLevel: ThinkingLevel = input.effort === 'medium' ? 'medium' : 'low';
     const startedAt = Date.now();
+    const useOpenAi = Boolean(this.openaiApiKey);
+    const activeModel = useOpenAi
+      ? input.light
+        ? LIGHT_CHAT_MODEL
+        : STANDARD_CHAT_MODEL
+      : input.light
+        ? LIGHT_UTILITY_MODEL
+        : this.model;
+    const fallbackModel = useOpenAi
+      ? input.light
+        ? LIGHT_UTILITY_MODEL
+        : this.model
+      : input.light
+        ? this.model
+        : LIGHT_UTILITY_MODEL;
     const result = await runEdgeChatTurn({
       apiKey: this.apiKey,
-      model: input.light ? LIGHT_UTILITY_MODEL : this.model,
-      fallbackModel: input.light ? this.model : LIGHT_UTILITY_MODEL,
+      ...(this.openaiApiKey ? { openaiApiKey: this.openaiApiKey } : {}),
+      model: activeModel,
+      fallbackModel,
       thinkingLevel,
       systemInstruction: input.systemInstruction,
       contents: [{ role: 'user', parts: [{ text: input.prompt }] }],
@@ -417,6 +472,8 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
       executeTool: input.executeTool,
       maxRounds: input.maxRounds ?? 4,
       timeoutMs: input.timeoutMs ?? 30_000,
+      // Single-round / toolless proactive checks are never reused within cache TTL: opt out of 1.25x writes.
+      ...(input.tools.length === 0 ? { cacheControlOff: true } : {}),
       ...(input.answerByMs !== undefined ? { answerByMs: input.answerByMs } : {}),
       ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
     });
@@ -571,10 +628,12 @@ export async function resolveProactiveModelAdapter(
 ): Promise<ProactiveModelAdapter | null> {
   const fetchOpt = opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {};
   const geminiKey = env.GEMINI_API_KEY?.trim() || '';
+  const openaiApiKey = env.OPENAI_API_KEY?.trim() || undefined;
   const exaApiKey = env.EXA_API_KEY?.trim() || undefined;
   if (geminiKey) {
     return new GeminiProactiveAdapter({
       apiKey: geminiKey,
+      ...(openaiApiKey ? { openaiApiKey } : {}),
       ...(exaApiKey ? { exaApiKey } : {}),
       ...(env.DB ? { db: env.DB } : {}),
       model: standardAgentModel(),

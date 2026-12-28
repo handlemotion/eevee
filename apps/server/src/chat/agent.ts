@@ -337,10 +337,11 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const fallbackThinkingLevel = resolveChatThinkingLevel(input.mode, input.messages);
   const resolved = resolveEdgeGeminiModel(env.CHAT_MODEL ?? DEFAULT_EDGE_CHAT_MODEL, DEFAULT_EDGE_CHAT_MODEL);
   const memoryEngine = new MemoryEngine(env.DB, userId, {
-    ...(apiKey
+    ...(apiKey || openaiApiKey
       ? {
           embeddings: {
-            geminiApiKey: apiKey,
+            ...(openaiApiKey ? { openaiApiKey } : {}),
+            ...(apiKey ? { geminiApiKey: apiKey } : {}),
             ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
           },
         }
@@ -1037,7 +1038,6 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         }
         return runEdgeWebSearch(apiKey ?? '', query, {
           model: LIGHT_UTILITY_MODEL,
-          thinkingLevel: 'low',
           fallbackModel: standardAgentModel(),
           ...(exaApiKey ? { exaApiKey } : {}),
           ...(env.DB ? { db: env.DB } : {}),
@@ -1706,7 +1706,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     let chatStartedAt = Date.now();
     const runTurn = (
       turnContents: GeminiContent[],
-      extra: Pick<Parameters<typeof runEdgeChatTurn>[0], 'onTextDelta' | 'canRunTool' | 'maxRounds' | 'timeoutMs' | 'answerByMs'> &
+      extra: Pick<Parameters<typeof runEdgeChatTurn>[0], 'onTextDelta' | 'canRunTool' | 'maxRounds' | 'timeoutMs' | 'answerByMs' | 'promptCacheKey'> &
         Partial<Pick<Parameters<typeof runEdgeChatTurn>[0], 'systemInstruction' | 'functionDeclarations'>>,
       runTool = executeTool,
     ) =>
@@ -1724,6 +1724,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         systemInstruction,
         contents: turnContents,
         functionDeclarations: declarations,
+        promptCacheKey: `user:${userId}:chat`,
         ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         executeTool: runTool,
         toolTimeouts: TOOL_TIMEOUT_OVERRIDES_MS,
@@ -1742,6 +1743,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           systemInstruction: lightSystemInstruction,
           functionDeclarations: [...declarations.filter((d) => LIGHT_TURN_TOOLS.has(d.name)), HAND_OVER_TOOL],
           canRunTool: (name) => LIGHT_TURN_TOOLS.has(name),
+          promptCacheKey: `user:${userId}:light`,
           maxRounds: 4,
           timeoutMs: 12_000,
         },

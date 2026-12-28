@@ -483,7 +483,7 @@ export async function reportTaskCompletionToChat(
       let res = await callGeminiCompletion({
         apiKey: geminiKey,
         model: LIGHT_UTILITY_MODEL,
-        thinkingLevel: 'low',
+        thinkingLevel: 'minimal',
         systemInstruction,
         userPrompt,
         signal: controller.signal,

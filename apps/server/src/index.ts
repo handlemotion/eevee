@@ -3381,7 +3381,6 @@ app.post('/v1/tools/call', async (c) => {
     const exaApiKey = c.env.EXA_API_KEY?.trim() || undefined;
     const output = await runEdgeWebSearch(geminiKey, query, {
       model: LIGHT_UTILITY_MODEL,
-      thinkingLevel: 'low',
       ...(exaApiKey ? { exaApiKey } : {}),
       ...(c.env.DB ? { db: c.env.DB } : {}),
     });
@@ -4877,7 +4876,7 @@ app.post('/v1/memory/ingest', async (c) => {
         ...(typeof body.deviceId === 'string' && body.deviceId.trim() ? { deviceId: body.deviceId.trim() } : {}),
         ...(chatgptAccessToken ? { chatgptAccessToken } : {}),
         ...(geminiKey && !chatgptAccessToken ? { apiKey: geminiKey } : {}),
-        ...(openaiApiKey && !chatgptAccessToken && !geminiKey ? { openaiApiKey } : {}),
+        ...(openaiApiKey && !chatgptAccessToken ? { openaiApiKey } : {}),
         ...(c.env.MEMORY_MODEL?.trim() ? { model: c.env.MEMORY_MODEL.trim() } : {}),
       });
     } catch (err) {
