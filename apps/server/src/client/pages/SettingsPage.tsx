@@ -1115,7 +1115,7 @@ export function SettingsPage({
   const taskEngine = accountSettings.taskEngine ?? 'auto';
   const agyConnected = Boolean(agy?.connected);
   const agySigningIn = !agyConnected && agy?.state === 'signing_in' && Boolean(agy?.url);
-  const taskResolvedProvider: 'claude' | 'codex' | 'agy' =
+  const taskResolvedProvider: 'eevee' | 'claude' | 'codex' | 'agy' =
     taskEngine !== 'auto'
       ? taskEngine
       : claude?.connected
@@ -1124,53 +1124,63 @@ export function SettingsPage({
           ? 'codex'
           : agyConnected
             ? 'agy'
-            : 'claude';
+            : 'eevee';
   const taskEngineTone: 'connected' | 'signing_in' | 'idle' =
-    taskEngine === 'claude'
-      ? claude?.connected
+    taskEngine === 'eevee'
+      ? planActive
         ? 'connected'
         : 'idle'
-      : taskEngine === 'codex'
-        ? codex?.connected
+      : taskEngine === 'claude'
+        ? claude?.connected
           ? 'connected'
-          : codex?.state === 'signing_in'
-            ? 'signing_in'
-            : 'idle'
-        : taskEngine === 'agy'
-          ? agyConnected
+          : 'idle'
+        : taskEngine === 'codex'
+          ? codex?.connected
             ? 'connected'
-            : agySigningIn
+            : codex?.state === 'signing_in'
               ? 'signing_in'
               : 'idle'
-          : claude?.connected || codex?.connected || agyConnected
-            ? 'connected'
-            : codex?.state === 'signing_in' || agySigningIn
-              ? 'signing_in'
-              : 'idle';
+          : taskEngine === 'agy'
+            ? agyConnected
+              ? 'connected'
+              : agySigningIn
+                ? 'signing_in'
+                : 'idle'
+            : claude?.connected || codex?.connected || agyConnected || planActive
+              ? 'connected'
+              : codex?.state === 'signing_in' || agySigningIn
+                ? 'signing_in'
+                : 'idle';
   const taskEngineSubtitle =
-    taskEngine === 'claude'
-      ? claude?.connected
-        ? 'Claude Code · Subscription'
-        : 'Claude Code · Not connected'
-      : taskEngine === 'codex'
-        ? codex?.connected
-          ? 'OpenAI Codex · Subscription'
-          : codex?.state === 'signing_in'
-            ? 'OpenAI Codex · Signing in'
-            : 'OpenAI Codex · Not connected'
-        : taskEngine === 'agy'
-          ? agyConnected
-            ? 'Google Antigravity · Subscription'
-            : agySigningIn
-              ? 'Google Antigravity · Signing in'
-              : 'Google Antigravity · Not connected'
-          : claude?.connected
-            ? 'Auto · Claude Code'
-            : codex?.connected
-              ? 'Auto · OpenAI Codex'
-              : agyConnected
-                ? 'Auto · Google Antigravity'
-                : 'Auto · Connect a subscription';
+    taskEngine === 'eevee'
+      ? planActive
+        ? 'Hosted by Eevee · Included in your plan'
+        : 'Hosted by Eevee · Subscription required'
+      : taskEngine === 'claude'
+        ? claude?.connected
+          ? 'Claude Code · Subscription'
+          : 'Claude Code · Not connected'
+        : taskEngine === 'codex'
+          ? codex?.connected
+            ? 'OpenAI Codex · Subscription'
+            : codex?.state === 'signing_in'
+              ? 'OpenAI Codex · Signing in'
+              : 'OpenAI Codex · Not connected'
+          : taskEngine === 'agy'
+            ? agyConnected
+              ? 'Google Antigravity · Subscription'
+              : agySigningIn
+                ? 'Google Antigravity · Signing in'
+                : 'Google Antigravity · Not connected'
+            : claude?.connected
+              ? 'Auto · Claude Code'
+              : codex?.connected
+                ? 'Auto · OpenAI Codex'
+                : agyConnected
+                  ? 'Auto · Google Antigravity'
+                  : planActive
+                    ? 'Auto · Hosted by Eevee'
+                    : 'Auto · Subscription required';
 
   const editingProvider = editingDevice ? deviceProvider(editingDevice.platform) : null;
   const editingSubtitle = editingDevice
@@ -1525,7 +1535,15 @@ export function SettingsPage({
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <IconBadge>
-                    {taskResolvedProvider === 'claude' ? (
+                    {taskResolvedProvider === 'eevee' ? (
+                      <span
+                        aria-hidden="true"
+                        className="w-4 h-4 rounded-full"
+                        style={{
+                          background: 'radial-gradient(circle at 35% 30%, #7dd3fc 0%, #60a5fa 45%, #fb923c 100%)',
+                        }}
+                      />
+                    ) : taskResolvedProvider === 'claude' ? (
                       <ServiceFavicon
                         url="https://claude.ai"
                         fallback={<span className="text-[12px] font-semibold">CL</span>}
@@ -2197,6 +2215,7 @@ export function SettingsPage({
         open={taskEngineDialogOpen}
         onOpenChange={setTaskEngineDialogOpen}
         taskEngine={taskEngine}
+        planActive={planActive}
         settingsLoaded={settingsLoaded}
         onChangeEngine={(next) => void updateAccountSetting({ taskEngine: next })}
         claude={claude}

@@ -13,6 +13,7 @@ import { SettingsGate } from './settings-gate';
 
 const TASK_ENGINES: { value: NonNullable<AccountSettings['taskEngine']>; label: string }[] = [
   { value: 'auto', label: 'Auto' },
+  { value: 'eevee', label: 'Eevee (Hosted)' },
   { value: 'claude', label: 'Claude Code' },
   { value: 'codex', label: 'OpenAI Codex' },
   { value: 'agy', label: 'Google Antigravity' },
@@ -205,12 +206,18 @@ function Content({ overview: { settings, claude, codex, antigravity, billing } }
           onChange={(thinkingLevel) => void update({ thinkingLevel })}
         />
       </Section>
-      <Section title="Tasks" footer="Connect a coding CLI subscription for autonomous tasks on Eevee's Machine.">
+      <Section title="Tasks" footer="Eevee’s hosted engine works out of the box. Connect a coding CLI below only if you prefer your own subscription.">
         <SelectRow
           title="Engine"
           value={settings.taskEngine ?? 'auto'}
           options={TASK_ENGINES}
           onChange={(taskEngine) => void update({ taskEngine })}
+        />
+        <Row
+          title="Hosted engine"
+          subtitle={planActive ? 'Included in your Eevee plan · No CLI sub needed' : 'Eevee plan required'}
+          tone={planActive ? 'ok' : 'idle'}
+          toneLabel={planActive ? 'Included' : 'Subscription required'}
         />
         {service({
           name: 'Claude Code',

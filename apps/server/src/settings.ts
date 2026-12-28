@@ -21,7 +21,7 @@ import type { ProactiveSettings } from './proactive/types.js';
 export { AVAILABLE_VOICES, type DiscoveredTv, type LiveModelId, type ProactiveSettings, type ThinkingLevel };
 
 export type ChatEngine = 'auto' | 'chatgpt' | 'gemini';
-export type TaskEngine = 'auto' | 'claude' | 'codex' | 'agy';
+export type TaskEngine = 'auto' | 'eevee' | 'claude' | 'codex' | 'agy';
 
 export interface AccountSettings {
   model: LiveModelId;
@@ -31,6 +31,7 @@ export interface AccountSettings {
   chatEngine: ChatEngine;
   taskEngine: TaskEngine;
   chatgptModel?: string;
+  eeveeModel?: string;
   codexModel?: string;
   claudeModel?: string;
   agyModel?: string;
@@ -110,6 +111,7 @@ export function normalizeAccountSettings(
       : base.chatEngine;
   const taskEngine: TaskEngine =
     input.taskEngine === 'auto' ||
+    input.taskEngine === 'eevee' ||
     input.taskEngine === 'claude' ||
     input.taskEngine === 'codex' ||
     input.taskEngine === 'agy'
@@ -121,6 +123,12 @@ export function normalizeAccountSettings(
         ? input.chatgptModel.trim().slice(0, 80)
         : undefined
       : base.chatgptModel;
+  const eeveeModel =
+    'eeveeModel' in input
+      ? typeof input.eeveeModel === 'string' && input.eeveeModel.trim()
+        ? input.eeveeModel.trim().slice(0, 80)
+        : undefined
+      : base.eeveeModel;
   const codexModel =
     'codexModel' in input
       ? typeof input.codexModel === 'string' && input.codexModel.trim()
@@ -153,6 +161,7 @@ export function normalizeAccountSettings(
     chatEngine,
     taskEngine,
     ...(chatgptModel ? { chatgptModel } : {}),
+    ...(eeveeModel ? { eeveeModel } : {}),
     ...(codexModel ? { codexModel } : {}),
     ...(claudeModel ? { claudeModel } : {}),
     ...(agyModel ? { agyModel } : {}),

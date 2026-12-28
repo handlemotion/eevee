@@ -54,6 +54,10 @@ import {
   broadcastTaskUpdated,
   postEeveeChatMessage,
 } from './tasks/notify.js';
+import {
+  handleTaskGoogleProxy,
+  handleTaskOpenAiProxy,
+} from './tasks/llm-proxy.js';
 import { authenticateTaskRuntimeRequest, mintScreenTicket, verifyScreenTicket } from './tasks/runtime-auth.js';
 import { searchUserTasks } from './tasks/search.js';
 import {
@@ -1655,6 +1659,30 @@ app.get('/v1/task-runtime/:taskId/inputs/values', async (c) => {
   });
 });
 
+app.post('/v1/task-runtime/:taskId/llm/openai/*', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: { type: 'authentication_error', message: 'Unauthorized task token.' } }, 401);
+  const marker = '/llm/openai/';
+  const idx = c.req.path.indexOf(marker);
+  const subpath = idx >= 0 ? c.req.path.slice(idx + marker.length) : '';
+  return handleTaskOpenAiProxy(c.env, auth, subpath, c.req.raw, {
+    scheduleBackground: (p) => scheduleWaitUntil(c, p),
+  });
+});
+
+app.post('/v1/task-runtime/:taskId/llm/google/*', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: { code: 401, message: 'Unauthorized task token.' } }, 401);
+  const marker = '/llm/google/';
+  const idx = c.req.path.indexOf(marker);
+  const subpath = idx >= 0 ? c.req.path.slice(idx + marker.length) : '';
+  return handleTaskGoogleProxy(c.env, auth, subpath, c.req.raw, {
+    scheduleBackground: (p) => scheduleWaitUntil(c, p),
+  });
+});
+
 // --- Connected Computers (local Mac/Linux sidecar workers) ---
 
 async function loadAccountSettings(env: Env, userId: string): Promise<AccountSettings> {
@@ -2475,6 +2503,10 @@ app.get('/v1/computers/:id/poll', async (c) => {
       env: payload.env,
       ...(payload.resumeSessionId ? { resumeSessionId: payload.resumeSessionId } : {}),
       ...(payload.taskRuntime ? { taskRuntime: payload.taskRuntime } : {}),
+      ...(payload.eeveeConfig ? { eeveeConfig: payload.eeveeConfig } : {}),
+      ...(payload.eeveeResume ? { eeveeResume: payload.eeveeResume } : {}),
+      ...(payload.accountEmail ? { accountEmail: payload.accountEmail } : {}),
+      ...(payload.inputNames ? { inputNames: payload.inputNames } : {}),
       ...(payload.codexAuthJson ? { codexAuthJson: payload.codexAuthJson } : {}),
       ...(payload.agyToken ? { agyToken: payload.agyToken } : {}),
     });

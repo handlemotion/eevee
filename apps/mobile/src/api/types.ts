@@ -119,7 +119,7 @@ export interface AccountSettings {
   thinkingLevel: 'low' | 'medium' | 'high';
   idleTimeoutMs: number;
   chatEngine?: 'auto' | 'chatgpt' | 'gemini';
-  taskEngine?: 'auto' | 'claude' | 'codex' | 'agy';
+  taskEngine?: 'auto' | 'eevee' | 'claude' | 'codex' | 'agy';
 }
 
 export interface DeviceSettings {
