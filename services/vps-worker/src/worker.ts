@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { VpsWorkerConfig } from './config.js';
+import { closeWarmMcpPool } from './eevee/mcp-pool.js';
 import {
   executeCloudTask,
   type ClaimedCloudTask,
@@ -199,6 +200,7 @@ export class VpsCloudWorker {
     }
     this.vncBridge.stopAll();
     this.webrtcBridge.stopAll();
+    void closeWarmMcpPool();
   }
 
   private startWatchdog(): void {

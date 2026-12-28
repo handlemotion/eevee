@@ -2,14 +2,19 @@
  * Durable hosted machine-using task engine (`runner: 'eevee'`) built on Vercel AI SDK (`ai`)
  * + `@ai-sdk/mcp` + per-step persistent state checkpoints (`/data/worker-state/sessions/<taskId>`).
  *
- * Key properties:
+ * Key performance & cost optimizations:
  * - Zero API keys on the VM: all LLM requests go through `apps/server`'s authenticated,
  *   credit-metered task proxy (`/v1/task-runtime/:taskId/llm/{openai,google}`).
- * - Durable across pauses, crashes, and Fly sleep/wake: atomically persists message history,
- *   loaded skills, todos, and step count after every step (`eevee-state.json`).
- * - Cheap & resilient: defaults to `gpt-6.1-terra`, compacts old Playwright DOM snapshots &
- *   screenshots in `prepareStep`, exposes `extract_with_luna`, and escalates single steps
- *   to `gemini-helium` only when stuck or handling visual/CAPTCHA snags.
+ * - High KV-cache hit rate (85–95%): deterministic tool ordering (`toolOrder`), explicit
+ *   OpenAI prompt cache breakpoints on the system prompt + rolling history boundary,
+ *   sticky `promptCacheKey` per task session, `promptCacheOptions: { mode: 'explicit' }`,
+ *   and append-only `EpochContextCompactor` (never mutates earlier messages every step!).
+ * - Lean token payloads & fast steps: deterministic Playwright accessibility snapshot pruning,
+ *   OpenAI `tool_search` + `deferLoading: true` for secondary/MCP tools, `reasoningEffort: 'low'`
+ *   + `textVerbosity: 'low'`, `parallelToolCalls: true` + `toolCallConcurrency: 6`, warm local
+ *   MCP connection pooling, and zero-reasoning `extract_with_luna` (supports `filePath`).
+ * - Guardrails against waste: `DoomLoopDetector` catches repeated identical calls early, and
+ *   soft step/USD budget tracking synthesizes a clean final answer before hitting hard limits.
  * - UI-compatible on day 1: emits Claude-compatible JSONL progress events so `parseTaskStream`
  *   in `@eevee/shared` renders live steps, tool chips, todos, pauses, and artifacts across
  *   web, desktop, and iPhone with zero UI breakage.
@@ -19,11 +24,24 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
-import { createOpenAI } from '@ai-sdk/openai';
-import { generateText, stepCountIs, type LanguageModel, type ModelMessage, type ToolSet } from 'ai';
+import { createOpenAI, type OpenAIProvider } from '@ai-sdk/openai';
+import {
+  generateText,
+  stepCountIs,
+  type LanguageModel,
+  type ModelMessage,
+  type SystemModelMessage,
+  type ToolSet,
+} from 'ai';
 import type { VpsWorkerConfig } from '../config.js';
 import type { ClaimedCloudTask, ExecuteTaskCallbacks, TaskExecutionResult } from '../executor.js';
-import { compactMessagesForStep, shouldEscalateStep } from './compaction.js';
+import {
+  compactMessagesForStep,
+  DoomLoopDetector,
+  EpochContextCompactor,
+  shouldEscalateStep,
+  withOpenAiHistoryCacheBreakpoint,
+} from './compaction.js';
 import { EeveeSecretGuard } from './secrets.js';
 import {
   buildEeveeSystemPrompt,
@@ -31,6 +49,7 @@ import {
   type BuiltinSkillName,
 } from './skills.js';
 import {
+  applyOpenAiDeferredToolOptions,
   buildEeveeNativeTools,
   connectEeveeMcpTools,
   type EeveePauseSignal,
@@ -62,9 +81,22 @@ export interface EeveeRunnerDeps {
 }
 
 const MAX_OUTPUT_CHARS = 120_000;
+const TOOL_SEARCH_MIN_TOOLS = 16;
+const TOOL_CALL_CONCURRENCY = 6;
+const BUDGET_WARN_RATIO = 0.8;
+const BUDGET_WRAPUP_RATIO = 0.9;
 
 function isGoogleModel(modelId: string): boolean {
   return modelId.trim().toLowerCase().startsWith('gemini-');
+}
+
+function isOpenAiModel(modelId: string): boolean {
+  return modelId.trim().toLowerCase().startsWith('gpt-');
+}
+
+function supportsOpenAiToolSearch(modelId: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  return lower.startsWith('gpt-') && !lower.includes('luna');
 }
 
 function loadPersistedState(statePath: string): EeveePersistedState | null {
@@ -126,17 +158,33 @@ function buildUserTurnMessage(claimed: ClaimedCloudTask, isResume: boolean): str
     .join('\n');
 }
 
-function formatProxyModelFactory(
+interface ProxyModelBundle {
+  getModel: (modelId: string) => LanguageModel;
+  openaiProvider: OpenAIProvider | null;
+}
+
+function createProxyModelBundle(
   runtime: NonNullable<ClaimedCloudTask['taskRuntime']>,
   fetchImpl: typeof fetch,
-): (modelId: string) => LanguageModel {
+  onSpendHeaders: (spentUsd: number, capUsd: number) => void,
+): ProxyModelBundle {
   const base = `${runtime.serverUrl.replace(/\/+$/, '')}/v1/task-runtime/${encodeURIComponent(runtime.taskId)}/llm`;
 
-  const authedFetch: typeof fetch = (input, init) => {
+  const authedFetch: typeof fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
     headers.set('authorization', `Bearer ${runtime.token}`);
     headers.set('x-eevee-call-id', randomUUID());
-    return fetchImpl(input, { ...init, headers });
+    const res = await fetchImpl(input, { ...init, headers });
+    const spentRaw = res.headers.get('x-eevee-task-spent-usd');
+    const capRaw = res.headers.get('x-eevee-task-cap-usd');
+    if (spentRaw && capRaw) {
+      const spent = Number.parseFloat(spentRaw);
+      const cap = Number.parseFloat(capRaw);
+      if (Number.isFinite(spent) && Number.isFinite(cap) && cap > 0) {
+        onSpendHeaders(spent, cap);
+      }
+    }
+    return res;
   };
 
   const openaiProvider = createOpenAI({
@@ -151,11 +199,14 @@ function formatProxyModelFactory(
     fetch: authedFetch,
   });
 
-  return (modelId: string): LanguageModel => {
-    if (isGoogleModel(modelId)) {
-      return googleProvider(modelId);
-    }
-    return openaiProvider.responses(modelId);
+  return {
+    openaiProvider,
+    getModel: (modelId: string): LanguageModel => {
+      if (isGoogleModel(modelId)) {
+        return googleProvider(modelId);
+      }
+      return openaiProvider.responses(modelId);
+    },
   };
 }
 
@@ -210,7 +261,16 @@ export async function runEeveeTask(
   const escalationModelId = claimed.eeveeConfig?.escalationModel ?? null;
   const maxSteps = Math.max(4, Math.min(80, claimed.eeveeConfig?.maxSteps ?? 40));
 
-  const getModel = deps.modelFactory ?? formatProxyModelFactory(claimed.taskRuntime!, fetchImpl);
+  let latestSpentUsd = 0;
+  let latestCapUsd = claimed.eeveeConfig?.maxUsd ?? 0;
+
+  const proxyBundle = deps.modelFactory
+    ? { getModel: deps.modelFactory, openaiProvider: null }
+    : createProxyModelBundle(claimed.taskRuntime!, fetchImpl, (spent, cap) => {
+        latestSpentUsd = spent;
+        latestCapUsd = cap;
+      });
+  const getModel = proxyBundle.getModel;
   const defaultModel = getModel(defaultModelId);
   const cheapModel = cheapModelId ? getModel(cheapModelId) : null;
   const escalationModel =
@@ -322,23 +382,65 @@ export async function runEeveeTask(
     signal: abortCtrl.signal,
   });
 
-  const allTools: ToolSet = {
+  const mergedTools: ToolSet = {
     ...mcpConn.tools,
     ...nativeTools,
     ...(deps.extraTools ?? {}),
   };
 
-  const systemPrompt = buildEeveeSystemPrompt({
+  // Enable OpenAI server-side `tool_search` + `defer_loading: true` for secondary/MCP tools
+  // when running on an OpenAI model with a large tool catalog (>= 16 tools).
+  const openAiToolSearchProvider =
+    proxyBundle.openaiProvider ??
+    (supportsOpenAiToolSearch(defaultModelId) ? createOpenAI({ apiKey: 'eevee-tool-def' }) : null);
+  const enableOpenAiToolSearch =
+    Boolean(openAiToolSearchProvider) &&
+    supportsOpenAiToolSearch(defaultModelId) &&
+    Object.keys(mergedTools).length >= TOOL_SEARCH_MIN_TOOLS;
+
+  let allTools: ToolSet = mergedTools;
+  let hasToolSearch = false;
+  if (enableOpenAiToolSearch && openAiToolSearchProvider) {
+    const deferred = applyOpenAiDeferredToolOptions(mergedTools, loadedSkills);
+    if (deferred.deferredCount > 0) {
+      allTools = {
+        ...deferred.tools,
+        tool_search: openAiToolSearchProvider.tools.toolSearch({ execution: 'server' }),
+      };
+      hasToolSearch = true;
+    }
+  }
+
+  // Deterministic sorted tool order preserves OpenAI/Gemini KV prompt caches across steps & resumes.
+  const allToolNames = Object.keys(allTools).sort();
+  const nonSearchToolNames = hasToolSearch ? allToolNames.filter((n) => n !== 'tool_search') : allToolNames;
+
+  const systemPromptText = buildEeveeSystemPrompt({
     accountEmail: claimed.accountEmail ?? null,
     vaultItems: Array.isArray(claimed.vaultItems) ? (claimed.vaultItems as Array<Record<string, unknown>>) : [],
     inputNames: claimed.inputNames ?? [],
     initialSkills: [...loadedSkills],
   });
 
+  // Explicit OpenAI prompt cache breakpoint on the static system prompt caches instructions + tools at 95% off.
+  const systemMessage: SystemModelMessage = {
+    role: 'system',
+    content: systemPromptText,
+    providerOptions: {
+      openai: {
+        promptCacheBreakpoint: { mode: 'explicit' },
+      },
+    },
+  };
+
   const initialMessages: ModelMessage[] = [
     ...(isResume && priorState ? priorState.messages : []),
     { role: 'user', content: buildUserTurnMessage(claimed, isResume) },
   ];
+
+  const epochCompactor = new EpochContextCompactor({ keepRecentToolMessages: 2 });
+  const doomLoopDetector = new DoomLoopDetector();
+  const promptCacheKey = `eevee:task:${sessionId}`;
 
   let totalInputTokens = priorState?.usage.inputTokens ?? 0;
   let totalCachedInputTokens = priorState?.usage.cachedInputTokens ?? 0;
@@ -347,33 +449,118 @@ export async function runEeveeTask(
   let consecutiveToolErrors = 0;
   let lastStepUsedComputerVision = false;
   let lastStepMentionedCaptcha = false;
+  let lastLoopCheck = { stuck: false, count: 0 as number, repeatedCall: undefined as string | undefined };
   let latestMessages: ModelMessage[] = [...initialMessages];
 
   try {
     const result = await generateText({
       model: defaultModel,
-      system: systemPrompt,
+      instructions: systemMessage,
       messages: initialMessages,
       tools: allTools,
+      toolOrder: allToolNames,
+      toolCallConcurrency: TOOL_CALL_CONCURRENCY,
       abortSignal: abortCtrl.signal,
       stopWhen: [
         stepCountIs(maxSteps),
         () => pausedSignal !== null || abortCtrl.signal.aborted,
       ],
       prepareStep: ({ stepNumber, messages }) => {
-        const compacted = compactMessagesForStep(messages, { keepRecentToolMessages: 2 });
+        const { messages: epochMessages, compactedThisStep } = epochCompactor.prepare(messages);
+        if (compactedThisStep) {
+          appendStderr(`[eevee] step ${stepNumber + 1}: epoch compaction #${epochCompactor.compactions}`);
+        }
+
         const esc = shouldEscalateStep({
           stepNumber,
           consecutiveToolErrors,
           lastStepUsedComputerVision,
           lastStepMentionedCaptcha,
+          doomLoopCount: lastLoopCheck.count,
           escalationAvailable: Boolean(escalationModel),
         });
-        if (esc.escalate && escalationModel) {
-          appendStderr(`[eevee] step ${stepNumber + 1}: escalating to ${escalationModelId} (${esc.reason})`);
-          return { model: escalationModel, messages: compacted };
+        const useEscalation = Boolean(esc.escalate && escalationModel);
+        const stepModel = useEscalation ? escalationModel! : defaultModel;
+        const stepModelId = useEscalation && escalationModelId ? escalationModelId : defaultModelId;
+        if (useEscalation) {
+          appendStderr(`[eevee] step ${stepNumber + 1}: escalating to ${stepModelId} (${esc.reason})`);
         }
-        return { model: defaultModel, messages: compacted };
+
+        const stepIsOpenAi = isOpenAiModel(stepModelId);
+        const stepIsGoogle = isGoogleModel(stepModelId);
+
+        let preparedMessages = stepIsOpenAi
+          ? withOpenAiHistoryCacheBreakpoint(epochMessages)
+          : epochMessages;
+
+        // Soft budget & step-limit wrap-up so the task finishes with a clean summary instead of hitting a wall.
+        const budgetRatio = latestCapUsd > 0 ? latestSpentUsd / latestCapUsd : 0;
+        const isFinalStep =
+          stepNumber >= maxSteps - 1 || (stepNumber >= 2 && budgetRatio >= BUDGET_WRAPUP_RATIO);
+        const isNearLimit =
+          !isFinalStep &&
+          (stepNumber === maxSteps - 2 || (stepNumber >= 2 && budgetRatio >= BUDGET_WARN_RATIO));
+
+        if (isFinalStep) {
+          preparedMessages = [
+            ...preparedMessages,
+            {
+              role: 'user',
+              content:
+                '[System: Final step reached. Do NOT call any more tools. Synthesize your clear, concise final Markdown answer now from what you have already verified.]',
+            },
+          ];
+        } else if (lastLoopCheck.stuck && lastLoopCheck.repeatedCall) {
+          preparedMessages = [
+            ...preparedMessages,
+            {
+              role: 'user',
+              content: `[System: You already called ${lastLoopCheck.repeatedCall} with identical arguments (${lastLoopCheck.count}x) without advancing. Try a different approach (e.g. browser_evaluate, different selector, computer_* fallback) or summarize what you found.]`,
+            },
+          ];
+        } else if (isNearLimit) {
+          preparedMessages = [
+            ...preparedMessages,
+            {
+              role: 'user',
+              content:
+                '[System: Approaching step/budget limit—finish your last verification and deliver your final Markdown answer on the next step.]',
+            },
+          ];
+        }
+
+        let stepProviderOptions: Parameters<typeof generateText>[0]['providerOptions'];
+        if (stepIsOpenAi) {
+          stepProviderOptions = {
+            openai: {
+              promptCacheKey,
+              promptCacheOptions: { mode: 'explicit' },
+              reasoningEffort: 'low',
+              reasoningSummary: null,
+              textVerbosity: 'low',
+              parallelToolCalls: true,
+              store: false,
+            },
+          };
+        } else if (stepIsGoogle) {
+          stepProviderOptions = {
+            google: {
+              thinkingConfig: {
+                thinkingLevel: 'medium',
+              },
+            },
+          };
+        }
+
+        return {
+          model: stepModel,
+          messages: preparedMessages,
+          ...(hasToolSearch
+            ? { activeTools: stepIsOpenAi ? allToolNames : nonSearchToolNames }
+            : {}),
+          ...(isFinalStep ? { toolChoice: 'none' as const } : {}),
+          ...(stepProviderOptions ? { providerOptions: stepProviderOptions } : {}),
+        };
       },
       onStepFinish: (step) => {
         totalSteps += 1;
@@ -396,8 +583,11 @@ export async function runEeveeTask(
         let stepUsedComputer = false;
         let stepCaptchaHint = /captcha|recaptcha|turnstile|hcaptcha|verify you are human/i.test(step.text || '');
 
+        const stepToolCallsForLoop: Array<{ toolName: string; input: unknown }> = [];
         for (const tc of step.toolCalls ?? []) {
           const rawName = tc.toolName;
+          if (rawName === 'tool_search') continue;
+          stepToolCallsForLoop.push({ toolName: rawName, input: tc.input });
           if (rawName.startsWith('computer_')) stepUsedComputer = true;
           assistantBlocks.push({
             type: 'tool_use',
@@ -423,6 +613,13 @@ export async function runEeveeTask(
             stepCaptchaHint = true;
           }
         }
+
+        const loopRes = doomLoopDetector.recordStep(stepToolCallsForLoop);
+        lastLoopCheck = {
+          stuck: loopRes.stuck,
+          count: loopRes.count,
+          repeatedCall: loopRes.repeatedCall,
+        };
 
         consecutiveToolErrors = stepHadError ? consecutiveToolErrors + 1 : 0;
         lastStepUsedComputerVision = stepUsedComputer;

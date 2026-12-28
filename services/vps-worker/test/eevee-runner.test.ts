@@ -4,12 +4,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseTaskStream } from '@eevee/shared';
-import type { LanguageModel, ModelMessage } from 'ai';
+import { tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai';
+import { z } from 'zod/v4';
 import type { VpsWorkerConfig } from '../src/config.js';
-import { compactMessagesForStep, shouldEscalateStep } from '../src/eevee/compaction.js';
+import {
+  compactMessagesForStep,
+  DoomLoopDetector,
+  EpochContextCompactor,
+  shouldEscalateStep,
+} from '../src/eevee/compaction.js';
+import { WarmMcpPool } from '../src/eevee/mcp-pool.js';
 import { runEeveeTask } from '../src/eevee/runner.js';
 import { EeveeSecretGuard } from '../src/eevee/secrets.js';
 import { buildEeveeSystemPrompt, selectInitialSkills } from '../src/eevee/skills.js';
+import { cleanTrackingUrl, prunePlaywrightMcpText } from '../src/eevee/snapshot-pruner.js';
+import { shouldDeferToolForOpenAi } from '../src/eevee/tools.js';
 import type { ClaimedCloudTask } from '../src/executor.js';
 
 function makeWorkerConfig(rootDir: string): VpsWorkerConfig {
@@ -415,6 +424,394 @@ test('runEeveeTask stops immediately on request_payment pause and emits TASK_PAU
     assert.equal(parsed.pauseRequest?.kind, 'input');
     assert.equal(parsed.pauseRequest?.inputRequestId, 'req_pay_1');
     assert.doesNotMatch(parsed.result ?? '', /Should not run after pause/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('prunePlaywrightMcpText slashes snapshot tokens while preserving every clickable ref and clean URLs', () => {
+  const options = Array.from({ length: 40 }, (_, i) => `          - option "Country ${i + 1}" [ref=e${100 + i}]`).join('\n');
+  const raw = [
+    '### Ran Playwright code',
+    '```js',
+    "await page.goto('https://shop.example/dp/B0999');",
+    '```',
+    '### Page state',
+    '- Page URL: https://shop.example/dp/B0999',
+    '- Page Title: Mechanical Keyboard',
+    '- Page Snapshot:',
+    '```yaml',
+    '- generic:',
+    '  - none:',
+    '    - presentation:',
+    '      - generic:',
+    '        - heading "Mechanical Keyboard" [level=1] [ref=e10]',
+    '        - link "Buy Now" [ref=e11]:',
+    '          - /url: https://shop.example/dp/B0999?utm_source=ads&pd_rd_w=xyz&fbclid=123&color=black',
+    '        - generic:',
+    '          - /url: data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    '        - combobox "Country" [ref=e12]:',
+    options,
+    '```',
+  ].join('\n');
+
+  const pruned = prunePlaywrightMcpText(raw);
+  assert.doesNotMatch(pruned, /Ran Playwright code/);
+  assert.doesNotMatch(pruned, /utm_source|pd_rd_w|fbclid|data:image\/svg/);
+  assert.match(pruned, /\[ref=e10\]/);
+  assert.match(pruned, /\[ref=e11\]/);
+  assert.match(pruned, /\[ref=e12\]/);
+  assert.match(pruned, /https:\/\/shop\.example\/dp\/B0999\?color=black/);
+  assert.match(pruned, /more options omitted/);
+  assert.ok(pruned.length < raw.length * 0.65, `expected significant pruning (${pruned.length} vs ${raw.length})`);
+
+  assert.equal(
+    cleanTrackingUrl('https://amazon.com/dp/B0ABC?utm_medium=cpc&ref_=nav&tag=keep'),
+    'https://amazon.com/dp/B0ABC?tag=keep',
+  );
+});
+
+test('EpochContextCompactor preserves append-only KV prefix between epochs and freezes compacted history', () => {
+  const compactor = new EpochContextCompactor({
+    keepRecentToolMessages: 2,
+    charBudget: 4_500,
+    maxUncompactedTools: 8,
+  });
+  const mkToolMsg = (id: string, body: string): ModelMessage => ({
+    role: 'tool',
+    content: [{ type: 'tool-result', toolCallId: id, toolName: 'browser_snapshot', output: { type: 'text', value: body } }],
+  });
+
+  // Steps 1–3: total tool chars (2,700) < 4,500 => strictly append-only (0 compactions, prefix untouched).
+  const smallBody = 'x'.repeat(900);
+  const msgs3: ModelMessage[] = [
+    { role: 'user', content: 'find flights' },
+    mkToolMsg('c1', smallBody),
+    mkToolMsg('c2', smallBody),
+    mkToolMsg('c3', smallBody),
+  ];
+  const r1 = compactor.prepare(msgs3);
+  assert.equal(r1.compactedThisStep, false);
+  assert.equal(compactor.compactions, 0);
+  assert.equal(((r1.messages[1]!.content as Array<{ output: { value: string } }>)[0]!.output).value, smallBody);
+
+  // Step 4 pushes over budget (7,700 chars > 4,500) => triggers epoch compaction #1 (freezes c1..c3).
+  const bigBody = `Page URL: https://flights.example\n${'a'.repeat(2_500)}`;
+  const msgs4: ModelMessage[] = [...msgs3, mkToolMsg('c4', bigBody), mkToolMsg('c5', bigBody)];
+  const r2 = compactor.prepare(msgs4);
+  assert.equal(r2.compactedThisStep, true);
+  assert.equal(compactor.compactions, 1);
+
+  // Next step pushes tail (c4 + c5 + c6 = 5,900 > 4,500) => triggers epoch #2, compacting c4 into a 1-line stub.
+  const msgs5: ModelMessage[] = [...msgs4, mkToolMsg('c6', smallBody)];
+  const r3 = compactor.prepare(msgs5);
+  assert.equal(r3.compactedThisStep, true);
+  const c4After = ((r3.messages[4]!.content as Array<{ output: { value: string } }>)[0]!.output).value;
+  assert.match(c4After, /omitted to save context/);
+  assert.match(c4After, /flights\.example/);
+
+  // Following small step (tail = c5 + c6 + c7 = 4,334 < 4,500) stays append-only with ZERO prefix mutation!
+  const msgs6: ModelMessage[] = [...msgs5, mkToolMsg('c7', smallBody)];
+  const r4 = compactor.prepare(msgs6);
+  assert.equal(r4.compactedThisStep, false);
+  assert.deepEqual(r4.messages.slice(0, 5), r3.messages.slice(0, 5));
+});
+
+test('DoomLoopDetector catches repeated identical calls regardless of key order and triggers escalation', () => {
+  const detector = new DoomLoopDetector();
+  assert.equal(detector.recordStep([{ toolName: 'browser_click', input: { ref: 'e12', button: 'left' } }]).stuck, false);
+  const second = detector.recordStep([{ toolName: 'browser_click', input: { button: 'left', ref: 'e12' } }]);
+  assert.equal(second.stuck, true);
+  assert.equal(second.count, 2);
+  assert.equal(second.repeatedCall, 'browser_click');
+
+  const third = detector.recordStep([{ toolName: 'browser_click', input: { ref: 'e12', button: 'left' } }]);
+  assert.equal(third.count, 3);
+  assert.equal(
+    shouldEscalateStep({
+      stepNumber: 4,
+      consecutiveToolErrors: 0,
+      lastStepUsedComputerVision: false,
+      lastStepMentionedCaptcha: false,
+      doomLoopCount: third.count,
+      escalationAvailable: true,
+    }).reason,
+    'doom_loop_recovery',
+  );
+});
+
+test('WarmMcpPool reuses idle local MCP clients across tasks and evicts unhealthy ones', async () => {
+  const pool = new WarmMcpPool();
+  let spawns = 0;
+  let closed = 0;
+  const factory = async () => {
+    spawns += 1;
+    return {
+      client: {
+        close: async () => {
+          closed += 1;
+        },
+      } as unknown as import('@ai-sdk/mcp').MCPClient,
+      tools: {} as ToolSet,
+    };
+  };
+
+  const l1 = await pool.acquire('browser', factory);
+  assert.equal(spawns, 1);
+  await l1.release(true);
+  assert.equal(pool.idleCount, 1);
+
+  // Second sequential task gets the exact warm client with zero cold spawn!
+  const l2 = await pool.acquire('browser', factory);
+  assert.equal(spawns, 1);
+  assert.equal(l2.entry, l1.entry);
+
+  // Concurrent task gets its own fresh client.
+  const l3 = await pool.acquire('browser', factory);
+  assert.equal(spawns, 2);
+
+  // Unhealthy release closes immediately instead of returning to pool.
+  await l2.release(false);
+  assert.equal(closed, 1);
+  await l3.release(true);
+  assert.equal(pool.idleCount, 1);
+
+  await pool.closeAll();
+  assert.equal(pool.idleCount, 0);
+  assert.equal(closed, 2);
+});
+
+test('runEeveeTask sends explicit OpenAI prompt caching, low reasoning/verbosity, tool_search defer_loading, and soft budget wrap-up on the wire', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'eevee-runner-wire-'));
+  try {
+    const config = makeWorkerConfig(tmp);
+    const claimed: ClaimedCloudTask = {
+      task: {
+        id: 'task-wire-opt',
+        description: 'Check workspace file and summarize',
+        runner: 'eevee',
+        model: 'gpt-6.1-terra',
+        sessionId: 'chat-wire',
+        urgency: 'routine',
+      },
+      eeveeConfig: {
+        defaultModel: 'gpt-6.1-terra',
+        cheapModel: 'gpt-6-luna',
+        escalationModel: 'gemini-helium',
+        maxUsd: 1.0,
+        maxSteps: 10,
+      },
+      taskRuntime: {
+        serverUrl: 'https://eevee.work',
+        taskId: 'task-wire-opt',
+        token: 'task_v1.u1.task-wire-opt.sig',
+      },
+    };
+
+    // Simulate connected Playwright + cua-driver MCP tools so total >= 16 and tool_search activates.
+    const extraTools: ToolSet = {
+      browser_navigate: tool({ description: 'nav', inputSchema: z.object({ url: z.string() }), execute: async () => ({ ok: true }) }),
+      browser_snapshot: tool({ description: 'snap', inputSchema: z.object({}), execute: async () => ({ ok: true }) }),
+      browser_click: tool({ description: 'click', inputSchema: z.object({ ref: z.string() }), execute: async () => ({ ok: true }) }),
+      browser_console_messages: tool({ description: 'console', inputSchema: z.object({}), execute: async () => ({ ok: true }) }),
+      computer_screenshot: tool({ description: 'screen', inputSchema: z.object({}), execute: async () => ({ ok: true }) }),
+    };
+
+    assert.equal(shouldDeferToolForOpenAi('browser_navigate', new Set(['browser'])), false);
+    assert.equal(shouldDeferToolForOpenAi('browser_console_messages', new Set(['browser'])), true);
+    assert.equal(shouldDeferToolForOpenAi('computer_screenshot', new Set(['browser'])), true);
+    assert.equal(shouldDeferToolForOpenAi('request_payment', new Set(['browser'])), true);
+    assert.equal(shouldDeferToolForOpenAi('request_payment', new Set(['browser', 'checkout'])), false);
+
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    let callIdx = 0;
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      assert.match(url, /\/v1\/task-runtime\/task-wire-opt\/llm\/openai\/responses$/);
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      capturedBodies.push(body);
+      callIdx += 1;
+
+      if (callIdx === 1) {
+        // Step 1: call write_file and return normal spend header (0.10 / 1.00).
+        return new Response(
+          JSON.stringify({
+            id: 'resp_wire_1',
+            created_at: Math.floor(Date.now() / 1000),
+            model: 'gpt-6.1-terra',
+            status: 'completed',
+            output: [
+              {
+                type: 'function_call',
+                id: 'fc_1',
+                call_id: 'call_write_1',
+                name: 'write_file',
+                arguments: JSON.stringify({ path: 'data.txt', content: 'Price is $42 MXN' }),
+              },
+            ],
+            usage: {
+              input_tokens: 1200,
+              input_tokens_details: { cached_tokens: 0, cache_write_tokens: 1000 },
+              output_tokens: 30,
+              total_tokens: 1230,
+            },
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'x-eevee-task-spent-usd': '0.10',
+              'x-eevee-task-cap-usd': '1.00',
+            },
+          },
+        );
+      }
+
+      if (callIdx === 2) {
+        // Step 2: call extract_with_luna with filePath, and report 0.92 / 1.00 spent to trigger soft wrap-up!
+        return new Response(
+          JSON.stringify({
+            id: 'resp_wire_2',
+            created_at: Math.floor(Date.now() / 1000),
+            model: 'gpt-6.1-terra',
+            status: 'completed',
+            output: [
+              {
+                type: 'function_call',
+                id: 'fc_2',
+                call_id: 'call_luna_1',
+                name: 'extract_with_luna',
+                arguments: JSON.stringify({ filePath: 'data.txt', question: 'What is the price?' }),
+              },
+            ],
+            usage: {
+              input_tokens: 1400,
+              input_tokens_details: { cached_tokens: 1100 },
+              output_tokens: 25,
+              total_tokens: 1425,
+            },
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'x-eevee-task-spent-usd': '0.92',
+              'x-eevee-task-cap-usd': '1.00',
+            },
+          },
+        );
+      }
+
+      if (callIdx === 3) {
+        // Call 3 is the inner `extract_with_luna` call on `gpt-6-luna`!
+        assert.equal(body.model, 'gpt-6-luna');
+        return new Response(
+          JSON.stringify({
+            id: 'resp_luna_1',
+            created_at: Math.floor(Date.now() / 1000),
+            model: 'gpt-6-luna',
+            status: 'completed',
+            output: [
+              {
+                type: 'message',
+                id: 'msg_luna_1',
+                role: 'assistant',
+                status: 'completed',
+                content: [{ type: 'output_text', text: '$42 MXN', annotations: [] }],
+              },
+            ],
+            usage: { input_tokens: 80, output_tokens: 5, total_tokens: 85 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      // Call 4 is Step 3 (soft budget wrap-up: tool_choice === 'none').
+      return new Response(
+        JSON.stringify({
+          id: 'resp_wire_3',
+          created_at: Math.floor(Date.now() / 1000),
+          model: 'gpt-6.1-terra',
+          status: 'completed',
+          output: [
+            {
+              type: 'message',
+              id: 'msg_final_1',
+              role: 'assistant',
+              status: 'completed',
+              content: [{ type: 'output_text', text: 'Verified price: $42 MXN.', annotations: [] }],
+            },
+          ],
+          usage: {
+            input_tokens: 1500,
+            input_tokens_details: { cached_tokens: 1350 },
+            output_tokens: 15,
+            total_tokens: 1515,
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    const res = await runEeveeTask(
+      config,
+      claimed,
+      { PATH: process.env.PATH, HOME: tmp },
+      {},
+      { fetchImpl: fakeFetch, skipMcp: true, extraTools },
+    );
+
+    assert.equal(res.status, 'completed');
+    assert.equal(capturedBodies.length, 4);
+
+    // Inspect Step 1 wire payload:
+    const step1 = capturedBodies[0]!;
+    assert.equal(step1.model, 'gpt-6.1-terra');
+    assert.equal(step1.store, false);
+    assert.equal(step1.prompt_cache_key, 'eevee:task:eevee-task-wire-opt');
+    assert.deepEqual(step1.prompt_cache_options, { mode: 'explicit' });
+    assert.deepEqual(step1.reasoning, { effort: 'low' });
+    assert.deepEqual(step1.text, { verbosity: 'low' });
+    assert.equal(step1.parallel_tool_calls, true);
+
+    // System message carries explicit prompt_cache_breakpoint:
+    const step1Input = step1.input as Array<Record<string, unknown>>;
+    const devMsg = step1Input.find((i) => i.role === 'developer' || i.role === 'system');
+    assert.ok(devMsg, 'expected developer/system message');
+    const devContent = devMsg.content as Array<Record<string, unknown>>;
+    assert.deepEqual(devContent[0]?.prompt_cache_breakpoint, { mode: 'explicit' });
+
+    // Tools include server-side tool_search and defer_loading on secondary tools:
+    const wireTools = step1.tools as Array<Record<string, unknown>>;
+    assert.ok(wireTools.some((t) => t.type === 'tool_search'), 'expected tool_search in OpenAI tools');
+    const computerTool = wireTools.find((t) => t.name === 'computer_screenshot');
+    const consoleTool = wireTools.find((t) => t.name === 'browser_console_messages');
+    const navTool = wireTools.find((t) => t.name === 'browser_navigate');
+    assert.equal(computerTool?.defer_loading, true);
+    assert.equal(consoleTool?.defer_loading, true);
+    assert.equal(navTool?.defer_loading, undefined);
+
+    // Inspect Step 2 wire payload: rolling cache breakpoint on tool result output!
+    const step2Input = capturedBodies[1]!.input as Array<Record<string, unknown>>;
+    const toolOut = step2Input.find((i) => i.type === 'function_call_output');
+    assert.ok(toolOut, 'expected function_call_output in step 2');
+    const toolOutParts = toolOut.output as Array<Record<string, unknown>>;
+    assert.deepEqual(toolOutParts[0]?.prompt_cache_breakpoint, { mode: 'explicit' });
+
+    // Inspect Call 3 (`extract_with_luna`): reasoning effort 'none' + low verbosity!
+    const lunaBody = capturedBodies[2]!;
+    assert.equal(lunaBody.model, 'gpt-6-luna');
+    assert.equal(lunaBody.store, false);
+    assert.deepEqual(lunaBody.reasoning, { effort: 'none' });
+    assert.deepEqual(lunaBody.text, { verbosity: 'low' });
+
+    // Inspect Step 3 (soft budget wrap-up at 92% cap): tool_choice forced to 'none'!
+    const step3 = capturedBodies[3]!;
+    assert.equal(step3.tool_choice, 'none');
+
+    const parsed = parseTaskStream(res.stdout);
+    assert.match(parsed.result ?? '', /\$42 MXN/);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

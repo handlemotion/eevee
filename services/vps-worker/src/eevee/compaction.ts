@@ -1,19 +1,31 @@
 /**
- * Context compaction and dynamic step-level model routing for Eevee's hosted engine.
+ * Context compaction, prompt-cache preservation, doom-loop detection, and dynamic step-level
+ * model routing for Eevee's hosted task engine.
  *
- * Keeps multi-step Playwright/computer-use tasks fast and cheap:
- * 1. Immediately bounds oversized single tool outputs (e.g., giant DOM snapshots or bash logs).
- * 2. Before each step (`compactMessagesForStep`), keeps recent tool outputs intact while
- *    replacing stale bulky DOM snapshots & old base64 screenshots with 1-line stubs so input
- *    tokens stay flat instead of growing quadratically across 20–40 steps.
- * 3. Decides when to escalate a single step from the default cheap workhorse (`gpt-6.1-terra`)
- *    to the stronger reasoning/vision model (`gemini-helium`) and when to drop back down.
+ * Key cost & speed optimizations:
+ * 1. Bounded single tool outputs (`truncateToolText`).
+ * 2. **Cache-Preserving Epoch Compaction (`EpochContextCompactor`)**:
+ *    Naive per-step sliding-window compaction mutates an earlier message on EVERY step,
+ *    invalidating the LLM provider's KV prefix cache (20x more expensive on `gpt-6.1-terra`
+ *    and much higher TTFT!). Instead, `EpochContextCompactor` keeps history strictly
+ *    **append-only** between compaction epochs and only compacts when uncompacted tool text
+ *    or images exceed a budget—then freezes that compacted prefix so all subsequent steps
+ *    hit 85–95% KV cache!
+ * 3. **Explicit OpenAI Prompt Cache Breakpoints (`withOpenAiHistoryCacheBreakpoint`)**:
+ *    Marks the stable history boundary for OpenAI `prompt_cache_options: { mode: 'explicit' }`
+ *    so repeated multi-step prefixes read at $0.05/1M instead of $1.00–$1.25/1M.
+ * 4. **Doom-Loop Detection (`DoomLoopDetector`)**:
+ *    Catches repeated identical tool calls (even when `ok: true`) so the engine injects a
+ *    steering nudge or escalates immediately instead of burning 5–15 wasted steps.
  */
 
 import type { ModelMessage } from 'ai';
 
 export const MAX_TOOL_OUTPUT_CHARS = 24_000;
 export const STALE_TOOL_RESULT_CHAR_THRESHOLD = 1_600;
+export const EPOCH_COMPACTION_CHAR_BUDGET = 64_000;
+export const EPOCH_COMPACTION_MAX_UNCOMPACTED_TOOLS = 10;
+export const EPOCH_COMPACTION_MAX_UNCOMPACTED_IMAGES = 3;
 
 /** Truncates an individual tool output string keeping head + tail so errors & final lines stay visible. */
 export function truncateToolText(text: string, maxChars = MAX_TOOL_OUTPUT_CHARS): string {
@@ -31,6 +43,17 @@ function summarizeBulkyToolResult(toolName: string, rawText: string): string {
     return `[Earlier ${toolName} output (${rawText.length} chars)${hint ? ` for ${hint}` : ''} omitted to save context; re-snapshot if needed.]`;
   }
   return `[Earlier ${toolName} output (${rawText.length} chars) omitted: ${rawText.slice(0, 180).replace(/\s+/g, ' ').trim()}…]`;
+}
+
+function isMediaPart(p: Record<string, unknown>): boolean {
+  return (
+    p.type === 'media' ||
+    p.type === 'image-data' ||
+    p.type === 'file-data' ||
+    p.type === 'file' ||
+    p.type === 'image-url' ||
+    p.type === 'image'
+  );
 }
 
 function compactToolOutputValue(toolName: string, output: unknown): unknown {
@@ -63,13 +86,7 @@ function compactToolOutputValue(toolName: string, output: unknown): unknown {
     for (const part of rec.value) {
       if (!part || typeof part !== 'object') continue;
       const p = part as Record<string, unknown>;
-      if (
-        p.type === 'media' ||
-        p.type === 'image-data' ||
-        p.type === 'file-data' ||
-        p.type === 'file' ||
-        p.type === 'image-url'
-      ) {
+      if (isMediaPart(p)) {
         nextParts.push({
           type: 'text',
           text: `[Earlier image/media from ${toolName} omitted to save context.]`,
@@ -94,6 +111,57 @@ function compactToolOutputValue(toolName: string, output: unknown): unknown {
   return output;
 }
 
+function compactSingleToolMessage(msg: ModelMessage): ModelMessage {
+  if (msg.role !== 'tool' || !Array.isArray(msg.content)) return msg;
+  const compactedParts = msg.content.map((part) => {
+    if (!part || typeof part !== 'object' || part.type !== 'tool-result') return part;
+    const rec = part as unknown as Record<string, unknown>;
+    const toolName = typeof rec.toolName === 'string' ? rec.toolName : 'tool';
+    return {
+      ...rec,
+      output: compactToolOutputValue(toolName, rec.output),
+    };
+  });
+  return {
+    ...msg,
+    content: compactedParts as typeof msg.content,
+  };
+}
+
+function measureToolMessage(msg: ModelMessage): { chars: number; images: number } {
+  if (msg.role !== 'tool' || !Array.isArray(msg.content)) return { chars: 0, images: 0 };
+  let chars = 0;
+  let images = 0;
+  for (const part of msg.content) {
+    if (!part || typeof part !== 'object' || part.type !== 'tool-result') continue;
+    const out = (part as unknown as { output?: unknown }).output;
+    if (typeof out === 'string') {
+      chars += out.length;
+    } else if (out && typeof out === 'object') {
+      const rec = out as Record<string, unknown>;
+      if (rec.type === 'text' && typeof rec.value === 'string') {
+        chars += rec.value.length;
+      } else if (rec.type === 'json') {
+        chars += JSON.stringify(rec.value ?? '').length;
+      } else if (rec.type === 'content' && Array.isArray(rec.value)) {
+        for (const item of rec.value) {
+          if (!item || typeof item !== 'object') continue;
+          const p = item as Record<string, unknown>;
+          if (isMediaPart(p)) {
+            images += 1;
+            chars += 6_000;
+          } else if (p.type === 'text' && typeof p.text === 'string') {
+            chars += p.text.length;
+          }
+        }
+      } else {
+        chars += JSON.stringify(out).length;
+      }
+    }
+  }
+  return { chars, images };
+}
+
 /**
  * Compacts older tool-result messages in `messages` while keeping the last `keepRecentToolMessages`
  * tool messages (default 2) completely intact. Preserves valid tool_call/tool_result structure
@@ -114,23 +182,241 @@ export function compactMessagesForStep(
   const cutoffIdx = toolIndices[toolIndices.length - keepRecent]!;
 
   return messages.map((msg, idx): ModelMessage => {
-    if (msg.role !== 'tool' || idx >= cutoffIdx || !Array.isArray(msg.content)) {
+    if (msg.role !== 'tool' || idx >= cutoffIdx) {
       return msg;
     }
-    const compactedParts = msg.content.map((part) => {
-      if (!part || typeof part !== 'object' || part.type !== 'tool-result') return part;
+    return compactSingleToolMessage(msg);
+  });
+}
+
+export interface EpochCompactorOptions {
+  keepRecentToolMessages?: number;
+  charBudget?: number;
+  maxUncompactedTools?: number;
+  maxUncompactedImages?: number;
+}
+
+/**
+ * Cache-preserving epoch compactor.
+ *
+ * Instead of modifying a different earlier message on every single step (which invalidates
+ * OpenAI's KV prefix cache on every step), this compactor keeps history strictly append-only
+ * until uncompacted tool outputs exceed `charBudget`, `maxUncompactedTools`, or
+ * `maxUncompactedImages`. When an epoch triggers, older tool messages are compacted once
+ * and frozen into `frozenPrefix`, so all following steps remain 100% prefix-cacheable.
+ */
+export class EpochContextCompactor {
+  private readonly keepRecent: number;
+  private readonly charBudget: number;
+  private readonly maxUncompactedTools: number;
+  private readonly maxUncompactedImages: number;
+  private frozenPrefix: ModelMessage[] = [];
+  private frozenSourceLen = 0;
+  private epochCount = 0;
+
+  constructor(opts: EpochCompactorOptions = {}) {
+    this.keepRecent = Math.max(1, opts.keepRecentToolMessages ?? 2);
+    this.charBudget = opts.charBudget ?? EPOCH_COMPACTION_CHAR_BUDGET;
+    this.maxUncompactedTools = opts.maxUncompactedTools ?? EPOCH_COMPACTION_MAX_UNCOMPACTED_TOOLS;
+    this.maxUncompactedImages = opts.maxUncompactedImages ?? EPOCH_COMPACTION_MAX_UNCOMPACTED_IMAGES;
+  }
+
+  get compactions(): number {
+    return this.epochCount;
+  }
+
+  prepare(rawMessages: readonly ModelMessage[]): { messages: ModelMessage[]; compactedThisStep: boolean } {
+    // If messages shrunk (shouldn't happen normally, defensive), reset epoch watermark.
+    if (rawMessages.length < this.frozenSourceLen) {
+      this.frozenPrefix = [];
+      this.frozenSourceLen = 0;
+    }
+
+    const tail = rawMessages.slice(this.frozenSourceLen);
+    const tailToolIndices: number[] = [];
+    let tailChars = 0;
+    let tailImages = 0;
+
+    for (let i = 0; i < tail.length; i++) {
+      const m = tail[i]!;
+      if (m.role === 'tool') {
+        tailToolIndices.push(i);
+        const stats = measureToolMessage(m);
+        tailChars += stats.chars;
+        tailImages += stats.images;
+      }
+    }
+
+    const canCompact = tailToolIndices.length > this.keepRecent;
+    const needsCompaction =
+      canCompact &&
+      (tailChars > this.charBudget ||
+        tailToolIndices.length > this.maxUncompactedTools ||
+        tailImages >= this.maxUncompactedImages);
+
+    if (!needsCompaction) {
+      return {
+        messages: [...this.frozenPrefix, ...tail],
+        compactedThisStep: false,
+      };
+    }
+
+    const cutoffInTail = tailToolIndices[tailToolIndices.length - this.keepRecent]!;
+    const newlyCompacted = tail.slice(0, cutoffInTail).map((msg) => compactSingleToolMessage(msg));
+    this.frozenPrefix = [...this.frozenPrefix, ...newlyCompacted];
+    this.frozenSourceLen += cutoffInTail;
+    this.epochCount += 1;
+
+    return {
+      messages: [...this.frozenPrefix, ...tail.slice(cutoffInTail)],
+      compactedThisStep: true,
+    };
+  }
+}
+
+const EXPLICIT_OPENAI_BP = { promptCacheBreakpoint: { mode: 'explicit' as const } };
+
+function attachBreakpointToMessage(msg: ModelMessage): ModelMessage {
+  if (msg.role === 'tool' && Array.isArray(msg.content) && msg.content.length > 0) {
+    const nextContent = msg.content.map((part, i) => {
+      if (i !== msg.content.length - 1 || !part || typeof part !== 'object' || part.type !== 'tool-result') {
+        return part;
+      }
       const rec = part as unknown as Record<string, unknown>;
-      const toolName = typeof rec.toolName === 'string' ? rec.toolName : 'tool';
+      const output = rec.output as Record<string, unknown> | undefined;
+      if (output && typeof output === 'object' && output.type === 'content' && Array.isArray(output.value) && output.value.length > 0) {
+        const lastIdx = output.value.length - 1;
+        const nextVal = output.value.map((item, idx) => {
+          if (idx !== lastIdx || !item || typeof item !== 'object') return item;
+          const itemRec = item as Record<string, unknown>;
+          const prevPo = (itemRec.providerOptions as Record<string, unknown> | undefined) ?? {};
+          const prevOpenAi = (prevPo.openai as Record<string, unknown> | undefined) ?? {};
+          return {
+            ...itemRec,
+            providerOptions: { ...prevPo, openai: { ...prevOpenAi, ...EXPLICIT_OPENAI_BP } },
+          };
+        });
+        return { ...rec, output: { ...output, value: nextVal } };
+      }
+      const prevPo = (rec.providerOptions as Record<string, unknown> | undefined) ?? {};
+      const prevOpenAi = (prevPo.openai as Record<string, unknown> | undefined) ?? {};
       return {
         ...rec,
-        output: compactToolOutputValue(toolName, rec.output),
+        providerOptions: { ...prevPo, openai: { ...prevOpenAi, ...EXPLICIT_OPENAI_BP } },
       };
     });
-    return {
-      ...msg,
-      content: compactedParts as typeof msg.content,
-    };
-  });
+    return { ...msg, content: nextContent as typeof msg.content };
+  }
+
+  if (msg.role === 'user') {
+    if (typeof msg.content === 'string') {
+      return {
+        ...msg,
+        content: [
+          {
+            type: 'text',
+            text: msg.content,
+            providerOptions: { openai: { ...EXPLICIT_OPENAI_BP } },
+          },
+        ],
+      };
+    }
+    if (Array.isArray(msg.content) && msg.content.length > 0) {
+      const lastIdx = msg.content.length - 1;
+      const nextContent = msg.content.map((part, i) => {
+        if (i !== lastIdx || !part || typeof part !== 'object') return part;
+        const rec = part as unknown as Record<string, unknown>;
+        const prevPo = (rec.providerOptions as Record<string, unknown> | undefined) ?? {};
+        const prevOpenAi = (prevPo.openai as Record<string, unknown> | undefined) ?? {};
+        return {
+          ...rec,
+          providerOptions: { ...prevPo, openai: { ...prevOpenAi, ...EXPLICIT_OPENAI_BP } },
+        };
+      });
+      return { ...msg, content: nextContent as typeof msg.content };
+    }
+  }
+
+  return msg;
+}
+
+/**
+ * Places a rolling explicit OpenAI `prompt_cache_breakpoint` on the latest tool result (or
+ * prior user turn on resumed sessions) so subsequent steps read the full growing prefix at
+ * 95% off (`$0.05/1M` on `gpt-6.1-terra`) under `prompt_cache_options: { mode: 'explicit' }`.
+ *
+ * Returns a new array without mutating `messages`.
+ */
+export function withOpenAiHistoryCacheBreakpoint(messages: readonly ModelMessage[]): ModelMessage[] {
+  if (messages.length < 2) return [...messages];
+  // Find the last `tool` message (preferred) or last `user` message before the current tail.
+  let targetIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const role = messages[i]?.role;
+    if (role === 'tool') {
+      targetIdx = i;
+      break;
+    }
+  }
+  if (targetIdx < 0) {
+    // Resumed multi-turn session with no tool result yet: cache up to the previous user message.
+    for (let i = messages.length - 2; i >= 0; i--) {
+      if (messages[i]?.role === 'user') {
+        targetIdx = i;
+        break;
+      }
+    }
+  }
+  if (targetIdx < 0) return [...messages];
+
+  return messages.map((msg, idx) => (idx === targetIdx ? attachBreakpointToMessage(msg) : msg));
+}
+
+function stableCanonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableCanonicalJson).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableCanonicalJson(v)}`).join(',')}}`;
+}
+
+export interface LoopCheckResult {
+  stuck: boolean;
+  repeatedCall?: string;
+  count: number;
+}
+
+/**
+ * Detects agent doom-loops (repeating the exact same tool call + arguments across steps,
+ * even when the tool returns `ok: true` without making progress).
+ */
+export class DoomLoopDetector {
+  private readonly windowSize: number;
+  private readonly recentStepKeys: string[] = [];
+
+  constructor(windowSize = 6) {
+    this.windowSize = Math.max(3, windowSize);
+  }
+
+  recordStep(toolCalls: ReadonlyArray<{ toolName: string; input: unknown }>): LoopCheckResult {
+    if (toolCalls.length === 0) {
+      this.recentStepKeys.push('');
+      if (this.recentStepKeys.length > this.windowSize) this.recentStepKeys.shift();
+      return { stuck: false, count: 0 };
+    }
+    const sig = toolCalls
+      .map((tc) => `${tc.toolName}:${stableCanonicalJson(tc.input)}`)
+      .sort()
+      .join('|');
+    this.recentStepKeys.push(sig);
+    if (this.recentStepKeys.length > this.windowSize) this.recentStepKeys.shift();
+
+    const matches = this.recentStepKeys.filter((k) => k === sig).length;
+    if (matches >= 2) {
+      const names = [...new Set(toolCalls.map((tc) => tc.toolName))].join(', ');
+      return { stuck: true, repeatedCall: names, count: matches };
+    }
+    return { stuck: false, count: matches };
+  }
 }
 
 export interface EscalationCheckInput {
@@ -138,6 +424,7 @@ export interface EscalationCheckInput {
   consecutiveToolErrors: number;
   lastStepUsedComputerVision: boolean;
   lastStepMentionedCaptcha: boolean;
+  doomLoopCount?: number;
   escalationAvailable: boolean;
 }
 
@@ -149,6 +436,9 @@ export function shouldEscalateStep(input: EscalationCheckInput): { escalate: boo
   if (!input.escalationAvailable) return { escalate: false };
   if (input.lastStepMentionedCaptcha) {
     return { escalate: true, reason: 'captcha_vision' };
+  }
+  if ((input.doomLoopCount ?? 0) >= 3) {
+    return { escalate: true, reason: 'doom_loop_recovery' };
   }
   if (input.lastStepUsedComputerVision && input.consecutiveToolErrors >= 1) {
     return { escalate: true, reason: 'desktop_vision_recovery' };

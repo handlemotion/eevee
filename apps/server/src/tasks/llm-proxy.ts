@@ -147,14 +147,109 @@ export interface TaskLlmProxyOptions {
   enforceBilling?: boolean;
 }
 
+const ENTITLEMENT_HOT_CACHE_TTL_MS = 15_000;
+const ENTITLEMENT_HOT_CACHE_MIN_REMAINING_CREDITS = 500;
+const TASK_SPEND_CACHE_TTL_MS = 10 * 60_000;
+
+interface CachedEntitlementEntry {
+  expiresAt: number;
+  remainingCredits: number;
+}
+
+interface CachedTaskSpendEntry {
+  credits: number;
+  updatedAt: number;
+}
+
+const dbEntitlementCache = new WeakMap<D1Database, Map<string, CachedEntitlementEntry>>();
+const dbTaskSpendCache = new WeakMap<D1Database, Map<string, CachedTaskSpendEntry>>();
+
+function getEntitlementCacheMap(db: D1Database): Map<string, CachedEntitlementEntry> {
+  let map = dbEntitlementCache.get(db);
+  if (!map) {
+    map = new Map();
+    dbEntitlementCache.set(db, map);
+  }
+  return map;
+}
+
+function getTaskSpendCacheMap(db: D1Database): Map<string, CachedTaskSpendEntry> {
+  let map = dbTaskSpendCache.get(db);
+  if (!map) {
+    map = new Map();
+    dbTaskSpendCache.set(db, map);
+  }
+  return map;
+}
+
+function getTrackedTaskCredits(db: D1Database, userId: string, taskId: string, now = Date.now()): number {
+  const map = getTaskSpendCacheMap(db);
+  const key = `${userId}:${taskId}`;
+  const entry = map.get(key);
+  if (!entry) return 0;
+  if (now - entry.updatedAt > TASK_SPEND_CACHE_TTL_MS) {
+    map.delete(key);
+    return 0;
+  }
+  return entry.credits;
+}
+
+function addTrackedTaskCredits(
+  db: D1Database,
+  userId: string,
+  taskId: string,
+  baseSpentCredits: number,
+  addedCredits: number,
+  now = Date.now(),
+): number {
+  const map = getTaskSpendCacheMap(db);
+  const key = `${userId}:${taskId}`;
+  const prev = getTrackedTaskCredits(db, userId, taskId, now);
+  const next = Math.max(prev, baseSpentCredits) + Math.max(0, addedCredits);
+  map.set(key, { credits: next, updatedAt: now });
+  if (map.size > 256) {
+    for (const [k, v] of map) {
+      if (now - v.updatedAt > TASK_SPEND_CACHE_TTL_MS) map.delete(k);
+    }
+  }
+  // Decrement cached user entitlement headroom so rapid steps never overshoot silently.
+  const entMap = getEntitlementCacheMap(db);
+  const ent = entMap.get(userId);
+  if (ent) {
+    ent.remainingCredits -= addedCredits;
+    if (ent.remainingCredits < ENTITLEMENT_HOT_CACHE_MIN_REMAINING_CREDITS) {
+      entMap.delete(userId);
+    }
+  }
+  return next;
+}
+
 async function checkTaskBudgetAndEntitlement(
   env: Env,
   auth: VerifiedTaskToken,
   enforceBilling: boolean,
 ): Promise<{ ok: true; spentCredits: number; maxCredits: number; maxUsd: number } | { ok: false; response: Response }> {
-  if (enforceBilling) {
-    const ent = await checkHostedEntitlement(env.DB, auth.userId, 1);
+  const now = Date.now();
+  const maxUsd = resolveHostedTaskMaxUsd(env);
+  const maxCredits = computeTaskLlmCredits(maxUsd);
+
+  const entCache = getEntitlementCacheMap(env.DB);
+  const cachedEnt = enforceBilling ? entCache.get(auth.userId) : undefined;
+  const skipEntQuery = Boolean(
+    cachedEnt &&
+      cachedEnt.expiresAt > now &&
+      cachedEnt.remainingCredits >= ENTITLEMENT_HOT_CACHE_MIN_REMAINING_CREDITS,
+  );
+
+  // Run entitlement check and task spend query in parallel to cut pre-call latency in half.
+  const [ent, dbSpentCredits] = await Promise.all([
+    enforceBilling && !skipEntQuery ? checkHostedEntitlement(env.DB, auth.userId, 1) : Promise.resolve(null),
+    getTaskLlmCreditsSpent(env.DB, auth.userId, auth.taskId),
+  ]);
+
+  if (ent) {
     if (!ent.allowed) {
+      entCache.delete(auth.userId);
       return {
         ok: false,
         response: Response.json(
@@ -169,10 +264,17 @@ async function checkTaskBudgetAndEntitlement(
         ),
       };
     }
+    const remaining =
+      typeof ent.summary?.creditsRemaining === 'number' ? ent.summary.creditsRemaining : 0;
+    if (remaining >= ENTITLEMENT_HOT_CACHE_MIN_REMAINING_CREDITS) {
+      entCache.set(auth.userId, {
+        expiresAt: now + ENTITLEMENT_HOT_CACHE_TTL_MS,
+        remainingCredits: remaining,
+      });
+    }
   }
-  const maxUsd = resolveHostedTaskMaxUsd(env);
-  const maxCredits = computeTaskLlmCredits(maxUsd);
-  const spentCredits = await getTaskLlmCreditsSpent(env.DB, auth.userId, auth.taskId);
+
+  const spentCredits = Math.max(dbSpentCredits, getTrackedTaskCredits(env.DB, auth.userId, auth.taskId, now));
   if (spentCredits >= maxCredits) {
     const spentUsd = roundUsd(spentCredits / EEVEE_PLAN.rates.taskCreditsPerUsd);
     return {
@@ -192,33 +294,24 @@ async function checkTaskBudgetAndEntitlement(
   return { ok: true, spentCredits, maxCredits, maxUsd };
 }
 
-async function recordTaskLlmMetering(
+async function persistTaskLlmUsage(
   env: Env,
   auth: VerifiedTaskToken,
   opts: {
     provider: 'openai' | 'google';
     model: string;
     usage: LlmUsageMetrics;
-    latencyMs: number;
+    credits: number;
     callId: string;
     scheduleBackground?: (promise: Promise<unknown>) => void;
   },
-): Promise<number> {
-  logLlmUsage({
-    feature: 'task_llm',
-    model: opts.model,
-    usage: opts.usage,
-    userId: auth.userId,
-    latencyMs: opts.latencyMs,
-    meta: { taskId: auth.taskId, provider: opts.provider },
-  });
-  const credits = computeTaskLlmCredits(opts.usage.estimatedCostUsd);
-  if (credits <= 0) return 0;
+): Promise<void> {
+  if (opts.credits <= 0) return;
   const metered = await recordUsageEvent(env.DB, {
     userId: auth.userId,
     idempotencyKey: `task_llm:${auth.taskId}:${opts.callId}`,
     kind: 'fly_task',
-    credits,
+    credits: opts.credits,
     rawQuantity: opts.usage.totalTokens,
     model: opts.model,
     meta: {
@@ -233,6 +326,50 @@ async function recordTaskLlmMetering(
   }).catch(() => null);
   if (metered && opts.scheduleBackground) {
     maybeScheduleBulkFlush(env, auth.userId, metered.pendingCount, opts.scheduleBackground);
+  }
+}
+
+async function recordTaskLlmMetering(
+  env: Env,
+  auth: VerifiedTaskToken,
+  opts: {
+    provider: 'openai' | 'google';
+    model: string;
+    usage: LlmUsageMetrics;
+    latencyMs: number;
+    callId: string;
+    baseSpentCredits: number;
+    scheduleBackground?: (promise: Promise<unknown>) => void;
+  },
+): Promise<number> {
+  logLlmUsage({
+    feature: 'task_llm',
+    model: opts.model,
+    usage: opts.usage,
+    userId: auth.userId,
+    latencyMs: opts.latencyMs,
+    meta: { taskId: auth.taskId, provider: opts.provider },
+  });
+  const credits = computeTaskLlmCredits(opts.usage.estimatedCostUsd);
+  if (credits <= 0) return 0;
+
+  // Update in-isolate spend tracker synchronously before returning so rapid back-to-back
+  // steps always see accurate budget totals while D1 persistence runs off the critical path.
+  addTrackedTaskCredits(env.DB, auth.userId, auth.taskId, opts.baseSpentCredits, credits);
+
+  const persistPromise = persistTaskLlmUsage(env, auth, {
+    provider: opts.provider,
+    model: opts.model,
+    usage: opts.usage,
+    credits,
+    callId: opts.callId,
+    scheduleBackground: opts.scheduleBackground,
+  });
+
+  if (opts.scheduleBackground) {
+    opts.scheduleBackground(persistPromise);
+  } else {
+    await persistPromise;
   }
   return credits;
 }
@@ -291,6 +428,23 @@ export async function handleTaskOpenAiProxy(
   const budget = await checkTaskBudgetAndEntitlement(env, auth, opts.enforceBilling !== false);
   if (!budget.ok) return budget.response;
 
+  // Enforce cache-friendly stateless defaults for Responses API requests if the caller omitted them.
+  let outboundBody = rawBody;
+  if (cleanSubpath === 'responses') {
+    let mutated = false;
+    if (parsedBody.store === undefined) {
+      parsedBody.store = false;
+      mutated = true;
+    }
+    if (parsedBody.prompt_cache_key === undefined) {
+      parsedBody.prompt_cache_key = `eevee:task:${auth.taskId}`;
+      mutated = true;
+    }
+    if (mutated) {
+      outboundBody = JSON.stringify(parsedBody);
+    }
+  }
+
   const doFetch = opts.fetchImpl ?? fetch;
   const startedAt = Date.now();
   const upstream = await doFetch(`https://api.openai.com/v1/${cleanSubpath}`, {
@@ -299,7 +453,7 @@ export async function handleTaskOpenAiProxy(
       authorization: `Bearer ${apiKey}`,
       'content-type': 'application/json',
     },
-    body: rawBody,
+    body: outboundBody,
   });
   const text = await upstream.text();
   const latencyMs = Date.now() - startedAt;
@@ -318,6 +472,7 @@ export async function handleTaskOpenAiProxy(
         usage,
         latencyMs,
         callId,
+        baseSpentCredits: budget.spentCredits,
         scheduleBackground: opts.scheduleBackground,
       });
     } catch {
@@ -398,6 +553,7 @@ export async function handleTaskGoogleProxy(
         usage,
         latencyMs,
         callId,
+        baseSpentCredits: budget.spentCredits,
         scheduleBackground: opts.scheduleBackground,
       });
     } catch {

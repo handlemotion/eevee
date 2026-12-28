@@ -309,3 +309,82 @@ test('handleTaskGoogleProxy allowlists Gemini models and meters usage cleanly', 
   assert.equal(cfg.cheapModel, 'gpt-6-luna');
   assert.equal(cfg.escalationModel, 'gemini-helium');
 });
+
+test('handleTaskOpenAiProxy injects cache defaults, runs metering off critical path via scheduleBackground, and enforces budget across rapid steps', async () => {
+  const db = createInMemoryBillingDb();
+  let subQueries = 0;
+  const origPrepare = db.prepare.bind(db);
+  db.prepare = ((sql: string) => {
+    if (sql.toLowerCase().includes('from billing_subscriptions')) subQueries += 1;
+    return origPrepare(sql);
+  }) as typeof db.prepare;
+
+  const env = {
+    DB: db,
+    OPENAI_API_KEY: 'sk-server-only-secret',
+    EEVEE_TASK_MAX_USD: '0.10',
+  } as unknown as Env;
+  const auth = { userId: 'user-1', taskId: 'task-fast-bg' };
+
+  const bgPromises: Promise<unknown>[] = [];
+  let forwardedBody: Record<string, unknown> = {};
+
+  // Step 1: consumes ~$0.12 (exceeds $0.10 cap after completion) and schedules D1 metering in background.
+  const res1 = await handleTaskOpenAiProxy(
+    env,
+    auth,
+    'responses',
+    new Request('https://eevee.work/v1/task-runtime/task-fast-bg/llm/openai/responses', {
+      method: 'POST',
+      headers: { 'x-eevee-call-id': 'fast-1' },
+      body: JSON.stringify({ model: 'gpt-6.1-terra', input: 'step 1' }),
+    }),
+    {
+      scheduleBackground: (p) => {
+        bgPromises.push(p);
+      },
+      fetchImpl: (async (_url, init) => {
+        forwardedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return Response.json({
+          id: 'resp_fast_1',
+          output: [],
+          usage: {
+            input_tokens: 100_000,
+            input_tokens_details: { cached_tokens: 0 },
+            output_tokens: 4_000,
+            total_tokens: 104_000,
+          },
+        });
+      }) as typeof fetch,
+    },
+  );
+
+  assert.equal(res1.status, 200);
+  assert.equal(forwardedBody.store, false);
+  assert.equal(forwardedBody.prompt_cache_key, 'eevee:task:task-fast-bg');
+  assert.ok(bgPromises.length >= 1, 'expected metering to be scheduled via waitUntil');
+  const subQueriesAfterStep1 = subQueries;
+  assert.ok(subQueriesAfterStep1 >= 1);
+
+  // Step 2 arrives immediately before awaiting bgPromises:
+  // - Hot entitlement cache skips redundant billing_subscriptions query (count stays unchanged).
+  // - Synchronous in-isolate task spend tracker immediately catches the $0.10 cap breach!
+  const res2 = await handleTaskOpenAiProxy(
+    env,
+    auth,
+    'responses',
+    new Request('https://eevee.work/v1/task-runtime/task-fast-bg/llm/openai/responses', {
+      method: 'POST',
+      headers: { 'x-eevee-call-id': 'fast-2' },
+      body: JSON.stringify({ model: 'gpt-6.1-terra', input: 'step 2' }),
+    }),
+  );
+  assert.equal(res2.status, 402);
+  assert.equal(subQueries, subQueriesAfterStep1, 'entitlement hot cache should skip redundant D1 billing query');
+  const err2 = (await res2.json()) as { error?: { code?: string } };
+  assert.equal(err2.error?.code, 'task_budget_exceeded');
+
+  await Promise.all(bgPromises);
+  assert.equal(db.usageRows.length, 1);
+  assert.equal(db.usageRows[0]!.idempotencyKey, 'task_llm:task-fast-bg:fast-1');
+});
