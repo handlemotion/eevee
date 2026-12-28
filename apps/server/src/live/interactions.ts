@@ -128,6 +128,20 @@ export const DELEGATE_TASK_TOOL: Record<string, unknown> = {
   },
 };
 
+export const WEB_SEARCH_LIVE_TOOL: Record<string, unknown> = {
+  type: 'function',
+  name: 'web_search',
+  description:
+    'Search the live web for current facts, news, weather, prices, product links, or quick lookups.',
+  parameters: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'Concise web search query.' },
+    },
+    required: ['query'],
+  },
+};
+
 /**
  * The only GPT-Live events the web and desktop clients read from the WebRTC data channel.
  * Everything else stays off it: events that echo the session config (`session.started`,
@@ -337,12 +351,16 @@ export async function createCloudLiveInteraction(
     );
   }
 
+  const exaConfigured = Boolean(env.EXA_API_KEY?.trim());
   const mergedTools: Array<Record<string, unknown>> = [];
   const seenNames = new Set<string>();
   let hasGoogleSearch = false;
   for (const tool of Array.isArray(input.tools) ? input.tools : []) {
     if (tool && typeof tool === 'object') {
-      if (tool.type === 'google_search') hasGoogleSearch = true;
+      if (tool.type === 'google_search') {
+        if (exaConfigured) continue;
+        hasGoogleSearch = true;
+      }
       const name = typeof tool.name === 'string' ? tool.name : undefined;
       if (name) seenNames.add(name);
       mergedTools.push(tool);
@@ -350,7 +368,15 @@ export async function createCloudLiveInteraction(
   }
   for (const defaultTool of DEFAULT_LIVE_TOOLS) {
     if (defaultTool.type === 'google_search') {
-      if (!hasGoogleSearch) {
+      // When EXA_API_KEY is configured, route voice web search through our backend
+      // (`runEdgeWebSearch`: Google free 5k/mo -> Exa /answer $5/1k) instead of uncounted
+      // Gemini google_search ($14/1k overage) or OpenAI web_search ($10/1k + tokens).
+      if (exaConfigured) {
+        if (!seenNames.has('web_search')) {
+          mergedTools.push(WEB_SEARCH_LIVE_TOOL);
+          seenNames.add('web_search');
+        }
+      } else if (!hasGoogleSearch) {
         mergedTools.push(defaultTool as unknown as Record<string, unknown>);
         hasGoogleSearch = true;
       }
@@ -537,7 +563,9 @@ export async function createCloudLiveInteraction(
                   'Use tools when needed and return concise, grounded results for a spoken conversation.',
                 reasoning: { effort: 'low' },
                 max_output_tokens: DEFAULT_GPT_LIVE_MAX_OUTPUT_TOKENS,
-                tools: [{ type: 'web_search', search_context_size: 'low' }, ...openAiResponsesTools],
+                tools: exaConfigured
+                  ? openAiResponsesTools
+                  : [{ type: 'web_search', search_context_size: 'low' }, ...openAiResponsesTools],
                 tool_choice: 'auto',
                 parallel_tool_calls: true,
               },
