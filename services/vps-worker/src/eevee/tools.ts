@@ -32,8 +32,10 @@ import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import { generateText, tool, type LanguageModel, type ToolSet } from 'ai';
 import { z } from 'zod/v4';
 import { truncateToolText } from './compaction.js';
+import { globalWarmMcpPool, type WarmMcpPool } from './mcp-pool.js';
 import { EeveeSecretGuard, type TaskRuntimeCredentials } from './secrets.js';
 import { BUILTIN_SKILLS, BUILTIN_SKILL_NAMES, type BuiltinSkillName } from './skills.js';
+import { downscaleMcpBase64Image, prunePlaywrightMcpText } from './snapshot-pruner.js';
 
 export interface EeveeTodoItem {
   content: string;
@@ -772,18 +774,49 @@ export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
     const cheapModel = ctx.cheapModel;
     tools.extract_with_luna = tool({
       description:
-        'Use the ultra-cheap Luna model ($0.10/1M) to extract structured facts, prices, links, or summaries from a large raw text or page dump without bloating your main context.',
+        'Use the ultra-cheap Luna model ($0.10/1M, zero reasoning latency) to extract structured facts, prices, links, or summaries from a large text dump OR local file (`filePath`) without bloating your main context.',
       inputSchema: z.object({
         question: z.string().min(1).describe('Exact data to extract.'),
-        text: z.string().min(1).describe('Raw text or page content to scan.'),
+        text: z.string().optional().describe('Raw text or page content to scan (optional if filePath is given).'),
+        filePath: z
+          .string()
+          .optional()
+          .describe('Path to a local file to read and extract from directly without pulling raw contents into main context.'),
       }),
-      execute: async ({ question, text }) => {
-        const scrubbed = ctx.secretGuard.scrubText(text.slice(0, 120_000));
+      execute: async ({ question, text, filePath }) => {
+        let source = text ?? '';
+        if (!source && filePath) {
+          const denied = ctx.secretGuard.checkProbeDenied('extract_with_luna', { filePath });
+          if (denied) return { ok: false, error: denied };
+          const fullPath = resolveWorkspacePath(ctx.workspaceDir, filePath);
+          if (!existsSync(fullPath)) return { ok: false, error: `File not found: ${fullPath}` };
+          try {
+            source = readFileSync(fullPath, 'utf8');
+          } catch (err) {
+            return { ok: false, error: err instanceof Error ? err.message : String(err) };
+          }
+        }
+        if (!source.trim()) {
+          return { ok: false, error: 'Either non-empty text or filePath is required.' };
+        }
+        const scrubbed = ctx.secretGuard.scrubText(source.slice(0, 120_000));
         try {
           const out = await generateText({
             model: cheapModel,
             system: 'Extract only the requested facts accurately and concisely from the provided text. Never invent values.',
             prompt: `Request: ${question}\n\nSource text:\n${scrubbed}`,
+            providerOptions: {
+              openai: {
+                reasoningEffort: 'none',
+                textVerbosity: 'low',
+                store: false,
+              },
+              google: {
+                thinkingConfig: {
+                  thinkingLevel: 'minimal',
+                },
+              },
+            },
             abortSignal: ctx.signal,
           });
           return { ok: true, extracted: truncateToolText(ctx.secretGuard.scrubText(out.text), 8_000) };
@@ -812,21 +845,114 @@ export interface ConnectedMcpTools {
   warnings: string[];
 }
 
-function sanitizeMcpOutput(raw: unknown, secretGuard: EeveeSecretGuard): unknown {
+const MCP_CONNECT_TIMEOUT_MS = 10_000;
+
+/** Core browser tools kept eagerly loaded; secondary/rare tools can be deferred via OpenAI `tool_search`. */
+const EAGER_BROWSER_TOOLS: ReadonlySet<string> = new Set([
+  'browser_navigate',
+  'browser_snapshot',
+  'browser_click',
+  'browser_type',
+  'browser_fill_form',
+  'browser_press_key',
+  'browser_evaluate',
+  'browser_tabs',
+  'browser_wait_for',
+  'browser_take_screenshot',
+]);
+
+const EAGER_CORE_NATIVE_TOOLS: ReadonlySet<string> = new Set([
+  'bash',
+  'read_file',
+  'write_file',
+  'edit_file',
+  'todo_set',
+  'todo_update',
+  'task_update',
+  'save_artifact',
+  'send_file',
+  'extract_with_luna',
+]);
+
+const CHECKOUT_NATIVE_TOOLS: ReadonlySet<string> = new Set([
+  'request_payment',
+  'wait_bank',
+  'confirm_payment',
+  'fail_payment',
+]);
+
+/**
+ * Decides whether a tool schema should be marked `defer_loading: true` for OpenAI `tool_search`.
+ * Keeps the hot path (~15-20 tools) immediately available while deferring rare browser tools,
+ * `computer_*` fallback tools (unless visual/CAPTCHA focused), non-checkout payment tools, and
+ * extra remote MCP tools—slashing input token overhead and improving tool selection speed.
+ */
+export function shouldDeferToolForOpenAi(toolName: string, initialSkills: ReadonlySet<BuiltinSkillName>): boolean {
+  if (toolName === 'tool_search') return false;
+  if (EAGER_CORE_NATIVE_TOOLS.has(toolName)) return false;
+  if (CHECKOUT_NATIVE_TOOLS.has(toolName)) {
+    return !initialSkills.has('checkout');
+  }
+  if (toolName.startsWith('browser_')) {
+    return !EAGER_BROWSER_TOOLS.has(toolName);
+  }
+  // Defer computer_* fallback, load_skill/task_pause/request_input, and remote MCP tools on demand.
+  return true;
+}
+
+/**
+ * Applies OpenAI `deferLoading: true` metadata to secondary tools when `tool_search` is active.
+ * Non-OpenAI models (e.g. Gemini escalation) ignore `providerOptions.openai` cleanly.
+ */
+export function applyOpenAiDeferredToolOptions(
+  tools: ToolSet,
+  initialSkills: ReadonlySet<BuiltinSkillName>,
+): { tools: ToolSet; deferredCount: number } {
+  let deferredCount = 0;
+  const out: ToolSet = {};
+  for (const [name, def] of Object.entries(tools)) {
+    if (shouldDeferToolForOpenAi(name, initialSkills)) {
+      deferredCount += 1;
+      const existingPo = (def as { providerOptions?: Record<string, Record<string, unknown>> }).providerOptions ?? {};
+      out[name] = {
+        ...def,
+        providerOptions: {
+          ...existingPo,
+          openai: {
+            ...(existingPo.openai ?? {}),
+            deferLoading: true,
+          },
+        },
+      };
+    } else {
+      out[name] = def;
+    }
+  }
+  return { tools: out, deferredCount };
+}
+
+function sanitizeMcpOutput(toolName: string, raw: unknown, secretGuard: EeveeSecretGuard): unknown {
+  const isBrowserTool = toolName.startsWith('browser_');
+  const scrubAndPruneText = (text: string): string =>
+    isBrowserTool ? prunePlaywrightMcpText(text) : truncateToolText(text);
+
   const scrubbed = secretGuard.scrubOutput(raw);
   if (!scrubbed || typeof scrubbed !== 'object') {
-    return typeof scrubbed === 'string' ? truncateToolText(scrubbed) : scrubbed;
+    return typeof scrubbed === 'string' ? scrubAndPruneText(scrubbed) : scrubbed;
   }
   const rec = scrubbed as Record<string, unknown>;
   if (Array.isArray(rec.content)) {
     return {
       ...rec,
       content: rec.content.map((item) => {
-        if (item && typeof item === 'object' && (item as Record<string, unknown>).type === 'text') {
-          const textVal = (item as Record<string, unknown>).text;
-          if (typeof textVal === 'string') {
-            return { ...item, text: truncateToolText(textVal) };
-          }
+        if (!item || typeof item !== 'object') return item;
+        const part = item as Record<string, unknown>;
+        if (part.type === 'text' && typeof part.text === 'string') {
+          return { ...part, text: scrubAndPruneText(part.text) };
+        }
+        if (part.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') {
+          const resized = downscaleMcpBase64Image(part.data, part.mimeType);
+          return { ...part, data: resized.data, mimeType: resized.mimeType };
         }
         return item;
       }),
@@ -835,19 +961,58 @@ function sanitizeMcpOutput(raw: unknown, secretGuard: EeveeSecretGuard): unknown
   return scrubbed;
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    timer = setTimeout(() => {
+      rejectPromise(new Error(`Timed out after ${timeoutMs}ms connecting to ${label}`));
+    }, timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (val) => {
+        if (timer) clearTimeout(timer);
+        resolvePromise(val);
+      },
+      (err) => {
+        if (timer) clearTimeout(timer);
+        rejectPromise(err);
+      },
+    );
+  });
+}
+
+function buildStdioPoolKey(serverName: string, cfg: McpServerConfig, display: string | undefined): string {
+  return JSON.stringify({
+    serverName,
+    command: cfg.command ?? '',
+    args: cfg.args ?? [],
+    env: cfg.env ?? {},
+    display: display ?? '',
+  });
+}
+
 /**
  * Connects all configured stdio & HTTP MCP servers (`playwright-mcp`, `cua-driver`, user remote MCPs)
- * via `@ai-sdk/mcp` and wraps every tool with Eevee's secret substitution & output scrubbing middleware.
+ * via `@ai-sdk/mcp` and wraps every tool with Eevee's secret substitution, Playwright snapshot pruning,
+ * image downscaling, and output scrubbing middleware.
+ *
+ * Local stdio servers (`browser`, `computer`) are leased from `WarmMcpPool` so resumes and follow-up
+ * tasks skip the 2–4s cold MCP spawn penalty while preserving strict per-task ownership.
  */
 export async function connectEeveeMcpTools(opts: {
   mcpServers?: Record<string, McpServerConfig>;
   cuaDriverBin: string;
   baseEnv: NodeJS.ProcessEnv;
   secretGuard: EeveeSecretGuard;
+  pool?: WarmMcpPool | null;
+  connectTimeoutMs?: number;
 }): Promise<ConnectedMcpTools> {
-  const clients: MCPClient[] = [];
+  const directClients: MCPClient[] = [];
+  const poolLeases: Array<{ release: (healthy?: boolean) => Promise<void>; markUnhealthy: () => void }> = [];
   const tools: ToolSet = {};
   const warnings: string[] = [];
+  const pool = opts.pool === undefined ? globalWarmMcpPool : opts.pool;
+  const connectTimeoutMs = opts.connectTimeoutMs ?? MCP_CONNECT_TIMEOUT_MS;
 
   const servers: Record<string, McpServerConfig> = { ...(opts.mcpServers ?? {}) };
   if (!servers.computer) {
@@ -866,28 +1031,62 @@ export async function connectEeveeMcpTools(opts: {
       if (!cfg) return;
       try {
         const url = cfg.url || cfg.serverUrl;
-        let client: MCPClient;
+        let serverTools: ToolSet;
+        let markUnhealthy: (() => void) | undefined;
+
         if (url) {
-          client = await createMCPClient({
-            transport: {
-              type: 'http',
-              url,
-              ...(cfg.headers && Object.keys(cfg.headers).length > 0 ? { headers: cfg.headers } : {}),
-            },
-          });
+          const client = await withTimeout(
+            createMCPClient({
+              transport: {
+                type: 'http',
+                url,
+                ...(cfg.headers && Object.keys(cfg.headers).length > 0 ? { headers: cfg.headers } : {}),
+              },
+            }),
+            connectTimeoutMs,
+            `MCP server "${serverName}"`,
+          );
+          directClients.push(client);
+          serverTools = await withTimeout(client.tools(), connectTimeoutMs, `MCP tools "${serverName}"`);
         } else if (cfg.command) {
-          const transport = new StdioMCPTransport({
-            command: cfg.command,
-            args: cfg.args ?? [],
-            env: { ...baseEnvStrings, ...(cfg.env ?? {}) },
-            stderr: 'pipe',
-          });
-          client = await createMCPClient({ transport });
+          const spawnLocal = async () => {
+            const transport = new StdioMCPTransport({
+              command: cfg.command!,
+              args: cfg.args ?? [],
+              env: { ...baseEnvStrings, ...(cfg.env ?? {}) },
+              stderr: 'pipe',
+            });
+            const client = await withTimeout(
+              createMCPClient({ transport }),
+              connectTimeoutMs,
+              `MCP server "${serverName}"`,
+            );
+            const discovered = await withTimeout(client.tools(), connectTimeoutMs, `MCP tools "${serverName}"`);
+            return { client, tools: discovered };
+          };
+
+          if (pool) {
+            const key = buildStdioPoolKey(serverName, cfg, baseEnvStrings.DISPLAY);
+            const lease = await pool.acquire(key, spawnLocal);
+            let healthy = true;
+            const handle = {
+              release: () => lease.release(healthy),
+              markUnhealthy: () => {
+                healthy = false;
+              },
+            };
+            poolLeases.push(handle);
+            markUnhealthy = handle.markUnhealthy;
+            serverTools = lease.entry.tools;
+          } else {
+            const created = await spawnLocal();
+            directClients.push(created.client);
+            serverTools = created.tools;
+          }
         } else {
           return;
         }
-        clients.push(client);
-        const serverTools = await client.tools();
+
         for (const [rawName, mcpTool] of Object.entries(serverTools)) {
           const safePrefix = serverName.replace(/[^a-zA-Z0-9_-]/g, '_');
           const toolName =
@@ -904,8 +1103,14 @@ export async function connectEeveeMcpTools(opts: {
                     if (!resolved.ok) {
                       return { isError: true, content: [{ type: 'text', text: resolved.reason }] };
                     }
-                    const rawOut = await origExecute(resolved.input, execOpts);
-                    return sanitizeMcpOutput(rawOut, opts.secretGuard);
+                    try {
+                      const rawOut = await origExecute(resolved.input, execOpts);
+                      return sanitizeMcpOutput(toolName, rawOut, opts.secretGuard);
+                    } catch (err) {
+                      // Transport/process failure on a pooled local MCP client: evict from pool on release.
+                      markUnhealthy?.();
+                      throw err;
+                    }
                   },
                 }
               : {}),
@@ -922,7 +1127,10 @@ export async function connectEeveeMcpTools(opts: {
     tools,
     warnings,
     closeAll: async () => {
-      await Promise.allSettled(clients.map((c) => c.close()));
+      await Promise.allSettled([
+        ...directClients.map((c) => c.close()),
+        ...poolLeases.map((l) => l.release()),
+      ]);
     },
   };
 }
