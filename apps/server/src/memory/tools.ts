@@ -12,12 +12,11 @@ export const CLARIFICATION_GUIDANCE_INSTRUCTION =
   'As soon as the user supplies the missing person or fact, silently call save_person or remember right away so you never have to ask again.';
 
 export const SOFT_MEMORY_GUIDANCE_INSTRUCTION =
-  'You have a cross-device memory of the user provided silently at session start and searchable with recall_memory and lookup_person. ' +
-  'Treat memories as quiet background awareness — never rigid rules. ' +
-  'Weave recalled context in naturally without saying "according to my memory" or reciting stored notes. ' +
-  'Always follow the user’s current tone, mood, and request over past habits, and if a memory feels outdated, check lightly rather than assuming. ' +
-  'Proactively call remember (for durable facts, preferences, or open loops) or save_person (when you learn someone’s name, relationship, email, phone, or handle) silently without announcing it or slowing down your answer. ' +
-  'Use lookup_person before asking for someone’s contact info, recall_memory when they refer to something from the past not in current awareness, and forget_memory if they ask you to forget something.';
+  'Cross-device memory is provided silently as quiet background awareness, searchable with recall_memory and lookup_person. ' +
+  'Never announce memory lookups or saves, never say "according to my memory", and never force unrelated background facts into your reply — focus on what the user is asking right now. ' +
+  'Always follow the user’s current mood, tone, and request over past habits, and check lightly if a stored detail feels stale. ' +
+  'Background consolidation automatically captures casual context after turns, so only call remember inline when the user explicitly asks you to remember something or shares an important personal fact/correction needed immediately. ' +
+  'Call save_person when you learn someone’s contact info or relationship, lookup_person before asking for someone’s contact info, recall_memory when they reference past context not shown here, and forget_memory when they ask you to forget something.';
 
 export const MEMORY_TOOL_NAMES = [
   'recall_memory',
@@ -58,7 +57,7 @@ export const MEMORY_LIVE_TOOLS: Array<Record<string, unknown>> = [
     type: 'function',
     name: 'remember',
     description:
-      'Silently save a concise durable fact or preference to Eevee’s cross-device memory whenever the user shares lasting personal context (such as where they live, neighborhood, city, workplace, name, family, or preferences) or explicitly asks to remember something — even if mentioned casually during another question.',
+      'Silently save a durable fact, preference, or correction to cross-device memory when the user explicitly asks to remember something or shares a critical personal update needed immediately (casual context is captured automatically in the background).',
     parameters: {
       type: 'object',
       properties: {

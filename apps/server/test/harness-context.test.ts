@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { EEVEE_CHAT_SYSTEM_INSTRUCTION } from '@eevee/shared';
 import { runUnifiedChatTurn } from '../src/chat/agent.js';
 import {
@@ -9,12 +11,19 @@ import {
   extractObviousContactEntity,
 } from '../src/chat/turn-context.js';
 import type { Env } from '../src/env.js';
+import { MemoryEngine } from '../src/memory/engine.js';
 import { listPeople, lookupPeople } from '../src/memory/people.js';
 import { CLARIFICATION_GUIDANCE_INSTRUCTION, SOFT_MEMORY_GUIDANCE_INSTRUCTION } from '../src/memory/tools.js';
 
+const memoryMigrationSql = readFileSync(
+  fileURLToPath(new URL('../migrations/0009_memory_engine.sql', import.meta.url)),
+  'utf8',
+);
+
 /** Minimal in-memory D1 shim backed by Node's built-in SQLite. */
-function createTestD1(): D1Database & { close(): void } {
+function createTestD1(withMemorySchema = false): D1Database & { close(): void } {
   const sqlite = new DatabaseSync(':memory:');
+  if (withMemorySchema) sqlite.exec(memoryMigrationSql);
 
   const makeStmt = (sql: string, params: unknown[] = []): D1PreparedStatement => {
     const stmt: Partial<D1PreparedStatement> = {
@@ -267,6 +276,65 @@ test('runUnifiedChatTurn places static rules and CLARIFICATION_GUIDANCE_INSTRUCT
     const hits = await lookupPeople(db, 'user-cache-order', 'mom');
     assert.equal(hits.length, 1);
     assert.equal(hits[0]?.person.phone, '+52 55 1234 5678');
+  } finally {
+    db.close();
+  }
+});
+
+test('runUnifiedChatTurn caches stable Core Profile in systemInstruction and only attaches <eevee_recall> when relevant', async () => {
+  const db = createTestD1(true);
+  try {
+    const userId = 'user-mem-split';
+    const engine = new MemoryEngine(db, userId);
+    await engine.updateProfile({
+      summary:
+        '- Lives in Roma Norte, Mexico City\n- Builds Eevee\n- Usually prefers concise answers\n- Drinks oat milk flat whites',
+    });
+    await engine.saveItem({ kind: 'fact', text: 'Favorite ramen shop is Kazu Kitchen in Roma Norte', salience: 0.8 });
+
+    let capturedSystem = '';
+    let capturedLastUserText = '';
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        systemInstruction?: { parts?: Array<{ text?: string }> };
+        contents?: Array<{ role?: string; parts?: Array<{ text?: string }> }>;
+      };
+      capturedSystem = body.systemInstruction?.parts?.[0]?.text ?? '';
+      const lastUser = [...(body.contents ?? [])].reverse().find((c) => c.role === 'user');
+      capturedLastUserText = (lastUser?.parts ?? []).map((p) => p.text ?? '').join('\n');
+      return Response.json({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'Kazu Kitchen is great!' }] } }],
+      });
+    };
+
+    const env = { DB: db } as unknown as Env;
+
+    // 1. Relevant query: Core Profile in cached systemInstruction, Kazu Kitchen in volatile <eevee_recall>.
+    const relevantRes = await runUnifiedChatTurn({
+      env,
+      userId,
+      apiKey: 'test-key',
+      messages: [{ role: 'user', text: 'where should we grab ramen tonight?' }],
+      fetchImpl: mockFetch,
+    });
+    assert.equal(relevantRes.ok, true);
+    assert.match(capturedSystem, /<eevee_memory>/);
+    assert.match(capturedSystem, /Lives in Roma Norte, Mexico City/);
+    assert.equal(capturedLastUserText.includes('<eevee_memory>'), false, 'stable Core Profile must not be re-injected in volatile turn');
+    assert.match(capturedLastUserText, /<eevee_recall>/);
+    assert.match(capturedLastUserText, /Kazu Kitchen/);
+
+    // 2. Unrelated query: Core Profile stays cached in systemInstruction, ZERO <eevee_recall> noise in volatile turn.
+    const unrelatedRes = await runUnifiedChatTurn({
+      env,
+      userId,
+      apiKey: 'test-key',
+      messages: [{ role: 'user', text: 'explain binary search trees briefly' }],
+      fetchImpl: mockFetch,
+    });
+    assert.equal(unrelatedRes.ok, true);
+    assert.match(capturedSystem, /Lives in Roma Norte, Mexico City/);
+    assert.equal(capturedLastUserText.includes('<eevee_recall>'), false, 'unrelated query should not attach volatile memory noise');
   } finally {
     db.close();
   }

@@ -141,7 +141,7 @@ export async function loadDurableChatHistory(
 ): Promise<UnifiedChatInputMessage[]> {
   await ensureChatMessagesTable(env.DB);
   const { results } = await env.DB.prepare(
-    `select id, role, text, meta_json as metaJson
+    `select id, role, text, meta_json as metaJson, created_at as createdAt
      from chat_messages
      where user_id = ?
        and role in ('user', 'assistant', 'model')
@@ -150,7 +150,7 @@ export async function loadDurableChatHistory(
      limit ?`,
   )
     .bind(userId, limit)
-    .all<{ id: string; role: string; text: string; metaJson: string | null }>();
+    .all<{ id: string; role: string; text: string; metaJson: string | null; createdAt: number }>();
 
   const rows = (results ?? []).slice().reverse();
   const rawMessages: Array<UnifiedChatInputMessage & { attachmentIds?: string[] }> = [];
@@ -159,6 +159,7 @@ export async function loadDurableChatHistory(
     const meta = parseMetaJson(row.metaJson);
     const replyTo = parseReplyTo(meta?.replyTo);
     const isAssistant = row.role === 'assistant' || row.role === 'model';
+    const createdAt = typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : undefined;
     if (isAssistant) {
       const text = typeof row.text === 'string' ? row.text : '';
       if (!text.trim()) continue;
@@ -166,6 +167,7 @@ export async function loadDurableChatHistory(
         id: row.id,
         role: 'model',
         text,
+        ...(createdAt !== undefined ? { createdAt } : {}),
         ...(replyTo ? { replyTo } : {}),
       });
     } else {
@@ -180,6 +182,7 @@ export async function loadDurableChatHistory(
         id: row.id,
         role: 'user',
         text: withReplyContext(text, replyTo),
+        ...(createdAt !== undefined ? { createdAt } : {}),
         ...(replyTo ? { replyTo } : {}),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       });
