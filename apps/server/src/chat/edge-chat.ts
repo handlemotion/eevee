@@ -40,7 +40,7 @@ import {
 /** What a retry falls back to when the full prompt was refused: still Eevee, with none of the tool rules. */
 const MINIMAL_CHAT_INSTRUCTION = `You are Eevee, texting the user 1-on-1. ${EEVEE_CHARACTER} ${EEVEE_TEXTING_RULES} Plain text only.`;
 
-export type ThinkingLevel = 'low' | 'medium' | 'high';
+export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
 export interface ConversationAttachment {
   mimeType: string;
@@ -111,6 +111,10 @@ export interface EdgeChatTurnInput {
   answerByMs?: number;
   /** When set and a round asks for a tool it refuses, the turn stops before running that round's tools. */
   canRunTool?: (name: string) => boolean;
+  /** Optional routing/isolation key for OpenAI prompt caching (e.g. `user:<id>:chat`). */
+  promptCacheKey?: string;
+  /** Opts out of cache writes (Gemini 4 `cacheControl: OFF`, OpenAI explicit mode with no breakpoints). */
+  cacheControlOff?: boolean;
   /** Optional incremental plain-text delta callback for real-time SSE streaming. */
   onTextDelta?: (delta: string) => void;
   fetchImpl?: typeof fetch;
@@ -181,7 +185,7 @@ export function resolveEdgeGeminiModel(
   const raw = (channelModel?.trim() || envDefaultModel?.trim() || DEFAULT_EDGE_CHAT_MODEL).trim();
   const lower = raw.toLowerCase();
 
-  const effortMatch = /^([a-z0-9._-]+)-(low|medium|high)$/.exec(lower);
+  const effortMatch = /^([a-z0-9._-]+)-(minimal|low|medium|high)$/.exec(lower);
   if (effortMatch) {
     const base = effortMatch[1]!;
     const effort = effortMatch[2] as ThinkingLevel;
@@ -545,15 +549,25 @@ async function callGenerateContent(opts: {
   temperature?: number;
   maxOutputTokens?: number;
   cacheControl?: { mode: 'OFF' };
+  promptCacheKey?: string;
+  cacheControlOff?: boolean;
   signal: AbortSignal;
 }): Promise<{ ok: true; data: GenerateContentResponse } | { ok: false; status: number; message: string }> {
-  if (isOpenAiEdgeModel(opts.model)) return callOpenAiRound(opts);
+  if (isOpenAiEdgeModel(opts.model)) {
+    return callOpenAiRound({
+      ...opts,
+      ...(opts.cacheControl ? { cacheControlOff: true } : {}),
+    });
+  }
   const generationConfig: Record<string, unknown> = {};
   if (opts.temperature !== undefined) generationConfig.temperature = opts.temperature;
   if (opts.maxOutputTokens !== undefined) generationConfig.maxOutputTokens = opts.maxOutputTokens;
   if (opts.thinkingLevel && supportsThinkingLevel(opts.model)) {
     generationConfig.thinkingConfig = { thinkingLevel: opts.thinkingLevel };
   }
+
+  const effectiveCacheControl =
+    opts.cacheControl ?? (opts.cacheControlOff && isGemini4Model(opts.model) ? CACHE_CONTROL_OFF : undefined);
 
   const body: Record<string, unknown> = {
     systemInstruction: {
@@ -562,7 +576,7 @@ async function callGenerateContent(opts: {
     contents: withoutOpenAiParts(opts.contents),
     ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
-    ...(opts.cacheControl ? { cacheControl: opts.cacheControl } : {}),
+    ...(effectiveCacheControl ? { cacheControl: effectiveCacheControl } : {}),
   };
 
   const res = await invokeFetch(
@@ -608,6 +622,8 @@ async function callGenerateContentStream(opts: {
   tools?: Array<Record<string, unknown>>;
   temperature?: number;
   maxOutputTokens?: number;
+  promptCacheKey?: string;
+  cacheControlOff?: boolean;
   onTextDelta: (delta: string) => void;
   signal: AbortSignal;
 }): Promise<{ ok: true; data: GenerateContentResponse } | { ok: false; status: number; message: string }> {
@@ -626,6 +642,7 @@ async function callGenerateContentStream(opts: {
     contents: withoutOpenAiParts(opts.contents),
     ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+    ...(opts.cacheControlOff && isGemini4Model(opts.model) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
   };
 
   const res = await invokeFetch(
@@ -874,6 +891,8 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           systemInstruction: input.systemInstruction,
           contents: roundContents,
           tools: roundTools,
+          ...(input.promptCacheKey ? { promptCacheKey: input.promptCacheKey } : {}),
+          ...(input.cacheControlOff ? { cacheControlOff: true } : {}),
           onTextDelta,
           signal: roundSignal,
         })
@@ -886,6 +905,8 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           systemInstruction: input.systemInstruction,
           contents: roundContents,
           tools: roundTools,
+          ...(input.promptCacheKey ? { promptCacheKey: input.promptCacheKey } : {}),
+          ...(input.cacheControlOff ? { cacheControlOff: true } : {}),
           signal: roundSignal,
         });
 
@@ -1052,6 +1073,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
               systemInstruction: s.systemInstruction,
               contents: s.contents,
               tools: s.dropTools ? undefined : tools,
+              cacheControlOff: true,
               signal: controller.signal,
             });
             if (tryApplyCandidate(stageRes, s.stage, activeModel, retryThinking)) {
@@ -1230,6 +1252,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           ],
         },
       ],
+      cacheControlOff: true,
       signal: controller.signal,
     });
 
@@ -1360,8 +1383,9 @@ export async function runEdgeWebSearch(
   }
 
   let activeModel = opts?.model?.trim() || LIGHT_UTILITY_MODEL;
-  // Grounded lookup summaries should always stay fast (`low` thinking unless explicitly overridden).
-  let activeThinkingLevel: ThinkingLevel | undefined = opts?.thinkingLevel ?? 'low';
+  // Flash-Lite defaults to `minimal` thinking (near-zero thought tokens); larger models stay at `low`.
+  let activeThinkingLevel: ThinkingLevel | undefined =
+    opts?.thinkingLevel ?? (activeModel === LIGHT_UTILITY_MODEL ? 'minimal' : 'low');
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1384,7 +1408,11 @@ export async function runEdgeWebSearch(
 
     if (!res.ok && activeModel !== fallbackModel && (res.status === 400 || res.status === 404)) {
       activeModel = fallbackModel;
-      activeThinkingLevel = supportsThinkingLevel(activeModel) ? 'low' : undefined;
+      activeThinkingLevel = supportsThinkingLevel(activeModel)
+        ? activeModel === LIGHT_UTILITY_MODEL
+          ? 'minimal'
+          : 'low'
+        : undefined;
       res = await callGenerateContent({
         fetchImpl,
         apiKey: trimmedGeminiKey,

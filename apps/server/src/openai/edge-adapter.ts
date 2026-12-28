@@ -29,6 +29,7 @@ export type OpenAiRoundResult =
   | { ok: false; status: number; message: string };
 
 const CACHE_BREAKPOINT = { prompt_cache_breakpoint: { mode: 'explicit' } };
+const PROMPT_CACHE_EXPLICIT = { mode: 'explicit' as const };
 
 /** The output item a part came from. Replayed as is, so the model keeps its reasoning between tool rounds. */
 function sourceItem(part: GeminiContentPart): Item | undefined {
@@ -36,13 +37,22 @@ function sourceItem(part: GeminiContentPart): Item | undefined {
   return typeof item === 'object' && item !== null ? (item as Item) : undefined;
 }
 
-export function toOpenAiInput(systemInstruction: string, contents: GeminiContent[]): Item[] {
+export function toOpenAiInput(
+  systemInstruction: string,
+  contents: GeminiContent[],
+  opts?: { cacheControlOff?: boolean },
+): Item[] {
+  const markCache = !opts?.cacheControlOff;
   // The last typed message carries this turn's clock and context, so the reusable prefix ends before it.
   const typed = contents.flatMap((c, i) => (c.role === 'user' && c.parts.some((p) => typeof p.text === 'string') ? [i] : []));
-  const lastStable = typed.at(-2);
+  const lastStable = markCache ? typed.at(-2) : undefined;
 
   const items: Item[] = [
-    { type: 'message', role: 'developer', content: [{ type: 'input_text', text: systemInstruction, ...CACHE_BREAKPOINT }] },
+    {
+      type: 'message',
+      role: 'developer',
+      content: [{ type: 'input_text', text: systemInstruction, ...(markCache ? CACHE_BREAKPOINT : {}) }],
+    },
   ];
   contents.forEach((turn, index) => {
     const isModel = turn.role === 'model';
@@ -209,6 +219,10 @@ export async function callOpenAiRound(opts: {
   contents: GeminiContent[];
   tools?: Array<Record<string, unknown>>;
   maxOutputTokens?: number;
+  /** Routing/isolation key for OpenAI prompt caching (skipped when `cacheControlOff` is true). */
+  promptCacheKey?: string;
+  /** Disables explicit breakpoints so one-shot calls stay at 1.0x input with zero cache writes. */
+  cacheControlOff?: boolean;
   onTextDelta?: (delta: string) => void;
   signal: AbortSignal;
 }): Promise<OpenAiRoundResult> {
@@ -221,10 +235,15 @@ export async function callOpenAiRound(opts: {
       headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.openaiApiKey}` },
       body: JSON.stringify({
         model: opts.model,
-        input: toOpenAiInput(opts.systemInstruction, opts.contents),
+        input: toOpenAiInput(opts.systemInstruction, opts.contents, {
+          ...(opts.cacheControlOff ? { cacheControlOff: true } : {}),
+        }),
         ...(tools.length > 0 ? { tools } : {}),
         reasoning: { effort: opts.thinkingLevel ?? 'low' },
         ...(opts.maxOutputTokens !== undefined ? { max_output_tokens: opts.maxOutputTokens } : {}),
+        // Explicit mode stops OpenAI from auto-writing the volatile trailing turn at 1.25x.
+        prompt_cache_options: PROMPT_CACHE_EXPLICIT,
+        ...(!opts.cacheControlOff && opts.promptCacheKey ? { prompt_cache_key: opts.promptCacheKey } : {}),
         store: false,
         ...(opts.onTextDelta ? { stream: true } : {}),
       }),

@@ -12,6 +12,7 @@
 
 import { stripChatMarkdown } from '@eevee/shared';
 import { isNoReplySentinel } from '../chat/constants.js';
+import type { LlmFeature, LlmUsageMetrics } from '../telemetry/llm-usage.js';
 import type {
   EdgeChatTurnResult,
   GeminiContent,
@@ -491,19 +492,21 @@ export async function runChatGptTextCompletion(input: {
 }
 
 /**
- * Lightweight non-streaming OpenAI Responses call on `gpt-6-luna` ($0.10/$0.50 per 1M,
- * `reasoning.effort: 'none'`) for background JSON extraction and task-completion replies.
- * Returns `null` on HTTP error/timeout so callers fall back cleanly to Gemini Flash-Lite.
+ * Lightweight non-streaming OpenAI Responses call (defaults to `gpt-6-luna` at $0.10/$0.50 per 1M,
+ * `reasoning.effort: 'none'`, explicit caching with no breakpoints so one-shot prompts stay at 1.0x).
+ * Returns `null` on HTTP error/timeout so callers fall back cleanly to Gemini.
  */
 export async function runOpenAiLunaCompletion(input: {
   apiKey: string;
   systemInstruction: string;
   prompt: string;
   model?: string;
+  reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium';
   maxOutputTokens?: number;
   jsonMode?: boolean;
-  feature: 'memory_consolidation' | 'task_completion';
+  feature: LlmFeature;
   userId?: string;
+  onUsage?: (usage: LlmUsageMetrics) => void;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }): Promise<string | null> {
@@ -523,10 +526,12 @@ export async function runOpenAiLunaCompletion(input: {
       },
       body: JSON.stringify({
         model,
-        reasoning: { effort: 'none' },
+        reasoning: { effort: input.reasoningEffort ?? 'none' },
         instructions: input.systemInstruction,
         input: input.prompt,
         max_output_tokens: input.maxOutputTokens ?? 600,
+        // Opt out of 1.25x implicit cache writes on one-shot prompts that won't be reused.
+        prompt_cache_options: { mode: 'explicit' },
         store: false,
         ...(input.jsonMode ? { text: { format: { type: 'json_object' } } } : {}),
       }),
@@ -538,7 +543,7 @@ export async function runOpenAiLunaCompletion(input: {
       usage?: {
         input_tokens?: number;
         output_tokens?: number;
-        input_tokens_details?: { cached_tokens?: number };
+        input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
         output_tokens_details?: { reasoning_tokens?: number };
       };
       incomplete_details?: { reason?: string } | null;
@@ -547,22 +552,33 @@ export async function runOpenAiLunaCompletion(input: {
 
     const inputTokens = Math.max(0, Math.trunc(payload.usage?.input_tokens ?? 0));
     const cachedInputTokens = Math.min(inputTokens, Math.max(0, Math.trunc(payload.usage?.input_tokens_details?.cached_tokens ?? 0)));
+    const cacheWriteTokens = Math.min(
+      inputTokens - cachedInputTokens,
+      Math.max(0, Math.trunc(payload.usage?.input_tokens_details?.cache_write_tokens ?? 0)),
+    );
     const outputTokens = Math.max(0, Math.trunc(payload.usage?.output_tokens ?? 0));
     const thoughtTokens = Math.max(0, Math.trunc(payload.usage?.output_tokens_details?.reasoning_tokens ?? 0));
     if (inputTokens > 0 || outputTokens > 0) {
       const { estimateLlmCostUsd, logLlmUsage } = await import('../telemetry/llm-usage.js');
+      const usageMetrics: LlmUsageMetrics = {
+        inputTokens,
+        cachedInputTokens,
+        outputTokens,
+        thoughtTokens,
+        totalTokens: inputTokens + outputTokens,
+        estimatedCostUsd: estimateLlmCostUsd(model, {
+          inputTokens,
+          cachedInputTokens,
+          cacheWriteTokens,
+          outputTokens,
+        }),
+      };
+      input.onUsage?.(usageMetrics);
       logLlmUsage({
         feature: input.feature,
         model,
         ...(input.userId ? { userId: input.userId } : {}),
-        usage: {
-          inputTokens,
-          cachedInputTokens,
-          outputTokens,
-          thoughtTokens,
-          totalTokens: inputTokens + outputTokens,
-          estimatedCostUsd: estimateLlmCostUsd(model, { inputTokens, cachedInputTokens, outputTokens }),
-        },
+        usage: usageMetrics,
         latencyMs: Date.now() - startedAt,
       });
     }

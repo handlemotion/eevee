@@ -45,6 +45,8 @@ import { TokenNotConfiguredError } from '../token.js';
 export const DEFAULT_GPT_LIVE_DELEGATION_MODEL = 'gpt-6-luna';
 /** Seconds of silence before GPT-Live drops from $0.05/min active billing to $0.02/min WebRTC standby. */
 export const DEFAULT_GPT_LIVE_STANDBY_IDLE_SECONDS = 10;
+/** Seconds of silence before Gemini Live Duplex 1 drops from $0.09/min active billing to $0.02/min WebRTC standby. */
+export const DEFAULT_GEMINI_LIVE_STANDBY_IDLE_SECONDS = 10;
 /** Cap per-tool description length sent in OpenAI voice schemas to reduce delegated input tokens. */
 export const MAX_OPENAI_TOOL_DESCRIPTION_CHARS = 240;
 /** Upper bound on output tokens (including low-effort reasoning) per delegated voice turn. */
@@ -671,6 +673,15 @@ export async function createCloudLiveInteraction(
     generation_config: {
       thinking_level: thinkingLevel,
       speech_config: [{ voice: resolvedGeminiVoice, language: input.language ?? 'en-US' }],
+      ...(model === 'gemini-live-duplex-1'
+        ? {
+            audio_config: {
+              standby_config: {
+                idle_timeout_seconds: DEFAULT_GEMINI_LIVE_STANDBY_IDLE_SECONDS,
+              },
+            },
+          }
+        : {}),
     },
   };
 

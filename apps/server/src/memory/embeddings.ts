@@ -89,6 +89,7 @@ export function hasEmbeddingProvider(config?: EmbeddingConfig): boolean {
 export async function embedText(
   text: string,
   config?: EmbeddingConfig,
+  opts?: { preferredModel?: string },
 ): Promise<{ model: string; vector: number[] } | null> {
   const cleaned = text.trim();
   if (!cleaned || !config) return null;
@@ -106,7 +107,37 @@ export async function embedText(
   const fetchImpl = config.fetchImpl ?? fetch;
   const dims = config.dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS;
 
-  if (config.geminiApiKey?.trim()) {
+  const tryOpenAi = async (): Promise<{ model: string; vector: number[] } | null> => {
+    if (!config.openaiApiKey?.trim()) return null;
+    try {
+      const model = DEFAULT_OPENAI_EMBEDDING_MODEL;
+      const res = await fetchImpl(`${OPENAI_API_BASE}/embeddings`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${config.openaiApiKey.trim()}`,
+        },
+        body: JSON.stringify({
+          model,
+          input: cleaned.slice(0, 1000),
+          dimensions: dims,
+        }),
+      });
+      if (res.ok) {
+        const payload = (await res.json()) as { data?: Array<{ embedding?: number[] }> };
+        const values = payload.data?.[0]?.embedding;
+        if (Array.isArray(values) && values.length > 0) {
+          return { model, vector: normalizeVector(values) };
+        }
+      }
+    } catch {
+      // Fall through to alternate provider or lexical-only.
+    }
+    return null;
+  };
+
+  const tryGemini = async (): Promise<{ model: string; vector: number[] } | null> => {
+    if (!config.geminiApiKey?.trim()) return null;
     try {
       const model = DEFAULT_GEMINI_EMBEDDING_MODEL;
       const res = await fetchImpl(
@@ -132,38 +163,17 @@ export async function embedText(
         }
       }
     } catch {
-      // Fall through to OpenAI or lexical-only.
+      // Fall through to alternate provider or lexical-only.
     }
-  }
+    return null;
+  };
 
-  if (config.openaiApiKey?.trim()) {
-    try {
-      const model = DEFAULT_OPENAI_EMBEDDING_MODEL;
-      const res = await fetchImpl(`${OPENAI_API_BASE}/embeddings`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${config.openaiApiKey.trim()}`,
-        },
-        body: JSON.stringify({
-          model,
-          input: cleaned.slice(0, 1000),
-          dimensions: dims,
-        }),
-      });
-      if (res.ok) {
-        const payload = (await res.json()) as { data?: Array<{ embedding?: number[] }> };
-        const values = payload.data?.[0]?.embedding;
-        if (Array.isArray(values) && values.length > 0) {
-          return { model, vector: normalizeVector(values) };
-        }
-      }
-    } catch {
-      return null;
-    }
+  // Prefer OpenAI text-embedding-3-small ($0.02/1M vs Gemini $0.15/1M, 7.5x cheaper)
+  // unless caller specifically asks to match legacy Gemini vectors.
+  if (opts?.preferredModel === DEFAULT_GEMINI_EMBEDDING_MODEL) {
+    return (await tryGemini()) ?? (await tryOpenAi());
   }
-
-  return null;
+  return (await tryOpenAi()) ?? (await tryGemini());
 }
 
 export async function upsertMemoryEmbedding(

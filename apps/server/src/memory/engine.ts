@@ -3,6 +3,8 @@ import { CACHE_CONTROL_OFF, isGemini4Model, LIGHT_UTILITY_MODEL } from '../chat/
 import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from '../telemetry/llm-usage.js';
 import {
   cosineSimilarity,
+  DEFAULT_GEMINI_EMBEDDING_MODEL,
+  DEFAULT_OPENAI_EMBEDDING_MODEL,
   deleteMemoryEmbedding,
   embedText,
   hasEmbeddingProvider,
@@ -566,7 +568,21 @@ export class MemoryEngine {
     if (hasEmbeddingProvider(this.embeddings) && input.text.trim()) {
       const storedVecs = await loadActiveMemoryEmbeddings(this.db, this.userId, 250);
       if (storedVecs.size > 0) {
-        const queryVec = await embedText(input.text, this.embeddings);
+        let hasOpenAiVec = false;
+        let hasGeminiVec = false;
+        for (const v of storedVecs.values()) {
+          if (v.model === DEFAULT_OPENAI_EMBEDDING_MODEL) hasOpenAiVec = true;
+          else if (v.model === DEFAULT_GEMINI_EMBEDDING_MODEL) hasGeminiVec = true;
+        }
+        const preferredModel =
+          !hasOpenAiVec && hasGeminiVec && this.embeddings?.geminiApiKey?.trim()
+            ? DEFAULT_GEMINI_EMBEDDING_MODEL
+            : undefined;
+        const queryVec = await embedText(
+          input.text,
+          this.embeddings,
+          preferredModel ? { preferredModel } : undefined,
+        );
         if (queryVec) {
           const activeItems = await this.listActiveItems({ ...(input.kind ? { kind: input.kind } : {}), limit: 200 });
           for (const item of activeItems) {
@@ -927,7 +943,7 @@ export class MemoryEngine {
               temperature: 0.2,
               maxOutputTokens: 900,
               responseMimeType: 'application/json',
-              thinkingConfig: { thinkingLevel: 'low' },
+              thinkingConfig: { thinkingLevel: model === LIGHT_UTILITY_MODEL ? 'minimal' : 'low' },
             },
             ...(isGemini4Model(model) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
           }),
@@ -1212,7 +1228,11 @@ export class MemoryEngine {
         }
         if (candEmb && candidate.kind === k.item.kind) {
           const keepEmb = embeddings.get(k.item.id);
-          if (keepEmb && cosineSimilarity(candEmb.vector, keepEmb.vector) >= SEMANTIC_DEDUP_THRESHOLD) {
+          if (
+            keepEmb &&
+            keepEmb.model === candEmb.model &&
+            cosineSimilarity(candEmb.vector, keepEmb.vector) >= SEMANTIC_DEDUP_THRESHOLD
+          ) {
             matchedKeeper = k;
             break;
           }
