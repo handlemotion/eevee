@@ -206,7 +206,8 @@ export async function executeFindPlaces(
   }
 
   const geminiKey = await resolveGeminiKey(env, userId, opts.geminiApiKey);
-  if (geminiKey) {
+  const exaApiKey = env.EXA_API_KEY?.trim() || undefined;
+  if (geminiKey || exaApiKey) {
     const searchQuery = [
       `Top ${limit}`,
       openNow ? 'currently open' : '',
@@ -216,9 +217,11 @@ export async function executeFindPlaces(
     ]
       .filter(Boolean)
       .join(' ');
-    const searchRes = await runEdgeWebSearch(geminiKey, searchQuery, {
+    const searchRes = await runEdgeWebSearch(geminiKey ?? '', searchQuery, {
       model: opts.model,
       thinkingLevel: 'low',
+      ...(exaApiKey ? { exaApiKey } : {}),
+      ...(env.DB ? { db: env.DB } : {}),
       fetchImpl,
       now,
     });
@@ -383,7 +386,8 @@ export async function executeGetTravelTime(
   }
 
   const geminiKey = await resolveGeminiKey(env, userId, opts.geminiApiKey);
-  if (geminiKey) {
+  const exaApiKey = env.EXA_API_KEY?.trim() || undefined;
+  if (geminiKey || exaApiKey) {
     const searchQuery = [
       `Current live ${mode} travel time and traffic`,
       originLabel ? `from ${originLabel}` : '',
@@ -391,9 +395,11 @@ export async function executeGetTravelTime(
     ]
       .filter(Boolean)
       .join(' ');
-    const searchRes = await runEdgeWebSearch(geminiKey, searchQuery, {
+    const searchRes = await runEdgeWebSearch(geminiKey ?? '', searchQuery, {
       model: opts.model,
       thinkingLevel: 'low',
+      ...(exaApiKey ? { exaApiKey } : {}),
+      ...(env.DB ? { db: env.DB } : {}),
       fetchImpl,
       now,
     });

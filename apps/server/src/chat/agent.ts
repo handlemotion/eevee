@@ -1021,7 +1021,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       if (name === 'web_search') {
         const query = typeof args.query === 'string' ? args.query.trim() : '';
         if (!query) return { error: 'query is required' };
-        if (!apiKey) {
+        const exaApiKey = env.EXA_API_KEY?.trim() || undefined;
+        if (!apiKey && !exaApiKey) {
           if (!searchQueries.includes(query)) searchQueries.push(query);
           return { error: 'web_search is handled natively by ChatGPT.' };
         }
@@ -1034,10 +1035,12 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           }
           searchQueries.push(query);
         }
-        return runEdgeWebSearch(apiKey, query, {
+        return runEdgeWebSearch(apiKey ?? '', query, {
           model: LIGHT_UTILITY_MODEL,
           thinkingLevel: 'low',
           fallbackModel: standardAgentModel(),
+          ...(exaApiKey ? { exaApiKey } : {}),
+          ...(env.DB ? { db: env.DB } : {}),
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         });
       }
