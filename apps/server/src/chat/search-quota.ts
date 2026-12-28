@@ -106,7 +106,7 @@ export async function runExaAnswerSearch(
   opts: {
     systemPrompt: string;
     today: string;
-    reason: 'monthly_limit_reached' | 'no_gemini_key' | `gemini_${number}`;
+    reason: 'exa_primary' | 'monthly_limit_reached' | 'no_gemini_key' | `gemini_${number}`;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
   },

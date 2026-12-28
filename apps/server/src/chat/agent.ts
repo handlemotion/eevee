@@ -13,6 +13,7 @@
 import {
   dropCannedLines,
   EEVEE_CHAT_SYSTEM_INSTRUCTION,
+  EEVEE_LIGHT_CHAT_SYSTEM_INSTRUCTION,
   findRecommendedMcp,
   formatDesktopContextHint,
   isLegacyDefaultChatInstruction,
@@ -526,17 +527,17 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     ],
   });
 
-  // Light turns get the same persona without the guidance for tools they do not have.
+  const customSystemInstruction = (() => {
+    const trimmed = input.systemInstruction?.trim() ?? '';
+    return trimmed && !isLegacyDefaultChatInstruction(trimmed) ? trimmed : undefined;
+  })();
+
+  // Slim, globally identical prompt for light turns so every user shares one warm OpenAI cache
+  // (no per-user semi-static context here; tvDevices and stable memory ride on the final turn for light calls).
   const lightSystemInstruction = assemblePromptSections({
     staticSections: [
-      resolveUnifiedChatSystemInstruction(input.systemInstruction),
-      CLARIFICATION_GUIDANCE_INSTRUCTION,
-      memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
-      `You have only the tools listed in this request. For any other tool named above, call ${HAND_OVER_TOOL.name}.`,
-    ],
-    semiStaticSections: [
-      formatTvDevicesContext({ tvDevices, hasTvControlTool: desktopCanControlTv || hasMcpTvTool }),
-      memorySeed.enabled && memorySeed.stableContext.trim() ? memorySeed.stableContext.trim() : '',
+      customSystemInstruction ?? EEVEE_LIGHT_CHAT_SYSTEM_INSTRUCTION,
+      customSystemInstruction ? `You have only the tools listed in this request. For any other tool named above, call ${HAND_OVER_TOOL.name}.` : '',
     ],
   });
 
@@ -1742,13 +1743,38 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     if (routeDecision.tier === 'simple' && routeDecision.source === 'decision_model') {
       // Light turn: nothing is streamed until the reply is known to be good, so a redo is never seen.
       const done: string[] = [];
+      const lightDecls = [...declarations.filter((d) => LIGHT_TURN_TOOLS.has(d.name)), HAND_OVER_TOOL];
+      const lightToolSet = new Set(lightDecls.map((d) => d.name));
+      // Global cache key across users sharing the same capability bitmask (custom prompts stay per-user).
+      const lightCacheKey = customSystemInstruction
+        ? `user:${userId}:light`
+        : `eevee:light:v1:${lightToolSet.has('recall_memory') ? 'm' : ''}${lightToolSet.has(TV_CONTROL_TOOL_NAME) ? 't' : ''}${lightToolSet.has(SET_CLIPBOARD_TOOL_NAME) ? 'c' : ''}`;
+      const lightPerUserContext = [
+        formatTvDevicesContext({
+          tvDevices,
+          hasTvControlTool: desktopCanControlTv || hasMcpTvTool,
+        }),
+        memorySeed.enabled && memorySeed.stableContext.trim() ? memorySeed.stableContext.trim() : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      const lightContents: GeminiContent[] =
+        lightPerUserContext && contents.length > 0
+          ? [
+              ...contents.slice(0, -1),
+              {
+                ...contents[contents.length - 1]!,
+                parts: [{ text: lightPerUserContext }, ...contents[contents.length - 1]!.parts],
+              },
+            ]
+          : contents;
       const light = await runTurn(
-        contents,
+        lightContents,
         {
           systemInstruction: lightSystemInstruction,
-          functionDeclarations: [...declarations.filter((d) => LIGHT_TURN_TOOLS.has(d.name)), HAND_OVER_TOOL],
+          functionDeclarations: lightDecls,
           canRunTool: (name) => LIGHT_TURN_TOOLS.has(name),
-          promptCacheKey: `user:${userId}:light`,
+          promptCacheKey: lightCacheKey,
           maxRounds: 4,
           timeoutMs: 12_000,
         },
