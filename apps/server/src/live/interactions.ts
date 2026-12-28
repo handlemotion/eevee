@@ -563,7 +563,7 @@ export async function createCloudLiveInteraction(
                 instructions:
                   fullInstructions ||
                   'Use tools when needed and return concise, grounded results for a spoken conversation.',
-                reasoning: { effort: 'low' },
+                reasoning: { effort: delegationModel.toLowerCase().includes('luna') ? 'none' : 'low' },
                 text: { verbosity: 'low' },
                 prompt_cache_key: `user:${userId}:voice`,
                 prompt_cache_options: { ttl: '30m' },

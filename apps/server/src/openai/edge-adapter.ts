@@ -18,6 +18,7 @@ export interface OpenAiRoundData {
     promptTokenCount: number;
     cachedContentTokenCount: number;
     cacheWriteTokenCount: number;
+    cacheWrite12hTokenCount?: number;
     candidatesTokenCount: number;
     thoughtsTokenCount: number;
     totalTokenCount: number;
@@ -31,6 +32,13 @@ export type OpenAiRoundResult =
 const CACHE_BREAKPOINT = { prompt_cache_breakpoint: { mode: 'explicit' } };
 const PROMPT_CACHE_EXPLICIT = { mode: 'explicit' as const };
 
+/** Maps Eevee's ThinkingLevel to OpenAI's supported `reasoning.effort` values (`minimal` -> `none`). */
+function toOpenAiReasoningEffort(level?: ThinkingLevel): 'none' | 'low' | 'medium' | 'high' {
+  if (level === 'minimal') return 'none';
+  if (level === 'low' || level === 'medium' || level === 'high') return level;
+  return 'low';
+}
+
 /** Infrequent built-in tools whose full parameter schemas can be deferred via OpenAI `tool_search`. */
 const DEFERRED_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   'request_payment_approval',
@@ -39,9 +47,18 @@ const DEFERRED_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   'dismiss_pending_request',
   'pause_task',
   'cancel_task',
+  'list_tasks',
   'send_task_attachment',
   'set_clipboard',
   'tv_control',
+  'forget_memory',
+  'save_person',
+  'lookup_person',
+  'schedule_check_in',
+  'list_check_ins',
+  'cancel_check_in',
+  'list_timers',
+  'cancel_timer',
 ]);
 
 /** Minimum tool count before enabling OpenAI `tool_search` + `defer_loading`. */
@@ -210,13 +227,18 @@ function toRoundData(response: Item): OpenAiRoundData {
     | {
         input_tokens?: number;
         output_tokens?: number;
-        input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+        input_tokens_details?: {
+          cached_tokens?: number;
+          cache_write_tokens?: number;
+          cache_write_tokens_details?: { ttl_12h_tokens?: number; ttl_30m_tokens?: number };
+        };
         output_tokens_details?: { reasoning_tokens?: number };
       }
     | undefined;
   const input = usage?.input_tokens ?? 0;
   const output = usage?.output_tokens ?? 0;
   const reasoning = usage?.output_tokens_details?.reasoning_tokens ?? 0;
+  const cacheWrite12h = usage?.input_tokens_details?.cache_write_tokens_details?.ttl_12h_tokens ?? 0;
   return {
     candidates: [
       {
@@ -230,6 +252,7 @@ function toRoundData(response: Item): OpenAiRoundData {
             promptTokenCount: input,
             cachedContentTokenCount: usage.input_tokens_details?.cached_tokens ?? 0,
             cacheWriteTokenCount: usage.input_tokens_details?.cache_write_tokens ?? 0,
+            ...(cacheWrite12h > 0 ? { cacheWrite12hTokenCount: cacheWrite12h } : {}),
             candidatesTokenCount: Math.max(0, output - reasoning),
             thoughtsTokenCount: reasoning,
             totalTokenCount: input + output,
@@ -297,6 +320,8 @@ export async function callOpenAiRound(opts: {
   verbosity?: 'low' | 'medium' | 'high' | null;
   /** Routing/isolation key for OpenAI prompt caching (skipped when `cacheControlOff` is true). */
   promptCacheKey?: string;
+  /** Optional prompt cache TTL (`'30m'` default 1.25x write, or `'12h'` 2.5x write for global/sporadic prefixes). */
+  promptCacheTtl?: '30m' | '12h';
   /** Disables explicit breakpoints so one-shot calls stay at 1.0x input with zero cache writes. */
   cacheControlOff?: boolean;
   onTextDelta?: (delta: string) => void;
@@ -305,6 +330,10 @@ export async function callOpenAiRound(opts: {
   if (!opts.openaiApiKey) return { ok: false, status: 503, message: 'OPENAI_API_KEY is not set' };
   const tools = toOpenAiTools(opts.tools, { enableToolSearch: supportsToolSearch(opts.model) });
   const verbosity = opts.verbosity === undefined ? 'low' : opts.verbosity;
+  const promptCacheOptions =
+    !opts.cacheControlOff && opts.promptCacheTtl
+      ? { mode: 'explicit' as const, ttl: opts.promptCacheTtl }
+      : PROMPT_CACHE_EXPLICIT;
   let streamed = false;
   try {
     const res = await (opts.fetchImpl ?? globalThis.fetch)(RESPONSES_URL, {
@@ -316,11 +345,11 @@ export async function callOpenAiRound(opts: {
           ...(opts.cacheControlOff ? { cacheControlOff: true } : {}),
         }),
         ...(tools.length > 0 ? { tools } : {}),
-        reasoning: { effort: opts.thinkingLevel ?? 'low' },
+        reasoning: { effort: toOpenAiReasoningEffort(opts.thinkingLevel) },
         ...(verbosity ? { text: { verbosity } } : {}),
         ...(opts.maxOutputTokens !== undefined ? { max_output_tokens: opts.maxOutputTokens } : {}),
-        // Explicit mode stops OpenAI from auto-writing the volatile trailing turn at 1.25x.
-        prompt_cache_options: PROMPT_CACHE_EXPLICIT,
+        // Explicit mode stops OpenAI from auto-writing the volatile trailing turn at 1.25x/2.5x.
+        prompt_cache_options: promptCacheOptions,
         ...(!opts.cacheControlOff && opts.promptCacheKey ? { prompt_cache_key: opts.promptCacheKey } : {}),
         store: false,
         ...(opts.onTextDelta ? { stream: true } : {}),

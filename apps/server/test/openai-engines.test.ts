@@ -449,7 +449,7 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
   };
   assert.equal(delegation.type, 'responses');
   assert.equal(delegation.responses.model, 'gpt-6-luna');
-  assert.deepEqual(delegation.responses.reasoning, { effort: 'low' });
+  assert.deepEqual(delegation.responses.reasoning, { effort: 'none' });
   assert.deepEqual(delegation.responses.text, { verbosity: 'low' });
   assert.equal(delegation.responses.prompt_cache_key, 'user:user-1:voice');
   assert.deepEqual(delegation.responses.prompt_cache_options, { ttl: '30m' });

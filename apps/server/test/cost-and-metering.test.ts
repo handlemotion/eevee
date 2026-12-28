@@ -504,7 +504,7 @@ test('routeChatTurnWithDecision canonically routes simple turns to flash-lite an
       }),
   });
   assert.equal(simpleRoute.model, LIGHT_UTILITY_MODEL);
-  assert.equal(simpleRoute.thinkingLevel, 'low');
+  assert.equal(simpleRoute.thinkingLevel, 'minimal');
   assert.equal(simpleRoute.tier, 'simple');
   assert.equal(simpleRoute.source, 'decision_model');
 

@@ -112,6 +112,8 @@ export interface EdgeChatTurnInput {
   canRunTool?: (name: string) => boolean;
   /** Optional routing/isolation key for OpenAI prompt caching (e.g. `user:<id>:chat`). */
   promptCacheKey?: string;
+  /** Optional OpenAI prompt cache TTL (`'30m'` default or `'12h'` for shared/sporadic chat prefixes). */
+  promptCacheTtl?: '30m' | '12h';
   /** Opts out of cache writes (Gemini 4 `cacheControl: OFF`, OpenAI explicit mode with no breakpoints). */
   cacheControlOff?: boolean;
   /** Optional incremental plain-text delta callback for real-time SSE streaming. */
@@ -565,6 +567,7 @@ async function callGenerateContent(opts: {
   maxOutputTokens?: number;
   cacheControl?: { mode: 'OFF' };
   promptCacheKey?: string;
+  promptCacheTtl?: '30m' | '12h';
   cacheControlOff?: boolean;
   signal: AbortSignal;
 }): Promise<{ ok: true; data: GenerateContentResponse } | { ok: false; status: number; message: string }> {
@@ -638,6 +641,7 @@ async function callGenerateContentStream(opts: {
   temperature?: number;
   maxOutputTokens?: number;
   promptCacheKey?: string;
+  promptCacheTtl?: '30m' | '12h';
   cacheControlOff?: boolean;
   onTextDelta: (delta: string) => void;
   signal: AbortSignal;
@@ -907,6 +911,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           contents: roundContents,
           tools: roundTools,
           ...(input.promptCacheKey ? { promptCacheKey: input.promptCacheKey } : {}),
+          ...(input.promptCacheTtl ? { promptCacheTtl: input.promptCacheTtl } : {}),
           ...(input.cacheControlOff ? { cacheControlOff: true } : {}),
           onTextDelta,
           signal: roundSignal,
@@ -921,6 +926,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           contents: roundContents,
           tools: roundTools,
           ...(input.promptCacheKey ? { promptCacheKey: input.promptCacheKey } : {}),
+          ...(input.promptCacheTtl ? { promptCacheTtl: input.promptCacheTtl } : {}),
           ...(input.cacheControlOff ? { cacheControlOff: true } : {}),
           signal: roundSignal,
         });

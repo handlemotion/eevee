@@ -410,7 +410,7 @@ async function currentActiveWindow(): Promise<ActiveWindowInfo | null> {
 /** One-shot vision read of a screenshot the user asked Eevee to look at (voice capture_screen). */
 async function describeScreenshot(image: ChatAttachment, question?: string): Promise<string> {
   const request = buildScreenDescriptionRequest(image, question);
-  const generationConfig = { thinkingConfig: { thinkingLevel: 'low' } };
+  const generationConfig = { thinkingConfig: { thinkingLevel: 'minimal' } };
   if (store.getCloudSession() !== undefined) {
     const response = await backend.generateAgentTurn({ ...request, generationConfig });
     return extractGeminiText(response);
@@ -420,7 +420,7 @@ async function describeScreenshot(image: ChatAttachment, question?: string): Pro
   const res = await fetch(`${LIVE_INTERACTIONS_API_BASE}/models/gemini-3.5-flash-lite:generateContent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify(request),
+    body: JSON.stringify({ ...request, generationConfig }),
   });
   if (!res.ok) throw new Error(`Screen read failed (${res.status})`);
   return extractGeminiText(await res.json());

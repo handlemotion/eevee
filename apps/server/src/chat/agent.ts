@@ -1712,7 +1712,10 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     let chatStartedAt = Date.now();
     const runTurn = (
       turnContents: GeminiContent[],
-      extra: Pick<Parameters<typeof runEdgeChatTurn>[0], 'onTextDelta' | 'canRunTool' | 'maxRounds' | 'timeoutMs' | 'answerByMs' | 'promptCacheKey'> &
+      extra: Pick<
+        Parameters<typeof runEdgeChatTurn>[0],
+        'onTextDelta' | 'canRunTool' | 'maxRounds' | 'timeoutMs' | 'answerByMs' | 'promptCacheKey' | 'promptCacheTtl'
+      > &
         Partial<Pick<Parameters<typeof runEdgeChatTurn>[0], 'systemInstruction' | 'functionDeclarations'>>,
       runTool = executeTool,
     ) =>
@@ -1731,6 +1734,9 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         contents: turnContents,
         functionDeclarations: declarations,
         promptCacheKey: `user:${userId}:chat`,
+        // 12h TTL breaks even at 3 sporadic chats/12h on Terra (31-63% savings across a workday)
+        // and keeps the global light prefix (`eevee:light:v1:*`) warm across all users all day.
+        promptCacheTtl: '12h',
         ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         executeTool: runTool,
         toolTimeouts: TOOL_TIMEOUT_OVERRIDES_MS,
