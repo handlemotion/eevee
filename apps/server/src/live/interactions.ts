@@ -43,8 +43,8 @@ import { TokenNotConfiguredError } from '../token.js';
 
 /** Runs the tools behind a voice call. OpenAI's own starting point for GPT-Live ($0.10/$0.50 per 1M). */
 export const DEFAULT_GPT_LIVE_DELEGATION_MODEL = 'gpt-6-luna';
-/** Seconds of silence before GPT-Live drops from $0.05/min active billing to $0.02/min WebRTC standby. */
-export const DEFAULT_GPT_LIVE_STANDBY_IDLE_SECONDS = 10;
+/** Seconds of silence before GPT-Live drops from $0.05/min active billing to $0.02/min WebRTC standby (5s API minimum). */
+export const DEFAULT_GPT_LIVE_STANDBY_IDLE_SECONDS = 5;
 /** Seconds of silence before Gemini Live Duplex 1 drops from $0.09/min active billing to $0.02/min WebRTC standby. */
 export const DEFAULT_GEMINI_LIVE_STANDBY_IDLE_SECONDS = 10;
 /** Cap per-tool description length sent in OpenAI voice schemas to reduce delegated input tokens. */
@@ -564,6 +564,9 @@ export async function createCloudLiveInteraction(
                   fullInstructions ||
                   'Use tools when needed and return concise, grounded results for a spoken conversation.',
                 reasoning: { effort: 'low' },
+                text: { verbosity: 'low' },
+                prompt_cache_key: `user:${userId}:voice`,
+                prompt_cache_options: { ttl: '30m' },
                 max_output_tokens: DEFAULT_GPT_LIVE_MAX_OUTPUT_TOKENS,
                 tools: exaConfigured
                   ? openAiResponsesTools

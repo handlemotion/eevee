@@ -31,6 +31,28 @@ export type OpenAiRoundResult =
 const CACHE_BREAKPOINT = { prompt_cache_breakpoint: { mode: 'explicit' } };
 const PROMPT_CACHE_EXPLICIT = { mode: 'explicit' as const };
 
+/** Infrequent built-in tools whose full parameter schemas can be deferred via OpenAI `tool_search`. */
+const DEFERRED_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
+  'request_payment_approval',
+  'request_secure_input',
+  'request_mcp_connection',
+  'dismiss_pending_request',
+  'pause_task',
+  'cancel_task',
+  'send_task_attachment',
+  'set_clipboard',
+  'tv_control',
+]);
+
+/** Minimum tool count before enabling OpenAI `tool_search` + `defer_loading`. */
+const TOOL_SEARCH_MIN_TOOLS = 16;
+
+function supportsToolSearch(model: string): boolean {
+  const lower = model.trim().toLowerCase();
+  // Supported on GPT-5.4+ and GPT-6.1 Terra / Sol / Astra; keep off ultra-light Luna.
+  return lower.startsWith('gpt-') && !lower.includes('luna');
+}
+
 /** The output item a part came from. Replayed as is, so the model keeps its reasoning between tool rounds. */
 function sourceItem(part: GeminiContentPart): Item | undefined {
   const item = part.openaiItem;
@@ -47,6 +69,15 @@ export function toOpenAiInput(
   const typed = contents.flatMap((c, i) => (c.role === 'user' && c.parts.some((p) => typeof p.text === 'string') ? [i] : []));
   const lastStable = markCache ? typed.at(-2) : undefined;
 
+  // Keep the most recent image turn at full/auto detail; downgrade older retained images to `detail: 'low'`.
+  let lastImageTurnIdx = -1;
+  for (let i = contents.length - 1; i >= 0; i -= 1) {
+    if (contents[i]!.role !== 'model' && contents[i]!.parts.some((p) => Boolean(p.inlineData?.data && p.inlineData.mimeType?.startsWith('image/')))) {
+      lastImageTurnIdx = i;
+      break;
+    }
+  }
+
   const items: Item[] = [
     {
       type: 'message',
@@ -54,8 +85,22 @@ export function toOpenAiInput(
       content: [{ type: 'input_text', text: systemInstruction, ...(markCache ? CACHE_BREAKPOINT : {}) }],
     },
   ];
+  // Track pending function calls from the preceding model turn so callers that omit `functionResponse.id` still match `call_id`.
+  const pendingCallIdsByName = new Map<string, string[]>();
+  const recordPendingCall = (name: string, callId: string) => {
+    const q = pendingCallIdsByName.get(name);
+    if (q) q.push(callId);
+    else pendingCallIdsByName.set(name, [callId]);
+  };
+  const consumePendingCallId = (name: string): string | undefined => {
+    const q = pendingCallIdsByName.get(name);
+    if (!q || q.length === 0) return undefined;
+    return q.shift();
+  };
+
   contents.forEach((turn, index) => {
     const isModel = turn.role === 'model';
+    if (isModel) pendingCallIdsByName.clear();
     let content: Item[] = [];
     const flush = () => {
       if (content.length > 0) items.push({ type: 'message', role: isModel ? 'assistant' : 'user', content });
@@ -66,25 +111,38 @@ export function toOpenAiInput(
       if (item) {
         flush();
         items.push(item);
+        if (item.type === 'function_call' && typeof item.name === 'string' && typeof item.call_id === 'string') {
+          recordPendingCall(item.name, item.call_id);
+        }
       } else if (part.functionCall?.name) {
         flush();
+        const callId = part.functionCall.id ?? part.functionCall.name;
+        recordPendingCall(part.functionCall.name, callId);
         items.push({
           type: 'function_call',
-          call_id: part.functionCall.id ?? part.functionCall.name,
+          call_id: callId,
           name: part.functionCall.name,
           arguments: JSON.stringify(part.functionCall.args ?? {}),
         });
       } else if (part.functionResponse) {
         flush();
+        const callId =
+          part.functionResponse.id ??
+          consumePendingCallId(part.functionResponse.name) ??
+          part.functionResponse.name;
         items.push({
           type: 'function_call_output',
-          call_id: part.functionResponse.id ?? part.functionResponse.name,
+          call_id: callId,
           output: JSON.stringify(part.functionResponse.response),
         });
       } else if (part.thought !== true && typeof part.text === 'string' && part.text.trim()) {
         content.push({ type: isModel ? 'output_text' : 'input_text', text: part.text });
       } else if (part.inlineData?.data && part.inlineData.mimeType?.startsWith('image/') && !isModel) {
-        content.push({ type: 'input_image', image_url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}` });
+        content.push({
+          type: 'input_image',
+          image_url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`,
+          ...(index < lastImageTurnIdx ? { detail: 'low' } : {}),
+        });
       }
     }
     if (index === lastStable) {
@@ -96,8 +154,11 @@ export function toOpenAiInput(
   return items;
 }
 
-function toOpenAiTools(tools: Array<Record<string, unknown>> | undefined): Item[] {
-  return (tools ?? []).flatMap((group) =>
+function toOpenAiTools(
+  tools: Array<Record<string, unknown>> | undefined,
+  opts?: { enableToolSearch?: boolean },
+): Item[] {
+  const flat: Item[] = (tools ?? []).flatMap((group) =>
     Array.isArray(group.functionDeclarations)
       ? (group.functionDeclarations as Array<{ name: string; description?: string; parameters?: unknown }>).map((d) => ({
           type: 'function',
@@ -108,6 +169,19 @@ function toOpenAiTools(tools: Array<Record<string, unknown>> | undefined): Item[
         }))
       : [],
   );
+  if (!opts?.enableToolSearch || flat.length < TOOL_SEARCH_MIN_TOOLS) return flat;
+
+  let deferredCount = 0;
+  const withDeferred = flat.map((tool) => {
+    const name = String(tool.name ?? '');
+    if (name.startsWith('mcp_') || DEFERRED_BUILTIN_TOOLS.has(name)) {
+      deferredCount += 1;
+      return { ...tool, defer_loading: true };
+    }
+    return tool;
+  });
+  if (deferredCount === 0) return flat;
+  return [{ type: 'tool_search' }, ...withDeferred];
 }
 
 function toParts(output: Item[]): GeminiContentPart[] {
@@ -219,6 +293,8 @@ export async function callOpenAiRound(opts: {
   contents: GeminiContent[];
   tools?: Array<Record<string, unknown>>;
   maxOutputTokens?: number;
+  /** Output verbosity (`low` by default for Eevee's short replies; pass `null` to omit). */
+  verbosity?: 'low' | 'medium' | 'high' | null;
   /** Routing/isolation key for OpenAI prompt caching (skipped when `cacheControlOff` is true). */
   promptCacheKey?: string;
   /** Disables explicit breakpoints so one-shot calls stay at 1.0x input with zero cache writes. */
@@ -227,7 +303,8 @@ export async function callOpenAiRound(opts: {
   signal: AbortSignal;
 }): Promise<OpenAiRoundResult> {
   if (!opts.openaiApiKey) return { ok: false, status: 503, message: 'OPENAI_API_KEY is not set' };
-  const tools = toOpenAiTools(opts.tools);
+  const tools = toOpenAiTools(opts.tools, { enableToolSearch: supportsToolSearch(opts.model) });
+  const verbosity = opts.verbosity === undefined ? 'low' : opts.verbosity;
   let streamed = false;
   try {
     const res = await (opts.fetchImpl ?? globalThis.fetch)(RESPONSES_URL, {
@@ -240,6 +317,7 @@ export async function callOpenAiRound(opts: {
         }),
         ...(tools.length > 0 ? { tools } : {}),
         reasoning: { effort: opts.thinkingLevel ?? 'low' },
+        ...(verbosity ? { text: { verbosity } } : {}),
         ...(opts.maxOutputTokens !== undefined ? { max_output_tokens: opts.maxOutputTokens } : {}),
         // Explicit mode stops OpenAI from auto-writing the volatile trailing turn at 1.25x.
         prompt_cache_options: PROMPT_CACHE_EXPLICIT,

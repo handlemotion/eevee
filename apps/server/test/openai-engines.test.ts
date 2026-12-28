@@ -419,7 +419,7 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
   assert.equal(session.model, 'gpt-live-1.2');
   assert.deepEqual(session.audio, { output: { voice: 'marin' } });
   assert.deepEqual(session.wake_policy, { type: 'speech' });
-  assert.equal(session.idle_timeout_s, 10);
+  assert.equal(session.idle_timeout_s, 5);
   // Events that echo the session config carry every tool schema and overflow the data channel.
   const { data_channel: dataChannel } = session.client as {
     data_channel: { allowed_server_events: Array<{ type: string; response_event?: string }> };
@@ -440,6 +440,9 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
       model: string;
       instructions: string;
       reasoning?: { effort: string };
+      text?: { verbosity?: string };
+      prompt_cache_key?: string;
+      prompt_cache_options?: { ttl?: string };
       max_output_tokens?: number;
       tools: Array<Record<string, unknown>>;
     };
@@ -447,6 +450,9 @@ test('createCloudLiveInteraction routes gpt-live-1.2 to POST /v1/live/sessions w
   assert.equal(delegation.type, 'responses');
   assert.equal(delegation.responses.model, 'gpt-6-luna');
   assert.deepEqual(delegation.responses.reasoning, { effort: 'low' });
+  assert.deepEqual(delegation.responses.text, { verbosity: 'low' });
+  assert.equal(delegation.responses.prompt_cache_key, 'user:user-1:voice');
+  assert.deepEqual(delegation.responses.prompt_cache_options, { ttl: '30m' });
   assert.equal(delegation.responses.max_output_tokens, 1024);
   // Semi-static memory must appear before volatile Current local time so prompt caching stays warm.
   const memIdx = delegation.responses.instructions.indexOf('User prefers concise spoken answers.');

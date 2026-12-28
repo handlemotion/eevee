@@ -1238,7 +1238,7 @@ export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<
       declarations.push({
         type: 'function',
         name: tool.qualifiedName,
-        description: `[${row.name}] ${tool.description}`.slice(0, 1000),
+        description: `[${row.name}] ${tool.description}`.slice(0, 320),
         parameters: tool.inputSchema,
       });
     }

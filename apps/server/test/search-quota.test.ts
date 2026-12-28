@@ -41,14 +41,13 @@ function captureUsageLogs(fn: () => Promise<void>): Promise<Array<Record<string,
 const DEC_2026 = Date.parse('2026-12-28T04:00:00Z');
 const JAN_2027 = Date.parse('2027-01-01T00:05:00Z');
 
-test('uses Google grounding under monthly limit and counts every webSearchQuery', async () => {
+test('uses Google grounding when EXA_API_KEY is not set and counts every webSearchQuery', async () => {
   clearEdgeWebSearchCache();
   const { db } = makeD1(false); // also verifies ensureSearchQuotaTable works without pre-applied migration
   const urls: string[] = [];
 
   const logs = await captureUsageLogs(async () => {
     const res = await runEdgeWebSearch('gem-key', 'best espresso machine', {
-      exaApiKey: 'exa-key',
       db,
       now: DEC_2026,
       fetchImpl: async (input) => {
@@ -85,10 +84,9 @@ test('uses Google grounding under monthly limit and counts every webSearchQuery'
   assert.equal((logs[0]?.meta as Record<string, unknown>)?.googleSearchQueries, 3);
 });
 
-test('switches directly to Exa /answer at 5,000 monthly queries with lean payload and exact cost logging', async () => {
+test('prefers Exa /answer first whenever EXA_API_KEY is configured, with clean URLs, caching, and exact cost logging', async () => {
   clearEdgeWebSearchCache();
   const { db } = makeD1();
-  await recordGoogleGroundingUsage(db, GOOGLE_GROUNDING_FREE_MONTHLY_LIMIT, DEC_2026);
 
   const calls: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
   const logs = await captureUsageLogs(async () => {
@@ -145,59 +143,67 @@ test('switches directly to Exa /answer at 5,000 monthly queries with lean payloa
   assert.equal(calls[0]!.body.model, 'exa');
   assert.equal(calls[0]!.body.text, false);
   assert.equal(typeof calls[0]!.body.systemPrompt, 'string');
+  assert.equal(await getGoogleGroundingMonthlyUsage(db, DEC_2026), 0);
 
   assert.equal(logs.length, 1);
   assert.equal(logs[0]!.model, 'exa-answer');
   assert.equal(logs[0]!.estimatedCostUsd, 0.005);
   assert.deepEqual(logs[0]!.meta, {
     provider: 'exa',
-    reason: 'monthly_limit_reached',
+    reason: 'exa_primary',
     requestId: 'req_exa_123',
   });
 });
 
-test('falls back to Exa when Gemini returns 429 or quota 403, but not on unrelated 500s', async () => {
+test('falls back to free Google grounding when Exa fails, and stops once Google monthly cap is hit', async () => {
   clearEdgeWebSearchCache();
   const { db } = makeD1();
   const seen: string[] = [];
 
-  const logs = await captureUsageLogs(async () => {
-    const res429 = await runEdgeWebSearch('gem-key', 'nyc weather', {
-      exaApiKey: 'exa-key',
-      db,
-      now: DEC_2026,
-      fetchImpl: async (input) => {
-        const url = String(input);
-        seen.push(url);
-        if (url.includes('googleapis')) {
-          return new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), { status: 429 });
-        }
-        return new Response(
-          JSON.stringify({ answer: 'Clear and 40F in NYC.', citations: [], costDollars: { total: 0.005 } }),
-          { status: 200 },
-        );
-      },
-    });
-    assert.equal(res429.summary, 'Clear and 40F in NYC.');
-  });
-
-  assert.equal(seen.length, 2);
-  assert.equal((logs[0]?.meta as Record<string, unknown>)?.reason, 'gemini_429');
-  // Quota fallback must not falsely inflate the local Google counter.
-  assert.equal(await getGoogleGroundingMonthlyUsage(db, DEC_2026), 0);
-
-  const errSeen: string[] = [];
-  const res500 = await runEdgeWebSearch('gem-key', 'unrelated error query', {
+  const res = await runEdgeWebSearch('gem-key', 'nyc weather', {
     exaApiKey: 'exa-key',
     db,
     now: DEC_2026,
     fetchImpl: async (input) => {
-      errSeen.push(String(input));
-      return new Response(JSON.stringify({ error: { message: 'Internal failure' } }), { status: 500 });
+      const url = String(input);
+      seen.push(url);
+      if (url.includes('api.exa.ai')) {
+        return new Response(JSON.stringify({ error: 'Insufficient credits' }), { status: 402 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: { parts: [{ text: 'Clear and 40F in NYC.' }] },
+              groundingMetadata: { webSearchQueries: ['nyc weather'] },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 10 },
+        }),
+        { status: 200 },
+      );
     },
   });
-  assert.match(String(res500.error), /500/);
-  assert.equal(errSeen.length, 1);
+  assert.equal(res.summary, 'Clear and 40F in NYC.');
+  assert.equal(seen.length, 2);
+  assert.match(seen[0]!, /api\.exa\.ai\/answer/);
+  assert.match(seen[1]!, /generativelanguage\.googleapis\.com/);
+  assert.equal(await getGoogleGroundingMonthlyUsage(db, DEC_2026), 1);
+
+  // When Google's free monthly allotment is also spent, refuse to incur $14/1k Google overage.
+  await recordGoogleGroundingUsage(db, GOOGLE_GROUNDING_FREE_MONTHLY_LIMIT, DEC_2026);
+  const blockedUrls: string[] = [];
+  const blocked = await runEdgeWebSearch('gem-key', 'over cap query', {
+    exaApiKey: 'exa-key',
+    db,
+    now: DEC_2026,
+    fetchImpl: async (input) => {
+      blockedUrls.push(String(input));
+      return new Response(JSON.stringify({ error: 'Insufficient credits' }), { status: 402 });
+    },
+  });
+  assert.match(String(blocked.error), /Insufficient credits/);
+  assert.equal(blockedUrls.length, 1);
 });
 
 test('routes straight to Exa when GEMINI_API_KEY is missing', async () => {

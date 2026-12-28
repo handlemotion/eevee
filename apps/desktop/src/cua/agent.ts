@@ -24,8 +24,8 @@ export const CUA_AGENT_SYSTEM_INSTRUCTION = [
 export interface GeminiContentPart {
   text?: string;
   inlineData?: { mimeType: string; data: string };
-  functionCall?: { name: string; args?: Record<string, unknown> };
-  functionResponse?: { name: string; response: Record<string, unknown> };
+  functionCall?: { name: string; args?: Record<string, unknown>; id?: string };
+  functionResponse?: { name: string; response: Record<string, unknown>; id?: string };
   [key: string]: unknown;
 }
 
@@ -263,7 +263,7 @@ export class CuaDesktopAgent {
 
         const functionCalls = modelParts
           .map((p) => p.functionCall)
-          .filter((fc): fc is { name: string; args?: Record<string, unknown> } =>
+          .filter((fc): fc is { name: string; args?: Record<string, unknown>; id?: string } =>
             Boolean(fc && typeof fc.name === 'string' && fc.name.trim() !== ''),
           );
 
@@ -307,6 +307,7 @@ export class CuaDesktopAgent {
             responseParts.push({
               functionResponse: {
                 name: call.name,
+                ...(call.id ? { id: call.id } : {}),
                 response: {
                   isError: result.isError,
                   output: result.text,
@@ -332,6 +333,7 @@ export class CuaDesktopAgent {
             responseParts.push({
               functionResponse: {
                 name: call.name,
+                ...(call.id ? { id: call.id } : {}),
                 response: {
                   isError: true,
                   error: errMsg,

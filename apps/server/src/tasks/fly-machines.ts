@@ -543,7 +543,7 @@ export async function ensureUserFlyMachine(
           EEVEE_SESSIONS_DIR: '/data/task-sessions',
           EEVEE_DISPLAY: ':99',
           EEVEE_WORKER_CONCURRENCY: '2',
-          EEVEE_IDLE_SHUTDOWN_SECONDS: '360',
+          EEVEE_IDLE_SHUTDOWN_SECONDS: '180',
           EEVEE_MAX_UPTIME_SECONDS: '3600',
         },
         metadata: {

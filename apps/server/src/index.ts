@@ -147,8 +147,9 @@ import { executePlacesTool } from './reflex/places.js';
 import { executeServerTimerTool } from './reflex/timers.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
 import { executeDurableChatTurn } from './chat/durable-turn.js';
-import { LIGHT_UTILITY_MODEL } from './chat/constants.js';
-import { runEdgeWebSearch, supportsThinkingLevel } from './chat/edge-chat.js';
+import { DEFAULT_EDGE_CHAT_MODEL, LIGHT_UTILITY_MODEL, STANDARD_CHAT_MODEL } from './chat/constants.js';
+import { runEdgeWebSearch, supportsThinkingLevel, type GeminiContent } from './chat/edge-chat.js';
+import { callOpenAiRound, withoutOpenAiParts } from './openai/edge-adapter.js';
 import {
   MAX_CHAT_IMAGE_BYTES,
   decodeBase64ToBytes,
@@ -3827,60 +3828,100 @@ app.post('/v1/agent/generate', async (c) => {
     return c.json({ error: 'invalid_request', message: 'contents array is required' }, 400);
   }
 
-  // Chat/agent model is platform-controlled (Gemini Helium); client overrides are ignored.
-  const model = hostedChatModel(c.env);
-  const apiKey = await resolveVoiceKey(c.env, user.id);
-
-  const payload: Record<string, unknown> = {
-    contents: body.contents,
-  };
-  if (body.systemInstruction !== undefined) {
-    payload.systemInstruction = body.systemInstruction;
-  }
-  if (Array.isArray(body.tools) && body.tools.length > 0) {
-    payload.tools = body.tools;
-  }
-  // Without a level Helium thinks at `high` on every step of a computer task. Google recommends
-  // `medium` for latency-sensitive tool calls. The desktop app sends none; a client's own level wins.
-  payload.generationConfig = {
-    ...(supportsThinkingLevel(model) ? { thinkingConfig: { thinkingLevel: 'medium' } } : {}),
-    ...(body.generationConfig && typeof body.generationConfig === 'object' && !Array.isArray(body.generationConfig)
-      ? body.generationConfig
-      : {}),
+  const extractSystemText = (sys: unknown): string => {
+    if (typeof sys === 'string') return sys;
+    if (sys && typeof sys === 'object' && Array.isArray((sys as { parts?: unknown[] }).parts)) {
+      return ((sys as { parts: Array<{ text?: unknown }> }).parts)
+        .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+        .filter(Boolean)
+        .join('\n');
+    }
+    return '';
   };
 
-  const upstream = await fetch(
-    `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
-    {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify(payload),
-    },
-  );
-
-  const text = await upstream.text().catch(() => '');
+  // Prefer OpenAI `gpt-6.1-terra` ($1.00/$5.00, 30m cache, computer-use tuned) when OPENAI_API_KEY
+  // is configured and no non-default CHAT_MODEL override is set; fall back cleanly to Gemini Helium.
+  const customChatModel = c.env.CHAT_MODEL?.trim();
+  const hasCustomOverride = Boolean(customChatModel && customChatModel !== DEFAULT_EDGE_CHAT_MODEL);
+  const openAiKey = !hasCustomOverride
+    ? await resolveOpenAiApiKey(c.env, user.id).catch(() => undefined)
+    : undefined;
+  let model = hostedChatModel(c.env);
   let parsed: Record<string, unknown> | null = null;
-  try {
-    parsed = JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    parsed = null;
+
+  if (openAiKey) {
+    const oaiRes = await callOpenAiRound({
+      openaiApiKey: openAiKey,
+      model: STANDARD_CHAT_MODEL,
+      thinkingLevel: 'medium',
+      systemInstruction: extractSystemText(body.systemInstruction),
+      contents: body.contents as GeminiContent[],
+      ...(Array.isArray(body.tools) && body.tools.length > 0
+        ? { tools: body.tools as Array<Record<string, unknown>> }
+        : {}),
+      promptCacheKey: `user:${user.id}:cua`,
+      signal: AbortSignal.timeout(45_000),
+    });
+    if (oaiRes.ok) {
+      model = STANDARD_CHAT_MODEL;
+      parsed = oaiRes.data as unknown as Record<string, unknown>;
+    } else {
+      console.warn('[agent/generate] openai fallback to gemini', oaiRes.status, oaiRes.message);
+    }
   }
 
-  if (!upstream.ok) {
-    const errObj = parsed && typeof parsed.error === 'object' && parsed.error !== null
-      ? (parsed.error as Record<string, unknown>)
-      : null;
-    const message =
-      (errObj && typeof errObj.message === 'string' ? errObj.message : '') ||
-      text.slice(0, 300) ||
-      `Gemini request failed (${upstream.status})`;
-    return c.json(
-      { error: 'upstream_error', message, status: upstream.status },
-      upstream.status as 400 | 401 | 403 | 404 | 429 | 500 | 502 | 503,
+  if (!parsed) {
+    const apiKey = await resolveVoiceKey(c.env, user.id);
+    const payload: Record<string, unknown> = {
+      contents: withoutOpenAiParts(body.contents as GeminiContent[]),
+    };
+    if (body.systemInstruction !== undefined) {
+      payload.systemInstruction = body.systemInstruction;
+    }
+    if (Array.isArray(body.tools) && body.tools.length > 0) {
+      payload.tools = body.tools;
+    }
+    // Without a level Helium thinks at `high` on every step of a computer task. Google recommends
+    // `medium` for latency-sensitive tool calls. The desktop app sends none; a client's own level wins.
+    payload.generationConfig = {
+      ...(supportsThinkingLevel(model) ? { thinkingConfig: { thinkingLevel: 'medium' } } : {}),
+      ...(body.generationConfig && typeof body.generationConfig === 'object' && !Array.isArray(body.generationConfig)
+        ? body.generationConfig
+        : {}),
+    };
+
+    const upstream = await fetch(
+      `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(payload),
+      },
     );
+
+    const text = await upstream.text().catch(() => '');
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+
+    if (!upstream.ok) {
+      const errObj = parsed && typeof parsed.error === 'object' && parsed.error !== null
+        ? (parsed.error as Record<string, unknown>)
+        : null;
+      const message =
+        (errObj && typeof errObj.message === 'string' ? errObj.message : '') ||
+        text.slice(0, 300) ||
+        `Gemini request failed (${upstream.status})`;
+      return c.json(
+        { error: 'upstream_error', message, status: upstream.status },
+        upstream.status as 400 | 401 | 403 | 404 | 429 | 500 | 502 | 503,
+      );
+    }
   }
 
   const usageMeta = parsed?.usageMetadata as GeminiUsageMetadata | undefined;

@@ -111,11 +111,59 @@ test('OpenAI forwards prompt_cache_key and drops breakpoints when cacheControlOf
   });
   assert.deepEqual(sent[0]!.prompt_cache_options, { mode: 'explicit' });
   assert.equal(sent[0]!.prompt_cache_key, 'user:u1:chat');
+  assert.deepEqual(sent[0]!.text, { verbosity: 'low' });
   assert.equal(sent[0]!.input[0].content[0].prompt_cache_breakpoint?.mode, 'explicit');
 
   assert.deepEqual(sent[1]!.prompt_cache_options, { mode: 'explicit' });
   assert.equal(sent[1]!.prompt_cache_key, undefined);
   assert.equal(sent[1]!.input[0].content[0].prompt_cache_breakpoint, undefined);
+});
+
+test('OpenAI enables tool_search + defer_loading on large toolsets and downgrades older images to detail low', async () => {
+  const { toOpenAiInput } = await import('../src/openai/edge-adapter.js');
+  const input = toOpenAiInput('sys', [
+    { role: 'user', parts: [{ text: 'old pic' }, { inlineData: { mimeType: 'image/png', data: 'AAA' } }] },
+    { role: 'model', parts: [{ text: 'got it' }] },
+    { role: 'user', parts: [{ text: 'new pic' }, { inlineData: { mimeType: 'image/png', data: 'BBB' } }] },
+  ]);
+  const imgs = input.flatMap((i: Item) => (Array.isArray(i.content) ? i.content.filter((c: Item) => c.type === 'input_image') : []));
+  assert.equal(imgs.length, 2);
+  assert.equal(imgs[0]!.detail, 'low');
+  assert.equal(imgs[1]!.detail, undefined);
+
+  // Verify functionResponse without id still pairs to the preceding model turn's call_id by name.
+  const paired = toOpenAiInput('sys', [
+    { role: 'user', parts: [{ text: 'click it' }] },
+    { role: 'model', parts: [{ functionCall: { name: 'click', args: {}, id: 'call_xyz' }, openaiItem: { type: 'function_call', call_id: 'call_xyz', name: 'click', arguments: '{}' } }] },
+    { role: 'user', parts: [{ functionResponse: { name: 'click', response: { ok: true } } }] },
+  ]);
+  assert.equal(paired.at(-1)!.call_id, 'call_xyz');
+
+  // Large toolset on gpt-6.1-terra enables tool_search and defers MCP + rare built-ins.
+  let capturedTools: Item[] = [];
+  const decls = [
+    ...Array.from({ length: 14 }, (_, i) => ({ name: `core_${i}`, description: 'core', parameters: { type: 'object', properties: {} } })),
+    { name: 'request_payment_approval', description: 'pay', parameters: { type: 'object', properties: {} } },
+    { name: 'mcp_gmail_search', description: 'gmail', parameters: { type: 'object', properties: {} } },
+  ];
+  await runEdgeChatTurn({
+    apiKey: 'g',
+    openaiApiKey: 'o',
+    model: STANDARD_CHAT_MODEL,
+    thinkingLevel: 'low',
+    systemInstruction: 'sys',
+    contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+    functionDeclarations: decls,
+    executeTool: async () => ({}),
+    fetchImpl: async (_url, init) => {
+      capturedTools = (JSON.parse(String(init?.body ?? '{}')) as { tools?: Item[] }).tools ?? [];
+      return Response.json({ status: 'completed', output: [message('ok')] });
+    },
+  });
+  assert.deepEqual(capturedTools[0], { type: 'tool_search' });
+  assert.equal(capturedTools.find((t) => t.name === 'mcp_gmail_search')?.defer_loading, true);
+  assert.equal(capturedTools.find((t) => t.name === 'request_payment_approval')?.defer_loading, true);
+  assert.equal(capturedTools.find((t) => t.name === 'core_0')?.defer_loading, undefined);
 });
 
 test('cache writes are priced above plain input', async () => {
