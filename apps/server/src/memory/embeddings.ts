@@ -13,6 +13,15 @@ const OPENAI_API_BASE = 'https://api.openai.com/v1';
 export const DEFAULT_GEMINI_EMBEDDING_MODEL = 'gemini-embedding-001';
 export const DEFAULT_OPENAI_EMBEDDING_MODEL = 'text-embedding-3-small';
 export const DEFAULT_EMBEDDING_DIMENSIONS = 256;
+export const DEFAULT_EMBEDDING_TIMEOUT_MS = 2_500;
+
+export type EmbeddingTaskType = 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
+
+export interface EmbedTextOptions {
+  taskType?: EmbeddingTaskType;
+  timeoutMs?: number;
+  preferredModel?: string;
+}
 
 export interface EmbeddingConfig {
   geminiApiKey?: string;
@@ -21,6 +30,45 @@ export interface EmbeddingConfig {
   fetchImpl?: typeof fetch;
   /** Optional deterministic embedder for unit tests. */
   embedFn?: (text: string) => Promise<{ model: string; vector: number[] } | null>;
+}
+
+interface CachedEmbeddingEntry {
+  model: string;
+  vector: number[];
+  expiresAt: number;
+}
+
+const EMBEDDING_CACHE_TTL_MS = 10 * 60_000;
+const MAX_EMBEDDING_CACHE_ENTRIES = 128;
+const embeddingCache = new Map<string, CachedEmbeddingEntry>();
+
+export function clearEmbeddingCache(): void {
+  embeddingCache.clear();
+}
+
+function getCachedEmbedding(key: string): { model: string; vector: number[] } | null {
+  const hit = embeddingCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    embeddingCache.delete(key);
+    return null;
+  }
+  // Refresh LRU order.
+  embeddingCache.delete(key);
+  embeddingCache.set(key, hit);
+  return { model: hit.model, vector: hit.vector };
+}
+
+function setCachedEmbedding(key: string, value: { model: string; vector: number[] }): void {
+  if (embeddingCache.size >= MAX_EMBEDDING_CACHE_ENTRIES) {
+    const oldest = embeddingCache.keys().next().value;
+    if (oldest !== undefined) embeddingCache.delete(oldest);
+  }
+  embeddingCache.set(key, {
+    model: value.model,
+    vector: value.vector,
+    expiresAt: Date.now() + EMBEDDING_CACHE_TTL_MS,
+  });
 }
 
 export interface StoredEmbeddingRow {
@@ -86,10 +134,28 @@ export function hasEmbeddingProvider(config?: EmbeddingConfig): boolean {
   return Boolean(config.embedFn || config.geminiApiKey?.trim() || config.openaiApiKey?.trim());
 }
 
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return fetchImpl(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function embedText(
   text: string,
   config?: EmbeddingConfig,
-  opts?: { preferredModel?: string },
+  opts?: EmbedTextOptions,
 ): Promise<{ model: string; vector: number[] } | null> {
   const cleaned = text.trim();
   if (!cleaned || !config) return null;
@@ -106,28 +172,54 @@ export async function embedText(
 
   const fetchImpl = config.fetchImpl ?? fetch;
   const dims = config.dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS;
+  const taskType = opts?.taskType ?? 'RETRIEVAL_DOCUMENT';
+  const timeoutMs = opts?.timeoutMs ?? DEFAULT_EMBEDDING_TIMEOUT_MS;
+  const wantGeminiFirst = opts?.preferredModel === DEFAULT_GEMINI_EMBEDDING_MODEL;
+  const providerTag = wantGeminiFirst
+    ? config.geminiApiKey?.trim()
+      ? 'gemini'
+      : config.openaiApiKey?.trim()
+        ? 'openai'
+        : ''
+    : config.openaiApiKey?.trim()
+      ? 'openai'
+      : config.geminiApiKey?.trim()
+        ? 'gemini'
+        : '';
+  const cacheKey = `${providerTag}:${dims}:${taskType}:${cleaned.slice(0, 1000)}`;
+  if (!config.fetchImpl) {
+    const cached = getCachedEmbedding(cacheKey);
+    if (cached) return cached;
+  }
 
   const tryOpenAi = async (): Promise<{ model: string; vector: number[] } | null> => {
     if (!config.openaiApiKey?.trim()) return null;
     try {
       const model = DEFAULT_OPENAI_EMBEDDING_MODEL;
-      const res = await fetchImpl(`${OPENAI_API_BASE}/embeddings`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${config.openaiApiKey.trim()}`,
+      const res = await fetchWithTimeout(
+        fetchImpl,
+        `${OPENAI_API_BASE}/embeddings`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${config.openaiApiKey.trim()}`,
+          },
+          body: JSON.stringify({
+            model,
+            input: cleaned.slice(0, 1000),
+            dimensions: dims,
+          }),
         },
-        body: JSON.stringify({
-          model,
-          input: cleaned.slice(0, 1000),
-          dimensions: dims,
-        }),
-      });
+        timeoutMs,
+      );
       if (res.ok) {
         const payload = (await res.json()) as { data?: Array<{ embedding?: number[] }> };
         const values = payload.data?.[0]?.embedding;
         if (Array.isArray(values) && values.length > 0) {
-          return { model, vector: normalizeVector(values) };
+          const result = { model, vector: normalizeVector(values) };
+          if (!config.fetchImpl) setCachedEmbedding(cacheKey, result);
+          return result;
         }
       }
     } catch {
@@ -140,7 +232,8 @@ export async function embedText(
     if (!config.geminiApiKey?.trim()) return null;
     try {
       const model = DEFAULT_GEMINI_EMBEDDING_MODEL;
-      const res = await fetchImpl(
+      const res = await fetchWithTimeout(
+        fetchImpl,
         `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:embedContent`,
         {
           method: 'POST',
@@ -151,15 +244,19 @@ export async function embedText(
           body: JSON.stringify({
             model: `models/${model}`,
             content: { parts: [{ text: cleaned.slice(0, 1000) }] },
+            taskType,
             outputDimensionality: dims,
           }),
         },
+        timeoutMs,
       );
       if (res.ok) {
         const payload = (await res.json()) as { embedding?: { values?: number[] } };
         const values = payload.embedding?.values;
         if (Array.isArray(values) && values.length > 0) {
-          return { model, vector: normalizeVector(values) };
+          const result = { model, vector: normalizeVector(values) };
+          if (!config.fetchImpl) setCachedEmbedding(cacheKey, result);
+          return result;
         }
       }
     } catch {
@@ -170,10 +267,25 @@ export async function embedText(
 
   // Prefer OpenAI text-embedding-3-small ($0.02/1M vs Gemini $0.15/1M, 7.5x cheaper)
   // unless caller specifically asks to match legacy Gemini vectors.
-  if (opts?.preferredModel === DEFAULT_GEMINI_EMBEDDING_MODEL) {
+  if (wantGeminiFirst) {
     return (await tryGemini()) ?? (await tryOpenAi());
   }
   return (await tryOpenAi()) ?? (await tryGemini());
+}
+
+export async function pruneOrphanedMemoryEmbeddings(db: D1Database, userId: string): Promise<number> {
+  try {
+    await ensureMemoryEmbeddingsTable(db);
+    const res = await db
+      .prepare(
+        "delete from memory_item_embeddings where user_id = ? and item_id not in (select id from memory_items where user_id = ? and status = 'active')",
+      )
+      .bind(userId, userId)
+      .run();
+    return res.meta.changes ?? 0;
+  } catch {
+    return 0;
+  }
 }
 
 export async function upsertMemoryEmbedding(

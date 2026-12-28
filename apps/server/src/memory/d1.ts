@@ -81,7 +81,11 @@ export class D1MemoryStore {
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       },
-      score: r.rank !== undefined ? Math.max(0.1, 1 / (1 + Math.abs(r.rank))) : Math.max(0.1, 1 - i * 0.08),
+      // SQLite FTS5 bm25() returns negative values where more negative = stronger match.
+      score:
+        r.rank !== undefined
+          ? Math.max(0.1, Math.abs(r.rank) / (1 + Math.abs(r.rank)))
+          : Math.max(0.1, 1 - i * 0.08),
     }));
   }
 

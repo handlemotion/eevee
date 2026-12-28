@@ -4873,6 +4873,7 @@ app.post('/v1/memory/ingest', async (c) => {
       });
       await engine.ingestSession({
         turns,
+        channel: 'voice',
         ...(typeof body.deviceId === 'string' && body.deviceId.trim() ? { deviceId: body.deviceId.trim() } : {}),
         ...(chatgptAccessToken ? { chatgptAccessToken } : {}),
         ...(geminiKey && !chatgptAccessToken ? { apiKey: geminiKey } : {}),
@@ -4900,7 +4901,21 @@ app.post('/v1/memory/save', async (c) => {
   if (typeof body.text !== 'string' || !body.text.trim()) {
     return c.json({ error: 'invalid_request', message: 'text is required' }, 400);
   }
-  const item = await memoryFor(c.env, user.id).saveItem({
+  const [geminiKey, openaiKey] = await Promise.all([
+    resolveVoiceKey(c.env, user.id).catch(() => undefined),
+    resolveOpenAiApiKey(c.env, user.id).catch(() => undefined),
+  ]);
+  const engine = new MemoryEngine(c.env.DB, user.id, {
+    ...(geminiKey || openaiKey
+      ? {
+          embeddings: {
+            ...(geminiKey ? { geminiApiKey: geminiKey } : {}),
+            ...(openaiKey ? { openaiApiKey: openaiKey } : {}),
+          },
+        }
+      : {}),
+  });
+  const item = await engine.saveItem({
     text: body.text,
     kind: normalizeMemoryKind(body.kind),
     ...(typeof body.salience === 'number' ? { salience: body.salience } : {}),

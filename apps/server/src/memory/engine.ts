@@ -9,10 +9,12 @@ import {
   embedText,
   hasEmbeddingProvider,
   loadActiveMemoryEmbeddings,
+  pruneOrphanedMemoryEmbeddings,
   upsertMemoryEmbedding,
   type EmbeddingConfig,
 } from './embeddings.js';
-import { buildPeopleContextSection } from './people.js';
+import { formatRelativeAge } from './continuity.js';
+import { buildPeopleContextSplit, type PeopleContextSplit } from './people.js';
 import {
   MEMORY_ITEM_KINDS,
   type ConsolidationPlan,
@@ -34,7 +36,38 @@ const OPENAI_API_BASE = 'https://api.openai.com/v1';
 const DEFAULT_CONSOLIDATION_MODEL = LIGHT_UTILITY_MODEL;
 const DEFAULT_OPENAI_CONSOLIDATION_MODEL = LIGHT_OPENAI_UTILITY_MODEL;
 const SEMANTIC_DEDUP_THRESHOLD = 0.88;
-const SEMANTIC_MATCH_THRESHOLD = 0.38;
+const CROSS_KIND_SEMANTIC_DEDUP_THRESHOLD = 0.93;
+const SEMANTIC_MATCH_THRESHOLD = 0.42;
+const GEMINI_SEMANTIC_MATCH_THRESHOLD = 0.67;
+const RELEVANT_MEMORY_MIN_SCORE = 0.48;
+const RRF_K = 20;
+
+/**
+ * Gemini embeddings (`gemini-embedding-001` at 256 dims) live in a narrow cosine cone
+ * where unrelated English sentences average ~0.58-0.63. Model-aware thresholding and
+ * rescaling keep unrelated memories from flooding retrieval while preserving true hits.
+ */
+function semanticThresholdForModel(model: string): number {
+  return model.toLowerCase().includes('gemini-embedding')
+    ? GEMINI_SEMANTIC_MATCH_THRESHOLD
+    : SEMANTIC_MATCH_THRESHOLD;
+}
+
+function calibrateSemanticScore(sim: number, model: string): number {
+  if (model.toLowerCase().includes('gemini-embedding')) {
+    // Map [0.58, 0.88] -> [0, 1] so unrelated ~0.62 scores ~0.13 and real matches (>=0.70) score >=0.40..1.0.
+    return Math.max(0, Math.min(1, (sim - 0.58) / 0.3));
+  }
+  return Math.max(0, Math.min(1, sim));
+}
+
+function tokensMatchStem(a: string, b: string): boolean {
+  if (a === b || a.startsWith(b) || b.startsWith(a)) return true;
+  if (a.length >= 5 && b.length >= 5 && a.slice(0, 5) === b.slice(0, 5)) return true;
+  return false;
+}
+const MAX_STABLE_MEMORY_CHARS = 2_000;
+const MAX_DYNAMIC_MEMORY_CHARS = 700;
 
 const QUERY_STOPWORDS = new Set([
   // English
@@ -43,10 +76,15 @@ const QUERY_STOPWORDS = new Set([
   'say', 'she', 'too', 'use', 'that', 'with', 'have', 'this', 'will', 'your', 'from', 'they', 'been',
   'what', 'when', 'where', 'which', 'about', 'would', 'there', 'their', 'could', 'other', 'just',
   'into', 'also', 'than', 'then', 'some', 'more', 'very', 'please', 'hey', 'eevee',
+  'like', 'want', 'need', 'make', 'know', 'think', 'good', 'help', 'tell', 'give', 'take', 'look',
+  'time', 'today', 'tonight', 'tomorrow', 'yesterday', 'really', 'actually', 'going', 'thing', 'things',
+  'something', 'anything', 'should', 'does', 'dont', 'cant', 'wont', 'here', 'still', 'well', 'much',
+  'maybe', 'check', 'grab', 'find', 'quick', 'about', 'around',
   // Spanish
   'que', 'los', 'las', 'una', 'uno', 'unos', 'unas', 'por', 'para', 'con', 'sin', 'del', 'como',
   'pero', 'mas', 'muy', 'este', 'esta', 'esto', 'esos', 'esas', 'sobre', 'donde', 'cuando', 'quien',
-  'cual', 'hola', 'oye', 'dime', 'puedes',
+  'cual', 'hola', 'oye', 'dime', 'puedes', 'quiero', 'necesito', 'puedo', 'hacer', 'algo', 'todo',
+  'bien', 'aqui', 'tengo', 'estoy', 'sabes', 'ayuda', 'creo', 'solo', 'ahora', 'hoy', 'dijo',
 ]);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -139,6 +177,117 @@ export function normalizeForDedup(text: string): string {
     .replace(/[^\p{L}\p{N}\s]/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function extractMeaningfulTokens(text: string): Set<string> {
+  const norm = foldAccents(text)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return new Set();
+  return new Set(norm.split(' ').filter((w) => w.length >= 3 && !QUERY_STOPWORDS.has(w)));
+}
+
+function isCoveredByProfile(itemText: string, profileLower: string, profileTokens: Set<string>): boolean {
+  if (!profileLower) return false;
+  const itemLower = itemText.toLowerCase();
+  if (profileLower.includes(itemLower)) return true;
+  const itemTokens = extractMeaningfulTokens(itemText);
+  if (itemTokens.size < 2 || profileTokens.size === 0) return false;
+  let overlap = 0;
+  for (const tok of itemTokens) {
+    if (profileTokens.has(tok)) overlap += 1;
+  }
+  return overlap / itemTokens.size >= 0.75;
+}
+
+function formatMemoryBullet(item: MemoryItem, nowMs: number): string {
+  const ageMs = Math.max(0, nowMs - item.lastReinforcedAt);
+  const needsAgeCue = (item.kind === 'episode' || item.kind === 'thread') && ageMs >= 2 * 60 * 60 * 1000;
+  const ageTag = needsAgeCue ? ` (${formatRelativeAge(item.lastReinforcedAt, nowMs)})` : '';
+  return `- [${item.kind}] ${item.text}${ageTag}`;
+}
+
+function stripMatchingProfileLines(summary: string, queryText: string, archivedTexts: string[]): string {
+  const trimmed = summary.trim();
+  if (!trimmed) return '';
+  const queryTokens = extractMeaningfulTokens(queryText);
+  const archivedTokenSets = archivedTexts.map(extractMeaningfulTokens).filter((s) => s.size > 0);
+  if (queryTokens.size === 0 && archivedTokenSets.length === 0) return trimmed;
+
+  const lines = trimmed.split('\n');
+  const kept: string[] = [];
+  for (const line of lines) {
+    const lineTokens = extractMeaningfulTokens(line);
+    if (lineTokens.size === 0) {
+      kept.push(line);
+      continue;
+    }
+    let matchesQuery = false;
+    if (queryTokens.size > 0) {
+      let overlap = 0;
+      for (const tok of queryTokens) {
+        if (lineTokens.has(tok)) overlap += 1;
+      }
+      if (overlap / queryTokens.size >= 0.6 && (queryTokens.size === 1 ? overlap === 1 : overlap >= 2)) {
+        matchesQuery = true;
+      }
+    }
+    let matchesArchived = false;
+    if (!matchesQuery) {
+      for (const arch of archivedTokenSets) {
+        let overlap = 0;
+        for (const tok of arch) {
+          if (lineTokens.has(tok)) overlap += 1;
+        }
+        const denom = Math.min(arch.size, lineTokens.size);
+        if (denom >= 2 && overlap / denom >= 0.65) {
+          matchesArchived = true;
+          break;
+        }
+      }
+    }
+    if (!matchesQuery && !matchesArchived) {
+      kept.push(line);
+    }
+  }
+  return cleanProfileSummary(kept.join('\n'));
+}
+
+function trimSectionsToCharBudget(sections: string[], maxChars: number): string {
+  if (sections.length === 0 || maxChars <= 0) return '';
+  const out: string[] = [];
+  let used = 0;
+  for (const section of sections) {
+    const trimmed = section.trim();
+    if (!trimmed) continue;
+    const sep = out.length > 0 ? 2 : 0;
+    if (used + sep + trimmed.length <= maxChars) {
+      out.push(trimmed);
+      used += sep + trimmed.length;
+      continue;
+    }
+    const remaining = maxChars - used - sep;
+    if (remaining < 60) break;
+    // Trim line-by-line so we never cut a bullet mid-sentence.
+    const lines = trimmed.split('\n');
+    const keptLines: string[] = [];
+    let lineUsed = 0;
+    for (const line of lines) {
+      const lSep = keptLines.length > 0 ? 1 : 0;
+      if (lineUsed + lSep + line.length > remaining) break;
+      keptLines.push(line);
+      lineUsed += lSep + line.length;
+    }
+    // Only include if we kept the header + at least one item line.
+    if (keptLines.length >= 2) {
+      out.push(keptLines.join('\n'));
+      used += sep + lineUsed;
+    }
+    break;
+  }
+  return out.join('\n\n');
 }
 
 export function sanitizeFtsQuery(raw: string): string {
@@ -299,6 +448,7 @@ function buildConsolidationPrompt(
   profile: MemoryProfile,
   activeItems: MemoryItem[],
   turns: SessionTranscriptTurn[],
+  opts?: { channel?: 'voice' | 'chat' | 'task'; nowMs?: number },
 ): string {
   const existingProfile = profile.summary.trim() || '(empty)';
   const existingItemsBlock =
@@ -319,23 +469,36 @@ function buildConsolidationPrompt(
     transcriptText += line;
   }
 
-  return `You are Eevee's lightweight background memory consolidator.
-Your job is to lightly, conservatively maintain a helpful background memory of the user across devices — NOT to overfit, over-record, or turn casual remarks into rigid rules.
+  const todayIso = new Date(opts?.nowMs ?? Date.now()).toISOString().slice(0, 10);
+  const transcriptHeading =
+    opts?.channel === 'chat'
+      ? 'RECENT CHAT CONVERSATION:'
+      : opts?.channel === 'task'
+        ? 'RECENT COMPLETED TASK OUTCOME:'
+        : 'RECENT VOICE CALL TRANSCRIPT:';
+
+  return `You are Eevee's lightweight background memory consolidator ("dreaming" layer).
+Your job is to lightly, conservatively maintain a clean, accurate, non-redundant memory of the user across devices — NOT to overfit, bloat context, or turn casual remarks into rigid rules.
+
+TODAY: ${todayIso}
 
 STRICT PRINCIPLES:
-1. Default to NOOP (empty "operations": [], "profileSummary": null) for pure small talk, one-off factual questions with no personal info, or info already captured. HOWEVER, even inside a transient lookup (like asking for directions, weather, or nearby places), ALWAYS extract any durable personal fact the user reveals (e.g. where they live, neighborhood, city, workplace, family, preferences) — ignore the transient query itself and save the durable fact.
-2. Maximum ${MAX_MUTATIONS_PER_SESSION} operations per session. Keep every note to ONE short, neutral, descriptive sentence.
+1. Default to NOOP (empty "operations": [], "profileSummary": null) for pure small talk, one-off factual questions with no personal info, transient tool output/errors, assistant guesses, or info already captured. HOWEVER, even inside a transient lookup (like asking for directions, weather, or nearby places), ALWAYS extract any durable personal fact the user reveals (e.g. where they live, neighborhood, city, workplace, family, preferences) — ignore the transient query itself and save the durable fact.
+2. Maximum ${MAX_MUTATIONS_PER_SESSION} operations per pass. Keep every note to ONE short, neutral, descriptive sentence. Anchor relative dates ("tomorrow", "next Friday") to concrete dates using TODAY (${todayIso}) whenever possible.
 3. Kinds:
    - "fact": durable personal context (name, location, job, people & relationships like family/co-founders/doctors, pets, devices, tools, key accounts).
    - "preference": stated likes/dislikes, favorite spots ("usual ramen place"), or communication/workflow preferences.
    - "habit": recurring routines or tendencies (ONLY use "habit" if the user explicitly describes a recurring routine or reinforces an existing pattern — never from a one-off event).
    - "thread": ongoing multi-day project, goal, or open loop / waiting-on item ("Waiting on Alex's reply about X", "Working on Fly.io deployment", default TTL 30 days).
    - "episode": notable recent event, completed action, or outcome worth recalling for the next couple weeks (default TTL 14 days).
-4. Prefer REINFORCE over ADD when an existing memory already captures the same idea. Use UPDATE when a fact/preference clearly changed (superseding the old one). Use ARCHIVE when an old open loop ("thread") or episode is clearly resolved, finished, or no longer true.
+4. Keep memory clean and contradiction-free:
+   - Prefer REINFORCE over ADD when an existing memory already captures the same idea.
+   - Use UPDATE when a fact, location, tool, or preference changed so the new truth supersedes the old one (never leave two contradicting facts active).
+   - Use ARCHIVE when an open loop ("thread") or episode is resolved, finished, or no longer true.
 5. Core Profile ("profileSummary"):
-   - Return null UNLESS a key durable personal fact is learned/updated (such as home location/neighborhood/city, workplace, name, family) OR a pattern has been reinforced (mentions >= 2 or explicit user preference/fact).
+   - Return null UNLESS a key durable personal fact is learned/updated (such as home location/neighborhood/city, workplace, name, family) OR a pattern has been reinforced (mentions >= 2 or explicit user preference/fact) OR a stale/contradicted line in the profile needs removal.
    - When updating, make the SMALLEST light edit to the existing profile. Never rewrite from scratch unless empty.
-   - Keep it under 1,100 characters total, organized loosely into short bullet lines (Context, Habits & Rhythms, Preferences, Current Threads).
+   - Keep it under 1,000 characters total, concise bullet lines only (no redundant repetition of minor one-off items).
    - Write as gentle descriptive awareness, NEVER as strict rules or commands ("Usually likes brief answers" — NOT "ALWAYS be brief").
 
 EXISTING CORE PROFILE:
@@ -344,7 +507,7 @@ ${existingProfile}
 EXISTING ACTIVE MEMORIES:
 ${existingItemsBlock}
 
-RECENT VOICE SESSION TRANSCRIPT:
+${transcriptHeading}
 ${transcriptText.trim()}
 
 Respond ONLY with valid JSON matching this exact shape:
@@ -443,26 +606,31 @@ export class MemoryEngine {
     const kind = normalizeMemoryKind(input.kind);
     const now = this.now();
 
-    // Light deduplication: exact normalized match OR high semantic similarity (cosine >= 0.88).
+    // Cross-kind exact normalized dedup + semantic dedup (cosine >= 0.88 same kind, >= 0.93 cross-kind).
     const normalized = normalizeForDedup(text);
-    const recentActive = await this.listActiveItems({ kind, limit: 40 });
+    const recentActive = await this.listActiveItems({ limit: 80 });
     const exactDuplicate = recentActive.find((item) => normalizeForDedup(item.text) === normalized);
     if (exactDuplicate) {
       return (await this.reinforceItem(exactDuplicate.id, { salienceDelta: 0.1 })) ?? exactDuplicate;
     }
 
-    const embedded = hasEmbeddingProvider(this.embeddings)
-      ? await embedText(text, this.embeddings)
-      : null;
+    const [embedded, existingVectors] = hasEmbeddingProvider(this.embeddings)
+      ? await Promise.all([
+          embedText(text, this.embeddings, { taskType: 'RETRIEVAL_DOCUMENT' }),
+          recentActive.length > 0
+            ? loadActiveMemoryEmbeddings(this.db, this.userId, 200)
+            : Promise.resolve(new Map<string, { model: string; vector: number[] }>()),
+        ])
+      : [null, new Map<string, { model: string; vector: number[] }>()];
 
     if (embedded && recentActive.length > 0) {
-      const existingVectors = await loadActiveMemoryEmbeddings(this.db, this.userId, 200);
       let bestMatch: { item: MemoryItem; sim: number } | null = null;
       for (const item of recentActive) {
         const vec = existingVectors.get(item.id);
         if (!vec || vec.model !== embedded.model) continue;
         const sim = cosineSimilarity(embedded.vector, vec.vector);
-        if (sim >= SEMANTIC_DEDUP_THRESHOLD && (!bestMatch || sim > bestMatch.sim)) {
+        const threshold = item.kind === kind ? SEMANTIC_DEDUP_THRESHOLD : CROSS_KIND_SEMANTIC_DEDUP_THRESHOLD;
+        if (sim >= threshold && (!bestMatch || sim > bestMatch.sim)) {
           bestMatch = { item, sim };
         }
       }
@@ -526,91 +694,183 @@ export class MemoryEngine {
     text: string;
     kind?: MemoryItemKind;
     limit?: number;
+    minScore?: number;
+    semanticTimeoutMs?: number;
+    preloadedActive?: MemoryItem[];
   }): Promise<MemoryItemHit[]> {
     const now = this.now();
     const limit = Math.min(Math.max(input.limit ?? 8, 1), 50);
     const candidateLimit = Math.min(limit * 3, 60);
     const ftsQuery = sanitizeFtsQuery(input.text);
-    let rows: ItemRow[] = [];
+    const queryTokens = extractMeaningfulTokens(input.text);
+    const canEmbed = hasEmbeddingProvider(this.embeddings) && input.text.trim().length > 0;
 
-    if (ftsQuery) {
-      const sql = input.kind
-        ? "select m.*, bm25(memory_items_fts) as rank from memory_items_fts join memory_items m on m.rowid = memory_items_fts.rowid where memory_items_fts match ? and m.user_id = ? and m.status = 'active' and m.kind = ? and (m.expires_at is null or m.expires_at > ?) order by rank limit ?"
-        : "select m.*, bm25(memory_items_fts) as rank from memory_items_fts join memory_items m on m.rowid = memory_items_fts.rowid where memory_items_fts match ? and m.user_id = ? and m.status = 'active' and (m.expires_at is null or m.expires_at > ?) order by rank limit ?";
-      const stmt = input.kind
-        ? this.db.prepare(sql).bind(ftsQuery, this.userId, input.kind, now, candidateLimit)
-        : this.db.prepare(sql).bind(ftsQuery, this.userId, now, candidateLimit);
-      const res = await stmt.all<ItemRow>().catch(() => ({ results: [] as ItemRow[] }));
-      rows = res.results ?? [];
+    // Run lexical FTS5, stored embeddings load, and query embedding in parallel (eliminating sequential waterfall).
+    const lexicalPromise = (async (): Promise<ItemRow[]> => {
+      let rows: ItemRow[] = [];
+      if (ftsQuery) {
+        const sql = input.kind
+          ? "select m.*, bm25(memory_items_fts) as rank from memory_items_fts join memory_items m on m.rowid = memory_items_fts.rowid where memory_items_fts match ? and m.user_id = ? and m.status = 'active' and m.kind = ? and (m.expires_at is null or m.expires_at > ?) order by rank limit ?"
+          : "select m.*, bm25(memory_items_fts) as rank from memory_items_fts join memory_items m on m.rowid = memory_items_fts.rowid where memory_items_fts match ? and m.user_id = ? and m.status = 'active' and (m.expires_at is null or m.expires_at > ?) order by rank limit ?";
+        const stmt = input.kind
+          ? this.db.prepare(sql).bind(ftsQuery, this.userId, input.kind, now, candidateLimit)
+          : this.db.prepare(sql).bind(ftsQuery, this.userId, now, candidateLimit);
+        const res = await stmt.all<ItemRow>().catch(() => ({ results: [] as ItemRow[] }));
+        rows = res.results ?? [];
+      }
+
+      // Fallback to LIKE if FTS didn't match (e.g. short 1-char tokens or non-FTS environments).
+      if (rows.length === 0 && input.text.trim()) {
+        const likeTerm = `%${input.text.trim().slice(0, 80)}%`;
+        const sql = input.kind
+          ? "select * from memory_items where user_id = ? and status = 'active' and kind = ? and (expires_at is null or expires_at > ?) and text like ? order by last_reinforced_at desc limit ?"
+          : "select * from memory_items where user_id = ? and status = 'active' and (expires_at is null or expires_at > ?) and text like ? order by last_reinforced_at desc limit ?";
+        const stmt = input.kind
+          ? this.db.prepare(sql).bind(this.userId, input.kind, now, likeTerm, candidateLimit)
+          : this.db.prepare(sql).bind(this.userId, now, likeTerm, candidateLimit);
+        const res = await stmt.all<ItemRow>().catch(() => ({ results: [] as ItemRow[] }));
+        rows = res.results ?? [];
+      }
+      return rows;
+    })();
+
+    const [rows, storedVecs] = await Promise.all([
+      lexicalPromise,
+      canEmbed
+        ? loadActiveMemoryEmbeddings(this.db, this.userId, 250)
+        : Promise.resolve(new Map<string, { model: string; vector: number[] }>()),
+    ]);
+
+    let preferredModel: string | undefined;
+    if (canEmbed && storedVecs.size > 0) {
+      let hasOpenAiVec = false;
+      let hasGeminiVec = false;
+      for (const v of storedVecs.values()) {
+        if (v.model === DEFAULT_OPENAI_EMBEDDING_MODEL) hasOpenAiVec = true;
+        else if (v.model === DEFAULT_GEMINI_EMBEDDING_MODEL) hasGeminiVec = true;
+      }
+      if (!hasOpenAiVec && hasGeminiVec && this.embeddings?.geminiApiKey?.trim()) {
+        preferredModel = DEFAULT_GEMINI_EMBEDDING_MODEL;
+      }
     }
 
-    // Fallback to LIKE if FTS didn't match (e.g. short 1-char tokens or non-FTS environments).
-    if (rows.length === 0 && input.text.trim()) {
-      const likeTerm = `%${input.text.trim().slice(0, 80)}%`;
-      const sql = input.kind
-        ? "select * from memory_items where user_id = ? and status = 'active' and kind = ? and (expires_at is null or expires_at > ?) and text like ? order by last_reinforced_at desc limit ?"
-        : "select * from memory_items where user_id = ? and status = 'active' and (expires_at is null or expires_at > ?) and text like ? order by last_reinforced_at desc limit ?";
-      const stmt = input.kind
-        ? this.db.prepare(sql).bind(this.userId, input.kind, now, likeTerm, candidateLimit)
-        : this.db.prepare(sql).bind(this.userId, now, likeTerm, candidateLimit);
-      const res = await stmt.all<ItemRow>().catch(() => ({ results: [] as ItemRow[] }));
-      rows = res.results ?? [];
-    }
+    const queryVec =
+      canEmbed && storedVecs.size > 0
+        ? await embedText(input.text, this.embeddings, {
+            taskType: 'RETRIEVAL_QUERY',
+            ...(preferredModel ? { preferredModel } : {}),
+            ...(input.semanticTimeoutMs !== undefined ? { timeoutMs: input.semanticTimeoutMs } : {}),
+          })
+        : null;
 
-    // Blend lexical BM25 + optional semantic cosine similarity + decay-weighted salience.
-    const candidateMap = new Map<string, { item: MemoryItem; bm25Score?: number; semanticScore?: number }>();
-    for (const row of rows) {
+    // Build lexical candidate ranks. SQLite FTS5 bm25() returns negative values where more negative = stronger match.
+    const candidateMap = new Map<
+      string,
+      { item: MemoryItem; lexRank?: number; lexQuality?: number; semRank?: number; semanticScore?: number }
+    >();
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i]!;
       const item = rowToItem(row);
-      const bm25Score = row.rank !== undefined ? 1 / (1 + Math.abs(row.rank)) : 0.45;
-      candidateMap.set(item.id, { item, bm25Score });
-    }
-
-    if (hasEmbeddingProvider(this.embeddings) && input.text.trim()) {
-      const storedVecs = await loadActiveMemoryEmbeddings(this.db, this.userId, 250);
-      if (storedVecs.size > 0) {
-        let hasOpenAiVec = false;
-        let hasGeminiVec = false;
-        for (const v of storedVecs.values()) {
-          if (v.model === DEFAULT_OPENAI_EMBEDDING_MODEL) hasOpenAiVec = true;
-          else if (v.model === DEFAULT_GEMINI_EMBEDDING_MODEL) hasGeminiVec = true;
-        }
-        const preferredModel =
-          !hasOpenAiVec && hasGeminiVec && this.embeddings?.geminiApiKey?.trim()
-            ? DEFAULT_GEMINI_EMBEDDING_MODEL
-            : undefined;
-        const queryVec = await embedText(
-          input.text,
-          this.embeddings,
-          preferredModel ? { preferredModel } : undefined,
-        );
-        if (queryVec) {
-          const activeItems = await this.listActiveItems({ ...(input.kind ? { kind: input.kind } : {}), limit: 200 });
-          for (const item of activeItems) {
-            const stored = storedVecs.get(item.id);
-            if (!stored || stored.model !== queryVec.model) continue;
-            const sim = cosineSimilarity(queryVec.vector, stored.vector);
-            const existing = candidateMap.get(item.id);
-            if (existing) {
-              existing.semanticScore = Math.max(0, sim);
-            } else if (sim >= SEMANTIC_MATCH_THRESHOLD) {
-              candidateMap.set(item.id, { item, semanticScore: sim });
+      // SQLite FTS5 bm25() returns negative values where more negative = stronger match;
+      // on tiny corpora (e.g. 1-3 rows) IDF collapses near 0, so fall back to a neutral 0.55 prior.
+      const absRank = row.rank !== undefined ? Math.abs(row.rank) : 0;
+      const bm25Strength =
+        row.rank !== undefined ? (absRank > 0.01 ? absRank / (1 + absRank) : 0.55) : 0.6;
+      let tokenCoverage = 0.65;
+      let matchedCount = 0;
+      let longestMatchedLen = 0;
+      if (queryTokens.size > 0) {
+        const itemTokens = extractMeaningfulTokens(item.text);
+        for (const qt of queryTokens) {
+          for (const it of itemTokens) {
+            if (tokensMatchStem(it, qt)) {
+              matchedCount += 1;
+              if (qt.length > longestMatchedLen) longestMatchedLen = qt.length;
+              break;
             }
           }
         }
+        tokenCoverage = matchedCount / queryTokens.size;
+      }
+      const specificityFloor =
+        queryTokens.size === 0
+          ? 0.65
+          : matchedCount >= 2
+            ? 0.85
+            : matchedCount === 1 && longestMatchedLen >= 4
+              ? 0.6
+              : matchedCount === 1
+                ? 0.35
+                : 0;
+      const lexQuality =
+        0.35 * bm25Strength + 0.35 * Math.max(tokenCoverage, specificityFloor) + 0.3 * tokenCoverage;
+      candidateMap.set(item.id, { item, lexRank: i + 1, lexQuality });
+    }
+
+    if (queryVec && storedVecs.size > 0) {
+      const activeItems =
+        input.preloadedActive !== undefined
+          ? input.kind
+            ? input.preloadedActive.filter((m) => m.kind === input.kind)
+            : input.preloadedActive
+          : await this.listActiveItems({ ...(input.kind ? { kind: input.kind } : {}), limit: 200 });
+
+      const matchThreshold = semanticThresholdForModel(queryVec.model);
+      const semanticScored: Array<{ item: MemoryItem; rawSim: number; calSim: number }> = [];
+      for (const item of activeItems) {
+        const stored = storedVecs.get(item.id);
+        if (!stored || stored.model !== queryVec.model) continue;
+        const rawSim = cosineSimilarity(queryVec.vector, stored.vector);
+        if (rawSim >= matchThreshold || candidateMap.has(item.id)) {
+          semanticScored.push({
+            item,
+            rawSim: Math.max(0, rawSim),
+            calSim: calibrateSemanticScore(rawSim, queryVec.model),
+          });
+        }
+      }
+      semanticScored.sort((a, b) => b.rawSim - a.rawSim);
+      for (let i = 0; i < semanticScored.length; i += 1) {
+        const { item, rawSim, calSim } = semanticScored[i]!;
+        const existing = candidateMap.get(item.id);
+        if (existing) {
+          if (rawSim >= matchThreshold) {
+            existing.semanticScore = calSim;
+            existing.semRank = i + 1;
+          }
+        } else if (rawSim >= matchThreshold) {
+          candidateMap.set(item.id, { item, semRank: i + 1, semanticScore: calSim });
+        }
       }
     }
 
+    // Reciprocal Rank Fusion (RRF) + direct match quality + gentle decay/salience tie-breaker (15%).
+    // Monotonic hybrid guarantee: matching BOTH lexical and semantic always scores >= either signal alone.
+    const maxSingleRrf = 1 / (RRF_K + 1);
     const hits: MemoryItemHit[] = [];
     for (const entry of candidateMap.values()) {
       const decayScore = Math.min(1, computeDecayScore(entry.item, now));
-      let score: number;
-      if (entry.semanticScore !== undefined && entry.bm25Score !== undefined) {
-        score = 0.45 * entry.semanticScore + 0.25 * entry.bm25Score + 0.3 * decayScore;
+      const lexRrfNorm = entry.lexRank !== undefined ? Math.min(1, (1 / (RRF_K + entry.lexRank)) / maxSingleRrf) : 0;
+      const semRrfNorm = entry.semRank !== undefined ? Math.min(1, (1 / (RRF_K + entry.semRank)) / maxSingleRrf) : 0;
+
+      const lexOnly =
+        entry.lexQuality !== undefined ? 0.7 * entry.lexQuality + 0.3 * lexRrfNorm : 0;
+      const semOnly =
+        entry.semanticScore !== undefined ? 0.85 * entry.semanticScore + 0.15 * semRrfNorm : 0;
+
+      let relevance: number;
+      if (entry.semanticScore !== undefined && entry.lexQuality !== undefined) {
+        const consensusBoost = 0.12 * Math.min(lexOnly, semOnly);
+        relevance = Math.min(1, Math.max(lexOnly, semOnly) + consensusBoost);
       } else if (entry.semanticScore !== undefined) {
-        score = 0.65 * entry.semanticScore + 0.35 * decayScore;
+        relevance = semOnly;
       } else {
-        score = 0.6 * (entry.bm25Score ?? 0.45) + 0.4 * decayScore;
+        relevance = lexOnly;
       }
+
+      const score = relevance * (0.85 + 0.15 * decayScore);
+      if (input.minScore !== undefined && score < input.minScore) continue;
       hits.push({ item: entry.item, score: Number(score.toFixed(4)) });
     }
 
@@ -645,6 +905,14 @@ export class MemoryEngine {
       )
       .bind(nextText, nextSalience, nextCount, now, nextExpiresAt, now, id, this.userId)
       .run();
+
+    // Refresh embedding when reinforcement rewrites the memory text.
+    if (nextText !== existing.text && hasEmbeddingProvider(this.embeddings)) {
+      const embedded = await embedText(nextText, this.embeddings, { taskType: 'RETRIEVAL_DOCUMENT' });
+      if (embedded) {
+        await upsertMemoryEmbedding(this.db, this.userId, id, embedded.model, embedded.vector, now).catch(() => {});
+      }
+    }
 
     return {
       ...rowToItem(existing),
@@ -707,7 +975,7 @@ export class MemoryEngine {
 
     await deleteMemoryEmbedding(this.db, this.userId, oldId);
     if (hasEmbeddingProvider(this.embeddings)) {
-      const embedded = await embedText(text, this.embeddings);
+      const embedded = await embedText(text, this.embeddings, { taskType: 'RETRIEVAL_DOCUMENT' });
       if (embedded) {
         await upsertMemoryEmbedding(this.db, this.userId, newId, embedded.model, embedded.vector, now).catch(() => {});
       }
@@ -760,132 +1028,199 @@ export class MemoryEngine {
         archived.push(hit.item);
       }
     }
+    // Also remove matching lines from the Core Profile so forgotten facts never resurface ("shadow history").
+    const profile = await this.getProfile();
+    if (profile.summary.trim()) {
+      const cleaned = stripMatchingProfileLines(
+        profile.summary,
+        queryText,
+        archived.map((m) => m.text),
+      );
+      if (cleaned !== profile.summary.trim()) {
+        await this.updateProfile({ summary: cleaned });
+      }
+    }
     return archived;
   }
 
   /**
-   * Loads the user's memory profile, active items, and optional query-relevant recall
-   * in a single parallel round-trip (eliminating sequential getProfile + buildSessionMemoryContext calls).
+   * Loads the user's memory profile, active items, known people, and optional query-relevant recall.
+   *
+   * Separates memory into:
+   * - `stableContext`: prompt-cacheable Tier 1 Core Profile, core People, and Open Loops (for `semiStaticSections`)
+   * - `dynamicContext`: per-turn query-relevant memories & mentioned contacts above a strict relevance floor (for `volatileSections`)
+   * - `context`: combined `<eevee_memory>` block for single-block callers (Voice, Proactive, API)
+   *
+   * Only the external query embedding call is bounded by `semanticTimeoutMs`, so slow embedding latency
+   * degrades cleanly to instant FTS5 lexical recall without ever dropping the Core Profile or People.
    */
   async loadSessionMemorySeed(opts?: {
     maxRecentItems?: number;
     queryText?: string;
     maxRelevantItems?: number;
     maxOpenLoops?: number;
-  }): Promise<{ enabled: boolean; context: string }> {
-    const maxRelevantItems = Math.min(Math.max(opts?.maxRelevantItems ?? 4, 0), 8);
-    const [profile, active, relevantHits, peopleSection] = await Promise.all([
+    maxPeople?: number;
+    semanticTimeoutMs?: number;
+    includeRecentNotes?: boolean;
+  }): Promise<{ enabled: boolean; context: string; stableContext: string; dynamicContext: string }> {
+    const maxRelevantItems = Math.min(Math.max(opts?.maxRelevantItems ?? 3, 0), 8);
+    const queryText = opts?.queryText?.trim() || '';
+
+    const [profile, active, peopleSplit] = await Promise.all([
       this.getProfile(),
-      this.listActiveItems({ limit: 50 }).catch(() => [] as MemoryItem[]),
-      opts?.queryText?.trim() && maxRelevantItems > 0
-        ? this.searchItems({ text: opts.queryText.trim(), limit: maxRelevantItems }).catch(() => [] as MemoryItemHit[])
-        : Promise.resolve([] as MemoryItemHit[]),
-      buildPeopleContextSection(this.db, this.userId, 10).catch(() => ''),
+      this.listActiveItems({ limit: 60 }).catch(() => [] as MemoryItem[]),
+      buildPeopleContextSplit(this.db, this.userId, {
+        maxCorePeople: opts?.maxPeople ?? 6,
+        ...(queryText ? { queryText } : {}),
+      }).catch((): PeopleContextSplit => ({ stableLines: [], relevantLines: [] })),
     ]);
-    if (!profile.enabled) return { enabled: false, context: '' };
-    const context = this.formatSessionMemoryContext(profile, active, relevantHits, opts, peopleSection);
-    return { enabled: true, context };
+
+    if (!profile.enabled) {
+      return { enabled: false, context: '', stableContext: '', dynamicContext: '' };
+    }
+
+    const relevantHits =
+      queryText && maxRelevantItems > 0 && active.length > 0
+        ? await this.searchItems({
+            text: queryText,
+            limit: maxRelevantItems,
+            minScore: RELEVANT_MEMORY_MIN_SCORE,
+            semanticTimeoutMs: opts?.semanticTimeoutMs ?? 220,
+            preloadedActive: active,
+          }).catch(() => [] as MemoryItemHit[])
+        : [];
+
+    const formatted = this.formatSessionMemorySplit(profile, active, relevantHits, peopleSplit, opts);
+    return {
+      enabled: true,
+      context: formatted.combined,
+      stableContext: formatted.stableContext,
+      dynamicContext: formatted.dynamicContext,
+    };
   }
 
   /**
    * Builds a compact, query-aware silent context block for session start or live turns.
-   * Combines:
-   * - Tier 1 Core Profile (Background awareness)
-   * - Known People / Contacts (People you know)
-   * - Active Open Loops (`thread` items: ongoing projects, waiting-on follow-ups)
-   * - Query-Relevant memories (when `queryText` is provided, via hybrid semantic + FTS5 recall)
-   * - Top decay-scored Recent notes
    */
   async buildSessionMemoryContext(opts?: {
     maxRecentItems?: number;
     queryText?: string;
     maxRelevantItems?: number;
     maxOpenLoops?: number;
+    maxPeople?: number;
+    semanticTimeoutMs?: number;
+    includeRecentNotes?: boolean;
     profile?: MemoryProfile;
   }): Promise<string> {
     if (opts?.profile) {
       if (!opts.profile.enabled) return '';
-      const maxRelevantItems = Math.min(Math.max(opts.maxRelevantItems ?? 4, 0), 8);
-      const [active, relevantHits, peopleSection] = await Promise.all([
-        this.listActiveItems({ limit: 50 }),
-        opts.queryText?.trim() && maxRelevantItems > 0
-          ? this.searchItems({ text: opts.queryText.trim(), limit: maxRelevantItems }).catch(() => [] as MemoryItemHit[])
-          : Promise.resolve([] as MemoryItemHit[]),
-        buildPeopleContextSection(this.db, this.userId, 10).catch(() => ''),
+      const maxRelevantItems = Math.min(Math.max(opts.maxRelevantItems ?? 3, 0), 8);
+      const queryText = opts.queryText?.trim() || '';
+      const [active, peopleSplit] = await Promise.all([
+        this.listActiveItems({ limit: 60 }),
+        buildPeopleContextSplit(this.db, this.userId, {
+          maxCorePeople: opts.maxPeople ?? 6,
+          ...(queryText ? { queryText } : {}),
+        }).catch((): PeopleContextSplit => ({ stableLines: [], relevantLines: [] })),
       ]);
-      return this.formatSessionMemoryContext(opts.profile, active, relevantHits, opts, peopleSection);
+      const relevantHits =
+        queryText && maxRelevantItems > 0 && active.length > 0
+          ? await this.searchItems({
+              text: queryText,
+              limit: maxRelevantItems,
+              minScore: RELEVANT_MEMORY_MIN_SCORE,
+              semanticTimeoutMs: opts.semanticTimeoutMs ?? 220,
+              preloadedActive: active,
+            }).catch(() => [] as MemoryItemHit[])
+          : [];
+      return this.formatSessionMemorySplit(opts.profile, active, relevantHits, peopleSplit, opts).combined;
     }
     const seed = await this.loadSessionMemorySeed(opts);
     return seed.context;
   }
 
-  private formatSessionMemoryContext(
+  private formatSessionMemorySplit(
     profile: MemoryProfile,
     active: MemoryItem[],
     relevantHits: MemoryItemHit[],
+    peopleSplit: PeopleContextSplit,
     opts?: {
       maxRecentItems?: number;
       maxRelevantItems?: number;
       maxOpenLoops?: number;
+      includeRecentNotes?: boolean;
     },
-    peopleSection = '',
-  ): string {
+  ): { combined: string; stableContext: string; dynamicContext: string } {
     const now = this.now();
-    const maxRecentItems = Math.min(Math.max(opts?.maxRecentItems ?? 5, 0), 12);
-    const maxRelevantItems = Math.min(Math.max(opts?.maxRelevantItems ?? 4, 0), 8);
-    const maxOpenLoops = Math.min(Math.max(opts?.maxOpenLoops ?? 4, 0), 8);
-    const profileLower = profile.summary.toLowerCase();
+    const maxRecentItems = Math.min(Math.max(opts?.maxRecentItems ?? 4, 0), 12);
+    const maxRelevantItems = Math.min(Math.max(opts?.maxRelevantItems ?? 3, 0), 8);
+    const maxOpenLoops = Math.min(Math.max(opts?.maxOpenLoops ?? 3, 0), 8);
+    const profileTrimmed = profile.summary.trim();
+    const profileLower = profileTrimmed.toLowerCase();
+    const profileTokens = extractMeaningfulTokens(profileTrimmed);
     const seenIds = new Set<string>();
 
     const openLoops = active
-      .filter((item) => item.kind === 'thread' && !profileLower.includes(item.text.toLowerCase()))
+      .filter((item) => item.kind === 'thread' && !isCoveredByProfile(item.text, profileLower, profileTokens))
       .map((item) => ({ item, score: computeDecayScore(item, now) }))
       .sort((a, b) => b.score - a.score)
       .slice(0, maxOpenLoops);
     for (const { item } of openLoops) seenIds.add(item.id);
 
     const relevant = relevantHits
-      .filter(({ item }) => !seenIds.has(item.id) && !profileLower.includes(item.text.toLowerCase()))
+      .filter(({ item }) => !seenIds.has(item.id) && !isCoveredByProfile(item.text, profileLower, profileTokens))
       .slice(0, maxRelevantItems);
     for (const { item } of relevant) seenIds.add(item.id);
 
-    const ranked = active
-      .filter((item) => !seenIds.has(item.id) && !profileLower.includes(item.text.toLowerCase()))
-      .map((item) => ({ item, score: computeDecayScore(item, now) }))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, maxRecentItems);
+    // Avoid dumping unrelated "Recent notes" on every turn when the user already has a rich Core Profile,
+    // unless the caller explicitly requests them (e.g. voice start / proactive / direct context call).
+    const shouldIncludeRecent =
+      opts?.includeRecentNotes !== undefined ? opts.includeRecentNotes : profileTrimmed.length < 180;
+    const ranked =
+      shouldIncludeRecent && maxRecentItems > 0
+        ? active
+            .filter((item) => !seenIds.has(item.id) && !isCoveredByProfile(item.text, profileLower, profileTokens))
+            .map((item) => ({ item, score: computeDecayScore(item, now) }))
+            .sort((a, b) => b.score - a.score)
+            .slice(0, maxRecentItems)
+        : [];
 
-    if (
-      !profile.summary.trim() &&
-      !peopleSection.trim() &&
-      openLoops.length === 0 &&
-      relevant.length === 0 &&
-      ranked.length === 0
-    ) {
-      return '';
+    const stableSections: string[] = [];
+    if (profileTrimmed) {
+      stableSections.push(`Background awareness:\n${profileTrimmed}`);
     }
-
-    const sections: string[] = [];
-    if (profile.summary.trim()) {
-      sections.push(`Background awareness:\n${profile.summary.trim()}`);
-    }
-    if (peopleSection.trim()) {
-      sections.push(`People you know:\n${peopleSection.trim()}`);
+    if (peopleSplit.stableLines.length > 0) {
+      stableSections.push(`People you know:\n${peopleSplit.stableLines.join('\n')}`);
     }
     if (openLoops.length > 0) {
-      sections.push(`Open loops:\n${openLoops.map(({ item }) => `- [thread] ${item.text}`).join('\n')}`);
-    }
-    if (relevant.length > 0) {
-      sections.push(
-        `Relevant to right now:\n${relevant.map(({ item }) => `- [${item.kind}] ${item.text}`).join('\n')}`,
-      );
+      stableSections.push(`Open loops:\n${openLoops.map(({ item }) => formatMemoryBullet(item, now)).join('\n')}`);
     }
     if (ranked.length > 0) {
-      const lines = ranked.map(({ item }) => `- [${item.kind}] ${item.text}`);
-      sections.push(`Recent notes:\n${lines.join('\n')}`);
+      stableSections.push(`Recent notes:\n${ranked.map(({ item }) => formatMemoryBullet(item, now)).join('\n')}`);
     }
 
-    return `<eevee_memory>\n${sections.join('\n\n')}\n</eevee_memory>`;
+    const dynamicSections: string[] = [];
+    if (relevant.length > 0) {
+      dynamicSections.push(
+        `Relevant to right now:\n${relevant.map(({ item }) => formatMemoryBullet(item, now)).join('\n')}`,
+      );
+    }
+    if (peopleSplit.relevantLines.length > 0) {
+      dynamicSections.push(`People relevant to this message:\n${peopleSplit.relevantLines.join('\n')}`);
+    }
+
+    const stableBody = trimSectionsToCharBudget(stableSections, MAX_STABLE_MEMORY_CHARS);
+    const dynamicBody = trimSectionsToCharBudget(dynamicSections, MAX_DYNAMIC_MEMORY_CHARS);
+    const stableContext = stableBody ? `<eevee_memory>\n${stableBody}\n</eevee_memory>` : '';
+    const dynamicContext = dynamicBody ? `<eevee_recall>\n${dynamicBody}\n</eevee_recall>` : '';
+
+    const combinedBody = trimSectionsToCharBudget(
+      [...stableSections, ...dynamicSections],
+      MAX_STABLE_MEMORY_CHARS + MAX_DYNAMIC_MEMORY_CHARS,
+    );
+    const combined = combinedBody ? `<eevee_memory>\n${combinedBody}\n</eevee_memory>` : '';
+
+    return { combined, stableContext, dynamicContext };
   }
 
   private async runConsolidationModel(input: {
@@ -975,12 +1310,41 @@ export class MemoryEngine {
   }
 
   /**
-   * Runs a lightweight background reflection pass on a completed voice/chat session.
-   * Applies at most 3 conservative mutations and only refreshes the Core Profile
-   * when warranted.
+   * Loads recent active items plus topic-relevant older items matching the conversation,
+   * so background consolidation catches contradictions against older memories and emits UPDATE/ARCHIVE.
+   */
+  private async loadConflictAwareActiveItems(turns: SessionTranscriptTurn[]): Promise<MemoryItem[]> {
+    const recent = await this.listActiveItems({ limit: 20 });
+    // If all active memories already fit in the recent window, skip extra search/embedding work.
+    if (recent.length < 20) return recent;
+
+    const querySnippet = turns
+      .filter((t) => t.source === 'user')
+      .slice(-6)
+      .map((t) => t.text.trim())
+      .join(' ')
+      .slice(0, 500);
+
+    if (querySnippet.length < 4) return recent;
+
+    const relatedHits = await this.searchItems({ text: querySnippet, limit: 10 }).catch(
+      () => [] as MemoryItemHit[],
+    );
+    const merged = new Map<string, MemoryItem>();
+    for (const item of recent) merged.set(item.id, item);
+    for (const hit of relatedHits) {
+      if (!merged.has(hit.item.id)) merged.set(hit.item.id, hit.item);
+    }
+    return [...merged.values()].slice(0, 30);
+  }
+
+  /**
+   * Runs a lightweight background reflection ("dreaming") pass on a completed voice/chat session.
+   * Applies at most 3 conservative mutations and only refreshes the Core Profile when warranted.
    */
   async ingestSession(input: {
     turns: SessionTranscriptTurn[];
+    channel?: 'voice' | 'chat';
     deviceId?: string;
     apiKey?: string;
     openaiApiKey?: string;
@@ -1007,8 +1371,11 @@ export class MemoryEngine {
       return { skipped: true, reason: 'transcript_too_short', applied: 0, profileUpdated: false };
     }
 
-    const activeItems = await this.listActiveItems({ limit: 25 });
-    const prompt = buildConsolidationPrompt(profile, activeItems, cleanedTurns);
+    const activeItems = await this.loadConflictAwareActiveItems(cleanedTurns);
+    const prompt = buildConsolidationPrompt(profile, activeItems, cleanedTurns, {
+      channel: input.channel ?? (input.deviceId === 'chat' ? 'chat' : 'voice'),
+      nowMs: this.now(),
+    });
     const rawText = await this.runConsolidationModel({
       prompt,
       ...(input.chatgptAccessToken ? { chatgptAccessToken: input.chatgptAccessToken } : {}),
@@ -1051,8 +1418,11 @@ export class MemoryEngine {
       },
     ];
 
-    const activeItems = await this.listActiveItems({ limit: 25 });
-    const prompt = buildConsolidationPrompt(profile, activeItems, turns);
+    const activeItems = await this.loadConflictAwareActiveItems(turns);
+    const prompt = buildConsolidationPrompt(profile, activeItems, turns, {
+      channel: 'task',
+      nowMs: this.now(),
+    });
     const rawText = await this.runConsolidationModel({
       prompt,
       ...(input.chatgptAccessToken ? { chatgptAccessToken: input.chatgptAccessToken } : {}),
@@ -1139,8 +1509,10 @@ export class MemoryEngine {
       await this.updateProfile({ lastConsolidatedAt: now });
     }
 
-    // Keep memory clean in the background after consolidation (zero LLM cost).
-    await this.runHygienePass().catch(() => {});
+    // Keep memory clean in the background after mutations (zero LLM cost; skip on pure NOOP).
+    if (applied > 0 || profileUpdated) {
+      await this.runHygienePass().catch(() => {});
+    }
 
     return {
       skipped: false,
@@ -1151,10 +1523,11 @@ export class MemoryEngine {
 
   /**
    * Zero-LLM deterministic self-correcting hygiene pass:
-   * 1. Archives active items whose `expires_at` TTL has elapsed.
+   * 1. Archives active items whose `expires_at` TTL has elapsed (single SQL update).
    * 2. Collapses near-duplicate active items (exact normalized text, high token Jaccard >= 0.72,
-   *    or high embedding cosine >= 0.88 on the same kind), preserving combined mention counts.
+   *    or high embedding cosine >= 0.88 on the same kind & same embedding model), preserving combined mention counts.
    * 3. Archives heavily decayed, unreinforced auto-captured one-off episodes.
+   * 4. Prunes orphaned embedding rows for archived/superseded items.
    */
   async runHygienePass(): Promise<{ expired: number; deduped: number; pruned: number }> {
     const now = this.now();
@@ -1162,18 +1535,14 @@ export class MemoryEngine {
     let deduped = 0;
     let pruned = 0;
 
-    // 1. Archive expired TTL items and remove their embeddings.
-    const expiredRows = await this.db
+    // 1. Archive all expired TTL items in one SQL update instead of N round-trips.
+    const expRes = await this.db
       .prepare(
-        "select id from memory_items where user_id = ? and status = 'active' and expires_at is not null and expires_at <= ?",
+        "update memory_items set status = 'archived', updated_at = ? where user_id = ? and status = 'active' and expires_at is not null and expires_at <= ?",
       )
-      .bind(this.userId, now)
-      .all<{ id: string }>();
-
-    for (const row of expiredRows.results ?? []) {
-      const changed = await this.archiveItem(row.id);
-      if (changed) expired += 1;
-    }
+      .bind(now, this.userId, now)
+      .run();
+    expired = expRes.meta.changes ?? 0;
 
     // 2. Collapse near-duplicate active items (keeping highest-signal item first).
     const activeRows = await this.db
@@ -1287,6 +1656,11 @@ export class MemoryEngine {
         const changed = await this.archiveItem(item.id);
         if (changed) pruned += 1;
       }
+    }
+
+    // 4. Clean up any orphaned embeddings whose items were expired, archived, or superseded.
+    if (expired > 0 || deduped > 0 || pruned > 0) {
+      await pruneOrphanedMemoryEmbeddings(this.db, this.userId).catch(() => 0);
     }
 
     return { expired, deduped, pruned };

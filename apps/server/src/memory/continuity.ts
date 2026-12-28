@@ -11,9 +11,10 @@ import type { SessionTranscriptTurn } from './types.js';
 
 const MAX_STORED_TURNS_PER_USER = 60;
 const RETENTION_MS = 48 * 60 * 60 * 1000;
-const DEFAULT_CONTEXT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_VOICE_CONTEXT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_CHAT_CONTEXT_WINDOW_MS = 6 * 60 * 60 * 1000;
 const MAX_TURN_CHARS = 320;
-const MAX_BLOCK_CHARS = 2200;
+const MAX_BLOCK_CHARS = 1800;
 
 const ensuredDbs = new WeakSet<D1Database>();
 
@@ -75,17 +76,29 @@ export async function recordVoiceSessionTurns(
 
   // Preserve chronological order even when individual turn timestamps are omitted.
   const baseTs = nowMs - cleaned.length * 1000;
+  const insertStmts: D1PreparedStatement[] = [];
   for (let i = 0; i < cleaned.length; i++) {
     const turn = cleaned[i]!;
     const ts = typeof turn.at === 'number' && Number.isFinite(turn.at) ? turn.at : baseTs + i * 1000;
     const text = turn.text.replace(/\s+/g, ' ').trim().slice(0, MAX_TURN_CHARS);
     if (!text) continue;
-    await db
-      .prepare(
-        'insert into recent_voice_turns (id, user_id, session_id, role, text, created_at) values (?, ?, ?, ?, ?, ?)',
-      )
-      .bind(crypto.randomUUID(), userId, sid, turn.source, text, ts)
-      .run();
+    insertStmts.push(
+      db
+        .prepare(
+          'insert into recent_voice_turns (id, user_id, session_id, role, text, created_at) values (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(crypto.randomUUID(), userId, sid, turn.source, text, ts),
+    );
+  }
+
+  if (insertStmts.length > 0) {
+    if (typeof db.batch === 'function') {
+      await db.batch(insertStmts);
+    } else {
+      for (const stmt of insertStmts) {
+        await stmt.run();
+      }
+    }
   }
 
   // Prune old turns (>48h) and cap total stored turns per user.
@@ -132,8 +145,11 @@ export async function buildCrossChannelContinuityContext(
   },
 ): Promise<string> {
   const nowMs = opts.nowMs ?? Date.now();
-  const cutoff = nowMs - (opts.maxAgeMs ?? DEFAULT_CONTEXT_WINDOW_MS);
-  const maxTurns = Math.min(Math.max(opts.maxTurns ?? 12, 2), 24);
+  const defaultWindowMs =
+    opts.currentChannel === 'chat' ? DEFAULT_CHAT_CONTEXT_WINDOW_MS : DEFAULT_VOICE_CONTEXT_WINDOW_MS;
+  const defaultMaxTurns = opts.currentChannel === 'chat' ? 8 : 12;
+  const cutoff = nowMs - (opts.maxAgeMs ?? defaultWindowMs);
+  const maxTurns = Math.min(Math.max(opts.maxTurns ?? defaultMaxTurns, 2), 24);
   const collected: ContinuityTurn[] = [];
 
   // Always load recent voice call turns (helpful for chat and follow-up voice calls).

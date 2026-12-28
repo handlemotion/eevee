@@ -86,7 +86,7 @@ export interface BuildEeveeTurnContextOptions {
 
 export interface EeveeTurnContext {
   mcpToolset: CloudMcpToolset;
-  memorySeed: { enabled: boolean; context: string };
+  memorySeed: { enabled: boolean; context: string; stableContext: string; dynamicContext: string };
   crossChannelContinuity: string;
   location: UserLocation | null;
   weather: AmbientWeather | null;
@@ -325,12 +325,14 @@ async function resolveDesktopAndTvDevices(
 }
 
 const TRIVIAL_QUERY_RE =
-  /^(?:hi|hey|hello|yo|hola|sup|gm|good\s+(?:morning|afternoon|evening|night)|thanks|thank\s+you|ty|gracias|ok|okay|k|cool|nice|sounds\s+good|yep|yes|yeah|si|sí|no|nope|bye|adios|adiós|jaja+|haha+|lol|lmao)[!?. ]*$/i;
+  /^(?:hi|hey|hello|yo|hola|sup|gm|good\s+(?:morning|afternoon|evening|night)|thanks|thank\s+you|ty|gracias|ok|okay|k|cool|nice|sounds\s+good|yep|yes|yeah|si|sí|no|nope|bye|adios|adiós|jaja+|haha+|lol|lmao|got\s+it|perfect|awesome|great|sure|alright|bet|dale|va|listo|perfecto)[!?. ]*$/i;
 
 function shouldEmbedQueryForMemory(queryText: string | undefined): string | undefined {
   const trimmed = queryText?.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed || trimmed.length < 3) return undefined;
   if (trimmed.length <= 28 && TRIVIAL_QUERY_RE.test(trimmed)) return undefined;
+  // Skip pure punctuation/emoji/number replies that carry no semantic topic.
+  if (!/\p{L}{2,}/u.test(trimmed)) return undefined;
   return trimmed;
 }
 
@@ -342,7 +344,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
   const { env, userId, channel } = opts;
   const memoryEngine = opts.memoryEngine ?? new MemoryEngine(env.DB, userId);
   const weatherTimeoutMs = opts.weatherTimeoutMs ?? 280;
-  const memoryTimeoutMs = opts.memoryTimeoutMs ?? 350;
+  const memoryTimeoutMs = opts.memoryTimeoutMs ?? 500;
   const includeTasks = opts.includeTasks ?? channel !== 'voice';
   const includeAvailableInputs = opts.includeAvailableInputs ?? channel !== 'voice';
   const includeVault = opts.includeVault ?? channel !== 'voice';
@@ -436,10 +438,12 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
             return q ? { queryText: q } : {};
           })(),
           ...(typeof opts.maxRecentItems === 'number' ? { maxRecentItems: opts.maxRecentItems } : {}),
+          semanticTimeoutMs: 220,
+          ...(channel === 'voice' ? { includeRecentNotes: true } : {}),
         })
-        .catch(() => ({ enabled: false, context: '' })),
-      new Promise<{ enabled: boolean; context: string }>((resolve) =>
-        setTimeout(() => resolve({ enabled: true, context: '' }), memoryTimeoutMs),
+        .catch(() => ({ enabled: false, context: '', stableContext: '', dynamicContext: '' })),
+      new Promise<{ enabled: boolean; context: string; stableContext: string; dynamicContext: string }>((resolve) =>
+        setTimeout(() => resolve({ enabled: true, context: '', stableContext: '', dynamicContext: '' }), memoryTimeoutMs),
       ),
     ]),
     buildCrossChannelContinuityContext(env.DB, userId, { currentChannel: channel }).catch(() => ''),

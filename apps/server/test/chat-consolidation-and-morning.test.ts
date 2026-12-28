@@ -314,3 +314,68 @@ test('formatOpenLoopsForPulse formats up to 5 active thread items as concise bul
   assert.equal(formatted.includes('Prefers oat milk'), false);
   assert.equal(formatted.includes('Sixth thread'), false);
 });
+
+test('maybeConsolidateChatTurns skips already-consolidated timestamped turns without calling provider', async () => {
+  const db = createTestD1();
+  const baseNow = 1_700_000_000_000;
+  let fetchCalls = 0;
+
+  // Pretend consolidation already ran at baseNow.
+  await new MemoryEngine(db, 'user-delta', { now: () => baseNow }).updateProfile({
+    lastConsolidatedAt: baseNow,
+  });
+
+  const oldTurns: SessionTranscriptTurn[] = Array.from({ length: 8 }, (_, i) => ({
+    source: i % 2 === 0 ? 'user' : 'model',
+    text: `Old conversation turn ${i + 1} from earlier about moving to Austin`,
+    at: baseNow - (8 - i) * 10_000,
+  }));
+
+  // 15 minutes later (past cooldown), NO new turns after lastConsolidatedAt -> skip!
+  const skipped = await maybeConsolidateChatTurns({
+    db,
+    userId: 'user-delta',
+    channel: 'chat',
+    turns: oldTurns,
+    apiKey: 'gemini-test-key',
+    nowMs: baseNow + 15 * 60_000,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      throw new Error('should not re-consolidate old turns');
+    },
+  });
+  assert.deepEqual(skipped, { ran: false, reason: 'too_few_turns' });
+  assert.equal(fetchCalls, 0);
+
+  // Add 2 genuinely new turns after lastConsolidatedAt -> runs only on the delta window!
+  const withNewTurns: SessionTranscriptTurn[] = [
+    ...oldTurns,
+    { source: 'user', text: 'Just switched my primary calendar to Notion Calendar', at: baseNow + 14 * 60_000 },
+    { source: 'model', text: 'Nice, noted!', at: baseNow + 14 * 60_000 + 2_000 },
+  ];
+  let capturedPrompt = '';
+  const ran = await maybeConsolidateChatTurns({
+    db,
+    userId: 'user-delta',
+    channel: 'chat',
+    turns: withNewTurns,
+    apiKey: 'gemini-test-key',
+    nowMs: baseNow + 15 * 60_000,
+    fetchImpl: async (_url, init) => {
+      fetchCalls += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        contents?: Array<{ parts?: Array<{ text?: string }> }>;
+      };
+      capturedPrompt = body.contents?.[0]?.parts?.[0]?.text ?? '';
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ operations: [], profileSummary: null }) }] } }],
+      });
+    },
+  });
+  assert.deepEqual(ran, { ran: true, applied: 0, profileUpdated: false });
+  assert.equal(fetchCalls, 1);
+  assert.match(capturedPrompt, /Notion Calendar/);
+  // Earlier turns (turn 1..4) outside the 2-turn context window should not be resent.
+  assert.equal(capturedPrompt.includes('Old conversation turn 1 '), false);
+  db.close();
+});

@@ -29,6 +29,8 @@ export interface ChatConsolidationOptions {
   nowMs?: number;
   /** Override whether canonical Decision 2 memory gating runs (defaults to true in production). */
   enableDecisionGate?: boolean;
+  /** Override whether embeddings are generated for consolidated items (defaults to true in production). */
+  enableEmbeddings?: boolean;
   fetchImpl?: typeof fetch;
 }
 
@@ -56,7 +58,22 @@ export async function maybeConsolidateChatTurns(
     const nowMs = opts.nowMs ?? Date.now();
     const minTurns = opts.minTurns ?? DEFAULT_CHAT_CONSOLIDATION_MIN_TURNS;
     const minIntervalMs = opts.minIntervalMs ?? DEFAULT_CHAT_CONSOLIDATION_MIN_INTERVAL_MS;
-    const memoryEngine = new MemoryEngine(opts.db, opts.userId, { now: () => nowMs });
+    const apiKey = opts.apiKey?.trim() || undefined;
+    const openaiApiKey = opts.openaiApiKey?.trim() || undefined;
+    const chatgptAccessToken = opts.chatgptAccessToken?.trim() || undefined;
+    const useEmbeddings = (opts.enableEmbeddings ?? opts.fetchImpl === undefined) && Boolean(apiKey || openaiApiKey);
+    const memoryEngine = new MemoryEngine(opts.db, opts.userId, {
+      now: () => nowMs,
+      ...(useEmbeddings
+        ? {
+            embeddings: {
+              ...(apiKey ? { geminiApiKey: apiKey } : {}),
+              ...(openaiApiKey ? { openaiApiKey } : {}),
+              ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+            },
+          }
+        : {}),
+    });
 
     const profile = await memoryEngine.getProfile();
     if (!profile.enabled) {
@@ -75,9 +92,29 @@ export async function maybeConsolidateChatTurns(
       return { ran: false, reason: 'too_few_turns' };
     }
 
-    const apiKey = opts.apiKey?.trim() || undefined;
-    const openaiApiKey = opts.openaiApiKey?.trim() || undefined;
-    const chatgptAccessToken = opts.chatgptAccessToken?.trim() || undefined;
+    // Delta-only selection: when turns carry timestamps and we have consolidated before,
+    // only evaluate turns newer than `lastConsolidatedAt` (plus up to 2 preceding turns for context)
+    // so we never repeatedly re-consolidate old chat history.
+    let turnsForConsolidation = validTurns;
+    const hasTimestamps = validTurns.some((t) => typeof t.at === 'number' && Number.isFinite(t.at));
+    if (hasTimestamps && profile.lastConsolidatedAt !== null) {
+      const firstNewIdx = validTurns.findIndex(
+        (t) => typeof t.at === 'number' && Number.isFinite(t.at) && t.at > profile.lastConsolidatedAt!,
+      );
+      if (firstNewIdx === -1) {
+        return { ran: false, reason: 'too_few_turns' };
+      }
+      const newTurns = validTurns.slice(firstNewIdx);
+      const newUserChars = newTurns
+        .filter((t) => t.source === 'user')
+        .reduce((sum, t) => sum + t.text.trim().length, 0);
+      if (newTurns.length < 2 || newUserChars < 12) {
+        return { ran: false, reason: 'too_few_turns' };
+      }
+      const contextStart = Math.max(0, firstNewIdx - 2);
+      turnsForConsolidation = validTurns.slice(contextStart);
+    }
+
     if (!apiKey && !openaiApiKey && !chatgptAccessToken) {
       return { ran: false, reason: 'no_provider' };
     }
@@ -85,7 +122,7 @@ export async function maybeConsolidateChatTurns(
     // Canonical Decision 2 gate ($0.10/1M input, $0 output): skip generative memory extraction
     // when the recent turns are purely transient chatter with no durable personal facts/preferences.
     if (apiKey && !chatgptAccessToken && (opts.enableDecisionGate ?? opts.fetchImpl === undefined)) {
-      const snippet = validTurns
+      const snippet = turnsForConsolidation
         .slice(-16)
         .map((t) => `${t.source === 'model' ? 'Assistant' : 'User'}: ${t.text.slice(0, 300)}`)
         .join('\n')
@@ -119,7 +156,8 @@ export async function maybeConsolidateChatTurns(
     }
 
     const res = await memoryEngine.ingestSession({
-      turns: validTurns,
+      turns: turnsForConsolidation,
+      channel: 'chat',
       deviceId: opts.channel,
       ...(apiKey ? { apiKey } : {}),
       ...(openaiApiKey ? { openaiApiKey } : {}),

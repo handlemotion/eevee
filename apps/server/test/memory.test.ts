@@ -565,3 +565,247 @@ test('MemoryEngine.runHygienePass expires TTL items, collapses near-duplicates, 
   assert.equal(keptPref?.mentionCount, 2, 'merged duplicate should sum mention counts');
   db.close();
 });
+
+test('MemoryEngine v3: single People header, stable vs dynamic cache split, relevance gating, and age cues', async () => {
+  const db = createTestD1();
+  const DAY = 24 * 60 * 60 * 1000;
+  let clock = 1_760_000_000_000;
+  const engine = new MemoryEngine(db, 'user-v3', { now: () => clock });
+
+  await engine.updateProfile({
+    summary:
+      '- Lives in Mexico City (Roma Norte)\n- Works as a software engineer building Eevee\n- Usually prefers concise answers\n- Drinks oat milk flat whites in the morning',
+  });
+  await upsertPerson(db, 'user-v3', {
+    name: 'María González',
+    relationship: 'mom',
+    phone: '+52 55 1234 5678',
+  });
+  // Insert Valeria older than 7 other colleagues so she sits outside the top-6 core people
+  // and only surfaces dynamically when mentioned by name.
+  await upsertPerson(
+    db,
+    'user-v3',
+    {
+      name: 'Valeria Soto',
+      email: 'valeria@studio.mx',
+      notes: 'Architect for kitchen remodel',
+    },
+    clock - 10_000,
+  );
+  for (let i = 1; i <= 7; i += 1) {
+    await upsertPerson(
+      db,
+      'user-v3',
+      {
+        name: `Colleague ${i}`,
+        email: `colleague${i}@acme.com`,
+      },
+      clock + i * 1_000,
+    );
+  }
+
+  await engine.saveItem({ kind: 'thread', text: 'Waiting on Alex to reply about the design contract', salience: 0.85 });
+  await engine.saveItem({ kind: 'fact', text: 'Favorite ramen place is Kazu Kitchen in Roma Norte', salience: 0.75 });
+  await engine.saveItem({ kind: 'fact', text: 'Prefers oat milk flat whites in the morning', salience: 0.7 });
+
+  // Advance 3 days so the thread gets a natural age cue.
+  clock += 3 * DAY;
+
+  const ramenSeed = await engine.loadSessionMemorySeed({ queryText: 'where should we get ramen tonight?' });
+  assert.equal(ramenSeed.enabled, true);
+  // Single "People you know:" header (no duplicate header regression).
+  assert.equal((ramenSeed.stableContext.match(/People you know:/g) ?? []).length, 1);
+  assert.equal((ramenSeed.context.match(/People you know:/g) ?? []).length, 1);
+  // Core profile & Open loops live in cacheable stableContext; query-relevant hits live in dynamicContext.
+  assert.match(ramenSeed.stableContext, /Background awareness:/);
+  assert.match(ramenSeed.stableContext, /María González \(mom\)/);
+  assert.match(ramenSeed.stableContext, /Waiting on Alex.*\(3d ago\)/);
+  // Rich Core Profile should suppress unrelated Recent notes dump and deduplicate oat milk via token overlap.
+  assert.equal(ramenSeed.stableContext.includes('Recent notes:'), false);
+  assert.equal(ramenSeed.stableContext.includes('Kazu Kitchen'), false);
+  assert.match(ramenSeed.dynamicContext, /<eevee_recall>/);
+  assert.match(ramenSeed.dynamicContext, /Kazu Kitchen/);
+
+  // Mentioning a non-core contact surfaces them in dynamicContext.
+  const valeriaSeed = await engine.loadSessionMemorySeed({ queryText: 'can you email Valeria about the kitchen?' });
+  assert.match(valeriaSeed.dynamicContext, /Valeria Soto/);
+
+  // Unrelated query produces EMPTY dynamicContext (zero irrelevant memory noise next to user message).
+  const unrelatedSeed = await engine.loadSessionMemorySeed({ queryText: 'explain how quicksort partitioning works' });
+  assert.equal(unrelatedSeed.dynamicContext, '');
+  db.close();
+});
+
+test('MemoryEngine v3: BM25 ranking is not inverted and multi-term exact match beats weak single-term match', async () => {
+  const db = createTestD1();
+  const engine = new MemoryEngine(db, 'user-bm25');
+
+  const weak = await engine.saveItem({
+    kind: 'fact',
+    text: 'Likes listening to electronic music while working late on side projects in the studio',
+    salience: 0.9,
+  });
+  const strong = await engine.saveItem({
+    kind: 'fact',
+    text: 'Passport expires in November 2027 and is stored in the office safe',
+    salience: 0.6,
+  });
+
+  const hits = await engine.searchItems({ text: 'passport office safe expires', limit: 5 });
+  assert.ok(hits.length >= 1);
+  assert.equal(hits[0]?.item.id, strong.id, 'exact multi-term match must rank #1 over high-salience weak hit');
+  assert.ok(!hits.some((h) => h.item.id === weak.id));
+  db.close();
+});
+
+test('MemoryEngine v3: forgetByQuery removes shadow history from Core Profile as well as active items', async () => {
+  const db = createTestD1();
+  const engine = new MemoryEngine(db, 'user-forget');
+
+  await engine.updateProfile({
+    summary: '- Lives in Austin, Texas\n- Drinks oat milk flat whites\n- Works on Eevee',
+  });
+  await engine.saveItem({ kind: 'fact', text: 'Lives in Austin, Texas', salience: 0.85 });
+
+  const archived = await engine.forgetByQuery('Austin Texas');
+  assert.equal(archived.length, 1);
+
+  const profileAfter = await engine.getProfile();
+  assert.equal(profileAfter.summary.includes('Austin'), false, 'forgotten fact must be stripped from Core Profile');
+  assert.match(profileAfter.summary, /oat milk/);
+  assert.match(profileAfter.summary, /Works on Eevee/);
+  db.close();
+});
+
+test('MemoryEngine v3: asymmetric Gemini taskType (RETRIEVAL_DOCUMENT vs RETRIEVAL_QUERY) and slow-embedding fallback', async () => {
+  const db = createTestD1();
+  const seenTaskTypes: string[] = [];
+
+  const mockFetch: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { taskType?: string };
+    if (body.taskType) seenTaskTypes.push(body.taskType);
+    return Response.json({ embedding: { values: [0.9, 0.1, 0.05] } });
+  };
+
+  const engine = new MemoryEngine(db, 'user-tasktype', {
+    embeddings: { geminiApiKey: 'test-gemini-key', fetchImpl: mockFetch },
+  });
+  await engine.updateProfile({ summary: '- Lives in CDMX' });
+  await engine.saveItem({ kind: 'fact', text: 'Dr. Morales is the family dentist in Polanco' });
+  await engine.searchItems({ text: 'tooth checkup' });
+
+  assert.deepEqual(seenTaskTypes, ['RETRIEVAL_DOCUMENT', 'RETRIEVAL_QUERY']);
+
+  // Now simulate a hung embedding API: loadSessionMemorySeed must still return Core Profile + FTS hits!
+  const slowEngine = new MemoryEngine(db, 'user-tasktype', {
+    embeddings: {
+      geminiApiKey: 'test-gemini-key',
+      fetchImpl: (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    },
+  });
+  const seed = await slowEngine.loadSessionMemorySeed({
+    queryText: 'dentist Morales Polanco',
+    semanticTimeoutMs: 40,
+  });
+  assert.equal(seed.enabled, true);
+  assert.match(seed.stableContext, /Lives in CDMX/);
+  assert.match(seed.dynamicContext, /Dr\. Morales/);
+  db.close();
+});
+
+test('MemoryEngine v3: conflict-aware consolidation surfaces older (>20th) contradicted items and anchors TODAY date', async () => {
+  const db = createTestD1();
+  let clock = Date.UTC(2026, 11, 28, 12, 0, 0);
+  const engine = new MemoryEngine(db, 'user-conflict', { now: () => clock });
+
+  // Save an old fact FIRST, then 22 newer unrelated facts so it falls outside the recent-20 window.
+  const oldFact = await engine.saveItem({ kind: 'fact', text: 'Lives in Guadalajara, Jalisco', salience: 0.8 });
+  for (let i = 1; i <= 22; i += 1) {
+    clock += 1_000;
+    await engine.saveItem({ kind: 'fact', text: `Unrelated hobby note number ${i} about photography`, salience: 0.5 });
+  }
+
+  let capturedPrompt = '';
+  const mockFetch: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      contents?: Array<{ parts?: Array<{ text?: string }> }>;
+    };
+    capturedPrompt = body.contents?.[0]?.parts?.[0]?.text ?? '';
+    return Response.json({
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                text: JSON.stringify({
+                  operations: [{ op: 'UPDATE', id: oldFact.id, text: 'Moved from Guadalajara to Monterrey in Dec 2026', kind: 'fact' }],
+                  profileSummary: null,
+                }),
+              },
+            ],
+          },
+        },
+      ],
+    });
+  };
+
+  const res = await engine.ingestSession({
+    channel: 'chat',
+    turns: [
+      { source: 'user', text: 'I finally moved out of Guadalajara and settled in Monterrey today!' },
+      { source: 'model', text: 'Congrats on the move to Monterrey!' },
+    ],
+    apiKey: 'test-key',
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(res.applied, 1);
+  assert.match(capturedPrompt, /TODAY: 2026-12-28/);
+  assert.match(capturedPrompt, /RECENT CHAT CONVERSATION:/);
+  assert.ok(capturedPrompt.includes(oldFact.id), 'conflict-aware recall must include older Guadalajara fact in consolidation prompt');
+
+  const active = await engine.listActiveItems({ limit: 50 });
+  assert.equal(active.some((m) => m.id === oldFact.id), false, 'old Guadalajara fact should be superseded');
+  assert.equal(active.some((m) => m.text.includes('Monterrey')), true);
+  db.close();
+});
+
+test('MemoryEngine v3: gemini-embedding-001 cosine cone calibration filters unrelated ~0.62 hits and preserves monotonic hybrid boost', async () => {
+  const db = createTestD1();
+  // Simulate gemini-embedding-001 where unrelated English texts sit around cosine 0.61 while real matches sit >= 0.74.
+  const embedFn = async (text: string) => {
+    const t = text.toLowerCase();
+    if (t.includes('ramen') || t.includes('noodle')) {
+      return { model: 'gemini-embedding-001', vector: [0.85, 0.52, 0.05] };
+    }
+    if (t.includes('passport') || t.includes('travel')) {
+      return { model: 'gemini-embedding-001', vector: [0.55, 0.83, 0.05] };
+    }
+    // Unrelated query (~0.61 cosine with both stored vectors)
+    return { model: 'gemini-embedding-001', vector: [0.43, 0.43, 0.79] };
+  };
+
+  const engine = new MemoryEngine(db, 'user-gem-cal', { embeddings: { embedFn } });
+  const ramen = await engine.saveItem({ kind: 'fact', text: 'Favorite ramen spot is Kazu Kitchen', salience: 0.7 });
+  await engine.saveItem({ kind: 'fact', text: 'Passport expires in November 2027', salience: 0.7 });
+
+  const unrelated = await engine.searchItems({ text: 'explain binary search trees', limit: 5 });
+  assert.equal(unrelated.length, 0, 'unrelated ~0.61 cosine vectors must be filtered out for gemini-embedding-001');
+
+  const semanticOnly = await engine.searchItems({ text: 'good noodle spot', limit: 5 });
+  assert.equal(semanticOnly.length, 1);
+  assert.equal(semanticOnly[0]?.item.id, ramen.id);
+
+  const hybrid = await engine.searchItems({ text: 'ramen noodle spot', limit: 5 });
+  assert.equal(hybrid.length, 1);
+  assert.equal(hybrid[0]?.item.id, ramen.id);
+  assert.ok(
+    (hybrid[0]?.score ?? 0) >= (semanticOnly[0]?.score ?? 0),
+    'hybrid lexical+semantic match must never score below semantic-only match',
+  );
+  db.close();
+});

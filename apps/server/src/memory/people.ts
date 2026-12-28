@@ -309,22 +309,86 @@ export async function lookupPeople(
   return scored.slice(0, Math.min(Math.max(limit, 1), 15));
 }
 
+export function formatPersonLine(p: PersonRecord): string {
+  const role = p.relationship ? ` (${p.relationship})` : '';
+  const contact = [p.email, p.phone, p.handle].filter(Boolean).join(', ');
+  const aliasStr = p.aliases.length > 0 ? ` [aka ${p.aliases.slice(0, 3).join(', ')}]` : '';
+  return `- ${p.name}${role}${aliasStr}${contact ? `: ${contact}` : ''}${p.notes ? ` — ${p.notes}` : ''}`;
+}
+
+export interface PeopleContextSplit {
+  /** Compact core contacts (explicit relationships or frequent collaborators) suitable for cached background context. */
+  stableLines: string[];
+  /** Additional contacts specifically mentioned in `queryText` that were not already in `stableLines`. */
+  relevantLines: string[];
+}
+
+export async function buildPeopleContextSplit(
+  db: D1Database,
+  userId: string,
+  opts?: { maxCorePeople?: number; queryText?: string; maxRelevantPeople?: number },
+): Promise<PeopleContextSplit> {
+  try {
+    const maxCore = Math.min(Math.max(opts?.maxCorePeople ?? 6, 0), 12);
+    const maxRelevant = Math.min(Math.max(opts?.maxRelevantPeople ?? 3, 0), 6);
+    const all = await listPeople(db, userId, 60);
+    if (all.length === 0) return { stableLines: [], relevantLines: [] };
+
+    // Prioritize people with explicit relationships (mom, co-founder, dentist) and higher mention counts
+    // over one-off passively harvested email addresses.
+    const rankedCore = [...all].sort((a, b) => {
+      const aRel = a.relationship ? 1 : 0;
+      const bRel = b.relationship ? 1 : 0;
+      if (aRel !== bRel) return bRel - aRel;
+      if (a.mentionCount !== b.mentionCount) return b.mentionCount - a.mentionCount;
+      return b.lastMentionedAt - a.lastMentionedAt;
+    });
+
+    const core = rankedCore.slice(0, maxCore);
+    const coreIds = new Set(core.map((p) => p.id));
+    const stableLines = core.map(formatPersonLine);
+
+    const relevantLines: string[] = [];
+    const q = opts?.queryText ? normText(opts.queryText) : '';
+    if (q && maxRelevant > 0) {
+      const queryTokens = new Set(q.split(/\s+/).filter((t) => t.length >= 3));
+      const matched: Array<{ person: PersonRecord; score: number }> = [];
+      for (const person of all) {
+        if (coreIds.has(person.id)) continue;
+        const nameN = normText(person.name);
+        const relN = normText(person.relationship);
+        const aliasesN = person.aliases.map(normText);
+        const firstName = nameN.split(' ')[0] ?? '';
+        let score = 0;
+        if (
+          (nameN.length >= 3 && q.includes(nameN)) ||
+          (relN.length >= 3 && q.includes(relN)) ||
+          aliasesN.some((a) => a.length >= 3 && q.includes(a))
+        ) {
+          score = 1.0;
+        } else if (firstName.length >= 3 && queryTokens.has(firstName)) {
+          score = 0.85;
+        }
+        if (score > 0) matched.push({ person, score });
+      }
+      matched.sort((a, b) => b.score - a.score || b.person.mentionCount - a.person.mentionCount);
+      for (const { person } of matched.slice(0, maxRelevant)) {
+        relevantLines.push(formatPersonLine(person));
+      }
+    }
+
+    return { stableLines, relevantLines };
+  } catch {
+    return { stableLines: [], relevantLines: [] };
+  }
+}
+
 export async function buildPeopleContextSection(
   db: D1Database,
   userId: string,
-  maxPeople = 10,
+  maxPeople = 6,
 ): Promise<string> {
-  try {
-    const people = await listPeople(db, userId, maxPeople);
-    if (people.length === 0) return '';
-    const lines = people.map((p) => {
-      const role = p.relationship ? ` (${p.relationship})` : '';
-      const contact = [p.email, p.phone, p.handle].filter(Boolean).join(', ');
-      const aliasStr = p.aliases.length > 0 ? ` [aka ${p.aliases.slice(0, 3).join(', ')}]` : '';
-      return `- ${p.name}${role}${aliasStr}${contact ? `: ${contact}` : ''}${p.notes ? ` — ${p.notes}` : ''}`;
-    });
-    return `People you know:\n${lines.join('\n')}`;
-  } catch {
-    return '';
-  }
+  const { stableLines } = await buildPeopleContextSplit(db, userId, { maxCorePeople: maxPeople });
+  if (stableLines.length === 0) return '';
+  return `People you know:\n${stableLines.join('\n')}`;
 }

@@ -135,6 +135,7 @@ export interface UnifiedChatInputMessage {
   id?: string;
   role: 'user' | 'model';
   text: string;
+  createdAt?: number;
   replyTo?: ReplyTo;
   attachments?: ConversationAttachment[];
 }
@@ -521,6 +522,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       availableInputs.length > 0
         ? `Sealed secure inputs already provided by the user (pass via delegate_task inputNames or resume_task; raw values are never in chat): ${availableInputs.map((i) => i.name).join(', ')}.`
         : '',
+      memorySeed.enabled && memorySeed.stableContext.trim() ? memorySeed.stableContext.trim() : '',
     ],
   });
 
@@ -534,6 +536,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     ],
     semiStaticSections: [
       formatTvDevicesContext({ tvDevices, hasTvControlTool: desktopCanControlTv || hasMcpTvTool }),
+      memorySeed.enabled && memorySeed.stableContext.trim() ? memorySeed.stableContext.trim() : '',
     ],
   });
 
@@ -547,7 +550,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       planAwarenessContext,
       taskSetupContext,
       formatDesktopContextHint(input.desktopContext),
-      memorySeed.enabled && memorySeed.context.trim() ? `Relevant user memory:\n${memorySeed.context.trim()}` : '',
+      memorySeed.enabled && memorySeed.dynamicContext.trim() ? memorySeed.dynamicContext.trim() : '',
       crossChannelContinuity,
       activeWatchesHint,
       recentProactiveHint,
@@ -1600,6 +1603,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       );
     }
     if (cleanReply.trim()) {
+      const replyAt = Date.now();
       const consolidationTurns: SessionTranscriptTurn[] = [
         ...input.messages
           .slice(-24)
@@ -1607,8 +1611,9 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           .map((m) => ({
             source: (m.role === 'model' ? 'model' : 'user') as 'user' | 'model',
             text: m.text.trim(),
+            ...(typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) ? { at: m.createdAt } : {}),
           })),
-        { source: 'model', text: cleanReply.trim() },
+        { source: 'model', text: cleanReply.trim(), at: replyAt },
       ];
       bgTasks.push(
         maybeConsolidateChatTurns({
