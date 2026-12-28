@@ -55,11 +55,20 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   readonly id: string;
   private readonly model: string;
   private readonly apiKey: string;
+  private readonly exaApiKey?: string;
+  private readonly db?: D1Database;
   private readonly userId?: string;
   private readonly fetchImpl?: typeof fetch;
   private usage: LlmUsageMetrics = emptyLlmUsage();
 
-  constructor(opts: { apiKey: string; model?: string; userId?: string; fetchImpl?: typeof fetch }) {
+  constructor(opts: {
+    apiKey: string;
+    exaApiKey?: string;
+    db?: D1Database;
+    model?: string;
+    userId?: string;
+    fetchImpl?: typeof fetch;
+  }) {
     const resolved = resolveEdgeGeminiModel(
       opts.model?.trim() || standardAgentModel(),
       standardAgentModel(),
@@ -67,6 +76,8 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     this.model = resolved.model;
     this.id = `google:${this.model}`;
     this.apiKey = opts.apiKey;
+    this.exaApiKey = opts.exaApiKey;
+    this.db = opts.db;
     this.userId = opts.userId;
     this.fetchImpl = opts.fetchImpl;
   }
@@ -274,6 +285,8 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
       model: LIGHT_UTILITY_MODEL,
       thinkingLevel: 'low',
       fallbackModel: this.model,
+      ...(this.exaApiKey ? { exaApiKey: this.exaApiKey } : {}),
+      ...(this.db ? { db: this.db } : {}),
       ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
     });
   }
@@ -558,9 +571,12 @@ export async function resolveProactiveModelAdapter(
 ): Promise<ProactiveModelAdapter | null> {
   const fetchOpt = opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {};
   const geminiKey = env.GEMINI_API_KEY?.trim() || '';
+  const exaApiKey = env.EXA_API_KEY?.trim() || undefined;
   if (geminiKey) {
     return new GeminiProactiveAdapter({
       apiKey: geminiKey,
+      ...(exaApiKey ? { exaApiKey } : {}),
+      ...(env.DB ? { db: env.DB } : {}),
       model: standardAgentModel(),
       userId,
       ...fetchOpt,

@@ -29,6 +29,13 @@ import {
   type LlmUsageMetrics,
 } from '../telemetry/llm-usage.js';
 import { callOpenAiRound, isOpenAiEdgeModel, withoutOpenAiParts } from '../openai/edge-adapter.js';
+import {
+  GOOGLE_GROUNDING_FREE_MONTHLY_LIMIT,
+  getGoogleGroundingMonthlyUsage,
+  isGoogleQuotaFallbackError,
+  recordGoogleGroundingUsage,
+  runExaAnswerSearch,
+} from './search-quota.js';
 
 /** What a retry falls back to when the full prompt was refused: still Eevee, with none of the tool rules. */
 const MINIMAL_CHAT_INSTRUCTION = `You are Eevee, texting the user 1-on-1. ${EEVEE_CHARACTER} ${EEVEE_TEXTING_RULES} Plain text only.`;
@@ -491,6 +498,7 @@ interface GenerateContentResponse {
       parts?: GeminiContentPart[];
     };
     groundingMetadata?: {
+      webSearchQueries?: string[];
       groundingChunks?: Array<{
         web?: {
           uri?: string;
@@ -1284,6 +1292,9 @@ export async function runEdgeWebSearch(
     timeoutMs?: number;
     bypassCache?: boolean;
     now?: number;
+    exaApiKey?: string;
+    db?: D1Database;
+    googleMonthlyLimit?: number;
   },
 ): Promise<Record<string, unknown>> {
   const cleaned = query.trim();
@@ -1302,18 +1313,65 @@ export async function runEdgeWebSearch(
   const fallbackModel = opts?.fallbackModel ?? standardAgentModel(now);
   const today = new Date(now).toISOString().slice(0, 10);
   const systemInstruction = `Search the web and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Today is ${today}: "last", "latest" and "current" mean as of today. Plain text only.`;
+  const exaApiKey = opts?.exaApiKey?.trim() || '';
+  const monthlyLimit = opts?.googleMonthlyLimit ?? GOOGLE_GROUNDING_FREE_MONTHLY_LIMIT;
+  const timeoutMs = opts?.timeoutMs ?? WEB_SEARCH_TIMEOUT_MS;
+
+  const cacheAndReturn = (payload: Record<string, unknown>, hasSummary: boolean): Record<string, unknown> => {
+    if (!opts?.bypassCache && hasSummary) {
+      if (webSearchCache.size >= MAX_WEB_SEARCH_CACHE_ENTRIES) {
+        const oldest = webSearchCache.keys().next().value;
+        if (oldest !== undefined) webSearchCache.delete(oldest);
+      }
+      webSearchCache.set(cacheKey, {
+        result: payload,
+        expiresAt: now + WEB_SEARCH_CACHE_TTL_MS,
+      });
+    }
+    return payload;
+  };
+
+  const runExa = async (
+    reason: 'monthly_limit_reached' | 'no_gemini_key' | `gemini_${number}`,
+  ): Promise<Record<string, unknown>> => {
+    const exaRes = await runExaAnswerSearch(exaApiKey, cleaned, {
+      systemPrompt: systemInstruction,
+      today,
+      reason,
+      fetchImpl,
+      timeoutMs,
+    });
+    if (!exaRes.ok) return { error: exaRes.error };
+    const summary = typeof exaRes.payload.summary === 'string' ? exaRes.payload.summary : '';
+    return cacheAndReturn(exaRes.payload, Boolean(summary && summary !== 'No results found.'));
+  };
+
+  const trimmedGeminiKey = apiKey.trim();
+  if (!trimmedGeminiKey) {
+    return exaApiKey ? runExa('no_gemini_key') : { error: 'Web search is not configured.' };
+  }
+
+  // Switch directly to Exa once Google's free monthly query allotment is spent (avoids 429 round-trips).
+  if (exaApiKey && opts?.db) {
+    const used = await getGoogleGroundingMonthlyUsage(opts.db, now);
+    if (used >= monthlyLimit) {
+      return runExa('monthly_limit_reached');
+    }
+  }
+
   let activeModel = opts?.model?.trim() || LIGHT_UTILITY_MODEL;
   // Grounded lookup summaries should always stay fast (`low` thinking unless explicitly overridden).
   let activeThinkingLevel: ThinkingLevel | undefined = opts?.thinkingLevel ?? 'low';
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? WEB_SEARCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = Date.now();
+  let fallbackReason: `gemini_${number}` | null = null;
 
   try {
     let res = await callGenerateContent({
       fetchImpl,
-      apiKey,
+      apiKey: trimmedGeminiKey,
       model: activeModel,
       thinkingLevel: activeThinkingLevel,
       systemInstruction,
@@ -1329,7 +1387,7 @@ export async function runEdgeWebSearch(
       activeThinkingLevel = supportsThinkingLevel(activeModel) ? 'low' : undefined;
       res = await callGenerateContent({
         fetchImpl,
-        apiKey,
+        apiKey: trimmedGeminiKey,
         model: activeModel,
         thinkingLevel: activeThinkingLevel,
         systemInstruction,
@@ -1342,54 +1400,62 @@ export async function runEdgeWebSearch(
     }
 
     if (!res.ok) {
-      return { error: `Web search failed (${res.status}): ${res.message}` };
-    }
-
-    if (res.data.usageMetadata) {
-      logLlmUsage({
-        feature: 'web_search',
-        model: activeModel,
-        usage: extractGeminiUsage(res.data.usageMetadata, activeModel),
-        latencyMs: Date.now() - startedAt,
-      });
-    }
-
-    const candidate = res.data.candidates?.[0];
-    const parts = candidate?.content?.parts ?? [];
-    const summary = extractVisibleText(parts);
-    const seenSourceUrls = new Set<string>();
-    const sources: Array<{ title: string; url: string }> = [];
-    for (const chunk of candidate?.groundingMetadata?.groundingChunks ?? []) {
-      const url = typeof chunk?.web?.uri === 'string' ? chunk.web.uri.trim() : '';
-      if (!url || !/^https?:\/\//i.test(url)) continue;
-      const key = url.toLowerCase();
-      if (seenSourceUrls.has(key)) continue;
-      seenSourceUrls.add(key);
-      const title = typeof chunk?.web?.title === 'string' && chunk.web.title.trim() ? chunk.web.title.trim() : url;
-      sources.push({ title, url });
-      if (sources.length >= 8) break;
-    }
-    const payload: Record<string, unknown> = {
-      query: cleaned,
-      // Without this, models doubt anything newer than their training data and search again for older facts.
-      asOf: `${today}, live results. Trust them over what you remember, even when they are newer.`,
-      summary: summary || 'No results found.',
-      ...(sources.length > 0 ? { sources } : {}),
-    };
-    if (!opts?.bypassCache && summary) {
-      if (webSearchCache.size >= MAX_WEB_SEARCH_CACHE_ENTRIES) {
-        const oldest = webSearchCache.keys().next().value;
-        if (oldest !== undefined) webSearchCache.delete(oldest);
+      if (exaApiKey && isGoogleQuotaFallbackError(res.status, res.message)) {
+        fallbackReason = `gemini_${res.status}`;
+      } else {
+        return { error: `Web search failed (${res.status}): ${res.message}` };
       }
-      webSearchCache.set(cacheKey, {
-        result: payload,
-        expiresAt: now + WEB_SEARCH_CACHE_TTL_MS,
-      });
     }
-    return payload;
+
+    if (!fallbackReason && res.ok) {
+      const candidate = res.data.candidates?.[0];
+      const executedQueries = (candidate?.groundingMetadata?.webSearchQueries ?? []).filter(
+        (q): q is string => typeof q === 'string' && q.trim().length > 0,
+      );
+      const googleSearchQueries = Math.max(1, executedQueries.length);
+
+      if (res.data.usageMetadata) {
+        logLlmUsage({
+          feature: 'web_search',
+          model: activeModel,
+          usage: extractGeminiUsage(res.data.usageMetadata, activeModel),
+          latencyMs: Date.now() - startedAt,
+          meta: { provider: 'google', googleSearchQueries },
+        });
+      }
+
+      if (opts?.db) {
+        await recordGoogleGroundingUsage(opts.db, googleSearchQueries, now);
+      }
+
+      const parts = candidate?.content?.parts ?? [];
+      const summary = extractVisibleText(parts);
+      const seenSourceUrls = new Set<string>();
+      const sources: Array<{ title: string; url: string }> = [];
+      for (const chunk of candidate?.groundingMetadata?.groundingChunks ?? []) {
+        const url = typeof chunk?.web?.uri === 'string' ? chunk.web.uri.trim() : '';
+        if (!url || !/^https?:\/\//i.test(url)) continue;
+        const key = url.toLowerCase();
+        if (seenSourceUrls.has(key)) continue;
+        seenSourceUrls.add(key);
+        const title = typeof chunk?.web?.title === 'string' && chunk.web.title.trim() ? chunk.web.title.trim() : url;
+        sources.push({ title, url });
+        if (sources.length >= 8) break;
+      }
+      const payload: Record<string, unknown> = {
+        query: cleaned,
+        // Without this, models doubt anything newer than their training data and search again for older facts.
+        asOf: `${today}, live results. Trust them over what you remember, even when they are newer.`,
+        summary: summary || 'No results found.',
+        ...(sources.length > 0 ? { sources } : {}),
+      };
+      return cacheAndReturn(payload, Boolean(summary));
+    }
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   } finally {
     clearTimeout(timer);
   }
+
+  return runExa(fallbackReason ?? 'gemini_429');
 }
