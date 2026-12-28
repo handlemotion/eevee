@@ -78,18 +78,31 @@ test('the cached prefix ends before the message that carries the clock and uses 
   assert.deepEqual(openai[0]!.prompt_cache_options, { mode: 'explicit' });
 });
 
-test('OpenAI forwards prompt_cache_key and drops breakpoints when cacheControlOff is set', async () => {
+test('OpenAI forwards prompt_cache_key, 12h TTL, maps minimal -> none, and drops breakpoints when cacheControlOff is set', async () => {
   const sent: Item[] = [];
   const makeFetch = (): typeof fetch => async (_url, init) => {
     sent.push(JSON.parse(String(init?.body ?? '{}')) as Item);
-    return Response.json({ status: 'completed', output: [message('ok')] });
+    return Response.json({
+      status: 'completed',
+      output: [message('ok')],
+      usage: {
+        input_tokens: 1000,
+        output_tokens: 50,
+        input_tokens_details: {
+          cached_tokens: 200,
+          cache_write_tokens: 500,
+          cache_write_tokens_details: { ttl_12h_tokens: 500, ttl_30m_tokens: 0 },
+        },
+      },
+    });
   };
-  await runEdgeChatTurn({
+  const r1 = await runEdgeChatTurn({
     apiKey: 'g',
     openaiApiKey: 'o',
     model: STANDARD_CHAT_MODEL,
-    thinkingLevel: 'low',
+    thinkingLevel: 'minimal',
     promptCacheKey: 'user:u1:chat',
+    promptCacheTtl: '12h',
     systemInstruction: 'You are Eevee',
     contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
     functionDeclarations: [],
@@ -102,6 +115,7 @@ test('OpenAI forwards prompt_cache_key and drops breakpoints when cacheControlOf
     model: STANDARD_CHAT_MODEL,
     thinkingLevel: 'low',
     promptCacheKey: 'user:u1:chat',
+    promptCacheTtl: '12h',
     cacheControlOff: true,
     systemInstruction: 'You are Eevee',
     contents: [{ role: 'user', parts: [{ text: 'one-shot' }] }],
@@ -109,10 +123,14 @@ test('OpenAI forwards prompt_cache_key and drops breakpoints when cacheControlOf
     executeTool: async () => ({}),
     fetchImpl: makeFetch(),
   });
-  assert.deepEqual(sent[0]!.prompt_cache_options, { mode: 'explicit' });
+  assert.deepEqual(sent[0]!.prompt_cache_options, { mode: 'explicit', ttl: '12h' });
+  assert.deepEqual(sent[0]!.reasoning, { effort: 'none' });
   assert.equal(sent[0]!.prompt_cache_key, 'user:u1:chat');
   assert.deepEqual(sent[0]!.text, { verbosity: 'low' });
   assert.equal(sent[0]!.input[0].content[0].prompt_cache_breakpoint?.mode, 'explicit');
+  const price = getModelPricing(STANDARD_CHAT_MODEL);
+  const expected12h = (300 * price.inputUsd + 200 * price.cachedInputUsd + 500 * price.cacheWrite12hUsd! + 50 * price.outputUsd) / 1_000_000;
+  assert.ok(Math.abs(r1.usage!.estimatedCostUsd - expected12h) < 1e-6);
 
   assert.deepEqual(sent[1]!.prompt_cache_options, { mode: 'explicit' });
   assert.equal(sent[1]!.prompt_cache_key, undefined);

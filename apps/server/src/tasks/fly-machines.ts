@@ -15,7 +15,8 @@ import type { Env } from '../env.js';
 
 const DEFAULT_FLY_API_BASE = 'https://api.machines.dev/v1';
 const DEFAULT_FLY_REGION = 'iad';
-const DEFAULT_VOLUME_SIZE_GB = 10;
+/** Right-sized per-user `/data` volume (Chrome/CLIs live on rootfs; halves idle storage from ~$1.50 to ~$0.75/mo). */
+const DEFAULT_VOLUME_SIZE_GB = 5;
 const PROVISION_LOCK_TTL_MS = 2 * 60_000;
 
 export function cloudWorkerDeviceId(userId: string): string {

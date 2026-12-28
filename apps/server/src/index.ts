@@ -3850,16 +3850,25 @@ app.post('/v1/agent/generate', async (c) => {
   let parsed: Record<string, unknown> | null = null;
 
   if (openAiKey) {
+    const requestedThinking = (
+      body.generationConfig as { thinkingConfig?: { thinkingLevel?: unknown } } | undefined
+    )?.thinkingConfig?.thinkingLevel;
+    const cuaThinkingLevel: 'minimal' | 'low' | 'medium' | 'high' =
+      requestedThinking === 'minimal' ||
+      requestedThinking === 'low' ||
+      requestedThinking === 'medium' ||
+      requestedThinking === 'high'
+        ? requestedThinking
+        : 'medium';
+    const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
     const oaiRes = await callOpenAiRound({
       openaiApiKey: openAiKey,
       model: STANDARD_CHAT_MODEL,
-      thinkingLevel: 'medium',
+      thinkingLevel: cuaThinkingLevel,
       systemInstruction: extractSystemText(body.systemInstruction),
       contents: body.contents as GeminiContent[],
-      ...(Array.isArray(body.tools) && body.tools.length > 0
-        ? { tools: body.tools as Array<Record<string, unknown>> }
-        : {}),
-      promptCacheKey: `user:${user.id}:cua`,
+      ...(hasTools ? { tools: body.tools as Array<Record<string, unknown>> } : { cacheControlOff: true }),
+      ...(hasTools ? { promptCacheKey: `user:${user.id}:cua` } : {}),
       signal: AbortSignal.timeout(45_000),
     });
     if (oaiRes.ok) {

@@ -248,7 +248,8 @@ export async function routeChatTurnWithDecision(input: {
     return {
       tier: 'simple',
       model: input.openai ? LIGHT_CHAT_MODEL : LIGHT_UTILITY_MODEL,
-      thinkingLevel: 'low',
+      // Maps to `reasoning.effort: 'none'` on OpenAI `gpt-6-luna` (32/32 on model-eval) and `'minimal'` on Flash-Lite.
+      thinkingLevel: 'minimal',
       source: 'decision_model',
       confidence: decision?.answers.tier?.confidence,
       probabilities: decision?.answers.tier?.probabilities,
