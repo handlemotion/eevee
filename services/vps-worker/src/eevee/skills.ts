@@ -121,31 +121,14 @@ export interface EeveeSystemPromptInput {
 }
 
 /**
- * Builds the cache-stable system prompt for Eevee's native task engine.
- * Kept intentionally lean so prompt caching stays hot across every step.
+ * Builds the 100% static, cross-task & resume-stable system prompt for Eevee's hosted task engine.
+ * Contains ZERO per-user, per-task, or per-resume variables so OpenAI/Gemini KV caches stay hot
+ * across every step, task resume (even when new `inputNames` arrive), and across tasks.
  */
-export function buildEeveeSystemPrompt(input: EeveeSystemPromptInput): string {
+export function buildEeveeStaticSystemPrompt(): string {
   const skillCatalog = BUILTIN_SKILL_NAMES.map(
     (name) => `- \`${name}\`: ${BUILTIN_SKILLS[name].summary}`,
   ).join('\n');
-
-  const preloaded = input.initialSkills
-    .map((name) => BUILTIN_SKILLS[name]?.body)
-    .filter(Boolean)
-    .join('\n\n');
-
-  const vaultLines: string[] = [];
-  if (Array.isArray(input.vaultItems) && input.vaultItems.length > 0) {
-    vaultLines.push('Available Vault items (use blind `{{secret:REF}}` placeholders—never ask to print raw values):');
-    for (const item of input.vaultItems) {
-      const refs = Array.isArray(item.refs) ? item.refs.map((r) => `{{secret:${r}}}`).join(', ') : '';
-      const extra = [item.kind, item.cardLast4 ? `ending ${item.cardLast4}` : '', item.serviceUrl].filter(Boolean).join(', ');
-      vaultLines.push(`- ${item.label || item.name || 'item'}${extra ? ` (${extra})` : ''}${refs ? `: ${refs}` : ''}`);
-    }
-  }
-  if (Array.isArray(input.inputNames) && input.inputNames.length > 0) {
-    vaultLines.push(`Task secure inputs already provided: ${input.inputNames.map((n) => `{{secret:${n}}}`).join(', ')}`);
-  }
 
   return [
     "You are Eevee's autonomous task engine running on the user's persistent Linux machine (`DISPLAY=:99`, Chrome CDP on `http://127.0.0.1:9222`, workspace `/data/workspace`, `git`, `gh`, `op`, `rg`, `uv`, `sqlite3`, `node`/`pnpm`).",
@@ -157,17 +140,55 @@ export function buildEeveeSystemPrompt(input: EeveeSystemPromptInput): string {
     '4. Never ask the user to run commands or check websites themselves—do the work directly here.',
     '5. Do not save your findings as a doc/report artifact unless the user explicitly asked for a document. Only save/send real deliverables (screenshots, downloaded tickets/PDFs, requested files).',
     '6. End with a clear, concise Markdown final answer summarizing the verified outcome (including direct URLs, exact totals, or confirmation numbers when relevant).',
-    input.accountEmail ? `7. The user's own email is ${input.accountEmail}. Use it for receipts and contact fields without asking.` : '',
     '',
-    vaultLines.length > 0 ? vaultLines.join('\n') : '',
-    '',
-    'Available built-in skills (call `load_skill` if you need one not already loaded below):',
+    'Available built-in skills (call `load_skill` if you need one not already provided in the task context):',
     skillCatalog,
-    '',
-    preloaded ? `Loaded skills for this task:\n\n${preloaded}` : '',
-  ]
-    .filter((line) => line !== undefined)
-    .join('\n')
+  ].join('\n');
+}
+
+/**
+ * Builds the task-specific context block (account email, Vault refs, secure input refs, and
+ * preloaded skill playbooks) placed in the initial user turn so the system prompt stays 100% static.
+ */
+export function buildEeveeTaskContextBlock(input: EeveeSystemPromptInput): string {
+  const lines: string[] = [];
+
+  if (input.accountEmail) {
+    lines.push(`User email (use for receipts and contact fields without asking): ${input.accountEmail}`);
+  }
+
+  if (Array.isArray(input.vaultItems) && input.vaultItems.length > 0) {
+    lines.push('Available Vault items (use blind `{{secret:REF}}` placeholders—never ask to print raw values):');
+    for (const item of input.vaultItems) {
+      const refs = Array.isArray(item.refs) ? item.refs.map((r) => `{{secret:${r}}}`).join(', ') : '';
+      const extra = [item.kind, item.cardLast4 ? `ending ${item.cardLast4}` : '', item.serviceUrl].filter(Boolean).join(', ');
+      lines.push(`- ${item.label || item.name || 'item'}${extra ? ` (${extra})` : ''}${refs ? `: ${refs}` : ''}`);
+    }
+  }
+
+  if (Array.isArray(input.inputNames) && input.inputNames.length > 0) {
+    lines.push(`Task secure inputs already provided: ${input.inputNames.map((n) => `{{secret:${n}}}`).join(', ')}`);
+  }
+
+  const preloaded = input.initialSkills
+    .map((name) => BUILTIN_SKILLS[name]?.body)
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (preloaded) {
+    lines.push(`Loaded skills for this task:\n\n${preloaded}`);
+  }
+
+  return lines.join('\n\n').trim();
+}
+
+/**
+ * Builds the combined system prompt (static rules + task context) for tests and single-string callers.
+ */
+export function buildEeveeSystemPrompt(input: EeveeSystemPromptInput): string {
+  return [buildEeveeStaticSystemPrompt(), buildEeveeTaskContextBlock(input)]
+    .filter(Boolean)
+    .join('\n\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

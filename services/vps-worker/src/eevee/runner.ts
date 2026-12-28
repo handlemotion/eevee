@@ -36,7 +36,8 @@ import {
 import type { VpsWorkerConfig } from '../config.js';
 import type { ClaimedCloudTask, ExecuteTaskCallbacks, TaskExecutionResult } from '../executor.js';
 import {
-  compactMessagesForStep,
+  chooseOpenAiReasoningEffort,
+  detectActiveCaptchaChallenge,
   DoomLoopDetector,
   EpochContextCompactor,
   shouldEscalateStep,
@@ -44,7 +45,8 @@ import {
 } from './compaction.js';
 import { EeveeSecretGuard } from './secrets.js';
 import {
-  buildEeveeSystemPrompt,
+  buildEeveeStaticSystemPrompt,
+  buildEeveeTaskContextBlock,
   selectInitialSkills,
   type BuiltinSkillName,
 } from './skills.js';
@@ -61,6 +63,7 @@ export interface EeveePersistedState {
   sessionId: string;
   messages: ModelMessage[];
   loadedSkills: BuiltinSkillName[];
+  inputNames?: string[];
   todos: EeveeTodoItem[];
   totalSteps: number;
   usage: {
@@ -110,6 +113,7 @@ function loadPersistedState(statePath: string): EeveePersistedState | null {
         sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : `eevee-${randomUUID()}`,
         messages: parsed.messages as ModelMessage[],
         loadedSkills: Array.isArray(parsed.loadedSkills) ? (parsed.loadedSkills as BuiltinSkillName[]) : [],
+        inputNames: Array.isArray(parsed.inputNames) ? (parsed.inputNames as string[]) : [],
         todos: Array.isArray(parsed.todos) ? (parsed.todos as EeveeTodoItem[]) : [],
         totalSteps: typeof parsed.totalSteps === 'number' ? parsed.totalSteps : 0,
         usage: {
@@ -132,16 +136,26 @@ function savePersistedStateAtomic(statePath: string, state: EeveePersistedState)
   renameSync(tmp, statePath);
 }
 
-function buildUserTurnMessage(claimed: ClaimedCloudTask, isResume: boolean): string {
+function buildUserTurnMessage(
+  claimed: ClaimedCloudTask,
+  isResume: boolean,
+  opts: { taskContextBlock?: string; newInputNames?: string[] } = {},
+): string {
   if (!isResume) {
-    return claimed.task.description.trim();
+    const desc = claimed.task.description.trim();
+    return opts.taskContextBlock ? `${opts.taskContextBlock}\n\n---\nTask:\n${desc}` : desc;
   }
+  const newInputsLine =
+    opts.newInputNames && opts.newInputNames.length > 0
+      ? `Newly provided secure inputs: ${opts.newInputNames.map((n) => `{{secret:${n}}}`).join(', ')}`
+      : '';
   const r = claimed.eeveeResume;
   if (r?.wasPaused) {
     return [
       '[Resuming paused task on Eevee’s Machine]',
       `Previous pause reason: ${r.pauseMessage || 'paused'}`,
       r.checkpoint ? `Saved checkpoint: ${r.checkpoint}` : '',
+      newInputsLine,
       `User update: ${r.userMessage || 'Done — please continue from where you paused.'}`,
       'Continue directly from where you stopped without repeating finished work (Chrome on DISPLAY=:99 may still be open on the same page).',
     ]
@@ -151,6 +165,7 @@ function buildUserTurnMessage(claimed: ClaimedCloudTask, isResume: boolean): str
   return [
     '[Continuing this task on Eevee’s Machine — same session & browser]',
     r?.checkpoint ? `Previous state: ${r.checkpoint}` : '',
+    newInputsLine,
     `User follow-up: ${r?.userMessage || claimed.task.description.trim()}`,
     'Check the open Chrome window on DISPLAY=:99 first and continue directly without starting over.',
   ]
@@ -415,12 +430,8 @@ export async function runEeveeTask(
   const allToolNames = Object.keys(allTools).sort();
   const nonSearchToolNames = hasToolSearch ? allToolNames.filter((n) => n !== 'tool_search') : allToolNames;
 
-  const systemPromptText = buildEeveeSystemPrompt({
-    accountEmail: claimed.accountEmail ?? null,
-    vaultItems: Array.isArray(claimed.vaultItems) ? (claimed.vaultItems as Array<Record<string, unknown>>) : [],
-    inputNames: claimed.inputNames ?? [],
-    initialSkills: [...loadedSkills],
-  });
+  // 100% static system prompt stays byte-identical across tasks & resumes so OpenAI/Gemini KV caches never break.
+  const systemPromptText = buildEeveeStaticSystemPrompt();
 
   // Explicit OpenAI prompt cache breakpoint on the static system prompt caches instructions + tools at 95% off.
   const systemMessage: SystemModelMessage = {
@@ -433,9 +444,21 @@ export async function runEeveeTask(
     },
   };
 
+  const currentInputNames = claimed.inputNames ?? [];
+  const priorInputNameSet = new Set(priorState?.inputNames ?? []);
+  const newInputNames = currentInputNames.filter((n) => !priorInputNameSet.has(n));
+  const taskContextBlock = isResume
+    ? ''
+    : buildEeveeTaskContextBlock({
+        accountEmail: claimed.accountEmail ?? null,
+        vaultItems: Array.isArray(claimed.vaultItems) ? (claimed.vaultItems as Array<Record<string, unknown>>) : [],
+        inputNames: currentInputNames,
+        initialSkills: [...loadedSkills],
+      });
+
   const initialMessages: ModelMessage[] = [
     ...(isResume && priorState ? priorState.messages : []),
-    { role: 'user', content: buildUserTurnMessage(claimed, isResume) },
+    { role: 'user', content: buildUserTurnMessage(claimed, isResume, { taskContextBlock, newInputNames }) },
   ];
 
   const epochCompactor = new EpochContextCompactor({ keepRecentToolMessages: 2 });
@@ -450,6 +473,7 @@ export async function runEeveeTask(
   let lastStepUsedComputerVision = false;
   let lastStepMentionedCaptcha = false;
   let lastLoopCheck = { stuck: false, count: 0 as number, repeatedCall: undefined as string | undefined };
+  let lastEpochMessages: ModelMessage[] = [...initialMessages];
   let latestMessages: ModelMessage[] = [...initialMessages];
 
   try {
@@ -467,6 +491,7 @@ export async function runEeveeTask(
       ],
       prepareStep: ({ stepNumber, messages }) => {
         const { messages: epochMessages, compactedThisStep } = epochCompactor.prepare(messages);
+        lastEpochMessages = epochMessages;
         if (compactedThisStep) {
           appendStderr(`[eevee] step ${stepNumber + 1}: epoch compaction #${epochCompactor.compactions}`);
         }
@@ -531,11 +556,16 @@ export async function runEeveeTask(
 
         let stepProviderOptions: Parameters<typeof generateText>[0]['providerOptions'];
         if (stepIsOpenAi) {
+          const reasoningEffort = chooseOpenAiReasoningEffort({
+            isFinalStep,
+            consecutiveToolErrors,
+            doomLoopCount: lastLoopCheck.count,
+          });
           stepProviderOptions = {
             openai: {
               promptCacheKey,
               promptCacheOptions: { mode: 'explicit' },
-              reasoningEffort: 'low',
+              reasoningEffort,
               reasoningSummary: null,
               textVerbosity: 'low',
               parallelToolCalls: true,
@@ -581,7 +611,7 @@ export async function runEeveeTask(
         }
         let stepHadError = false;
         let stepUsedComputer = false;
-        let stepCaptchaHint = /captcha|recaptcha|turnstile|hcaptcha|verify you are human/i.test(step.text || '');
+        const stepToolOutputTexts: string[] = [];
 
         const stepToolCallsForLoop: Array<{ toolName: string; input: unknown }> = [];
         for (const tc of step.toolCalls ?? []) {
@@ -609,10 +639,10 @@ export async function runEeveeTask(
             stepHadError = true;
           }
           const outText = typeof tr.output === 'string' ? tr.output : JSON.stringify(tr.output ?? '');
-          if (/captcha|recaptcha|turnstile|hcaptcha/i.test(outText)) {
-            stepCaptchaHint = true;
-          }
+          stepToolOutputTexts.push(outText);
         }
+
+        const stepCaptchaHint = detectActiveCaptchaChallenge(step.text || '', stepToolOutputTexts);
 
         const loopRes = doomLoopDetector.recordStep(stepToolCallsForLoop);
         lastLoopCheck = {
@@ -626,16 +656,20 @@ export async function runEeveeTask(
         lastStepMentionedCaptcha = stepCaptchaHint;
 
         if (Array.isArray(step.response?.messages) && step.response.messages.length > 0) {
-          latestMessages = [...latestMessages, ...(step.response.messages as ModelMessage[])];
+          latestMessages = [...lastEpochMessages, ...(step.response.messages as ModelMessage[])];
+          lastEpochMessages = latestMessages;
         }
 
         // Durable step checkpoint on persistent Fly volume.
+        // Persist the exact live epoch-compacted message prefix (without retroactive re-compaction)
+        // so resuming a paused task within OpenAI's 30m cache TTL hits ~90% KV cache immediately.
         try {
           savePersistedStateAtomic(statePath, {
             version: 1,
             sessionId,
-            messages: compactMessagesForStep(latestMessages, { keepRecentToolMessages: 4 }),
+            messages: latestMessages,
             loadedSkills: [...loadedSkills],
+            inputNames: [...new Set([...(priorState?.inputNames ?? []), ...currentInputNames])],
             todos: [...todos],
             totalSteps,
             usage: {

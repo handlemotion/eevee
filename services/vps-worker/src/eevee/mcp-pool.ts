@@ -33,6 +33,7 @@ const MAX_IDLE_PER_KEY = 2;
 
 export class WarmMcpPool {
   private readonly idleByKey = new Map<string, PooledMcpEntry[]>();
+  private readonly inflightPrewarm = new Map<string, Promise<PooledMcpEntry | null>>();
   private readonly idleTtlMs: number;
 
   constructor(opts: { idleTtlMs?: number } = {}) {
@@ -46,8 +47,47 @@ export class WarmMcpPool {
   }
 
   /**
-   * Acquires an idle warm MCP client for `key`, or invokes `factory()` to connect a new one.
-   * Caller must invoke `lease.release(healthy)` when the task finishes.
+   * Starts warming a local stdio MCP server in the background (e.g. during worker boot).
+   * If a task calls `acquire()` for the same key while warming is in flight, it awaits
+   * the same spawn instead of starting a duplicate process.
+   */
+  prewarm(
+    key: string,
+    factory: () => Promise<{ client: MCPClient; tools: ToolSet }>,
+  ): Promise<void> {
+    if ((this.idleByKey.get(key)?.length ?? 0) > 0 || this.inflightPrewarm.has(key)) {
+      return Promise.resolve();
+    }
+    const p = factory()
+      .then((created): PooledMcpEntry => ({
+        key,
+        client: created.client,
+        tools: created.tools,
+        healthy: true,
+        lastUsedAt: Date.now(),
+      }))
+      .catch(() => null);
+    this.inflightPrewarm.set(key, p);
+    return p.then((entry) => {
+      // Only park in idle pool if nobody claimed it directly from `inflightPrewarm`.
+      if (this.inflightPrewarm.get(key) === p) {
+        this.inflightPrewarm.delete(key);
+        if (entry) {
+          const bucket = this.idleByKey.get(key) ?? [];
+          if (bucket.length < MAX_IDLE_PER_KEY) {
+            bucket.push(entry);
+            this.idleByKey.set(key, bucket);
+          } else {
+            void entry.client.close().catch(() => {});
+          }
+        }
+      }
+    });
+  }
+
+  /**
+   * Acquires an idle warm MCP client for `key`, or awaits an in-flight prewarm, or invokes
+   * `factory()` to connect a new one. Caller must invoke `lease.release(healthy)` when done.
    */
   async acquire(
     key: string,
@@ -64,6 +104,15 @@ export class WarmMcpPool {
         await candidate.client.close().catch(() => {});
       }
       if (bucket.length === 0) this.idleByKey.delete(key);
+    }
+
+    const inflight = this.inflightPrewarm.get(key);
+    if (inflight) {
+      this.inflightPrewarm.delete(key);
+      const warmed = await inflight;
+      if (warmed && warmed.healthy) {
+        return this.wrapLease(warmed);
+      }
     }
 
     const created = await factory();

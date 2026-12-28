@@ -313,9 +313,12 @@ test('handleTaskGoogleProxy allowlists Gemini models and meters usage cleanly', 
 test('handleTaskOpenAiProxy injects cache defaults, runs metering off critical path via scheduleBackground, and enforces budget across rapid steps', async () => {
   const db = createInMemoryBillingDb();
   let subQueries = 0;
+  let usageSumQueries = 0;
   const origPrepare = db.prepare.bind(db);
   db.prepare = ((sql: string) => {
-    if (sql.toLowerCase().includes('from billing_subscriptions')) subQueries += 1;
+    const lower = sql.toLowerCase();
+    if (lower.includes('from billing_subscriptions')) subQueries += 1;
+    if (lower.includes('idempotency_key like')) usageSumQueries += 1;
     return origPrepare(sql);
   }) as typeof db.prepare;
 
@@ -364,10 +367,13 @@ test('handleTaskOpenAiProxy injects cache defaults, runs metering off critical p
   assert.equal(forwardedBody.prompt_cache_key, 'eevee:task:task-fast-bg');
   assert.ok(bgPromises.length >= 1, 'expected metering to be scheduled via waitUntil');
   const subQueriesAfterStep1 = subQueries;
+  const usageSumQueriesAfterStep1 = usageSumQueries;
   assert.ok(subQueriesAfterStep1 >= 1);
+  assert.ok(usageSumQueriesAfterStep1 >= 1);
 
   // Step 2 arrives immediately before awaiting bgPromises:
-  // - Hot entitlement cache skips redundant billing_subscriptions query (count stays unchanged).
+  // - Hot entitlement cache skips redundant billing_subscriptions query.
+  // - In-isolate task spend cache skips redundant usage_events LIKE query (0 D1 pre-call queries!).
   // - Synchronous in-isolate task spend tracker immediately catches the $0.10 cap breach!
   const res2 = await handleTaskOpenAiProxy(
     env,
@@ -381,6 +387,7 @@ test('handleTaskOpenAiProxy injects cache defaults, runs metering off critical p
   );
   assert.equal(res2.status, 402);
   assert.equal(subQueries, subQueriesAfterStep1, 'entitlement hot cache should skip redundant D1 billing query');
+  assert.equal(usageSumQueries, usageSumQueriesAfterStep1, 'in-isolate task spend cache should skip per-step D1 LIKE query');
   const err2 = (await res2.json()) as { error?: { code?: string } };
   assert.equal(err2.error?.code, 'task_budget_exceeded');
 

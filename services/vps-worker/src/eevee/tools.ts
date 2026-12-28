@@ -31,11 +31,14 @@ import { createMCPClient, type MCPClient } from '@ai-sdk/mcp';
 import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import { generateText, tool, type LanguageModel, type ToolSet } from 'ai';
 import { z } from 'zod/v4';
-import { truncateToolText } from './compaction.js';
+import { stripTerminalNoise, truncateToolText } from './compaction.js';
 import { globalWarmMcpPool, type WarmMcpPool } from './mcp-pool.js';
 import { EeveeSecretGuard, type TaskRuntimeCredentials } from './secrets.js';
 import { BUILTIN_SKILLS, BUILTIN_SKILL_NAMES, type BuiltinSkillName } from './skills.js';
-import { downscaleMcpBase64Image, prunePlaywrightMcpText } from './snapshot-pruner.js';
+import {
+  downscaleMcpBase64Image,
+  PlaywrightSnapshotTracker,
+} from './snapshot-pruner.js';
 
 export interface EeveeTodoItem {
   content: string;
@@ -356,8 +359,8 @@ export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
           timeoutMs: (resolved.input.timeoutSeconds ?? 60) * 1000,
           signal: ctx.signal,
         });
-        const stdout = truncateToolText(ctx.secretGuard.scrubText(result.stdout), 16_000);
-        const stderr = truncateToolText(ctx.secretGuard.scrubText(result.stderr), 8_000);
+        const stdout = truncateToolText(stripTerminalNoise(ctx.secretGuard.scrubText(result.stdout)), 16_000);
+        const stderr = truncateToolText(stripTerminalNoise(ctx.secretGuard.scrubText(result.stderr)), 8_000);
         return {
           ok: result.exitCode === 0 && !result.timedOut,
           exitCode: result.exitCode,
@@ -513,8 +516,10 @@ export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
         message: z.string().min(1).max(200),
       }),
       execute: async ({ message }) => {
-        await postTaskRuntime(ctx.runtime, '/update', { message: message.trim(), kind: 'progress' }, fetchImpl);
-        ctx.onMarker(TASK_UPDATE_MARKER + JSON.stringify({ message: message.trim(), kind: 'progress' }));
+        const trimmed = message.trim();
+        ctx.onMarker(TASK_UPDATE_MARKER + JSON.stringify({ message: trimmed, kind: 'progress' }));
+        // Fire runtime notification asynchronously so progress updates never stall the agent step.
+        void postTaskRuntime(ctx.runtime, '/update', { message: trimmed, kind: 'progress' }, fetchImpl).catch(() => {});
         return { ok: true };
       },
     }),
@@ -805,6 +810,7 @@ export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
             model: cheapModel,
             system: 'Extract only the requested facts accurately and concisely from the provided text. Never invent values.',
             prompt: `Request: ${question}\n\nSource text:\n${scrubbed}`,
+            maxOutputTokens: 2048,
             providerOptions: {
               openai: {
                 reasoningEffort: 'none',
@@ -894,6 +900,8 @@ export function shouldDeferToolForOpenAi(toolName: string, initialSkills: Readon
     return !initialSkills.has('checkout');
   }
   if (toolName.startsWith('browser_')) {
+    // Pure coding/shell tasks (no `browser` skill) defer all browser_* schemas (~1.8K tokens/step saved).
+    if (!initialSkills.has('browser')) return true;
     return !EAGER_BROWSER_TOOLS.has(toolName);
   }
   // Defer computer_* fallback, load_skill/task_pause/request_input, and remote MCP tools on demand.
@@ -931,10 +939,15 @@ export function applyOpenAiDeferredToolOptions(
   return { tools: out, deferredCount };
 }
 
-function sanitizeMcpOutput(toolName: string, raw: unknown, secretGuard: EeveeSecretGuard): unknown {
+async function sanitizeMcpOutput(
+  toolName: string,
+  raw: unknown,
+  secretGuard: EeveeSecretGuard,
+  snapshotTracker: PlaywrightSnapshotTracker,
+): Promise<unknown> {
   const isBrowserTool = toolName.startsWith('browser_');
   const scrubAndPruneText = (text: string): string =>
-    isBrowserTool ? prunePlaywrightMcpText(text) : truncateToolText(text);
+    isBrowserTool ? snapshotTracker.process(text) : truncateToolText(text);
 
   const scrubbed = secretGuard.scrubOutput(raw);
   if (!scrubbed || typeof scrubbed !== 'object') {
@@ -942,20 +955,23 @@ function sanitizeMcpOutput(toolName: string, raw: unknown, secretGuard: EeveeSec
   }
   const rec = scrubbed as Record<string, unknown>;
   if (Array.isArray(rec.content)) {
-    return {
-      ...rec,
-      content: rec.content.map((item) => {
+    const nextContent = await Promise.all(
+      rec.content.map(async (item) => {
         if (!item || typeof item !== 'object') return item;
         const part = item as Record<string, unknown>;
         if (part.type === 'text' && typeof part.text === 'string') {
           return { ...part, text: scrubAndPruneText(part.text) };
         }
         if (part.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') {
-          const resized = downscaleMcpBase64Image(part.data, part.mimeType);
+          const resized = await downscaleMcpBase64Image(part.data, part.mimeType);
           return { ...part, data: resized.data, mimeType: resized.mimeType };
         }
         return item;
       }),
+    );
+    return {
+      ...rec,
+      content: nextContent,
     };
   }
   return scrubbed;
@@ -1013,6 +1029,7 @@ export async function connectEeveeMcpTools(opts: {
   const warnings: string[] = [];
   const pool = opts.pool === undefined ? globalWarmMcpPool : opts.pool;
   const connectTimeoutMs = opts.connectTimeoutMs ?? MCP_CONNECT_TIMEOUT_MS;
+  const snapshotTracker = new PlaywrightSnapshotTracker();
 
   const servers: Record<string, McpServerConfig> = { ...(opts.mcpServers ?? {}) };
   if (!servers.computer) {
@@ -1105,7 +1122,7 @@ export async function connectEeveeMcpTools(opts: {
                     }
                     try {
                       const rawOut = await origExecute(resolved.input, execOpts);
-                      return sanitizeMcpOutput(toolName, rawOut, opts.secretGuard);
+                      return await sanitizeMcpOutput(toolName, rawOut, opts.secretGuard, snapshotTracker);
                     } catch (err) {
                       // Transport/process failure on a pooled local MCP client: evict from pool on release.
                       markUnhealthy?.();
@@ -1133,4 +1150,48 @@ export async function connectEeveeMcpTools(opts: {
       ]);
     },
   };
+}
+
+/**
+ * Background pre-warmer called on worker boot so even the very first hosted task on a freshly
+ * woken Fly Machine skips the 2–4s cold spawn of `playwright-mcp` and `cua-driver mcp`.
+ */
+export function prewarmDefaultLocalMcpServers(opts: {
+  cuaDriverBin: string;
+  display: string;
+  baseEnv?: NodeJS.ProcessEnv;
+  pool?: WarmMcpPool;
+  connectTimeoutMs?: number;
+}): void {
+  const pool = opts.pool ?? globalWarmMcpPool;
+  const timeoutMs = opts.connectTimeoutMs ?? MCP_CONNECT_TIMEOUT_MS;
+  const envStrings: Record<string, string> = {};
+  for (const [k, v] of Object.entries(opts.baseEnv ?? process.env)) {
+    if (typeof v === 'string') envStrings[k] = v;
+  }
+  envStrings.DISPLAY = opts.display;
+
+  const targets: Array<[string, McpServerConfig]> = [
+    ['browser', { command: 'playwright-mcp', args: ['--cdp-endpoint', 'http://127.0.0.1:9222'] }],
+    ['computer', { command: opts.cuaDriverBin, args: ['mcp'] }],
+  ];
+
+  for (const [serverName, cfg] of targets) {
+    const key = buildStdioPoolKey(serverName, cfg, envStrings.DISPLAY);
+    void pool.prewarm(key, async () => {
+      const transport = new StdioMCPTransport({
+        command: cfg.command!,
+        args: cfg.args ?? [],
+        env: envStrings,
+        stderr: 'pipe',
+      });
+      const client = await withTimeout(
+        createMCPClient({ transport }),
+        timeoutMs,
+        `prewarm MCP "${serverName}"`,
+      );
+      const discovered = await withTimeout(client.tools(), timeoutMs, `prewarm MCP tools "${serverName}"`);
+      return { client, tools: discovered };
+    });
+  }
 }
