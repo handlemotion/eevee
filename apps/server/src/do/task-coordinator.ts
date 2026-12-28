@@ -27,6 +27,7 @@ import { resolveProactiveModelAdapter } from '../proactive/model.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { sendPush } from '../push/apns.js';
 import { encodeBytesToBase64 } from '../tasks/artifacts.js';
+import { resolveHostedTaskDefaultModel } from '../tasks/llm-proxy.js';
 import {
   CLOUD_WORKER_CAPABILITY,
   parseCapabilitiesList,
@@ -357,11 +358,13 @@ export class TaskCoordinator extends DurableObject<Env> {
 
     const effectiveModel =
       model ||
-      (runner === 'claude'
-        ? accountSettings.claudeModel || this.env.CLAUDE_MODEL?.trim() || null
-        : runner === 'codex'
-          ? accountSettings.codexModel || this.env.CODEX_MODEL?.trim() || null
-          : accountSettings.agyModel || this.env.AGY_MODEL?.trim() || null);
+      (runner === 'eevee'
+        ? resolveHostedTaskDefaultModel(this.env, accountSettings.eeveeModel)
+        : runner === 'claude'
+          ? accountSettings.claudeModel || this.env.CLAUDE_MODEL?.trim() || null
+          : runner === 'codex'
+            ? accountSettings.codexModel || this.env.CODEX_MODEL?.trim() || null
+            : accountSettings.agyModel || this.env.AGY_MODEL?.trim() || null);
 
     await this.env.DB.prepare(
       "update tasks set status = 'queued', computer_id = ?, runner = ?, model = ?, updated_at = ? where id = ?",

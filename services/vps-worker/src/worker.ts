@@ -16,6 +16,7 @@ import { WebRtcScreenManager } from './webrtc-bridge.js';
 
 export const VPS_WORKER_CAPABILITIES = [
   'cloud-worker',
+  'eevee',
   'claude',
   'codex',
   'agy',

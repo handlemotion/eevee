@@ -45,10 +45,15 @@ export const EEVEE_PLAN = {
     dictationPerMinute: 3,
     /** Credits per active minute of per-user Fly Machine cloud task execution (~83 hrs/mo capacity). */
     flyMachinePerMinute: 2,
+    /** Credits per $1 USD of hosted task LLM API spend (~$12.50 cap on 10,000 credits). */
+    taskCreditsPerUsd: 800,
     /** Credits per LLM-powered proactive background check (zero-LLM reminders cost 0). */
     proactiveCheckCredits: 2,
   },
 } as const;
+
+/** Default per-task USD spend ceiling for Eevee's hosted task engine. */
+export const DEFAULT_HOSTED_TASK_MAX_USD = 1.5;
 
 export type SubscriptionStatus =
   | 'none'
@@ -159,6 +164,12 @@ export function computeVoiceCredits(provider: 'gemini' | 'openai', minutes: numb
 export function computeFlyTaskCredits(durationMs: number): number {
   const minutes = Math.max(1, Math.ceil(Math.max(0, durationMs) / 60_000));
   return minutes * EEVEE_PLAN.rates.flyMachinePerMinute;
+}
+
+/** Computes credit cost for hosted task LLM spend in USD (minimum 1 credit when costUsd > 0). */
+export function computeTaskLlmCredits(costUsd: number): number {
+  if (!Number.isFinite(costUsd) || costUsd <= 0) return 0;
+  return Math.max(1, Math.ceil(costUsd * EEVEE_PLAN.rates.taskCreditsPerUsd));
 }
 
 /** Computes credit cost for a dictation session (minimum 1 credit, billed per started minute). */

@@ -49,6 +49,8 @@ export interface Env {
   CODEX_MODEL?: string;
   CLAUDE_MODEL?: string;
   AGY_MODEL?: string;
+  EEVEE_TASK_MODEL?: string;
+  EEVEE_TASK_MAX_USD?: string;
   MEMORY_MODEL?: string;
   OPENAI_OAUTH_CLIENT_ID?: string;
   OPENAI_OAUTH_CLIENT_SECRET?: string;

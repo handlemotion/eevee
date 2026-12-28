@@ -11,6 +11,7 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { VpsWorkerConfig } from './config.js';
+import { runEeveeTask } from './eevee/runner.js';
 import {
   buildClaudeHookSettingsJson,
   CLAUDE_SECRET_HOOK_SCRIPT,
@@ -24,7 +25,7 @@ import {
   EEVEE_VAULT_CLI,
 } from './helpers.js';
 
-export type WorkerRunner = 'claude' | 'codex' | 'agy';
+export type WorkerRunner = 'eevee' | 'claude' | 'codex' | 'agy';
 
 export interface ClaimedCloudTask {
   task: {
@@ -61,6 +62,21 @@ export interface ClaimedCloudTask {
     taskId: string;
     token: string;
   };
+  eeveeConfig?: {
+    defaultModel: string;
+    cheapModel: string | null;
+    escalationModel: string | null;
+    maxUsd: number;
+    maxSteps: number;
+  };
+  eeveeResume?: {
+    wasPaused?: boolean;
+    pauseMessage?: string | null;
+    checkpoint?: string | null;
+    userMessage?: string | null;
+  };
+  accountEmail?: string | null;
+  inputNames?: string[];
   codexAuthJson?: string;
   agyToken?: string;
 }
@@ -83,6 +99,7 @@ export interface ExecuteTaskCallbacks {
 const MAX_OUTPUT_CHARS = 120_000;
 
 function normalizeRunner(raw: string | null | undefined): WorkerRunner {
+  if (raw === 'eevee') return 'eevee';
   if (raw === 'codex') return 'codex';
   if (raw === 'agy') return 'agy';
   return 'claude';
@@ -234,6 +251,12 @@ export async function executeCloudTask(
     delete childEnv.EEVEE_TOKEN;
     delete childEnv.FLY_API_TOKEN;
     delete childEnv.ANTHROPIC_API_KEY;
+    delete childEnv.OPENAI_API_KEY;
+    delete childEnv.GEMINI_API_KEY;
+
+    if (runner === 'eevee') {
+      return await runEeveeTask(config, claimed, { ...safeBaseEnv, PATH: pathParts.join(delimiter) }, callbacks);
+    }
 
     let command: string;
     let args: string[];

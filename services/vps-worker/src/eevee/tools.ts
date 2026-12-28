@@ -1,0 +1,928 @@
+/**
+ * Native typed Eevee tools and `@ai-sdk/mcp` client bridge for Eevee's hosted task engine.
+ *
+ * - Native tools speak directly to `/v1/task-runtime/:taskId/*` and emit the shared task
+ *   markers (`TASK_TODO_MARKER`, `TASK_PAUSE_MARKER`, `TASK_ARTIFACT_MARKER`, etc.) so
+ *   web, desktop, and iPhone UIs stay live with zero shell-script wrapper fragility.
+ * - Every tool (`bash`, file tools, and every MCP tool) passes through `EeveeSecretGuard`
+ *   for blind `{{secret:NAME}}` substitution, payment grant enforcement, and output scrubbing.
+ */
+
+import { spawn, execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, extname, isAbsolute, join, resolve } from 'node:path';
+import {
+  TASK_ARTIFACT_MARKER,
+  TASK_PAUSE_MARKER,
+  TASK_TITLE_MARKER,
+  TASK_TODO_MARKER,
+  TASK_UPDATE_MARKER,
+} from '@eevee/shared';
+import { createMCPClient, type MCPClient } from '@ai-sdk/mcp';
+import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
+import { generateText, tool, type LanguageModel, type ToolSet } from 'ai';
+import { z } from 'zod/v4';
+import { truncateToolText } from './compaction.js';
+import { EeveeSecretGuard, type TaskRuntimeCredentials } from './secrets.js';
+import { BUILTIN_SKILLS, BUILTIN_SKILL_NAMES, type BuiltinSkillName } from './skills.js';
+
+export interface EeveeTodoItem {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+export interface EeveePauseSignal {
+  message: string;
+  kind: 'action' | 'input' | 'payment';
+  inputRequestId?: string;
+  checkpoint?: string;
+}
+
+export interface EeveeToolsContext {
+  workspaceDir: string;
+  stateDir: string;
+  holdAliveFile: string;
+  safeEnv: NodeJS.ProcessEnv;
+  runtime: TaskRuntimeCredentials | null;
+  secretGuard: EeveeSecretGuard;
+  loadedSkills: Set<BuiltinSkillName>;
+  todos: EeveeTodoItem[];
+  onMarker: (markerLine: string) => void;
+  onPause: (signal: EeveePauseSignal) => void;
+  cheapModel?: LanguageModel | null;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+}
+
+const MAX_TEXT_ARTIFACT_LEN = 450_000;
+const MAX_IMAGE_ARTIFACT_LEN = 880_000;
+const MAX_BINARY_ARTIFACT_BYTES = 10 * 1024 * 1024;
+
+function guessMime(ext: string, kind: string): string {
+  const e = ext.toLowerCase();
+  if (kind === 'pdf' || e === '.pdf') return 'application/pdf';
+  if (e === '.png') return 'image/png';
+  if (e === '.jpg' || e === '.jpeg') return 'image/jpeg';
+  if (e === '.webp') return 'image/webp';
+  if (e === '.gif') return 'image/gif';
+  if (e === '.svg') return 'image/svg+xml';
+  if (e === '.pkpass') return 'application/vnd.apple.pkpass';
+  if (e === '.ics') return 'text/calendar';
+  if (e === '.csv') return 'text/csv';
+  if (e === '.json') return 'application/json';
+  if (e === '.txt' || e === '.md') return 'text/plain';
+  if (e === '.zip') return 'application/zip';
+  return 'application/octet-stream';
+}
+
+function compressImageIfNeeded(srcPath: string, rawBuf: Buffer, currentMime: string): { buf: Buffer; mime: string } {
+  if (`data:${currentMime};base64,${rawBuf.toString('base64')}`.length <= MAX_IMAGE_ARTIFACT_LEN) {
+    return { buf: rawBuf, mime: currentMime };
+  }
+  const tmpOut = join(tmpdir(), `eevee-img-${randomBytes(6).toString('hex')}.jpg`);
+  try {
+    const pyScript = [
+      'import sys',
+      'from PIL import Image',
+      'im = Image.open(sys.argv[1]).convert("RGB")',
+      'max_dim = int(sys.argv[3])',
+      'if max(im.size) > max_dim: im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)',
+      'im.save(sys.argv[2], "JPEG", quality=int(sys.argv[4]), optimize=True)',
+    ].join('; ');
+    for (const [maxDim, quality] of [
+      [1600, 86],
+      [1400, 78],
+      [1200, 70],
+    ] as const) {
+      try {
+        execFileSync('python3', ['-c', pyScript, srcPath, tmpOut, String(maxDim), String(quality)], {
+          stdio: 'ignore',
+          timeout: 8_000,
+        });
+        const outBuf = readFileSync(tmpOut);
+        if (`data:image/jpeg;base64,${outBuf.toString('base64')}`.length <= MAX_IMAGE_ARTIFACT_LEN) {
+          return { buf: outBuf, mime: 'image/jpeg' };
+        }
+      } catch {
+        // try next compression tier
+      }
+    }
+    for (const [scale, q] of [
+      ['1600', '4'],
+      ['1280', '6'],
+    ] as const) {
+      try {
+        execFileSync(
+          'ffmpeg',
+          ['-y', '-i', srcPath, '-vf', `scale='min(${scale},iw)':-2`, '-q:v', q, tmpOut],
+          { stdio: 'ignore', timeout: 8_000 },
+        );
+        const outBuf = readFileSync(tmpOut);
+        if (`data:image/jpeg;base64,${outBuf.toString('base64')}`.length <= MAX_IMAGE_ARTIFACT_LEN) {
+          return { buf: outBuf, mime: 'image/jpeg' };
+        }
+      } catch {
+        // try next fallback
+      }
+    }
+  } finally {
+    try {
+      unlinkSync(tmpOut);
+    } catch {
+      // ignore
+    }
+  }
+  return { buf: rawBuf, mime: currentMime };
+}
+
+function resolveWorkspacePath(workspaceDir: string, rawPath: string): string {
+  return isAbsolute(rawPath) ? rawPath : resolve(workspaceDir, rawPath);
+}
+
+async function postTaskRuntime(
+  runtime: TaskRuntimeCredentials | null,
+  subpath: string,
+  body: Record<string, unknown>,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+  if (!runtime) {
+    return { ok: false, status: 0, data: { message: 'Task runtime API is not configured.' } };
+  }
+  const url = `${runtime.serverUrl.replace(/\/+$/, '')}/v1/task-runtime/${encodeURIComponent(runtime.taskId)}${subpath}`;
+  try {
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${runtime.token}`,
+      },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text().catch(() => '');
+    let data: Record<string, unknown> = {};
+    try {
+      data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      data = { message: text.slice(0, 300) };
+    }
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      data: { message: err instanceof Error ? err.message : String(err) },
+    };
+  }
+}
+
+function runBashCommand(
+  command: string,
+  opts: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal },
+): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> {
+  return new Promise((resolvePromise) => {
+    const child = spawn('bash', ['-c', command], {
+      cwd: opts.cwd,
+      env: opts.env,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+
+    const killTree = (sig: NodeJS.Signals) => {
+      if (!child.pid) return;
+      try {
+        if (process.platform !== 'win32') process.kill(-child.pid, sig);
+        else process.kill(child.pid, sig);
+      } catch {
+        try {
+          child.kill(sig);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const onAbort = () => killTree('SIGTERM');
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree('SIGTERM');
+      setTimeout(() => killTree('SIGKILL'), 2_000).unref?.();
+    }, opts.timeoutMs);
+    timer.unref?.();
+
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
+      resolvePromise({ exitCode: code ?? 1, stdout, stderr, timedOut });
+    };
+
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
+      if (stdout.length > 200_000) stdout = stdout.slice(-200_000);
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+      if (stderr.length > 100_000) stderr = stderr.slice(-100_000);
+    });
+    child.on('error', (err) => {
+      stderr += `\n${err.message}`;
+      finish(1);
+    });
+    child.on('close', (code) => finish(code));
+  });
+}
+
+export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
+  const fetchImpl = ctx.fetchImpl ?? fetch;
+
+  const saveArtifactImpl = async (input: {
+    kind: 'doc' | 'table' | 'image' | 'pdf' | 'file';
+    title: string;
+    filePath?: string;
+    content?: string;
+    summary?: string;
+    sendToChat?: boolean;
+    caption?: string;
+  }) => {
+    let kind = input.kind;
+    let mimeType = '';
+    let encodedContent = '';
+    let sizeBytes = 0;
+
+    if (input.filePath) {
+      const fullPath = resolveWorkspacePath(ctx.workspaceDir, input.filePath);
+      if (!existsSync(fullPath)) return { ok: false, error: `File not found: ${fullPath}` };
+      const st = statSync(fullPath);
+      if (st.size > MAX_BINARY_ARTIFACT_BYTES) {
+        return { ok: false, error: `File exceeds 10 MB limit (${st.size} bytes).` };
+      }
+      sizeBytes = st.size;
+      const ext = extname(fullPath).toLowerCase();
+      mimeType = guessMime(ext, kind);
+      if (kind === 'image' || mimeType.startsWith('image/')) {
+        kind = 'image';
+        const rawBuf = readFileSync(fullPath);
+        const compressed = compressImageIfNeeded(fullPath, rawBuf, mimeType);
+        mimeType = compressed.mime;
+        sizeBytes = compressed.buf.length;
+        encodedContent = `data:${mimeType};base64,${compressed.buf.toString('base64')}`;
+      } else if (kind === 'pdf' || kind === 'file' || !mimeType.startsWith('text/')) {
+        const rawBuf = readFileSync(fullPath);
+        encodedContent = `data:${mimeType};base64,${rawBuf.toString('base64')}`;
+      } else {
+        encodedContent = ctx.secretGuard.scrubText(readFileSync(fullPath, 'utf8').slice(0, MAX_TEXT_ARTIFACT_LEN));
+      }
+    } else if (typeof input.content === 'string') {
+      encodedContent = ctx.secretGuard.scrubText(input.content.slice(0, MAX_TEXT_ARTIFACT_LEN));
+      sizeBytes = Buffer.byteLength(encodedContent, 'utf8');
+      mimeType = kind === 'table' ? 'text/csv' : 'text/markdown';
+    } else {
+      return { ok: false, error: 'Either filePath or content is required.' };
+    }
+
+    const id = `art_${randomBytes(6).toString('hex')}`;
+    const title = input.title.trim() || (input.filePath ? basename(input.filePath) : 'Deliverable');
+
+    if (ctx.runtime) {
+      const uploadRes = await postTaskRuntime(
+        ctx.runtime,
+        '/artifacts',
+        {
+          id,
+          kind,
+          title,
+          ...(input.summary ? { summary: input.summary } : {}),
+          mimeType,
+          sizeBytes,
+          content: encodedContent,
+          sendToChat: Boolean(input.sendToChat),
+          ...(input.caption ? { caption: input.caption } : {}),
+        },
+        fetchImpl,
+      );
+      if (!uploadRes.ok && input.sendToChat) {
+        return { ok: false, error: `Artifact upload failed (${uploadRes.status}): ${String(uploadRes.data.message || '')}` };
+      }
+    }
+
+    const inlineMarkerPayload: Record<string, unknown> = {
+      id,
+      kind,
+      title,
+      ...(input.summary ? { summary: input.summary } : {}),
+      mimeType,
+      sizeBytes,
+      ...(encodedContent.length <= 220_000 ? { content: encodedContent } : {}),
+    };
+    ctx.onMarker(TASK_ARTIFACT_MARKER + JSON.stringify(inlineMarkerPayload));
+    return { ok: true, id, kind, title, sizeBytes, sentToChat: Boolean(input.sendToChat) };
+  };
+
+  const tools: ToolSet = {
+    bash: tool({
+      description:
+        'Execute a bash command on Eevee’s persistent Linux machine in /data/workspace. Supports blind `{{secret:NAME}}` placeholders (resolved via env vars and automatically scrubbed from output).',
+      inputSchema: z.object({
+        command: z.string().min(1).describe('Shell command to run in bash -c.'),
+        cwd: z.string().optional().describe('Working directory (defaults to /data/workspace).'),
+        timeoutSeconds: z.number().int().min(1).max(300).optional().describe('Timeout in seconds (default 60).'),
+      }),
+      execute: async (rawInput) => {
+        const resolved = await ctx.secretGuard.resolveToolInput('bash', rawInput, { isBash: true });
+        if (!resolved.ok) return { ok: false, error: resolved.reason };
+        const cwd = resolved.input.cwd ? resolveWorkspacePath(ctx.workspaceDir, resolved.input.cwd) : ctx.workspaceDir;
+        mkdirSync(cwd, { recursive: true });
+        const result = await runBashCommand(resolved.input.command, {
+          cwd,
+          env: ctx.safeEnv,
+          timeoutMs: (resolved.input.timeoutSeconds ?? 60) * 1000,
+          signal: ctx.signal,
+        });
+        const stdout = truncateToolText(ctx.secretGuard.scrubText(result.stdout), 16_000);
+        const stderr = truncateToolText(ctx.secretGuard.scrubText(result.stderr), 8_000);
+        return {
+          ok: result.exitCode === 0 && !result.timedOut,
+          exitCode: result.exitCode,
+          ...(result.timedOut ? { timedOut: true } : {}),
+          ...(stdout ? { stdout } : {}),
+          ...(stderr ? { stderr } : {}),
+        };
+      },
+    }),
+
+    read_file: tool({
+      description: 'Read a UTF-8 text file (optional 1-based line range).',
+      inputSchema: z.object({
+        path: z.string().min(1),
+        startLine: z.number().int().min(1).optional(),
+        endLine: z.number().int().min(1).optional(),
+      }),
+      execute: async (input) => {
+        const denied = ctx.secretGuard.checkProbeDenied('read_file', input);
+        if (denied) return { ok: false, error: denied };
+        const fullPath = resolveWorkspacePath(ctx.workspaceDir, input.path);
+        if (!existsSync(fullPath)) return { ok: false, error: `File not found: ${fullPath}` };
+        try {
+          const text = readFileSync(fullPath, 'utf8');
+          const lines = text.split('\n');
+          const start = Math.max(1, input.startLine ?? 1);
+          const end = Math.min(lines.length, input.endLine ?? Math.min(lines.length, start + 299));
+          const slice = lines.slice(start - 1, end).join('\n');
+          return {
+            ok: true,
+            path: fullPath,
+            totalLines: lines.length,
+            range: `${start}-${end}`,
+            content: truncateToolText(ctx.secretGuard.scrubText(slice), 18_000),
+          };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      },
+    }),
+
+    write_file: tool({
+      description: 'Create or overwrite a UTF-8 file in the workspace. Supports blind `{{secret:NAME}}` placeholders.',
+      inputSchema: z.object({
+        path: z.string().min(1),
+        content: z.string(),
+      }),
+      execute: async (rawInput) => {
+        const resolved = await ctx.secretGuard.resolveToolInput('write_file', rawInput);
+        if (!resolved.ok) return { ok: false, error: resolved.reason };
+        const fullPath = resolveWorkspacePath(ctx.workspaceDir, resolved.input.path);
+        try {
+          mkdirSync(resolve(fullPath, '..'), { recursive: true });
+          writeFileSync(fullPath, resolved.input.content, 'utf8');
+          return { ok: true, path: fullPath, bytes: Buffer.byteLength(resolved.input.content, 'utf8') };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      },
+    }),
+
+    edit_file: tool({
+      description: 'Replace an exact string occurrence inside a workspace file.',
+      inputSchema: z.object({
+        path: z.string().min(1),
+        target: z.string().min(1),
+        replacement: z.string(),
+      }),
+      execute: async (rawInput) => {
+        const resolved = await ctx.secretGuard.resolveToolInput('edit_file', rawInput);
+        if (!resolved.ok) return { ok: false, error: resolved.reason };
+        const fullPath = resolveWorkspacePath(ctx.workspaceDir, resolved.input.path);
+        if (!existsSync(fullPath)) return { ok: false, error: `File not found: ${fullPath}` };
+        try {
+          const current = readFileSync(fullPath, 'utf8');
+          if (!current.includes(resolved.input.target)) {
+            return { ok: false, error: 'Target text not found in file.' };
+          }
+          const updated = current.replace(resolved.input.target, resolved.input.replacement);
+          writeFileSync(fullPath, updated, 'utf8');
+          return { ok: true, path: fullPath };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      },
+    }),
+
+    load_skill: tool({
+      description: `Load a built-in Eevee skill playbook (${BUILTIN_SKILL_NAMES.join(', ')}).`,
+      inputSchema: z.object({
+        name: z.enum(BUILTIN_SKILL_NAMES as [BuiltinSkillName, ...BuiltinSkillName[]]),
+      }),
+      execute: async ({ name }) => {
+        ctx.loadedSkills.add(name);
+        return { ok: true, name, instructions: BUILTIN_SKILLS[name].body };
+      },
+    }),
+
+    todo_set: tool({
+      description: 'Set the task checklist (2–6 short steps) shown live to the user.',
+      inputSchema: z.object({
+        steps: z
+          .array(
+            z.object({
+              content: z.string().min(1),
+              status: z.enum(['pending', 'in_progress', 'completed']).default('pending'),
+            }),
+          )
+          .min(1)
+          .max(10),
+        title: z.string().optional().describe('Optional short 2–6 word task title.'),
+      }),
+      execute: async ({ steps, title }) => {
+        ctx.todos.splice(
+          0,
+          ctx.todos.length,
+          ...steps.map((s) => ({ content: s.content.trim(), status: s.status })),
+        );
+        ctx.onMarker(TASK_TODO_MARKER + JSON.stringify(ctx.todos));
+        if (title?.trim()) {
+          ctx.onMarker(TASK_TITLE_MARKER + JSON.stringify({ title: title.trim() }));
+        }
+        return { ok: true, steps: ctx.todos };
+      },
+    }),
+
+    todo_update: tool({
+      description: 'Update the status (1-based index) of a checklist step.',
+      inputSchema: z.object({
+        index: z.number().int().min(1).describe('1-based index in the checklist.'),
+        status: z.enum(['pending', 'in_progress', 'completed', 'deleted']),
+        content: z.string().optional(),
+      }),
+      execute: async ({ index, status, content }) => {
+        const i = index - 1;
+        if (i < 0 || i >= ctx.todos.length) {
+          return { ok: false, error: `Invalid step index ${index} (have ${ctx.todos.length} steps).` };
+        }
+        if (status === 'deleted') {
+          ctx.todos.splice(i, 1);
+        } else {
+          ctx.todos[i]!.status = status;
+          if (content?.trim()) ctx.todos[i]!.content = content.trim();
+        }
+        ctx.onMarker(TASK_TODO_MARKER + JSON.stringify(ctx.todos));
+        return { ok: true, steps: ctx.todos };
+      },
+    }),
+
+    task_update: tool({
+      description: 'Send a brief live progress status line to the user.',
+      inputSchema: z.object({
+        message: z.string().min(1).max(200),
+      }),
+      execute: async ({ message }) => {
+        await postTaskRuntime(ctx.runtime, '/update', { message: message.trim(), kind: 'progress' }, fetchImpl);
+        ctx.onMarker(TASK_UPDATE_MARKER + JSON.stringify({ message: message.trim(), kind: 'progress' }));
+        return { ok: true };
+      },
+    }),
+
+    task_pause: tool({
+      description: 'Pause the task when human intervention is required (e.g. external verification) and save a checkpoint.',
+      inputSchema: z.object({
+        message: z.string().min(1).describe('What you need the user to do.'),
+        checkpoint: z.string().optional().describe('Where you stopped so you can resume cleanly.'),
+        nextStep: z.string().optional(),
+      }),
+      execute: async ({ message, checkpoint, nextStep }) => {
+        const summary = checkpoint?.trim() || message.trim();
+        await postTaskRuntime(
+          ctx.runtime,
+          '/pause',
+          { message: message.trim(), kind: 'action', checkpoint: summary, ...(nextStep ? { nextStep } : {}) },
+          fetchImpl,
+        );
+        ctx.onMarker(TASK_PAUSE_MARKER + JSON.stringify({ message: message.trim(), kind: 'action', checkpoint: summary }));
+        ctx.onPause({ message: message.trim(), kind: 'action', checkpoint: summary });
+        return { ok: true, paused: true, note: 'Task paused. Stop immediately.' };
+      },
+    }),
+
+    request_input: tool({
+      description:
+        'Request true secrets ONLY (passwords, OTP/2FA codes, API keys) via a secure inline chat card. Automatically pauses the task until the user submits.',
+      inputSchema: z.object({
+        title: z.string().min(1),
+        description: z.string().optional(),
+        fields: z
+          .array(
+            z.object({
+              name: z.string().min(1),
+              label: z.string().min(1),
+              kind: z.enum(['secret', 'otp', 'text']).default('secret'),
+              placeholder: z.string().optional(),
+            }),
+          )
+          .min(1),
+        linkUrl: z.string().url().optional(),
+        linkLabel: z.string().optional(),
+        checkpoint: z.string().optional(),
+      }),
+      execute: async (input) => {
+        const res = await postTaskRuntime(
+          ctx.runtime,
+          '/inputs',
+          {
+            title: input.title,
+            ...(input.description ? { description: input.description } : {}),
+            fields: input.fields,
+            ...(input.linkUrl ? { link: { label: input.linkLabel || input.title, url: input.linkUrl } } : {}),
+            ...(input.checkpoint ? { checkpoint: input.checkpoint } : {}),
+            pause: true,
+          },
+          fetchImpl,
+        );
+        if (!res.ok) {
+          return { ok: false, error: String(res.data.message || `HTTP ${res.status}`) };
+        }
+        const req = (res.data.request ?? {}) as { id?: string; fields?: Array<{ name: string }> };
+        const refs = Array.isArray(req.fields) ? req.fields.map((f) => `{{secret:${f.name}}}`).join(', ') : '';
+        const pauseMsg = `Waiting for secure input: ${input.title}`;
+        ctx.onMarker(
+          TASK_PAUSE_MARKER +
+            JSON.stringify({
+              message: pauseMsg,
+              kind: 'input',
+              ...(req.id ? { inputRequestId: req.id } : {}),
+              ...(input.checkpoint ? { checkpoint: input.checkpoint } : {}),
+            }),
+        );
+        ctx.onPause({
+          message: pauseMsg,
+          kind: 'input',
+          ...(req.id ? { inputRequestId: req.id } : {}),
+          ...(input.checkpoint ? { checkpoint: input.checkpoint } : {}),
+        });
+        return {
+          ok: true,
+          paused: true,
+          requestId: req.id,
+          refs,
+          note: 'Secure input card sent. Stop immediately; task will resume automatically once submitted.',
+        };
+      },
+    }),
+
+    request_payment: tool({
+      description:
+        'Show an inline payment approval card in chat with exact merchant, line items, and total, then pause until the user approves.',
+      inputSchema: z.object({
+        merchant: z.string().min(1),
+        amount: z.string().min(1).describe('Exact total with currency, e.g. "$363 MXN" or "$42.50 USD".'),
+        url: z.string().url().optional(),
+        description: z.string().optional(),
+        verb: z.enum(['Pay', 'Book']).optional(),
+        cardName: z.string().optional().describe('Optional Vault card name.'),
+        items: z
+          .array(z.object({ label: z.string(), value: z.string() }))
+          .optional()
+          .describe('Line items shown on the payment card.'),
+        checkpoint: z.string().optional(),
+      }),
+      execute: async (input) => {
+        const cpSummary =
+          input.checkpoint?.trim() ||
+          `Ready to pay ${input.amount} at ${input.merchant}${input.description ? ` (${input.description})` : ''}`;
+        const res = await postTaskRuntime(
+          ctx.runtime,
+          '/payment-approval',
+          {
+            merchant: input.merchant,
+            amount: input.amount,
+            ...(input.url ? { merchantUrl: input.url } : {}),
+            ...(input.description ? { description: input.description } : {}),
+            ...(input.verb ? { ctaVerb: input.verb } : {}),
+            ...(input.cardName ? { cardName: input.cardName } : {}),
+            ...(input.items ? { items: input.items } : {}),
+            checkpoint: cpSummary,
+            pause: true,
+          },
+          fetchImpl,
+        );
+        if (!res.ok) {
+          return { ok: false, error: String(res.data.message || `HTTP ${res.status}`) };
+        }
+        const req = (res.data.request ?? {}) as { id?: string };
+        const pauseMsg = `Waiting for payment approval: ${input.amount} at ${input.merchant}`;
+        ctx.onMarker(
+          TASK_PAUSE_MARKER +
+            JSON.stringify({
+              message: pauseMsg,
+              kind: 'input',
+              ...(req.id ? { inputRequestId: req.id } : {}),
+              checkpoint: cpSummary,
+            }),
+        );
+        ctx.onPause({
+          message: pauseMsg,
+          kind: 'payment',
+          ...(req.id ? { inputRequestId: req.id } : {}),
+          checkpoint: cpSummary,
+        });
+        return {
+          ok: true,
+          paused: true,
+          requestId: req.id,
+          note: 'Payment approval card sent. Stop immediately; you will resume with temporary card secret refs once approved.',
+        };
+      },
+    }),
+
+    wait_bank: tool({
+      description: 'Notify the user to approve a 3DS / bank-app push challenge and extend VM keep-alive.',
+      inputSchema: z.object({
+        bank: z.string().min(1),
+        message: z.string().min(1),
+        timeoutSeconds: z.number().int().min(30).max(360).optional(),
+      }),
+      execute: async ({ bank, message, timeoutSeconds }) => {
+        const ttlSec = timeoutSeconds ?? 300;
+        try {
+          mkdirSync(ctx.stateDir, { recursive: true });
+          writeFileSync(
+            ctx.holdAliveFile,
+            JSON.stringify({ holdAliveUntil: Date.now() + ttlSec * 1000 }),
+            'utf8',
+          );
+        } catch {
+          // ignore
+        }
+        const res = await postTaskRuntime(
+          ctx.runtime,
+          '/payment/wait-bank',
+          { bank, message, timeoutSeconds: ttlSec },
+          fetchImpl,
+        );
+        return { ok: res.ok, ...res.data };
+      },
+    }),
+
+    confirm_payment: tool({
+      description: 'Confirm the merchant accepted the payment, revoke card secrets, and mark the card Paid.',
+      inputSchema: z.object({
+        receipt: z.string().min(1).describe('Order or confirmation number.'),
+        amount: z.string().optional(),
+      }),
+      execute: async ({ receipt, amount }) => {
+        const res = await postTaskRuntime(
+          ctx.runtime,
+          '/payment/confirm',
+          { receipt, ...(amount ? { amount } : {}) },
+          fetchImpl,
+        );
+        return { ok: res.ok, ...res.data };
+      },
+    }),
+
+    fail_payment: tool({
+      description: 'Mark an approved payment as failed/declined and revoke card secrets.',
+      inputSchema: z.object({
+        reason: z.string().min(1),
+      }),
+      execute: async ({ reason }) => {
+        const res = await postTaskRuntime(ctx.runtime, '/payment/fail', { reason }, fetchImpl);
+        return { ok: res.ok, ...res.data };
+      },
+    }),
+
+    save_artifact: tool({
+      description:
+        'Save a deliverable (cropped screenshot image, downloaded PDF/ticket/file, or user-requested doc/table). Set sendToChat=true to deliver directly into chat.',
+      inputSchema: z.object({
+        kind: z.enum(['doc', 'table', 'image', 'pdf', 'file']),
+        title: z.string().min(1).describe('Specific descriptive title of what this file/image shows.'),
+        filePath: z.string().optional().describe('Path to a local file on disk.'),
+        content: z.string().optional().describe('Inline text content (for doc/table when filePath is omitted).'),
+        summary: z.string().optional(),
+        sendToChat: z.boolean().optional(),
+        caption: z.string().optional(),
+      }),
+      execute: (input) => saveArtifactImpl(input),
+    }),
+
+    send_file: tool({
+      description: 'Deliver a downloaded ticket, PDF, boarding pass, receipt, or image directly into the user’s chat.',
+      inputSchema: z.object({
+        filePath: z.string().min(1),
+        title: z.string().optional(),
+        caption: z.string().optional(),
+      }),
+      execute: async ({ filePath, title, caption }) => {
+        const fullPath = resolveWorkspacePath(ctx.workspaceDir, filePath);
+        if (!existsSync(fullPath)) return { ok: false, error: `File not found: ${fullPath}` };
+        const ext = extname(fullPath).toLowerCase();
+        const kind =
+          ext === '.pdf'
+            ? 'pdf'
+            : ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)
+              ? 'image'
+              : 'file';
+        return saveArtifactImpl({
+          kind,
+          title: title?.trim() || basename(fullPath),
+          filePath: fullPath,
+          sendToChat: true,
+          ...(caption ? { caption } : {}),
+        });
+      },
+    }),
+  };
+
+  if (ctx.cheapModel) {
+    const cheapModel = ctx.cheapModel;
+    tools.extract_with_luna = tool({
+      description:
+        'Use the ultra-cheap Luna model ($0.10/1M) to extract structured facts, prices, links, or summaries from a large raw text or page dump without bloating your main context.',
+      inputSchema: z.object({
+        question: z.string().min(1).describe('Exact data to extract.'),
+        text: z.string().min(1).describe('Raw text or page content to scan.'),
+      }),
+      execute: async ({ question, text }) => {
+        const scrubbed = ctx.secretGuard.scrubText(text.slice(0, 120_000));
+        try {
+          const out = await generateText({
+            model: cheapModel,
+            system: 'Extract only the requested facts accurately and concisely from the provided text. Never invent values.',
+            prompt: `Request: ${question}\n\nSource text:\n${scrubbed}`,
+            abortSignal: ctx.signal,
+          });
+          return { ok: true, extracted: truncateToolText(ctx.secretGuard.scrubText(out.text), 8_000) };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      },
+    });
+  }
+
+  return tools;
+}
+
+export interface McpServerConfig {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  serverUrl?: string;
+  headers?: Record<string, string>;
+}
+
+export interface ConnectedMcpTools {
+  tools: ToolSet;
+  closeAll: () => Promise<void>;
+  warnings: string[];
+}
+
+function sanitizeMcpOutput(raw: unknown, secretGuard: EeveeSecretGuard): unknown {
+  const scrubbed = secretGuard.scrubOutput(raw);
+  if (!scrubbed || typeof scrubbed !== 'object') {
+    return typeof scrubbed === 'string' ? truncateToolText(scrubbed) : scrubbed;
+  }
+  const rec = scrubbed as Record<string, unknown>;
+  if (Array.isArray(rec.content)) {
+    return {
+      ...rec,
+      content: rec.content.map((item) => {
+        if (item && typeof item === 'object' && (item as Record<string, unknown>).type === 'text') {
+          const textVal = (item as Record<string, unknown>).text;
+          if (typeof textVal === 'string') {
+            return { ...item, text: truncateToolText(textVal) };
+          }
+        }
+        return item;
+      }),
+    };
+  }
+  return scrubbed;
+}
+
+/**
+ * Connects all configured stdio & HTTP MCP servers (`playwright-mcp`, `cua-driver`, user remote MCPs)
+ * via `@ai-sdk/mcp` and wraps every tool with Eevee's secret substitution & output scrubbing middleware.
+ */
+export async function connectEeveeMcpTools(opts: {
+  mcpServers?: Record<string, McpServerConfig>;
+  cuaDriverBin: string;
+  baseEnv: NodeJS.ProcessEnv;
+  secretGuard: EeveeSecretGuard;
+}): Promise<ConnectedMcpTools> {
+  const clients: MCPClient[] = [];
+  const tools: ToolSet = {};
+  const warnings: string[] = [];
+
+  const servers: Record<string, McpServerConfig> = { ...(opts.mcpServers ?? {}) };
+  if (!servers.computer) {
+    servers.computer = { command: opts.cuaDriverBin, args: ['mcp'] };
+  } else if (servers.computer.command === 'cua-driver' && opts.cuaDriverBin !== 'cua-driver') {
+    servers.computer = { ...servers.computer, command: opts.cuaDriverBin };
+  }
+
+  const baseEnvStrings: Record<string, string> = {};
+  for (const [k, v] of Object.entries(opts.baseEnv)) {
+    if (typeof v === 'string') baseEnvStrings[k] = v;
+  }
+
+  await Promise.all(
+    Object.entries(servers).map(async ([serverName, cfg]) => {
+      if (!cfg) return;
+      try {
+        const url = cfg.url || cfg.serverUrl;
+        let client: MCPClient;
+        if (url) {
+          client = await createMCPClient({
+            transport: {
+              type: 'http',
+              url,
+              ...(cfg.headers && Object.keys(cfg.headers).length > 0 ? { headers: cfg.headers } : {}),
+            },
+          });
+        } else if (cfg.command) {
+          const transport = new StdioMCPTransport({
+            command: cfg.command,
+            args: cfg.args ?? [],
+            env: { ...baseEnvStrings, ...(cfg.env ?? {}) },
+            stderr: 'pipe',
+          });
+          client = await createMCPClient({ transport });
+        } else {
+          return;
+        }
+        clients.push(client);
+        const serverTools = await client.tools();
+        for (const [rawName, mcpTool] of Object.entries(serverTools)) {
+          const safePrefix = serverName.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const toolName =
+            rawName.startsWith(`${safePrefix}_`) || rawName.startsWith(`${safePrefix}-`)
+              ? rawName
+              : `${safePrefix}_${rawName}`;
+          const origExecute = mcpTool.execute;
+          tools[toolName] = {
+            ...mcpTool,
+            ...(origExecute
+              ? {
+                  execute: async (input: unknown, execOpts: Parameters<typeof origExecute>[1]) => {
+                    const resolved = await opts.secretGuard.resolveToolInput(toolName, input);
+                    if (!resolved.ok) {
+                      return { isError: true, content: [{ type: 'text', text: resolved.reason }] };
+                    }
+                    const rawOut = await origExecute(resolved.input, execOpts);
+                    return sanitizeMcpOutput(rawOut, opts.secretGuard);
+                  },
+                }
+              : {}),
+          };
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        warnings.push(`MCP server "${serverName}" failed to connect: ${msg}`);
+      }
+    }),
+  );
+
+  return {
+    tools,
+    warnings,
+    closeAll: async () => {
+      await Promise.allSettled(clients.map((c) => c.close()));
+    },
+  };
+}

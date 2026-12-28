@@ -23,6 +23,7 @@ export type LlmFeature =
   | 'memory_consolidation'
   | 'task_completion'
   | 'task_title'
+  | 'task_llm'
   | 'agent_turn'
   | 'reflex_places';
 
@@ -87,6 +88,7 @@ function lookupModelPricing(model: string): ModelPricingPer1M {
   const key = model.trim().toLowerCase().replace(/-(low|medium|high)$/, '');
   if (MODEL_PRICING_PER_1M[key]) return MODEL_PRICING_PER_1M[key]!;
   if (key.includes('decision')) return MODEL_PRICING_PER_1M['gemini-decision-2']!;
+  if (key.includes('gpt-6.1-terra')) return MODEL_PRICING_PER_1M['gpt-6.1-terra']!;
   if (key.includes('gpt-6-luna')) return MODEL_PRICING_PER_1M['gpt-6-luna']!;
   if (key.includes('3.8-flash')) return MODEL_PRICING_PER_1M['gemini-3.8-flash']!;
   if (key.includes('flash-lite')) return MODEL_PRICING_PER_1M['gemini-3.5-flash-lite']!;

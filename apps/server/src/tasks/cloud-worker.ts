@@ -36,6 +36,12 @@ import {
   isPlatformFlyConfigured,
   upgradeStoppedUserFlyMachineIfNeeded,
 } from './fly-machines.js';
+import {
+  buildHostedTaskModelConfig,
+  hasHostedTaskModelConfigured,
+  resolveHostedTaskDefaultModel,
+  type HostedTaskModelConfig,
+} from './llm-proxy.js';
 
 const CODEX_AUTH_SECRET = 'CODEX_AUTH_JSON';
 const ANTIGRAVITY_TOKEN = 'ANTIGRAVITY_OAUTH_TOKEN';
@@ -46,7 +52,7 @@ export { CLOUD_WORKER_CAPABILITY, isCloudWorkerDevice, sortDevicesCloudFirst };
 export const CLOUD_WORKER_ONLINE_WINDOW_MS = 2 * 60_000;
 const WORKER_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
-export type CloudTaskRunner = 'claude' | 'codex' | 'agy';
+export type CloudTaskRunner = 'eevee' | 'claude' | 'codex' | 'agy';
 
 export interface CloudWorkerRecord {
   id: string;
@@ -74,6 +80,16 @@ export interface CloudWorkerTaskPayload {
     taskId: string;
     token: string;
   };
+  /** Model routing & budget config for Eevee's native hosted engine (never contains API keys). */
+  eeveeConfig?: HostedTaskModelConfig;
+  eeveeResume?: {
+    wasPaused?: boolean;
+    pauseMessage?: string | null;
+    checkpoint?: string | null;
+    userMessage?: string | null;
+  };
+  accountEmail?: string | null;
+  inputNames?: string[];
   codexAuthJson?: string;
   agyToken?: string;
 }
@@ -136,19 +152,25 @@ export function resolveCloudTaskRunner(
   opts: {
     claudeToken?: string;
     codexAuthJson?: string;
+    agyToken?: string;
     preferClaude?: boolean;
+    hostedAvailable?: boolean;
   },
 ): CloudTaskRunner {
+  if (accountSettings.taskEngine === 'eevee') return 'eevee';
   if (accountSettings.taskEngine === 'claude') return 'claude';
   if (accountSettings.taskEngine === 'codex') return 'codex';
   if (accountSettings.taskEngine === 'agy') return 'agy';
   if (opts.claudeToken) return 'claude';
-  if (opts.preferClaude) return 'claude';
   if (opts.codexAuthJson) return 'codex';
+  if (opts.agyToken) return 'agy';
+  if (opts.hostedAvailable) return 'eevee';
+  if (opts.preferClaude) return 'claude';
   return 'agy';
 }
 
 const RUNNER_SETUP = {
+  eevee: { name: 'Eevee', error: 'eevee_task_model_not_configured' },
   claude: { name: 'Claude Code', error: 'claude_not_configured' },
   codex: { name: 'OpenAI Codex', error: 'codex_not_configured' },
   agy: { name: 'Google Antigravity', error: 'agy_not_configured' },
@@ -172,20 +194,30 @@ export async function getCloudTaskSetup(env: Env, userId: string): Promise<Cloud
       .first<{ settings_json: string }>(),
   ]);
   const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
-  // On "auto", whichever account is connected does the work; Claude Code is the one to ask for when none is.
+  const hostedAvailable = hasHostedTaskModelConfigured(env);
+  // On "auto", use any connected custom CLI first while migrating, or Eevee's hosted engine with zero setup.
   const runner = resolveCloudTaskRunner(accountSettings, {
     claudeToken,
     codexAuthJson,
+    agyToken,
+    hostedAvailable,
     preferClaude: !codexAuthJson && !agyToken,
   });
-  const connected = { claude: claudeToken, codex: codexAuthJson, agy: agyToken }[runner];
+  const connected = {
+    eevee: hostedAvailable ? 'hosted' : undefined,
+    claude: claudeToken,
+    codex: codexAuthJson,
+    agy: agyToken,
+  }[runner];
   const { name, error } = RUNNER_SETUP[runner];
   return {
     runner,
     accountSettings,
     missing: connected
       ? null
-      : { name, error, message: `${name} is not connected, so nothing was started. The user connects it in Settings.` },
+      : runner === 'eevee'
+        ? { name, error, message: 'Eevee’s hosted task model is not configured on this server yet.' }
+        : { name, error, message: `${name} is not connected, so nothing was started. The user connects it in Settings.` },
   };
 }
 
@@ -315,23 +347,30 @@ export async function buildCloudWorkerTaskPayload(
     ]);
 
   const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
+  const hostedAvailable = hasHostedTaskModelConfigured(env);
   const explicitRunner: CloudTaskRunner | null =
-    task.runner === 'claude' || task.runner === 'codex' || task.runner === 'agy' ? task.runner : null;
+    task.runner === 'eevee' || task.runner === 'claude' || task.runner === 'codex' || task.runner === 'agy'
+      ? task.runner
+      : null;
   const runner =
     explicitRunner ??
     resolveCloudTaskRunner(accountSettings, {
       claudeToken,
       codexAuthJson,
+      agyToken,
+      hostedAvailable,
       preferClaude: true,
     });
 
   const effectiveModel =
     task.model?.trim() ||
-    (runner === 'claude'
-      ? accountSettings.claudeModel || env.CLAUDE_MODEL?.trim() || null
-      : runner === 'codex'
-        ? accountSettings.codexModel || env.CODEX_MODEL?.trim() || null
-        : accountSettings.agyModel || env.AGY_MODEL?.trim() || null);
+    (runner === 'eevee'
+      ? resolveHostedTaskDefaultModel(env, accountSettings.eeveeModel)
+      : runner === 'claude'
+        ? accountSettings.claudeModel || env.CLAUDE_MODEL?.trim() || null
+        : runner === 'codex'
+          ? accountSettings.codexModel || env.CODEX_MODEL?.trim() || null
+          : accountSettings.agyModel || env.AGY_MODEL?.trim() || null);
 
   const mcpConfig = withSandboxComputerMcp(taskMcp.config);
   const mcpServerNames = [
@@ -382,6 +421,16 @@ export async function buildCloudWorkerTaskPayload(
       ? runtimeState.runnerSessionId.trim()
       : undefined;
 
+  const eeveeResume =
+    runtimeState && runtimeState.resumeCount > 0
+      ? {
+          wasPaused: Boolean(runtimeState.pauseMessage),
+          pauseMessage: runtimeState.pauseMessage,
+          checkpoint: runtimeState.checkpoint?.summary ?? null,
+          userMessage: runtimeState.lastResumeMessage,
+        }
+      : undefined;
+
   return {
     runner,
     model: effectiveModel,
@@ -400,6 +449,14 @@ export async function buildCloudWorkerTaskPayload(
             taskId: task.id,
             token: taskToken,
           },
+        }
+      : {}),
+    ...(runner === 'eevee'
+      ? {
+          eeveeConfig: buildHostedTaskModelConfig(env, effectiveModel),
+          ...(eeveeResume ? { eeveeResume } : {}),
+          ...(account?.email ? { accountEmail: account.email } : {}),
+          ...(inputNames.length > 0 ? { inputNames } : {}),
         }
       : {}),
     ...(runner === 'codex' && codexAuthJson ? { codexAuthJson } : {}),

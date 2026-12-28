@@ -623,6 +623,7 @@ export function TaskEngineDialog({
   open,
   onOpenChange,
   taskEngine,
+  planActive = true,
   settingsLoaded,
   onChangeEngine,
   claude,
@@ -637,6 +638,7 @@ export function TaskEngineDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   taskEngine: TaskEngineId;
+  planActive?: boolean;
   settingsLoaded: boolean;
   onChangeEngine: (next: TaskEngineId) => void;
   claude: ClaudeStatus | null;
@@ -930,7 +932,7 @@ export function TaskEngineDialog({
           ? agy?.url
             ? 'Open Google to authorize, then paste the authorization code or callback URL below.'
             : 'Unable to start Google Antigravity sign-in.'
-          : 'Choose which agent runs background tasks and connect its subscription.';
+          : 'Eevee’s hosted engine is included in your plan. Custom CLI subscriptions are optional.';
 
   return (
     <SettingsDialog
@@ -938,7 +940,7 @@ export function TaskEngineDialog({
       onOpenChange={onOpenChange}
       title={dialogTitle}
       description={dialogDescription}
-      maxWidth={420}
+      maxWidth={460}
     >
       {view === 'main' ? (
         <div className="flex flex-col gap-3.5">
@@ -948,6 +950,7 @@ export function TaskEngineDialog({
             disabled={!settingsLoaded}
             options={[
               { value: 'auto', label: 'Auto' },
+              { value: 'eevee', label: 'Eevee' },
               { value: 'claude', label: 'Claude' },
               { value: 'codex', label: 'Codex' },
               { value: 'agy', label: 'Antigravity' },
@@ -956,6 +959,40 @@ export function TaskEngineDialog({
           />
 
           <SettingsCard>
+            {/* Eevee Hosted */}
+            <div className="flex items-center justify-between gap-3 h-[56px] px-3">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <IconBadge>
+                  <span
+                    aria-hidden="true"
+                    className="w-4 h-4 rounded-full"
+                    style={{
+                      background: 'radial-gradient(circle at 35% 30%, #7dd3fc 0%, #60a5fa 45%, #fb923c 100%)',
+                    }}
+                  />
+                </IconBadge>
+                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                  <div className="flex items-center gap-[7px] min-w-0">
+                    <span className="text-[13px] font-normal text-[var(--text)] truncate">
+                      Eevee
+                    </span>
+                    <StatusDot
+                      tone={planActive ? 'connected' : 'idle'}
+                      title={planActive ? 'Included in your plan' : 'Subscription required'}
+                    />
+                  </div>
+                  <span className="text-[12px] text-[var(--muted)] truncate">
+                    {planActive ? 'Hosted by Eevee · No CLI sub needed' : 'Hosted by Eevee · Plan required'}
+                  </span>
+                </div>
+              </div>
+              <div className="shrink-0">
+                <span className="text-[12px] text-[var(--muted)]">Included</span>
+              </div>
+            </div>
+
+            <RowDivider />
+
             {/* Claude Code */}
             <div className="flex items-center justify-between gap-3 h-[56px] px-3">
               <div className="flex items-center gap-3 min-w-0 flex-1">
