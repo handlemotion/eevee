@@ -147,7 +147,8 @@ import { executePlacesTool } from './reflex/places.js';
 import { executeServerTimerTool } from './reflex/timers.js';
 import { runUnifiedChatTurn } from './chat/agent.js';
 import { executeDurableChatTurn } from './chat/durable-turn.js';
-import { supportsThinkingLevel } from './chat/edge-chat.js';
+import { LIGHT_UTILITY_MODEL } from './chat/constants.js';
+import { runEdgeWebSearch, supportsThinkingLevel } from './chat/edge-chat.js';
 import {
   MAX_CHAT_IMAGE_BYTES,
   decodeBase64ToBytes,
@@ -372,6 +373,7 @@ app.get('/health', (c) => {
     authConfigured: Boolean(c.env.BETTER_AUTH_SECRET?.trim()),
     secretsConfigured: Boolean(c.env.SECRETS_KEK?.trim()),
     geminiKeyConfigured: Boolean(c.env.GEMINI_API_KEY?.trim()),
+    exaKeyConfigured: Boolean(c.env.EXA_API_KEY?.trim()),
     openaiKeyConfigured: Boolean(c.env.OPENAI_API_KEY?.trim()),
     stripeConfigured: isStripeConfigured(c.env),
     flyConfigured: isPlatformFlyConfigured(c.env),
@@ -3359,6 +3361,36 @@ app.post('/v1/tools/call', async (c) => {
       toolName,
       status: errMsg && output.ok !== false ? 'error' : 'ok',
       ...(errMsg && output.ok !== false ? { error: { code: 'invalid_request', message: errMsg } } : {}),
+      output,
+      scheduling: 'WHEN_IDLE',
+    });
+  }
+
+  if (toolName === 'web_search') {
+    const query = typeof toolInput.query === 'string' ? toolInput.query.trim() : '';
+    if (!query) {
+      return c.json({
+        callId,
+        toolName,
+        status: 'error',
+        error: { code: 'invalid_request', message: 'web_search requires a non-empty query.' },
+        scheduling: 'WHEN_IDLE',
+      });
+    }
+    const geminiKey = c.env.GEMINI_API_KEY?.trim() || '';
+    const exaApiKey = c.env.EXA_API_KEY?.trim() || undefined;
+    const output = await runEdgeWebSearch(geminiKey, query, {
+      model: LIGHT_UTILITY_MODEL,
+      thinkingLevel: 'low',
+      ...(exaApiKey ? { exaApiKey } : {}),
+      ...(c.env.DB ? { db: c.env.DB } : {}),
+    });
+    const errMsg = typeof output.error === 'string' ? output.error : undefined;
+    return c.json({
+      callId,
+      toolName,
+      status: errMsg ? 'error' : 'ok',
+      ...(errMsg ? { error: { code: 'web_search_failed', message: errMsg } } : {}),
       output,
       scheduling: 'WHEN_IDLE',
     });
