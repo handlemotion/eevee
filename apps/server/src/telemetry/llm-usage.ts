@@ -23,6 +23,8 @@ export type LlmFeature =
   | 'memory_consolidation'
   | 'task_completion'
   | 'task_title'
+  | 'task_route'
+  | 'task_decision'
   | 'task_llm'
   | 'agent_turn'
   | 'reflex_places';
@@ -74,6 +76,17 @@ const MODEL_PRICING_PER_1M: Record<string, ModelPricingPer1M> = {
   'gemini-embedding-1': { inputUsd: 0.15, cachedInputUsd: 0.15, outputUsd: 0 },
   'gpt-6-luna': { inputUsd: 0.1, cachedInputUsd: 0.01, cacheWriteUsd: 0.125, cacheWrite12hUsd: 0.25, outputUsd: 0.5 },
   'gpt-6.1-terra': { inputUsd: 1, cachedInputUsd: 0.05, cacheWriteUsd: 1.25, cacheWrite12hUsd: 2.5, outputUsd: 5 },
+  'claude-haiku-5-5': { inputUsd: 0.1, cachedInputUsd: 0.01, cacheWriteUsd: 0.125, outputUsd: 0.5 },
+  'claude-sonnet-5-6': { inputUsd: 2, cachedInputUsd: 0.1, cacheWriteUsd: 2.5, outputUsd: 10 },
+};
+
+/** Claude Haiku 5.5 >100K prompt-length pricing tier (Anthropic applies this to the entire prompt when input > 100K). */
+const CLAUDE_HAIKU_5_5_LONG_CONTEXT_THRESHOLD = 100_000;
+const CLAUDE_HAIKU_5_5_LONG_PRICING: ModelPricingPer1M = {
+  inputUsd: 0.5,
+  cachedInputUsd: 0.05,
+  cacheWriteUsd: 0.625,
+  outputUsd: 2.5,
 };
 
 /** 3.8 Flash from `FAST_AGENT_PRICE_CHANGE_AT`. */
@@ -92,6 +105,8 @@ function lookupModelPricing(model: string): ModelPricingPer1M {
   const key = model.trim().toLowerCase().replace(/-(low|medium|high)$/, '');
   if (MODEL_PRICING_PER_1M[key]) return MODEL_PRICING_PER_1M[key]!;
   if (key.includes('decision')) return MODEL_PRICING_PER_1M['gemini-decision-2']!;
+  if (key.includes('claude-haiku-5-5') || key.includes('haiku-5-5')) return MODEL_PRICING_PER_1M['claude-haiku-5-5']!;
+  if (key.includes('claude-sonnet-5-6') || key.includes('sonnet-5-6')) return MODEL_PRICING_PER_1M['claude-sonnet-5-6']!;
   if (key.includes('gpt-6.1-terra')) return MODEL_PRICING_PER_1M['gpt-6.1-terra']!;
   if (key.includes('gpt-6-luna')) return MODEL_PRICING_PER_1M['gpt-6-luna']!;
   if (key.includes('3.8-flash')) return MODEL_PRICING_PER_1M['gemini-3.8-flash']!;
@@ -121,8 +136,12 @@ export function estimateLlmCostUsd(
   },
   now = Date.now(),
 ): number {
-  const pricing = getModelPricing(model, now);
+  const basePricing = getModelPricing(model, now);
   const input = Math.max(0, usage.inputTokens);
+  const pricing =
+    basePricing === MODEL_PRICING_PER_1M['claude-haiku-5-5'] && input > CLAUDE_HAIKU_5_5_LONG_CONTEXT_THRESHOLD
+      ? CLAUDE_HAIKU_5_5_LONG_PRICING
+      : basePricing;
   const cached = Math.min(input, Math.max(0, usage.cachedInputTokens ?? 0));
   const written = Math.min(input - cached, Math.max(0, usage.cacheWriteTokens ?? 0));
   const written12h = Math.min(written, Math.max(0, usage.cacheWrite12hTokens ?? 0));

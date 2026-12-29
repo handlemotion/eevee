@@ -1157,12 +1157,18 @@ export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
               openai: {
                 reasoningEffort: 'none',
                 textVerbosity: 'low',
+                // One-shot extraction dump: opt out of 1.25x implicit OpenAI cache writes.
+                promptCacheOptions: { mode: 'explicit' },
                 store: false,
+              },
+              anthropic: {
+                effort: 'low',
               },
               google: {
                 thinkingConfig: {
                   thinkingLevel: 'minimal',
                 },
+                cacheControl: { mode: 'OFF' },
               },
             },
             abortSignal: ctx.signal,

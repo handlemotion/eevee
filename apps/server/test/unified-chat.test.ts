@@ -159,7 +159,7 @@ test('runUnifiedChatTurn uses gemini-helium medium by default and delegates heav
   );
 });
 
-test('runUnifiedChatTurn falls back cleanly to gemini-3.8-flash if helium returns 404', async () => {
+test('runUnifiedChatTurn falls back cleanly to gemini-3.5-flash-lite if helium returns 404', async () => {
   const env = makeStubEnv();
   const urls: string[] = [];
   let attempt = 0;
@@ -185,11 +185,11 @@ test('runUnifiedChatTurn falls back cleanly to gemini-3.8-flash if helium return
   });
 
   assert.equal(result.ok, true);
-  assert.equal(result.modelUsed, 'gemini-3.8-flash');
+  assert.equal(result.modelUsed, 'gemini-3.5-flash-lite');
   assert.equal(result.thinkingLevel, 'high');
   assert.equal(result.reply, 'Fallback reply works.');
   assert.match(urls[0]!, /gemini-helium:generateContent/);
-  assert.match(urls[1]!, /gemini-3\.8-flash:generateContent/);
+  assert.match(urls[1]!, /gemini-3\.5-flash-lite:generateContent/);
 });
 
 test('runUnifiedChatTurn invokes fetch without binding `this` to an options object (Workers Illegal invocation guard)', async () => {

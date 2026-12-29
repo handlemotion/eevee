@@ -34,11 +34,17 @@ import { recordTaskLlmCallStats } from './economics.js';
 
 export const HOSTED_TASK_DEFAULT_MODEL = 'gpt-6.1-terra';
 export const HOSTED_TASK_CHEAP_MODEL = 'gpt-6-luna';
+export const HOSTED_TASK_HAIKU_MODEL = 'claude-haiku-5-5';
 export const HOSTED_TASK_ESCALATION_MODEL = 'gemini-helium';
+export const HOSTED_TASK_DECISION_MODEL = 'gemini-decision-2';
 
 export const ALLOWED_HOSTED_TASK_OPENAI_MODELS: ReadonlySet<string> = new Set([
   'gpt-6.1-terra',
   'gpt-6-luna',
+]);
+
+export const ALLOWED_HOSTED_TASK_ANTHROPIC_MODELS: ReadonlySet<string> = new Set([
+  'claude-haiku-5-5',
 ]);
 
 export const ALLOWED_HOSTED_TASK_GOOGLE_MODELS: ReadonlySet<string> = new Set([
@@ -47,17 +53,27 @@ export const ALLOWED_HOSTED_TASK_GOOGLE_MODELS: ReadonlySet<string> = new Set([
   'gemini-3.5-flash-lite',
 ]);
 
+export const ALLOWED_HOSTED_TASK_DECISION_MODELS: ReadonlySet<string> = new Set([
+  'gemini-decision-2',
+]);
+
 export function hasHostedTaskModelConfigured(env: Env): boolean {
-  return Boolean(env.OPENAI_API_KEY?.trim() || env.GEMINI_API_KEY?.trim());
+  return Boolean(
+    env.OPENAI_API_KEY?.trim() ||
+      env.ANTHROPIC_API_KEY?.trim() ||
+      env.GEMINI_API_KEY?.trim(),
+  );
 }
 
 export function resolveHostedTaskDefaultModel(env: Env, accountModel?: string | null): string {
   const requested = accountModel?.trim() || env.EEVEE_TASK_MODEL?.trim() || '';
   if (requested) {
     if (ALLOWED_HOSTED_TASK_OPENAI_MODELS.has(requested) && env.OPENAI_API_KEY?.trim()) return requested;
+    if (ALLOWED_HOSTED_TASK_ANTHROPIC_MODELS.has(requested) && env.ANTHROPIC_API_KEY?.trim()) return requested;
     if (ALLOWED_HOSTED_TASK_GOOGLE_MODELS.has(requested) && env.GEMINI_API_KEY?.trim()) return requested;
   }
   if (env.OPENAI_API_KEY?.trim()) return HOSTED_TASK_DEFAULT_MODEL;
+  if (env.ANTHROPIC_API_KEY?.trim()) return HOSTED_TASK_HAIKU_MODEL;
   if (env.GEMINI_API_KEY?.trim()) return HOSTED_TASK_ESCALATION_MODEL;
   return HOSTED_TASK_DEFAULT_MODEL;
 }
@@ -70,23 +86,69 @@ export function resolveHostedTaskMaxUsd(env: Env): number {
   return Math.min(25, Math.max(0.05, parsed));
 }
 
+export type HostedTaskSkillName = 'browser' | 'checkout' | 'shopping' | 'visual' | 'coding';
+
+export interface HostedTaskRouteHint {
+  lane?: 'light_vm' | 'standard_vm' | 'hard_vm';
+  skills?: HostedTaskSkillName[];
+  startingModel?: string;
+  maxSteps?: number;
+  source?: 'decision_model' | 'heuristic';
+}
+
 export interface HostedTaskModelConfig {
   defaultModel: string;
   cheapModel: string | null;
+  /** Dedicated ultra-fast zero-reasoning extraction model (`gpt-6-luna` when available, else `cheapModel`). */
+  extractModel?: string | null;
   escalationModel: string | null;
+  /** Enables VM calls to `/v1/task-runtime/:taskId/llm/decisions` (`gemini-decision-2`). */
+  decisionProxyEnabled?: boolean;
+  /** Optional pre-computed task routing hint from server-side `gemini-decision-2`. */
+  taskRoute?: HostedTaskRouteHint;
   maxUsd: number;
   maxSteps: number;
 }
 
-export function buildHostedTaskModelConfig(env: Env, accountModel?: string | null): HostedTaskModelConfig {
+export function buildHostedTaskModelConfig(
+  env: Env,
+  accountModel?: string | null,
+  taskRoute?: HostedTaskRouteHint,
+): HostedTaskModelConfig {
   const hasOpenAi = Boolean(env.OPENAI_API_KEY?.trim());
+  const hasAnthropic = Boolean(env.ANTHROPIC_API_KEY?.trim());
   const hasGemini = Boolean(env.GEMINI_API_KEY?.trim());
+  // Prefer Claude Haiku 5.5 ($0.10/$0.50, 72.4% OSWorld 2.1) for agentic browser/everyday VM tasks,
+  // falling back to GPT-6 Luna ($0.10/$0.50) or Gemini 3.5 Flash-Lite ($0.30/$2.50, 74% OSWorld-Verified).
+  const cheapModel = hasAnthropic
+    ? HOSTED_TASK_HAIKU_MODEL
+    : hasOpenAi
+      ? HOSTED_TASK_CHEAP_MODEL
+      : hasGemini
+        ? 'gemini-3.5-flash-lite'
+        : null;
+  const extractModel = hasOpenAi ? HOSTED_TASK_CHEAP_MODEL : cheapModel;
+  const defaultModel = resolveHostedTaskDefaultModel(env, accountModel);
+  const escalationModel = hasGemini
+    ? HOSTED_TASK_ESCALATION_MODEL
+    : hasOpenAi
+      ? HOSTED_TASK_DEFAULT_MODEL
+      : hasAnthropic
+        ? HOSTED_TASK_HAIKU_MODEL
+        : null;
+  const maxSteps =
+    typeof taskRoute?.maxSteps === 'number' && Number.isFinite(taskRoute.maxSteps)
+      ? Math.max(8, Math.min(60, Math.round(taskRoute.maxSteps)))
+      : 40;
   return {
-    defaultModel: resolveHostedTaskDefaultModel(env, accountModel),
-    cheapModel: hasOpenAi ? HOSTED_TASK_CHEAP_MODEL : hasGemini ? 'gemini-3.5-flash-lite' : null,
-    escalationModel: hasGemini ? HOSTED_TASK_ESCALATION_MODEL : hasOpenAi ? HOSTED_TASK_DEFAULT_MODEL : null,
+    defaultModel,
+    cheapModel,
+    extractModel,
+    escalationModel,
+    ...(hasGemini ? { decisionProxyEnabled: true } : {}),
+    ...(taskRoute ? { taskRoute } : {}),
     maxUsd: resolveHostedTaskMaxUsd(env),
-    maxSteps: 40,
+    maxSteps,
   };
 }
 
@@ -141,6 +203,39 @@ export function extractOpenAiTaskUsage(model: string, payload: unknown): LlmUsag
     cachedInputTokens,
     outputTokens,
     thoughtTokens,
+    totalTokens,
+    estimatedCostUsd,
+  };
+}
+
+/**
+ * Extracts exact token usage and cost from Anthropic Messages API payloads.
+ * Note: Anthropic reports `input_tokens` as uncached input ONLY, while cache reads and writes
+ * are reported separately in `cache_read_input_tokens` and `cache_creation_input_tokens`.
+ */
+export function extractAnthropicTaskUsage(model: string, payload: unknown): LlmUsageMetrics {
+  const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+  const usage = obj?.usage && typeof obj.usage === 'object' ? (obj.usage as Record<string, unknown>) : null;
+  if (!usage) {
+    return { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, thoughtTokens: 0, totalTokens: 0, estimatedCostUsd: 0 };
+  }
+  const uncachedInput = Math.max(0, Math.trunc(Number(usage.input_tokens ?? 0) || 0));
+  const cachedInputTokens = Math.max(0, Math.trunc(Number(usage.cache_read_input_tokens ?? 0) || 0));
+  const cacheWriteTokens = Math.max(0, Math.trunc(Number(usage.cache_creation_input_tokens ?? 0) || 0));
+  const inputTokens = uncachedInput + cachedInputTokens + cacheWriteTokens;
+  const outputTokens = Math.max(0, Math.trunc(Number(usage.output_tokens ?? 0) || 0));
+  const totalTokens = inputTokens + outputTokens;
+  const estimatedCostUsd = estimateLlmCostUsd(model, {
+    inputTokens,
+    cachedInputTokens,
+    cacheWriteTokens,
+    outputTokens,
+  });
+  return {
+    inputTokens,
+    cachedInputTokens,
+    outputTokens,
+    thoughtTokens: 0,
     totalTokens,
     estimatedCostUsd,
   };
@@ -328,7 +423,7 @@ async function persistTaskLlmUsage(
   env: Env,
   auth: VerifiedTaskToken,
   opts: {
-    provider: 'openai' | 'google';
+    provider: 'openai' | 'anthropic' | 'google';
     model: string;
     usage: LlmUsageMetrics;
     credits: number;
@@ -363,7 +458,7 @@ async function recordTaskLlmMetering(
   env: Env,
   auth: VerifiedTaskToken,
   opts: {
-    provider: 'openai' | 'google';
+    provider: 'openai' | 'anthropic' | 'google';
     model: string;
     usage: LlmUsageMetrics;
     latencyMs: number;
@@ -631,7 +726,18 @@ export async function handleTaskGoogleProxy(
   const budget = await checkTaskBudgetAndEntitlement(env, auth, opts.enforceBilling !== false);
   if (!budget.ok) return budget.response;
 
-  const rawBody = await request.text();
+  let rawBody = await request.text();
+  if (request.headers.get('x-eevee-one-shot') === '1' && model.toLowerCase().includes('helium')) {
+    try {
+      const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.cacheControl === undefined) {
+        parsed.cacheControl = { mode: 'OFF' };
+        rawBody = JSON.stringify(parsed);
+      }
+    } catch {
+      // Forward original body untouched on non-JSON payloads.
+    }
+  }
   const doFetch = opts.fetchImpl ?? fetch;
   const startedAt = Date.now();
   const upstream = await doFetch(`https://generativelanguage.googleapis.com/v1beta/${cleanSubpath}`, {
@@ -651,6 +757,320 @@ export async function handleTaskGoogleProxy(
     try {
       const json = JSON.parse(text) as { usageMetadata?: GeminiUsageMetadata };
       const usage = extractGeminiUsage(json.usageMetadata, model);
+      stepCostUsd = usage.estimatedCostUsd;
+      const callId = request.headers.get('x-eevee-call-id')?.trim() || crypto.randomUUID();
+      addedCredits = await recordTaskLlmMetering(env, auth, {
+        provider: 'google',
+        model,
+        usage,
+        latencyMs,
+        callId,
+        baseSpentCredits: budget.spentCredits,
+        scheduleBackground: opts.scheduleBackground,
+      });
+    } catch {
+      // Upstream returned non-JSON; pass through.
+    }
+  }
+
+  const spentUsd = roundUsd((budget.spentCredits + addedCredits) / EEVEE_PLAN.rates.taskCreditsPerUsd);
+  return new Response(text, {
+    status: upstream.status,
+    headers: {
+      'content-type': upstream.headers.get('content-type') || 'application/json',
+      'x-eevee-task-cost-usd': String(stepCostUsd),
+      'x-eevee-task-spent-usd': String(spentUsd),
+      'x-eevee-task-cap-usd': String(budget.maxUsd),
+    },
+  });
+}
+
+export async function handleTaskAnthropicProxy(
+  env: Env,
+  auth: VerifiedTaskToken,
+  subpath: string,
+  request: Request,
+  opts: TaskLlmProxyOptions = {},
+): Promise<Response> {
+  const apiKey = env.ANTHROPIC_API_KEY?.trim();
+  if (!apiKey) {
+    return Response.json(
+      { error: { type: 'server_error', message: 'Hosted Anthropic model is not configured on this server.' } },
+      { status: 503 },
+    );
+  }
+  const cleanSubpath = subpath.replace(/^\/+/, '').replace(/^v1\//, '');
+  if (cleanSubpath !== 'messages') {
+    return Response.json(
+      { error: { type: 'invalid_request_error', message: `Unsupported Anthropic proxy endpoint: ${cleanSubpath}` } },
+      { status: 400 },
+    );
+  }
+
+  const rawBody = await request.text();
+  let parsedBody: Record<string, unknown>;
+  try {
+    const obj = JSON.parse(rawBody) as unknown;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      throw new Error('JSON body must be an object');
+    }
+    parsedBody = obj as Record<string, unknown>;
+  } catch {
+    return Response.json(
+      { error: { type: 'invalid_request_error', message: 'Invalid JSON request body.' } },
+      { status: 400 },
+    );
+  }
+
+  const model = typeof parsedBody.model === 'string' ? parsedBody.model.trim() : '';
+  if (!ALLOWED_HOSTED_TASK_ANTHROPIC_MODELS.has(model)) {
+    return Response.json(
+      { error: { type: 'permission_error', message: `Model "${model || '(missing)'}" is not allowed for hosted tasks.` } },
+      { status: 403 },
+    );
+  }
+
+  const budget = await checkTaskBudgetAndEntitlement(env, auth, opts.enforceBilling !== false);
+  if (!budget.ok) return budget.response;
+
+  // Enable top-level ephemeral prompt caching automatically for multi-step Haiku 5.5 loops if caller omitted it.
+  let outboundBody = rawBody;
+  if (parsedBody.cache_control === undefined && request.headers.get('x-eevee-one-shot') !== '1') {
+    parsedBody.cache_control = { type: 'ephemeral' };
+    outboundBody = JSON.stringify(parsedBody);
+  }
+
+  const isStreaming = parsedBody.stream === true;
+  const anthropicVersion = request.headers.get('anthropic-version')?.trim() || '2023-06-01';
+  const anthropicBeta = request.headers.get('anthropic-beta')?.trim();
+
+  const doFetch = opts.fetchImpl ?? fetch;
+  const startedAt = Date.now();
+  const upstream = await doFetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'x-api-key': apiKey,
+      'anthropic-version': anthropicVersion,
+      ...(anthropicBeta ? { 'anthropic-beta': anthropicBeta } : {}),
+      'content-type': 'application/json',
+      ...(isStreaming ? { accept: 'text/event-stream' } : {}),
+    },
+    body: outboundBody,
+  });
+
+  if (isStreaming && upstream.ok && upstream.body) {
+    const callId = request.headers.get('x-eevee-call-id')?.trim() || crypto.randomUUID();
+    const decoder = new TextDecoder();
+    let lineBuf = '';
+    const aggUsage: {
+      input_tokens: number;
+      cache_read_input_tokens: number;
+      cache_creation_input_tokens: number;
+      output_tokens: number;
+    } = {
+      input_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      output_tokens: 0,
+    };
+    let sawUsage = false;
+
+    const inspectLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]' || !payload.includes('"usage"')) return;
+      try {
+        const evt = JSON.parse(payload) as {
+          type?: string;
+          message?: { usage?: Record<string, unknown> };
+          usage?: Record<string, unknown>;
+        };
+        const u = evt.message?.usage ?? evt.usage;
+        if (!u || typeof u !== 'object') return;
+        sawUsage = true;
+        if (typeof u.input_tokens === 'number') aggUsage.input_tokens = Math.max(aggUsage.input_tokens, u.input_tokens);
+        if (typeof u.cache_read_input_tokens === 'number') {
+          aggUsage.cache_read_input_tokens = Math.max(aggUsage.cache_read_input_tokens, u.cache_read_input_tokens);
+        }
+        if (typeof u.cache_creation_input_tokens === 'number') {
+          aggUsage.cache_creation_input_tokens = Math.max(aggUsage.cache_creation_input_tokens, u.cache_creation_input_tokens);
+        }
+        if (typeof u.output_tokens === 'number') {
+          aggUsage.output_tokens = Math.max(aggUsage.output_tokens, u.output_tokens);
+        }
+      } catch {
+        // Ignore malformed SSE fragments
+      }
+    };
+
+    const meteringStream = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        controller.enqueue(chunk);
+        lineBuf += decoder.decode(chunk, { stream: true });
+        let nl = lineBuf.indexOf('\n');
+        while (nl >= 0) {
+          inspectLine(lineBuf.slice(0, nl));
+          lineBuf = lineBuf.slice(nl + 1);
+          nl = lineBuf.indexOf('\n');
+        }
+      },
+      async flush() {
+        lineBuf += decoder.decode();
+        if (lineBuf.trim()) inspectLine(lineBuf);
+        if (!sawUsage) return;
+        const usage = extractAnthropicTaskUsage(model, { usage: aggUsage });
+        const latencyMs = Date.now() - startedAt;
+        await recordTaskLlmMetering(env, auth, {
+          provider: 'anthropic',
+          model,
+          usage,
+          latencyMs,
+          callId,
+          baseSpentCredits: budget.spentCredits,
+          scheduleBackground: opts.scheduleBackground,
+        });
+      },
+    });
+
+    const spentUsdBefore = roundUsd(budget.spentCredits / EEVEE_PLAN.rates.taskCreditsPerUsd);
+    return new Response(upstream.body.pipeThrough(meteringStream), {
+      status: upstream.status,
+      headers: {
+        'content-type': upstream.headers.get('content-type') || 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        'x-eevee-task-spent-usd': String(spentUsdBefore),
+        'x-eevee-task-cap-usd': String(budget.maxUsd),
+      },
+    });
+  }
+
+  const text = await upstream.text();
+  const latencyMs = Date.now() - startedAt;
+
+  let addedCredits = 0;
+  let stepCostUsd = 0;
+  if (upstream.ok) {
+    try {
+      const json = JSON.parse(text) as unknown;
+      const usage = extractAnthropicTaskUsage(model, json);
+      stepCostUsd = usage.estimatedCostUsd;
+      const callId = request.headers.get('x-eevee-call-id')?.trim() || crypto.randomUUID();
+      addedCredits = await recordTaskLlmMetering(env, auth, {
+        provider: 'anthropic',
+        model,
+        usage,
+        latencyMs,
+        callId,
+        baseSpentCredits: budget.spentCredits,
+        scheduleBackground: opts.scheduleBackground,
+      });
+    } catch {
+      // Upstream returned non-JSON; pass through.
+    }
+  }
+
+  const spentUsd = roundUsd((budget.spentCredits + addedCredits) / EEVEE_PLAN.rates.taskCreditsPerUsd);
+  return new Response(text, {
+    status: upstream.status,
+    headers: {
+      'content-type': upstream.headers.get('content-type') || 'application/json',
+      'x-eevee-task-cost-usd': String(stepCostUsd),
+      'x-eevee-task-spent-usd': String(spentUsd),
+      'x-eevee-task-cap-usd': String(budget.maxUsd),
+    },
+  });
+}
+
+/**
+ * Proxies single-pass multimodal `gemini-decision-2` calls ($0.10/1M input, $0 output) from
+ * the hosted Fly Machine so the task engine can verify screenshots, active CAPTCHAs, login/3DS
+ * walls, and step progress in ~120ms without holding `GEMINI_API_KEY`.
+ */
+export async function handleTaskDecisionProxy(
+  env: Env,
+  auth: VerifiedTaskToken,
+  request: Request,
+  opts: TaskLlmProxyOptions = {},
+): Promise<Response> {
+  const apiKey = env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return Response.json(
+      { error: { code: 503, message: 'Hosted Gemini Decision model is not configured on this server.' } },
+      { status: 503 },
+    );
+  }
+
+  const rawBody = await request.text();
+  let parsedBody: Record<string, unknown>;
+  try {
+    const obj = JSON.parse(rawBody) as unknown;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      throw new Error('JSON body must be an object');
+    }
+    parsedBody = obj as Record<string, unknown>;
+  } catch {
+    return Response.json(
+      { error: { code: 400, message: 'Invalid JSON request body.' } },
+      { status: 400 },
+    );
+  }
+
+  const model =
+    typeof parsedBody.model === 'string' && parsedBody.model.trim()
+      ? parsedBody.model.trim()
+      : HOSTED_TASK_DECISION_MODEL;
+  if (!ALLOWED_HOSTED_TASK_DECISION_MODELS.has(model)) {
+    return Response.json(
+      { error: { code: 403, message: `Decision model "${model}" is not allowed for hosted tasks.` } },
+      { status: 403 },
+    );
+  }
+  if (!parsedBody.model) {
+    parsedBody.model = model;
+  }
+
+  const budget = await checkTaskBudgetAndEntitlement(env, auth, opts.enforceBilling !== false);
+  if (!budget.ok) return budget.response;
+
+  const doFetch = opts.fetchImpl ?? fetch;
+  const startedAt = Date.now();
+  const upstream = await doFetch('https://generativelanguage.googleapis.com/v1beta/decisions', {
+    method: 'POST',
+    headers: {
+      'x-goog-api-key': apiKey,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(parsedBody),
+  });
+
+  const text = await upstream.text();
+  const latencyMs = Date.now() - startedAt;
+
+  let addedCredits = 0;
+  let stepCostUsd = 0;
+  if (upstream.ok) {
+    try {
+      const json = JSON.parse(text) as {
+        usageMetadata?: { promptTokenCount?: number; totalTokenCount?: number };
+        usage?: { total_input_tokens?: number; input_tokens?: number; prompt_tokens?: number };
+      };
+      const rawInputTokens =
+        json.usage?.total_input_tokens ??
+        json.usageMetadata?.promptTokenCount ??
+        json.usageMetadata?.totalTokenCount ??
+        json.usage?.input_tokens ??
+        json.usage?.prompt_tokens ??
+        Math.max(1, Math.ceil(rawBody.length / 4));
+      const inputTokens = Math.max(0, Math.trunc(rawInputTokens));
+      const usage: LlmUsageMetrics = {
+        inputTokens,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+        thoughtTokens: 0,
+        totalTokens: inputTokens,
+        estimatedCostUsd: estimateLlmCostUsd(model, { inputTokens, outputTokens: 0 }),
+      };
       stepCostUsd = usage.estimatedCostUsd;
       const callId = request.headers.get('x-eevee-call-id')?.trim() || crypto.randomUUID();
       addedCredits = await recordTaskLlmMetering(env, auth, {

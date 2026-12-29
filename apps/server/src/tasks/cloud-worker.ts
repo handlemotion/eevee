@@ -20,7 +20,7 @@ import {
 } from '../onepassword/helpers.js';
 import { normalizeAccountSettings, parseSettingsJson, type AccountSettings } from '../settings.js';
 import { mintTaskRuntimeToken } from './runtime-auth.js';
-import { getTaskRuntimeState } from './runtime-state.js';
+import { getTaskRouteHint, getTaskRuntimeState } from './runtime-state.js';
 import { listVaultMetadataForTask } from '../vault/store.js';
 import { buildVaultPromptSection, type TaskVaultMetadataEntry } from '../vault/types.js';
 import type { TaskMcpConfig } from '../mcp/types.js';
@@ -262,6 +262,7 @@ export async function buildCloudWorkerTaskPayload(
     taskToken,
     availableInputs,
     runtimeState,
+    taskRouteHint,
     account,
   ] = await Promise.all([
     env.DB.prepare('select settings_json from user_settings where user_id = ?')
@@ -279,6 +280,7 @@ export async function buildCloudWorkerTaskPayload(
     task.id ? mintTaskRuntimeToken(env, userId, task.id).catch(() => null) : Promise.resolve(null),
     task.id ? listAvailableInputNames(env, userId, task.id).catch(() => []) : Promise.resolve([]),
     task.id ? getTaskRuntimeState(env, userId, task.id).catch(() => null) : Promise.resolve(null),
+    task.id ? getTaskRouteHint(env, userId, task.id).catch(() => null) : Promise.resolve(null),
     env.DB.prepare('select email from "user" where id = ?')
       .bind(userId)
       .first<{ email: string | null }>()
@@ -362,7 +364,7 @@ export async function buildCloudWorkerTaskPayload(
           },
         }
       : {}),
-    eeveeConfig: buildHostedTaskModelConfig(env, effectiveModel),
+    eeveeConfig: buildHostedTaskModelConfig(env, effectiveModel, taskRouteHint ?? undefined),
     ...(eeveeResume ? { eeveeResume } : {}),
     ...(account?.email ? { accountEmail: account.email } : {}),
     ...(inputNames.length > 0 ? { inputNames } : {}),

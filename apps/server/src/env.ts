@@ -31,6 +31,7 @@ export interface Env {
   GEMINI_API_KEY?: string;
   EXA_API_KEY?: string;
   OPENAI_API_KEY?: string;
+  ANTHROPIC_API_KEY?: string;
   GOOGLE_MAPS_API_KEY?: string;
   BOAT_OAUTH_CLIENT_ID?: string;
   BOAT_OAUTH_CLIENT_SECRET?: string;

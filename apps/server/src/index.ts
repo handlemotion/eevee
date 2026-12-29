@@ -56,6 +56,8 @@ import {
   postEeveeChatMessage,
 } from './tasks/notify.js';
 import {
+  handleTaskAnthropicProxy,
+  handleTaskDecisionProxy,
   handleTaskGoogleProxy,
   handleTaskOpenAiProxy,
   handleTaskStateGet,
@@ -1637,6 +1639,27 @@ app.post('/v1/task-runtime/:taskId/llm/openai/*', async (c) => {
   const idx = c.req.path.indexOf(marker);
   const subpath = idx >= 0 ? c.req.path.slice(idx + marker.length) : '';
   return handleTaskOpenAiProxy(c.env, auth, subpath, c.req.raw, {
+    scheduleBackground: (p) => scheduleWaitUntil(c, p),
+  });
+});
+
+app.post('/v1/task-runtime/:taskId/llm/anthropic/*', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: { type: 'authentication_error', message: 'Unauthorized task token.' } }, 401);
+  const marker = '/llm/anthropic/';
+  const idx = c.req.path.indexOf(marker);
+  const subpath = idx >= 0 ? c.req.path.slice(idx + marker.length) : '';
+  return handleTaskAnthropicProxy(c.env, auth, subpath, c.req.raw, {
+    scheduleBackground: (p) => scheduleWaitUntil(c, p),
+  });
+});
+
+app.post('/v1/task-runtime/:taskId/llm/decisions', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: { code: 401, message: 'Unauthorized task token.' } }, 401);
+  return handleTaskDecisionProxy(c.env, auth, c.req.raw, {
     scheduleBackground: (p) => scheduleWaitUntil(c, p),
   });
 });

@@ -257,7 +257,9 @@ export async function routeChatTurnWithDecision(input: {
   }
 
   if (tierChoice === 'simple' || tierChoice === 'standard') {
-    const warm = warmStandardRoute(input.userId, now);
+    // Only reuse warm Helium medium when running on Gemini (no OpenAI key); with OpenAI active,
+    // `gpt-6.1-terra` already keeps a 12h warm cache at $1/$5 vs Helium's $1.50/$7.50.
+    const warm = input.openai ? null : warmStandardRoute(input.userId, now);
     return {
       tier: 'standard',
       model: warm?.model ?? standardModel,
