@@ -1,8 +1,12 @@
-# Persistent scale-to-zero Fly.io Machine for Eevee cloud tasks
-# Runs Claude Code (strictly via Eevee's connected Claude subscription) +
-# cua-driver MCP + Google Chrome + TigerVNC (:99) as non-root user `eevee`.
+# Persistent scale-to-zero Fly.io Machine for Eevee cloud tasks.
+# Default image ships only the hosted Eevee task engine (`runner: 'eevee'`) with
+# agent-browser + Playwright MCP + cua-driver MCP + Google Chrome + TigerVNC (:99).
+# Legacy BYOS CLIs (@anthropic-ai/claude-code, @openai/codex, agy) are gated behind
+# `--build-arg INCLUDE_BYOS_CLIS=1` to trim ~450-650 MB of layers and speed up cold wakes.
 
 FROM ubuntu:24.04
+
+ARG INCLUDE_BYOS_CLIS=0
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV DISPLAY=:99
@@ -57,15 +61,18 @@ RUN tmp_op="$(mktemp -d)" \
   && install -m 0755 "$tmp_op/op" /usr/local/bin/op \
   && rm -rf "$tmp_op"
 
-# Claude Code CLI (primary task engine)
-RUN npm install -g @anthropic-ai/claude-code
+# Playwright MCP and Vercel agent-browser (fast Rust CDP CLI) — always installed for `runner: 'eevee'`.
+RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @playwright/mcp agent-browser
 
-# OpenAI Codex CLI, Google Antigravity CLI, Playwright MCP, and Vercel agent-browser (fast Rust CDP CLI)
-RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @openai/codex @playwright/mcp agent-browser \
-  && curl -fsSL https://antigravity.google/cli/install.sh | bash \
-  && if [ -f /root/.local/bin/agy ] && [ ! -f /usr/local/bin/agy ]; then \
-       install -m 0755 /root/.local/bin/agy /usr/local/bin/agy; \
-     fi
+# Optional legacy BYOS CLIs (Claude Code, OpenAI Codex, Google Antigravity CLI).
+# Omitted by default (`INCLUDE_BYOS_CLIS=0`) to keep the Fly image lean and cold boots fast.
+RUN if [ "$INCLUDE_BYOS_CLIS" = "1" ]; then \
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @anthropic-ai/claude-code @openai/codex \
+      && curl -fsSL https://antigravity.google/cli/install.sh | bash \
+      && if [ -f /root/.local/bin/agy ] && [ ! -f /usr/local/bin/agy ]; then \
+           install -m 0755 /root/.local/bin/agy /usr/local/bin/agy; \
+         fi; \
+    fi
 
 # cua-driver (computer-use MCP server)
 RUN tmp_cua="$(mktemp)" \
@@ -95,9 +102,14 @@ RUN chmod 0755 /usr/local/bin/eevee-fly-entrypoint
 
 # Verify every prebuilt CLI and worker artifact is present and executable before shipping the image.
 RUN set -eu; \
-  for bin in node pnpm git gh op rg uv sqlite3 python3 ffmpeg google-chrome Xtigervnc claude codex agy cua-driver playwright-mcp agent-browser; do \
+  for bin in node pnpm git gh op rg uv sqlite3 python3 ffmpeg google-chrome Xtigervnc cua-driver playwright-mcp agent-browser; do \
     command -v "$bin" >/dev/null 2>&1 || { echo "Missing required binary: $bin" >&2; exit 1; }; \
   done; \
+  if [ "$INCLUDE_BYOS_CLIS" = "1" ]; then \
+    for bin in claude codex agy; do \
+      command -v "$bin" >/dev/null 2>&1 || { echo "Missing optional BYOS binary: $bin" >&2; exit 1; }; \
+    done; \
+  fi; \
   test -f /app/services/vps-worker/dist/src/index.js; \
   test -x /usr/local/bin/eevee-fly-entrypoint
 
