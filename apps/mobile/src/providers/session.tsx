@@ -3,6 +3,8 @@ import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { createContext, use, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, API_URL, setAuthToken, setUnauthorizedHandler } from '@/api/client';
+import { clearMobileCaches } from '@/utils/bootstrap-cache';
+import { clearPrefetchedBootstrap } from '@/utils/bootstrap-prefetch';
 import { unregisterPhone } from '@/utils/push';
 
 const TOKEN_KEY = 'eevee.session';
@@ -28,7 +30,7 @@ export function useSession(): SessionApi {
   return session;
 }
 
-function readToken(): string | null {
+export function readStoredToken(): string | null {
   try {
     return SecureStore.getItem(TOKEN_KEY);
   } catch {
@@ -41,7 +43,7 @@ const base64Url = (value: string) => value.replace(/\+/g, '-').replace(/\//g, '_
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState(() => {
-    const stored = readToken();
+    const stored = readStoredToken();
     setAuthToken(stored);
     return stored;
   });
@@ -53,6 +55,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       SecureStore.setItem(TOKEN_KEY, next, { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY });
       void SecureStore.deleteItemAsync(FRESH_BROWSER_KEY);
     } else {
+      clearMobileCaches();
+      clearPrefetchedBootstrap();
       void SecureStore.deleteItemAsync(TOKEN_KEY);
     }
   }, []);

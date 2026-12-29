@@ -15,14 +15,18 @@ import { sheetOptions } from '@/components/sheet-chrome';
 import { useUpdates } from '@/hooks/use-updates';
 import { AppearanceProvider } from '@/providers/appearance';
 import { EeveeProvider } from '@/providers/eevee';
-import { SessionProvider, useSession } from '@/providers/session';
+import { readStoredToken, SessionProvider, useSession } from '@/providers/session';
 import { SettingsProvider } from '@/providers/settings';
 import { ToastProvider } from '@/providers/toast';
 import { useTheme } from '@/theme';
+import { prefetchMobileBootstrap } from '@/utils/bootstrap-prefetch';
 
 export const unstable_settings = { anchor: 'index' };
 
 void SplashScreen.preventAutoHideAsync();
+// Start `/v1/bootstrap` immediately in parallel with `useFonts()` so the network fetch is
+// already in flight before React finishes mounting the navigator tree.
+prefetchMobileBootstrap(readStoredToken());
 
 if (__DEV__) {
   // Metro's "Refreshing..." pill covers the header on every save.

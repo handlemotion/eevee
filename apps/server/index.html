@@ -17,6 +17,12 @@
         if (t === 'light' || t === 'dark') {
           document.documentElement.setAttribute('data-theme', t);
         }
+        var p = window.location.pathname;
+        if (!window.granola && p !== '/login' && p !== '/signin') {
+          window.__eeveeBootstrapPromise = fetch('/v1/bootstrap?limit=40', { credentials: 'include' }).catch(function () {
+            return null;
+          });
+        }
       })();
     </script>
     <style>

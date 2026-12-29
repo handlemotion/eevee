@@ -14,6 +14,7 @@ import {
   shouldExpandMobileCallStage,
 } from '../src/utils/call-stage';
 import { COMPOSER_GAP, clampProgress, dockTargetLift, dockTranslateY, restingInset, trayExtraPadding } from '../src/utils/keyboard-dock';
+import { compactBootstrapForCache, fingerprintToken, MAX_CACHED_MESSAGES, MAX_CACHED_TASKS } from '../src/utils/bootstrap-cache-pure';
 
 const HOUR = 3_600_000;
 const user = (id: string, at: number, extra = {}): ChatEntry => ({ id, kind: 'user', text: id, at, ...extra });
@@ -310,4 +311,39 @@ test('voice call orb stage centers above composer, shrinks on short screens, and
   assert.equal(shouldExpandMobileCallStage(0.2, 0, false), false);
   assert.equal(shouldExpandMobileCallStage(0.8, 0, true), true);
   assert.equal(shouldExpandMobileCallStage(0.6, 0, true), false);
+});
+
+test('bootstrap cache fingerprints tokens deterministically and trims payloads for fast cold launch', () => {
+  const h1 = fingerprintToken('session-token-a');
+  const h2 = fingerprintToken('session-token-b');
+  assert.equal(h1, fingerprintToken('session-token-a'));
+  assert.notEqual(h1, h2);
+  assert.ok(!h1.includes('session-token'));
+
+  const manyMessages = Array.from({ length: MAX_CACHED_MESSAGES + 15 }, (_, i) => ({
+    id: `m-${i}`,
+    role: 'user' as const,
+    text: `msg ${i}`,
+    at: i + 1,
+  }));
+  const manyTasks = Array.from({ length: MAX_CACHED_TASKS + 8 }, (_, i) => ({
+    id: `t-${i}`,
+    description: `task ${i}`,
+    status: 'completed' as const,
+    createdAt: i + 1,
+    updatedAt: i + 1,
+  }));
+  const compact = compactBootstrapForCache({
+    user: { id: 'u1', email: 'a@b.com', name: 'A', image: null },
+    messages: manyMessages,
+    hasMoreMessages: true,
+    activeTurn: { messageId: 'm-1', replyId: 'r-1', status: 'running', startedAt: 10 },
+    tasks: manyTasks,
+    inputs: [],
+    mcpConnections: [],
+  });
+  assert.equal(compact.messages.length, MAX_CACHED_MESSAGES);
+  assert.equal(compact.messages[0]?.id, 'm-15');
+  assert.equal(compact.tasks.length, MAX_CACHED_TASKS);
+  assert.equal(compact.activeTurn, null);
 });

@@ -14,13 +14,13 @@ export function Vault() {
 
   if (!items) {
     return (
-      <Page onRefresh={load}>
+      <Page>
         {error ? <Notice title="Could not load your vault" detail={error} action={{ title: 'Try again', onPress: () => void load() }} /> : <Notice busy />}
       </Page>
     );
   }
   return (
-    <Page onRefresh={load}>
+    <Page>
       {VAULT_GROUPS.map(({ kind, title, add, hint, Icon }) => (
         <Section key={kind} title={title}>
           {items

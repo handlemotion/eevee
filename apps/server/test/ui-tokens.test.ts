@@ -1,22 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import {
-  CHAT_MOTION,
-  INLINE_LINK,
-  PULL_TO_REFRESH,
-  TASK_PILL,
-  TASK_SHIMMER,
-  UI_COLORS,
-  VOICE_CALL_UI,
-  chatBackdropGradient,
-  inlineLinkLabel,
-  pullIndicatorTransform,
-  pullProgress,
-  pullRubberband,
-  type UiColors,
-} from '@eevee/shared';
-import { invertPullRubberband } from '../src/client/components/PullToRefresh.js';
+import { CHAT_MOTION, INLINE_LINK, TASK_PILL, TASK_SHIMMER, UI_COLORS, VOICE_CALL_UI, chatBackdropGradient, inlineLinkLabel, type UiColors } from '@eevee/shared';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const web = read('../src/client/styles.css');
@@ -119,57 +104,4 @@ test('inline link CSS matches shared tokens and label formatting', () => {
   assert.equal(inlineLinkLabel('save the keys', 'https://dotenvx.com/pricing'), 'save the keys');
   assert.equal(inlineLinkLabel('https://www.dotenvx.com/pricing/', 'https://www.dotenvx.com/pricing/'), 'dotenvx.com/pricing');
   assert.equal(inlineLinkLabel('', 'https://github.com/'), 'github.com');
-});
-
-test('pull-to-refresh tokens match web CSS and physics stay bounded and interruptible', () => {
-  const css = squash(web);
-  assert.ok(css.includes(`.orb-ptr{width:${PULL_TO_REFRESH.orbSize}px;height:${PULL_TO_REFRESH.orbSize}px;`));
-  assert.ok(css.includes(`--ptr-track:${squash(PULL_TO_REFRESH.trackDark)};`));
-  assert.ok(css.includes(`--ptr-track:${squash(PULL_TO_REFRESH.trackLight)};`));
-  assert.ok(css.includes(`eevee-ptr-spin${PULL_TO_REFRESH.spinDurationMs}mslinearinfinite`));
-
-  // Never scales from zero; rubber-band increases monotonically and stays below maxPull.
-  assert.ok(PULL_TO_REFRESH.startScale >= 0.9);
-  assert.equal(pullRubberband(0), 0);
-  const mid = pullRubberband(100);
-  const far = pullRubberband(1000);
-  assert.ok(mid > 0 && far > mid && far < PULL_TO_REFRESH.maxPull);
-
-  // Round-trip rubber-band inversion preserves exact position when interrupting a spring mid-flight.
-  const inverted = invertPullRubberband(mid);
-  assert.ok(Math.abs(pullRubberband(inverted) - mid) < 0.01);
-
-  // Progress clamps cleanly to [0, 1].
-  assert.equal(pullProgress(0), 0);
-  assert.equal(pullProgress(PULL_TO_REFRESH.threshold), 1);
-  assert.equal(pullProgress(PULL_TO_REFRESH.threshold * 3), 1);
-
-  // Pull -> refreshing -> exiting transitions stay continuous (no sudden arc jump on exit).
-  const idle = pullIndicatorTransform(0, 'idle');
-  assert.equal(idle.opacity, 0);
-  assert.equal(idle.scale, PULL_TO_REFRESH.startScale);
-
-  const armed = pullIndicatorTransform(PULL_TO_REFRESH.threshold, 'pulling');
-  assert.equal(armed.opacity, 1);
-  assert.equal(armed.scale, 1);
-  assert.equal(armed.arcFraction, 1);
-
-  const refreshing = pullIndicatorTransform(PULL_TO_REFRESH.holdOffset, 'refreshing');
-  assert.equal(refreshing.opacity, 1);
-  assert.equal(refreshing.arcFraction, PULL_TO_REFRESH.spinnerArcFraction);
-
-  const exitingStart = pullIndicatorTransform(PULL_TO_REFRESH.holdOffset, 'exiting');
-  assert.equal(exitingStart.opacity, 1);
-  assert.equal(exitingStart.arcFraction, PULL_TO_REFRESH.spinnerArcFraction);
-
-  const exitingMid = pullIndicatorTransform(PULL_TO_REFRESH.holdOffset / 2, 'exiting');
-  assert.ok(exitingMid.opacity > 0.45 && exitingMid.opacity < 0.55);
-  assert.ok(exitingMid.arcFraction < refreshing.arcFraction);
-
-  // Reduced motion drops translation and tilt while keeping opacity feedback.
-  const reduced = pullIndicatorTransform(PULL_TO_REFRESH.threshold, 'pulling', true);
-  assert.equal(reduced.opacity, 1);
-  assert.equal(reduced.scale, 1);
-  assert.equal(reduced.translateY, 0);
-  assert.equal(reduced.rotateDeg, 0);
 });

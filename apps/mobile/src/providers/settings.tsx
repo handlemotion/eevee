@@ -1,6 +1,8 @@
-import { createContext, use, useCallback, useMemo, useState, type ReactNode } from 'react';
-import { api, errorMessage } from '@/api/client';
+import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AppState } from 'react-native';
+import { api, errorMessage, getAuthToken } from '@/api/client';
 import type { AccountSettings, SettingsOverview } from '@/api/types';
+import { loadSettingsCache, saveSettingsCache } from '@/utils/bootstrap-cache';
 import { useToast } from './toast';
 
 interface SettingsApi {
@@ -23,17 +25,36 @@ export function useSettings(): SettingsApi {
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
-  const [overview, setOverview] = useState<SettingsOverview | null>(null);
+  const [overview, setOverview] = useState<SettingsOverview | null>(() => loadSettingsCache(getAuthToken()));
   const [error, setError] = useState<string | null>(null);
+  const inFlightRef = useRef<Promise<void> | null>(null);
 
   const refresh = useCallback(async () => {
-    try {
-      setOverview(await api<SettingsOverview>('/v1/settings/overview'));
-      setError(null);
-    } catch (err) {
-      setError(errorMessage(err, 'Could not load settings.'));
-    }
+    if (inFlightRef.current) return inFlightRef.current;
+    const run = (async () => {
+      try {
+        const token = getAuthToken();
+        const next = await api<SettingsOverview>('/v1/settings/overview');
+        setOverview(next);
+        setError(null);
+        setTimeout(() => saveSettingsCache(token, next), 0);
+      } catch (err) {
+        setError(errorMessage(err, 'Could not load settings.'));
+      } finally {
+        inFlightRef.current = null;
+      }
+    })();
+    inFlightRef.current = run;
+    return run;
   }, []);
+
+  // Quietly warm settings after chat settles so opening Settings is instant with no spinner.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (AppState.currentState === 'active') void refresh();
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [refresh]);
 
   const setPart = useCallback((patch: Partial<SettingsOverview>) => {
     setOverview((prev) => (prev ? { ...prev, ...patch } : prev));

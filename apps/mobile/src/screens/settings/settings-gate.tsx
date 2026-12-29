@@ -13,7 +13,7 @@ export function SettingsGate({ children }: { children: (overview: SettingsOvervi
     }, [refresh]),
   );
   return (
-    <Page onRefresh={refresh}>
+    <Page>
       {overview ? (
         children(overview)
       ) : error ? (
