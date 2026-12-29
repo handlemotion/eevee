@@ -403,6 +403,8 @@ test('End-to-end cloud MCP OAuth lifecycle serves both Eevee live tools and Task
   assert.equal(liveToolset.enabledToolCount, 1);
   assert.equal(liveToolset.declarations[0]!.name, 'mcp_linear_list_issues');
   assert.ok(liveToolset.contextHint.includes('delegate_task'));
+  assert.match(liveToolset.contextHint, /treat casual asks for something in these services/i);
+  assert.doesNotMatch(liveToolset.contextHint, /confirm irreversible actions first/i);
 
   // 5. Eevee calls tool directly
   const callRes = await callCloudMcpTool(env, 'u1', 'mcp_linear_list_issues', {}, mockFetch);

@@ -1249,7 +1249,7 @@ export async function getCloudMcpLiveToolset(env: Env, userId: string): Promise<
     serverNames.length === 0
       ? ''
       : `Connected services: ${serverNames.join(', ')}. ` +
-        'Call their tools directly for reads and simple writes (never delegate_task for work they handle); proactively run read-only searches in parallel to answer the user rather than asking "want me to check X?", confirm irreversible actions first, and summarize results naturally without raw IDs or JSON.';
+        'Treat casual asks for something in these services ("can i get...", "could you grab...", "i need...") as requests to do it, not how-to questions. Call their tools directly for reads and simple writes (never delegate_task for work they handle); proactively run read-only searches in parallel rather than asking "want me to check X?". Act right away when the user asked for the action; only confirm irreversible or destructive actions they did not ask for. Summarize results naturally without raw IDs or JSON.';
 
   const toolset: CloudMcpLiveToolset = {
     declarations,

@@ -102,3 +102,10 @@ test('persona rules lock reply language to the user even across foreign-language
   assert.match(EEVEE_TEXTING_RULES, /language of their latest message across every message/i);
   assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /same language as the user's latest message/i);
 });
+
+test('persona rules treat casual service requests as actions instead of DIY how-to advice', () => {
+  assert.match(EEVEE_CORE_STYLE_RULES, /treat casual asks for something in the user's account, product, or connected service/i);
+  assert.match(EEVEE_CORE_STYLE_RULES, /not conceptual how-to questions/i);
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /treat casual asks for something in the user's account, product, or service/i);
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /instead of giving DIY advice/i);
+});
