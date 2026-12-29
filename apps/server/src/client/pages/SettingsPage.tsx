@@ -1056,16 +1056,6 @@ export function SettingsPage({
             : `${planPriceLabel} · Renews ${planDateLabel || 'monthly'}`
           : `${planPriceLabel} · Subscription required`;
 
-  const hostedStatusLabel = planActive
-    ? isLegacyGrace
-      ? 'Hosted by Eevee · Migration period'
-      : 'Hosted by Eevee · Included in your plan'
-    : 'Hosted by Eevee · Subscription required';
-  const chatEngineSubtitle = hostedStatusLabel;
-  const voiceEngineSubtitle = hostedStatusLabel;
-  const taskEngineTone: 'connected' | 'idle' = planActive ? 'connected' : 'idle';
-  const taskEngineSubtitle = hostedStatusLabel;
-
   const editingProvider = editingDevice ? deviceProvider(editingDevice.platform) : null;
   const editingSubtitle = editingDevice
     ? [editingProvider?.label, formatLastSeen(editingDevice.lastSeenAt)].filter(Boolean).join(' · ')
@@ -1330,60 +1320,9 @@ export function SettingsPage({
             </SettingsCard>
           </SettingsSection>
 
-          {/* Assistant (Hosted Chat, Hosted Voice, Subscription-only Tasks & Voice preferences) */}
+          {/* Assistant */}
           <SettingsSection title="Assistant">
             <SettingsCard>
-              {/* Chat */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    <GeminiIcon />
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Chat
-                      </span>
-                      <StatusDot
-                        tone={planActive ? 'connected' : 'idle'}
-                        title={planActive ? 'Hosted by Eevee' : 'Subscription required'}
-                      />
-                    </div>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      {chatEngineSubtitle}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <RowDivider />
-
-              {/* Voice */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    <ServiceFavicon
-                      url="https://platform.openai.com"
-                      fallback={<span className="text-[12px] font-semibold">OA</span>}
-                    />
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Voice
-                      </span>
-                      <StatusDot
-                        tone={planActive ? 'connected' : 'idle'}
-                        title={planActive ? 'Hosted by Eevee' : 'Subscription required'}
-                      />
-                    </div>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      {voiceEngineSubtitle}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <RowDivider />
-
               {/* Voice recognition */}
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -1411,36 +1350,6 @@ export function SettingsPage({
                   <Button onClick={() => setVoiceRecognitionDialogOpen(true)}>
                     {voiceProfile?.enrolled ? 'Manage' : 'Set up'}
                   </Button>
-                </div>
-              </div>
-              <RowDivider />
-
-              {/* Tasks */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    <span
-                      aria-hidden="true"
-                      className="w-4 h-4 rounded-full"
-                      style={{
-                        background: 'radial-gradient(circle at 35% 30%, #7dd3fc 0%, #60a5fa 45%, #fb923c 100%)',
-                      }}
-                    />
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Tasks
-                      </span>
-                      <StatusDot
-                        tone={taskEngineTone}
-                        title={taskEngineTone === 'connected' ? 'Active' : 'Subscription required'}
-                      />
-                    </div>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      {taskEngineSubtitle}
-                    </span>
-                  </div>
                 </div>
               </div>
               <RowDivider />

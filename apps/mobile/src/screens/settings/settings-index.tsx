@@ -3,7 +3,6 @@ import { useCallback, type ComponentType } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  BrainIcon,
   ChevronRightIcon,
   ComputerIcon,
   ConnectionsIcon,
@@ -68,9 +67,8 @@ export function SettingsIndex() {
     {
       title: 'Eevee',
       entries: [
-        { title: 'General', subtitle: 'Profile and appearance', href: '/settings/general', Icon: GearIcon },
+        { title: 'General', subtitle: 'Plan, profile and preferences', href: '/settings/general', Icon: GearIcon },
         { title: 'Voice', subtitle: 'Calls, voice and recognition', href: '/settings/voice', Icon: VoiceIcon },
-        { title: 'Models', subtitle: 'What powers chat and tasks', href: '/settings/models', Icon: BrainIcon },
       ],
     },
     {
