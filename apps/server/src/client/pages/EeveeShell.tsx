@@ -74,7 +74,6 @@ import { McpConnectCard } from '../components/McpConnectCard.js';
 import { MiniOrb } from '../components/MiniOrb.js';
 import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button } from '../components/Primitives.js';
-import { PullRefreshIndicator, usePullToRefresh } from '../components/PullToRefresh.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from '../components/SmoothHeight.js';
 import { notify } from '../components/Toast.js';
 import { controlLocalTv, getLocalBridgeStatus, type LocalBridgeStatus } from '../local-tv.js';
@@ -764,7 +763,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const threadContentRef = useRef<HTMLDivElement | null>(null);
-  const headerOrbRef = useRef<HTMLDivElement | null>(null);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const topFadeRef = useRef<HTMLDivElement | null>(null);
   const bottomFadeRef = useRef<HTMLDivElement | null>(null);
@@ -790,8 +788,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const webActiveTurnRef = useRef<ActiveChatTurn | null>(null);
   const webWsOpenRef = useRef(false);
   const flushWebOutboxRef = useRef<(force?: boolean) => void>(() => undefined);
-  const refreshWebChatRef = useRef<(() => Promise<void>) | null>(null);
-  const refreshDesktopTasksRef = useRef<(() => Promise<void>) | null>(null);
   const localBridgeRef = useRef<LocalBridgeStatus>({ reachable: false, port: null });
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
@@ -1313,15 +1309,11 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     };
 
     void loadDesktopCloudTasks();
-    refreshDesktopTasksRef.current = loadDesktopCloudTasks;
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
 
     return () => {
       cancelled = true;
-      if (refreshDesktopTasksRef.current === loadDesktopCloudTasks) {
-        refreshDesktopTasksRef.current = null;
-      }
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
@@ -1352,10 +1344,14 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   if (!webDeviceIdRef.current) {
     webDeviceIdRef.current = `web-${crypto.randomUUID()}`;
   }
+  const externalUserId = externalUser?.id ?? null;
+  const applyBootstrapRef = useRef<((boot: BootstrapPayload) => void) | null>(null);
+  const latestInitialBootstrapRef = useRef<BootstrapPayload | null | undefined>(initialBootstrap);
+  latestInitialBootstrapRef.current = initialBootstrap;
 
   useEffect(() => {
-    if (bridge || !externalUser) return;
-    const userId = externalUser.id ?? '';
+    if (bridge || !externalUserId) return;
+    const userId = externalUserId;
     let cancelled = false;
     let ws: WebSocket | null = null;
     let pingTimer: number | null = null;
@@ -1734,10 +1730,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     flushWebOutboxRef.current = (force = false) => {
       void flushOutbox(force);
     };
-    const refreshWebAll = async () => {
-      await Promise.all([loadWebState(), flushOutbox(true)]);
-    };
-    refreshWebChatRef.current = refreshWebAll;
 
     const connectWs = () => {
       if (cancelled) return;
@@ -1971,24 +1963,21 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       localBridgeRef.current = st;
     });
 
-    // Hydrate any messages queued while offline or before reload.
-    const savedOutbox = loadWebOutbox(userId);
-    webOutboxRef.current = savedOutbox;
-
-    if (initialBootstrap && initialBootstrap.user?.id === externalUser.id) {
-      const msgEntries: AnyChatEntry[] = (initialBootstrap.messages ?? []).map(toEntry);
-      const remoteIds = new Set((initialBootstrap.messages ?? []).map((m) => m.id));
-      const remainingOutbox = savedOutbox.filter((item) => !remoteIds.has(item.id));
-      if (remainingOutbox.length !== savedOutbox.length) {
+    const applyBootstrapPayload = (boot: BootstrapPayload) => {
+      if (cancelled || boot.user?.id !== userId) return;
+      const msgEntries: AnyChatEntry[] = (boot.messages ?? []).map(toEntry);
+      const remoteIds = new Set((boot.messages ?? []).map((m) => m.id));
+      const remainingOutbox = webOutboxRef.current.filter((item) => !remoteIds.has(item.id));
+      if (remainingOutbox.length !== webOutboxRef.current.length) {
         persistOutbox(remainingOutbox);
       }
-      const taskEntries: TaskChatEntry[] = (initialBootstrap.tasks ?? []).map(mapCloudTaskSummary);
-      setHasMoreMessages(Boolean(initialBootstrap.hasMoreMessages));
-      if (Array.isArray(initialBootstrap.inputs)) {
-        setInputRequests(initialBootstrap.inputs);
+      const taskEntries: TaskChatEntry[] = (boot.tasks ?? []).map(mapCloudTaskSummary);
+      setHasMoreMessages(Boolean(boot.hasMoreMessages));
+      if (Array.isArray(boot.inputs)) {
+        setInputRequests(boot.inputs);
       }
-      if (Array.isArray(initialBootstrap.mcpConnections)) {
-        setMcpConnections(initialBootstrap.mcpConnections);
+      if (Array.isArray(boot.mcpConnections)) {
+        setMcpConnections(boot.mcpConnections);
       }
       setChatState((prev) => ({
         ...prev,
@@ -2000,9 +1989,19 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
       const lastPending = [...remainingOutbox].reverse().find((item) => item.kind === 'message');
       if (lastPending) {
         startOrUpdateReceipt(lastPending.id, crypto.randomUUID(), 'sending');
-      } else if (initialBootstrap.activeTurn) {
-        syncActiveTurn(initialBootstrap.activeTurn);
+      } else if ('activeTurn' in boot) {
+        syncActiveTurn(boot.activeTurn ?? null);
       }
+    };
+    applyBootstrapRef.current = applyBootstrapPayload;
+
+    // Hydrate any messages queued while offline or before reload.
+    const savedOutbox = loadWebOutbox(userId);
+    webOutboxRef.current = savedOutbox;
+
+    const initialBoot = latestInitialBootstrapRef.current;
+    if (initialBoot && initialBoot.user?.id === userId) {
+      applyBootstrapPayload(initialBoot);
     } else {
       if (savedOutbox.length > 0) {
         setChatState((prev) => ({
@@ -2019,8 +2018,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
     return () => {
       cancelled = true;
-      if (refreshWebChatRef.current === refreshWebAll) {
-        refreshWebChatRef.current = null;
+      if (applyBootstrapRef.current === applyBootstrapPayload) {
+        applyBootstrapRef.current = null;
       }
       webWsOpenRef.current = false;
       stopActivePoll();
@@ -2038,7 +2037,13 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         } catch {}
       }
     };
-  }, [bridge, externalUser]);
+  }, [bridge, externalUserId]);
+
+  // Reconcile fresh `/v1/bootstrap` responses into an already-hydrated cached shell without bouncing WS.
+  useEffect(() => {
+    if (bridge || !initialBootstrap) return;
+    applyBootstrapRef.current?.(initialBootstrap);
+  }, [bridge, initialBootstrap]);
 
   useEffect(() => {
     if (bridge || activeSection !== 'chat') return;
@@ -2148,27 +2153,6 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     el.scrollTop = el.scrollHeight;
     updateEdgeFades(el, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
   }, []);
-
-  const handleChatPullRefresh = useCallback(async () => {
-    if (bridge) {
-      await Promise.all([
-        bridge.getChatState().then((snap) => setChatState(snap)).catch(() => undefined),
-        refreshDesktopTasksRef.current ? refreshDesktopTasksRef.current() : Promise.resolve(),
-      ]);
-      return;
-    }
-    if (refreshWebChatRef.current) {
-      await refreshWebChatRef.current();
-    }
-  }, [bridge]);
-
-  const chatPull = usePullToRefresh({
-    scrollRef: viewportRef,
-    contentRef: threadContentRef,
-    headerOrbRef,
-    onRefresh: handleChatPullRefresh,
-    enabled: activeSection === 'chat' && !activeThread && !previewTaskId,
-  });
 
   // Keep chat scrolled to bottom before paint when entering chat (e.g. returning from Settings)
   // or when content changes while stickToBottom is active.
@@ -2630,11 +2614,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 <FadeLayers />
               </div>
 
-              <PullRefreshIndicator handlesRef={chatPull.indicatorRef} topOffset={12} />
-
               {conversation.length > 0 && !voiceActive ? (
                 <div
-                  ref={headerOrbRef}
                   className="pointer-events-none absolute top-3.5 left-1/2 z-[6] flex -translate-x-1/2 items-center justify-center"
                   aria-hidden="true"
                 >

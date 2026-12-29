@@ -386,11 +386,7 @@ function ValueField({
   );
 }
 
-export function VaultSection({
-  refreshRef,
-}: {
-  refreshRef?: React.RefObject<(() => Promise<void>) | null>;
-} = {}) {
+export function VaultSection() {
   const [items, setItems] = useState<VaultItemView[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -426,14 +422,6 @@ export function VaultSection({
   useEffect(() => {
     void loadVault();
   }, [loadVault]);
-
-  useEffect(() => {
-    if (!refreshRef) return;
-    refreshRef.current = loadVault;
-    return () => {
-      if (refreshRef.current === loadVault) refreshRef.current = null;
-    };
-  }, [loadVault, refreshRef]);
 
   function openAdd(kind: VaultKind = 'login') {
     setAddKind(kind);

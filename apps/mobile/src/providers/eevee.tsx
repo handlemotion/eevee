@@ -15,7 +15,7 @@ import {
 import * as Crypto from 'expo-crypto';
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
-import { api, API_URL, authHeaders, errorMessage, uploadChatAttachment } from '@/api/client';
+import { api, API_URL, authHeaders, errorMessage, getAuthToken, uploadChatAttachment } from '@/api/client';
 import type {
   Bootstrap,
   ChatAttachment,
@@ -26,6 +26,8 @@ import type {
   SessionUser,
   SyncedChatMessage,
 } from '@/api/types';
+import { loadBootstrapCache, saveBootstrapCache } from '@/utils/bootstrap-cache';
+import { consumePrefetchedBootstrap } from '@/utils/bootstrap-prefetch';
 import { loadMobileOutbox, saveMobileOutbox } from '@/utils/chat-outbox';
 import { mergeEntries, toEntry, type ChatEntry } from '@/utils/chat-timeline';
 import type { CallRecord } from '@/utils/voice-call';
@@ -52,8 +54,6 @@ interface DurableSendResponse {
 interface ChatApi {
   load: LoadState;
   retry(): void;
-  /** Re-sync latest messages, tasks, inputs and connections (pull-to-refresh). */
-  refresh(): Promise<void>;
   /** What the chat shows: a reply joins once Eevee is writing it. */
   entries: ChatEntry[];
   /** Sending (clock), Sent (one check), and Read (two blue checks) for the newest message. */
@@ -138,17 +138,22 @@ function outboxToEntries(items: OutboxItem[]): ChatEntry[] {
 /** The signed-in account's live state: durable chat outbox, tasks, secure input requests and connections. */
 export function EeveeProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
-  const [load, setLoad] = useState<LoadState>({ status: 'loading' });
-  const [user, setUser] = useState<SessionUser | null>(null);
-  const [entries, setEntries] = useState<ChatEntry[]>(() => outboxToEntries(loadMobileOutbox()));
-  const [hasMore, setHasMore] = useState(false);
-  const [tasks, setTasks] = useState<CloudTask[]>([]);
-  const [inputs, setInputs] = useState<InputRequestView[]>([]);
-  const [connections, setConnectionList] = useState<McpConnection[]>([]);
+  const [initialCache] = useState<Bootstrap | null>(() => loadBootstrapCache(getAuthToken()));
+  const [load, setLoad] = useState<LoadState>(() => (initialCache ? { status: 'ready' } : { status: 'loading' }));
+  const [user, setUser] = useState<SessionUser | null>(() => initialCache?.user ?? null);
+  const [entries, setEntries] = useState<ChatEntry[]>(() => {
+    const outbox = loadMobileOutbox(initialCache?.user.id);
+    if (!initialCache) return outboxToEntries(outbox);
+    return mergeEntries(initialCache.messages.map(toEntry), outboxToEntries(outbox));
+  });
+  const [hasMore, setHasMore] = useState(() => Boolean(initialCache?.hasMoreMessages));
+  const [tasks, setTasks] = useState<CloudTask[]>(() => initialCache?.tasks ?? []);
+  const [inputs, setInputs] = useState<InputRequestView[]>(() => initialCache?.inputs ?? []);
+  const [connections, setConnectionList] = useState<McpConnection[]>(() => initialCache?.mcpConnections ?? []);
   const [receipt, setReceipt] = useState<ChatReceipt | null>(null);
 
-  const userIdRef = useRef<string | undefined>(undefined);
-  const outboxRef = useRef<OutboxItem[]>(loadMobileOutbox());
+  const userIdRef = useRef<string | undefined>(initialCache?.user.id);
+  const outboxRef = useRef<OutboxItem[]>(loadMobileOutbox(initialCache?.user.id));
   const outboxFlushingRef = useRef(false);
   const outboxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const receiptTrackerRef = useRef<ReceiptTracker | null>(null);
@@ -158,7 +163,9 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
   const wsOpenRef = useRef(false);
   const mountedRef = useRef(true);
   const loadingOlder = useRef(false);
-  const loaded = useRef(false);
+  const loaded = useRef(Boolean(initialCache));
+  const serverSynced = useRef(false);
+  const bootstrapInFlightRef = useRef<Promise<void> | null>(null);
 
   const persistOutbox = useCallback((next: OutboxItem[]) => {
     outboxRef.current = next;
@@ -225,39 +232,51 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
   );
 
   const bootstrap = useCallback(async () => {
-    try {
-      const boot = await api<Bootstrap>(`/v1/bootstrap?limit=${PAGE}`);
-      if (!mountedRef.current) return;
-      userIdRef.current = boot.user.id;
-      setUser(boot.user);
+    if (bootstrapInFlightRef.current) return bootstrapInFlightRef.current;
+    const run = (async () => {
+      try {
+        const token = getAuthToken();
+        const boot = await (consumePrefetchedBootstrap(token) ?? api<Bootstrap>(`/v1/bootstrap?limit=${PAGE}`));
+        if (!mountedRef.current) return;
+        userIdRef.current = boot.user.id;
+        setUser(boot.user);
 
-      // Reconcile local outbox against server state: anything already in D1 is delivered.
-      const diskOutbox = loadMobileOutbox(boot.user.id);
-      const mergedOutbox = new Map<string, OutboxItem>();
-      for (const item of diskOutbox) mergedOutbox.set(item.id, item);
-      for (const item of outboxRef.current) mergedOutbox.set(item.id, item);
-      const remoteIds = new Set(boot.messages.map((m) => m.id));
-      const remaining = [...mergedOutbox.values()].filter((item) => !remoteIds.has(item.id));
-      persistOutbox(remaining);
+        // Reconcile local outbox against server state: anything already in D1 is delivered.
+        const diskOutbox = loadMobileOutbox(boot.user.id);
+        const mergedOutbox = new Map<string, OutboxItem>();
+        for (const item of diskOutbox) mergedOutbox.set(item.id, item);
+        for (const item of outboxRef.current) mergedOutbox.set(item.id, item);
+        const remoteIds = new Set(boot.messages.map((m) => m.id));
+        const remaining = [...mergedOutbox.values()].filter((item) => !remoteIds.has(item.id));
+        persistOutbox(remaining);
 
-      setEntries((prev) => mergeEntries(prev, [...boot.messages.map(toEntry), ...outboxToEntries(remaining)]));
-      if (!loaded.current) setHasMore(boot.hasMoreMessages);
-      setTasks(boot.tasks);
-      setInputs(boot.inputs);
-      if (boot.mcpConnections) setConnectionList(boot.mcpConnections);
-      loaded.current = true;
-      setLoad({ status: 'ready' });
+        setEntries((prev) => mergeEntries(prev, [...boot.messages.map(toEntry), ...outboxToEntries(remaining)]));
+        if (!serverSynced.current) setHasMore(boot.hasMoreMessages);
+        setTasks(boot.tasks);
+        setInputs(boot.inputs);
+        if (boot.mcpConnections) setConnectionList(boot.mcpConnections);
+        loaded.current = true;
+        serverSynced.current = true;
+        setLoad({ status: 'ready' });
 
-      const lastPending = [...remaining].reverse().find((item) => item.kind === 'message');
-      if (lastPending) {
-        startOrUpdateReceipt(lastPending.id, Crypto.randomUUID(), 'sending');
-      } else if ('activeTurn' in boot) {
-        syncActiveTurn(boot.activeTurn ?? null);
+        // Persist slim snapshot off the commit path so the next cold launch renders immediately.
+        setTimeout(() => saveBootstrapCache(token, boot), 0);
+
+        const lastPending = [...remaining].reverse().find((item) => item.kind === 'message');
+        if (lastPending) {
+          startOrUpdateReceipt(lastPending.id, Crypto.randomUUID(), 'sending');
+        } else if ('activeTurn' in boot) {
+          syncActiveTurn(boot.activeTurn ?? null);
+        }
+      } catch (err) {
+        // A failed background refresh keeps what is on screen.
+        if (!loaded.current) setLoad({ status: 'error', message: errorMessage(err, 'Could not reach Eevee.') });
+      } finally {
+        bootstrapInFlightRef.current = null;
       }
-    } catch (err) {
-      // A failed background refresh keeps what is on screen.
-      if (!loaded.current) setLoad({ status: 'error', message: errorMessage(err, 'Could not reach Eevee.') });
-    }
+    })();
+    bootstrapInFlightRef.current = run;
+    return run;
   }, [persistOutbox, startOrUpdateReceipt, syncActiveTurn]);
 
   bootstrapRef.current = bootstrap;
@@ -740,10 +759,6 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
     void bootstrap();
   }, [bootstrap]);
 
-  const refresh = useCallback(async () => {
-    await Promise.all([bootstrap(), flushOutboxRef.current(true)]);
-  }, [bootstrap]);
-
   const shownEntries = useMemo(() => {
     const visible = entries.filter((e) => !isReplyHidden(e, receipt));
     if (receipt?.phase === 'typing') {
@@ -760,8 +775,8 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
   }, [entries, receipt]);
 
   const chat = useMemo<ChatApi>(
-    () => ({ load, retry, refresh, entries: shownEntries, receipt, hasMore, loadOlder, send, saveCall }),
-    [load, retry, refresh, shownEntries, receipt, hasMore, loadOlder, send, saveCall],
+    () => ({ load, retry, entries: shownEntries, receipt, hasMore, loadOlder, send, saveCall }),
+    [load, retry, shownEntries, receipt, hasMore, loadOlder, send, saveCall],
   );
   const account = useMemo<AccountApi>(
     () => ({

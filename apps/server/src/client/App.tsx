@@ -8,6 +8,60 @@ import { toggleResolvedTheme } from './theme.js';
 
 const LoginPage = lazy(() => import('./pages/LoginPage.js').then((m) => ({ default: m.LoginPage })));
 
+const WEB_BOOTSTRAP_CACHE_KEY = 'eevee.bootstrap.v1';
+const WEB_BOOTSTRAP_CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
+interface CachedWebBootstrap {
+  version: 1;
+  savedAt: number;
+  data: BootstrapPayload;
+}
+
+function loadWebBootstrapCache(): BootstrapPayload | null {
+  try {
+    const raw = window.localStorage.getItem(WEB_BOOTSTRAP_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedWebBootstrap>;
+    if (parsed.version !== 1 || !parsed.data?.user?.id || !Array.isArray(parsed.data.messages)) return null;
+    if (typeof parsed.savedAt !== 'number' || Date.now() - parsed.savedAt > WEB_BOOTSTRAP_CACHE_MAX_AGE_MS) {
+      return null;
+    }
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+function saveWebBootstrapCache(data: BootstrapPayload): void {
+  try {
+    const compact: BootstrapPayload = {
+      ...data,
+      messages: data.messages.slice(-40),
+      tasks: data.tasks.slice(0, 30),
+      activeTurn: null,
+    };
+    const payload: CachedWebBootstrap = { version: 1, savedAt: Date.now(), data: compact };
+    window.localStorage.setItem(WEB_BOOTSTRAP_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+function clearWebBootstrapCache(): void {
+  try {
+    window.localStorage.removeItem(WEB_BOOTSTRAP_CACHE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function consumeBootBootstrapPromise(): Promise<Response | null> | null {
+  const win = window as unknown as { __eeveeBootstrapPromise?: Promise<Response | null> };
+  const p = win.__eeveeBootstrapPromise ?? null;
+  if (p) delete win.__eeveeBootstrapPromise;
+  return p;
+}
+
 function OnePasswordCallback({ onDone }: { onDone: (to: string) => void }) {
   const ranRef = useRef(false);
 
@@ -64,9 +118,15 @@ function getSafeNext(): string {
 export function App() {
   const isDesktop = Boolean((window as unknown as { granola?: unknown }).granola);
   const [pathname, setPathname] = useState(() => window.location.pathname);
-  const [user, setUser] = useState<SessionUser | null>(null);
-  const [initialBootstrap, setInitialBootstrap] = useState<BootstrapPayload | null>(null);
-  const [checked, setChecked] = useState(isDesktop);
+  const [cachedBoot] = useState<BootstrapPayload | null>(() => {
+    if (isDesktop) return null;
+    const p = window.location.pathname;
+    if (p === '/login' || p === '/signin' || p === '/connections/1password/callback') return null;
+    return loadWebBootstrapCache();
+  });
+  const [user, setUser] = useState<SessionUser | null>(() => cachedBoot?.user ?? null);
+  const [initialBootstrap, setInitialBootstrap] = useState<BootstrapPayload | null>(() => cachedBoot);
+  const [checked, setChecked] = useState(() => isDesktop || Boolean(cachedBoot));
 
   const navigate = useCallback((to: string) => {
     window.history.replaceState(null, '', to);
@@ -75,17 +135,20 @@ export function App() {
 
   const checkSession = useCallback(async () => {
     try {
-      const res = await fetch('/v1/bootstrap?limit=40', { credentials: 'include' });
-      if (res.ok) {
+      const prefetched = consumeBootBootstrapPromise();
+      const res = (await prefetched) ?? (await fetch('/v1/bootstrap?limit=40', { credentials: 'include' }));
+      if (res && res.ok) {
         const data = (await res.json()) as BootstrapPayload;
         setUser(data.user);
         setInitialBootstrap(data);
         setChecked(true);
+        saveWebBootstrapCache(data);
         return data.user;
       }
     } catch {
       // Unauthenticated
     }
+    clearWebBootstrapCache();
     setUser(null);
     setInitialBootstrap(null);
     setChecked(true);
@@ -168,10 +231,12 @@ export function App() {
   } else {
     content = (
       <EeveeShell
+        key={user.id}
         user={user}
         initialBootstrap={initialBootstrap}
         onUserUpdated={(next) => setUser(next)}
         onSignedOut={() => {
+          clearWebBootstrapCache();
           setUser(null);
           setInitialBootstrap(null);
           navigate('/login');

@@ -9,6 +9,10 @@ export function setAuthToken(next: string | null) {
   token = next;
 }
 
+export function getAuthToken(): string | null {
+  return token;
+}
+
 export function setUnauthorizedHandler(handler: (() => void) | null) {
   onUnauthorized = handler;
 }
