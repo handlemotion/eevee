@@ -359,6 +359,7 @@ test('VpsCloudWorker triggers onIdleShutdown even when poll requests fail with 5
   try {
     await new Promise((r) => setTimeout(r, 70));
     await worker.pollOnce();
+    await new Promise((r) => setTimeout(r, 20));
     assert.equal(shutDown, true);
   } finally {
     worker.stop();
@@ -366,12 +367,13 @@ test('VpsCloudWorker triggers onIdleShutdown even when poll requests fail with 5
   }
 });
 
-test('VpsCloudWorker.checkWatchdogs respects holdAliveUntil lease during live 3DS bank approvals', () => {
+test('VpsCloudWorker.checkWatchdogs respects holdAliveUntil lease during live 3DS bank approvals', async () => {
   const config = makeTestConfig({ idleShutdownSeconds: 60 });
   mkdirSync(config.stateDir, { recursive: true });
   let shutdownCalled = false;
   const worker = new VpsCloudWorker({
     config,
+    fetchImpl: (async () => new Response(JSON.stringify({ ok: true, suspended: false }), { status: 200 })) as typeof fetch,
     logger: { info() {}, warn() {}, error() {} },
     onIdleShutdown: () => {
       shutdownCalled = true;
@@ -390,7 +392,38 @@ test('VpsCloudWorker.checkWatchdogs respects holdAliveUntil lease during live 3D
 
     // Once the 3DS lease expires, idle shutdown proceeds cleanly
     assert.equal(worker.checkWatchdogs(now + 260_000), true);
+    await new Promise((r) => setTimeout(r, 20));
     assert.equal(shutdownCalled, true);
+  } finally {
+    worker.stop();
+    rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });
+  }
+});
+
+test('VpsCloudWorker prefers fast Fly /suspend over cold exit when server suspends idle VM', async () => {
+  const config = makeTestConfig({ idleShutdownSeconds: 60 });
+  let sleepCalls = 0;
+  let shutdownCalled = false;
+  const worker = new VpsCloudWorker({
+    config,
+    fetchImpl: (async (input) => {
+      if (String(input).endsWith('/sleep')) {
+        sleepCalls += 1;
+        return new Response(JSON.stringify({ ok: true, suspended: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch,
+    logger: { info() {}, warn() {}, error() {} },
+    onIdleShutdown: () => {
+      shutdownCalled = true;
+    },
+  });
+
+  try {
+    assert.equal(worker.checkWatchdogs(Date.now() + 120_000), true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sleepCalls, 1);
+    assert.equal(shutdownCalled, false, 'worker should remain ready for RAM resume when Fly /suspend succeeds');
   } finally {
     worker.stop();
     rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });

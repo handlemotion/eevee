@@ -237,8 +237,8 @@ export async function upgradeStoppedUserFlyMachineIfNeeded(
     const machine = (await getRes.json().catch(() => null)) as FlyMachineListItem | null;
     if (!machine?.config) return { upgraded: false };
 
-    // Only upgrade while stopped/created — never restart a machine that is actively running a task.
-    if (machine.state !== 'stopped' && machine.state !== 'created') {
+    // Only upgrade while stopped/created/suspended — never restart a machine that is actively running a task.
+    if (machine.state !== 'stopped' && machine.state !== 'created' && machine.state !== 'suspended') {
       return { upgraded: false };
     }
     if (machine.config.image === latestImage) {
@@ -247,6 +247,22 @@ export async function upgradeStoppedUserFlyMachineIfNeeded(
         .run()
         .catch(() => {});
       return { upgraded: false, image: latestImage };
+    }
+
+    // Fly requires a suspended (RAM-snapshotted) machine to be stopped before updating its image.
+    if (machine.state === 'suspended') {
+      const stopRes = await invokeFetch(fetchImpl, `${machineUrl}/stop`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${apiToken}`,
+          'content-type': 'application/json',
+        },
+      });
+      if (!stopRes.ok) return { upgraded: false };
+      await invokeFetch(fetchImpl, `${machineUrl}/wait?state=stopped&timeout=15`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${apiToken}` },
+      }).catch(() => {});
     }
 
     const updateRes = await invokeFetch(fetchImpl, machineUrl, {
@@ -650,6 +666,54 @@ export async function ensureUserFlyMachine(
     }
     await releaseProvisionClaim(env.DB, userId, err instanceof Error ? err.message : String(err));
     throw err;
+  }
+}
+
+/**
+ * Suspends an idle user's Fly Machine via Firecracker RAM snapshot (`/suspend`) so compute
+ * drops to $0/sec while the next wake resumes in ~300–500ms with X11, Chrome, and warm MCPs
+ * already resident in memory.
+ */
+export async function suspendIdleUserFlyMachine(
+  env: Env,
+  userId: string,
+  fetchImpl?: typeof fetch,
+): Promise<{ suspended: boolean; status?: number; error?: string }> {
+  const apiToken = env.FLY_API_TOKEN?.trim() || '';
+  const record = await getUserMachineRecord(env.DB, userId);
+  if (!apiToken || !record || !record.machineId || record.status === 'suspended') {
+    return { suspended: false };
+  }
+
+  try {
+    const res = await invokeFetch(
+      fetchImpl,
+      `${flyApiBase(env)}/apps/${encodeURIComponent(record.appName)}/machines/${encodeURIComponent(record.machineId)}/suspend`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${apiToken}`,
+          'content-type': 'application/json',
+        },
+      },
+    );
+    if (res.ok) {
+      await env.DB.prepare('update user_machines set status = ?, updated_at = ? where user_id = ?')
+        .bind('stopped', Date.now(), userId)
+        .run()
+        .catch(() => {});
+      return { suspended: true, status: res.status };
+    }
+    return {
+      suspended: false,
+      status: res.status,
+      error: (await res.text().catch(() => '')).slice(0, 200),
+    };
+  } catch (err) {
+    return {
+      suspended: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 

@@ -608,7 +608,7 @@ export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
                 ? {
                     needsBrowser: true,
                     wallReason,
-                    hint: 'Page appears to require JavaScript or anti-bot verification. Open it with agent_browser or browser_navigate instead.',
+                    hint: 'Page appears to require JavaScript or anti-bot verification. Open it with agent_browser instead.',
                   }
                 : {}),
               content: scrubbed,
@@ -638,7 +638,7 @@ export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
 
     agent_browser: tool({
       description:
-        'Fast Rust CDP browser CLI attached to live Chrome on port 9222. Prefer `snapshot -i` for ultra-compact interactive `@eN` refs (~70% fewer tokens), `open <url>`, `click @e1`, `fill @e2 "..."`, `get text @e3`, `eval <js>`. Supports blind `{{secret:NAME}}` placeholders.',
+        'Fast Rust CDP browser CLI attached to live Chrome on port 9222. Core commands: `["open", "<url>"]`, `["snapshot", "-i"]` (compact interactive `@eN` refs), `["click", "@e1"]`, `["fill", "@e2", "text"]`, `["press", "Enter"]`, `["get", "text", "@e3"]`, `["get", "url"]`, `["eval", "<js>"]`, `["tab"]`, `["wait", "1000"]`, `["screenshot", "/tmp/out.png"]`. Supports blind `{{secret:NAME}}` placeholders.',
       inputSchema: z.object({
         args: z
           .array(z.string().min(1))
@@ -1382,12 +1382,12 @@ function buildStdioPoolKey(serverName: string, cfg: McpServerConfig, display: st
 }
 
 /**
- * Connects all configured stdio & HTTP MCP servers (`playwright-mcp`, `cua-driver`, user remote MCPs)
- * via `@ai-sdk/mcp` and wraps every tool with Eevee's secret substitution, Playwright snapshot pruning,
- * image downscaling, and output scrubbing middleware.
+ * Connects configured stdio & HTTP MCP servers (`cua-driver` when needed + user remote MCPs)
+ * via `@ai-sdk/mcp` and wraps every tool with Eevee's secret substitution, image downscaling,
+ * and output scrubbing middleware.
  *
- * Local stdio servers (`browser`, `computer`) are leased from `WarmMcpPool` so resumes and follow-up
- * tasks skip the 2–4s cold MCP spawn penalty while preserving strict per-task ownership.
+ * Local stdio servers (`computer`) are leased from `WarmMcpPool` so resumes and follow-up
+ * tasks skip cold MCP spawn penalties while preserving strict per-task ownership.
  */
 export async function connectEeveeMcpTools(opts: {
   mcpServers?: Record<string, McpServerConfig>;
@@ -1396,6 +1396,8 @@ export async function connectEeveeMcpTools(opts: {
   secretGuard: EeveeSecretGuard;
   pool?: WarmMcpPool | null;
   connectTimeoutMs?: number;
+  /** Skip connecting local `cua-driver` (`computer_*`) on pure coding/shell tasks to save startup time & RAM. */
+  includeLocalComputerMcp?: boolean;
 }): Promise<ConnectedMcpTools> {
   const directClients: MCPClient[] = [];
   const poolLeases: Array<{ release: (healthy?: boolean) => Promise<void>; markUnhealthy: () => void }> = [];
@@ -1406,7 +1408,11 @@ export async function connectEeveeMcpTools(opts: {
   const snapshotTracker = new PlaywrightSnapshotTracker();
 
   const servers: Record<string, McpServerConfig> = { ...(opts.mcpServers ?? {}) };
-  if (!servers.computer) {
+  if (opts.includeLocalComputerMcp === false) {
+    if (servers.computer && !servers.computer.url && !servers.computer.serverUrl) {
+      delete servers.computer;
+    }
+  } else if (!servers.computer) {
     servers.computer = { command: opts.cuaDriverBin, args: ['mcp'] };
   } else if (servers.computer.command === 'cua-driver' && opts.cuaDriverBin !== 'cua-driver') {
     servers.computer = { ...servers.computer, command: opts.cuaDriverBin };
@@ -1546,7 +1552,6 @@ export function prewarmDefaultLocalMcpServers(opts: {
   envStrings.DISPLAY = opts.display;
 
   const targets: Array<[string, McpServerConfig]> = [
-    ['browser', { command: 'playwright-mcp', args: ['--cdp-endpoint', 'http://127.0.0.1:9222'] }],
     ['computer', { command: opts.cuaDriverBin, args: ['mcp'] }],
   ];
 

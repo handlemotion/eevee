@@ -238,7 +238,12 @@ import {
 } from './billing/store.js';
 import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from './telemetry/llm-usage.js';
 import { BillingError, isStripeConfigured } from './billing/stripe.js';
-import { ensureUserFlyMachine, isPlatformFlyConfigured, suspendUserFlyMachine } from './tasks/fly-machines.js';
+import {
+  ensureUserFlyMachine,
+  isPlatformFlyConfigured,
+  suspendIdleUserFlyMachine,
+  suspendUserFlyMachine,
+} from './tasks/fly-machines.js';
 import { ALLOWED_USER_SECRETS, deleteSecret, getSecret, hostedSecretRejectedMessage, listSecretNames, SecretsUnavailable, setSecret, wrongProviderKeyMessage } from './secrets.js';
 import {
   createVaultItem,
@@ -2422,6 +2427,26 @@ app.delete('/v1/computers/:id', async (c) => {
     .bind(computerId, user.id)
     .run();
   return c.json({ ok: true, deleted: (res.meta.changes ?? 0) > 0 });
+});
+
+app.post('/v1/computers/:id/sleep', async (c) => {
+  const user = c.get('user');
+  const computerId = c.req.param('id');
+  const pending = await c.env.DB.prepare(
+    "select id from tasks where user_id = ? and status in ('queued', 'running') and target in ('cloud', 'boat') limit 1",
+  )
+    .bind(user.id)
+    .first<{ id: string }>()
+    .catch(() => null);
+  if (pending) {
+    return c.json({ ok: true, suspended: false, reason: 'active_or_queued_task' });
+  }
+  await c.env.DB.prepare('update computers set last_seen_at = ? where id = ? and user_id = ?')
+    .bind(Date.now(), computerId, user.id)
+    .run()
+    .catch(() => {});
+  const res = await suspendIdleUserFlyMachine(c.env, user.id);
+  return c.json({ ok: true, suspended: res.suspended, ...(res.error ? { error: res.error } : {}) });
 });
 
 app.delete('/v1/sessions/:id', async (c) => {
