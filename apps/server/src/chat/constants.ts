@@ -22,7 +22,8 @@ export const LIGHT_CHAT_MODEL = 'gpt-6-luna';
 export const LIGHT_UTILITY_MODEL = 'gemini-3.5-flash-lite';
 /** Zero-output-token calibrated decision model for yes/no & rubric gates ($0.10/1M input). */
 export const DECISION_MODEL = 'gemini-decision-2';
-export const FALLBACK_EDGE_CHAT_MODEL = 'gemini-3.8-flash';
+/** Fast low-cost Gemini fallback ($0.30/$2.50, $0.03 cached); avoids 3.8 Flash's Jan 1, 2027 2x price jump. */
+export const FALLBACK_EDGE_CHAT_MODEL = 'gemini-3.5-flash-lite';
 
 /**
  * Gemini 4 bills new implicit cache writes at 1.25x input from January 12, 2027.

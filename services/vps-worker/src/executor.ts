@@ -41,7 +41,16 @@ export interface ClaimedCloudTask {
   eeveeConfig?: {
     defaultModel: string;
     cheapModel: string | null;
+    extractModel?: string | null;
     escalationModel: string | null;
+    decisionProxyEnabled?: boolean;
+    taskRoute?: {
+      lane?: 'light_vm' | 'standard_vm' | 'hard_vm';
+      skills?: Array<'browser' | 'checkout' | 'shopping' | 'visual' | 'coding'>;
+      startingModel?: string;
+      maxSteps?: number;
+      source?: 'decision_model' | 'heuristic';
+    };
     maxUsd: number;
     maxSteps: number;
   };

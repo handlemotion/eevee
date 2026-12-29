@@ -23,6 +23,11 @@ import type { Env } from '../env.js';
 import { resolveOpenAiApiKey, resolveVoiceKey } from '../live/interactions.js';
 import { userChatGptAccessToken } from '../openai/chatgpt-auth.js';
 import { DEFAULT_CHATGPT_MODEL, runChatGptTextCompletion, runOpenAiLunaCompletion } from '../openai/responses-chat.js';
+import {
+  runGeminiDecision,
+  type DecisionInputPart,
+  type DecisionQuestionSpec,
+} from '../proactive/decision-model.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import {
   confirmTaskPayment,
@@ -142,6 +147,132 @@ async function settlePayment(
         ? (await failTaskPayment(env, userId, taskId, { requestId, reason: 'Did not go through' })).request
         : await markPaymentUnconfirmed(env, userId, taskId, requestId);
   if (request) await broadcastInputRequestUpdated(env, userId, request);
+}
+
+function parseDataUrlForDecision(url: string | undefined): { mimeType: string; data: string } | null {
+  if (!url) return null;
+  const m = /^data:(image\/(?:jpeg|png|webp|heic|heif));base64,([A-Za-z0-9+/=\s]+)$/i.exec(url.trim());
+  if (!m?.[1] || !m?.[2]) return null;
+  const clean = m[2].replace(/\s+/g, '');
+  if (!clean || clean.length > 1_200_000) return null;
+  return { mimeType: m[1].toLowerCase(), data: clean };
+}
+
+/**
+ * Single-pass multimodal `gemini-decision-2` verifier (~120ms, $0 output) for task completion:
+ * inspects actual screenshot bytes (when inline data URLs are present) + outcome text to filter
+ * out blank/loading/login screenshots, drop unrequested `.md` writeups, and confirm payment state.
+ */
+async function verifyCompletionWithDecision(input: {
+  apiKey: string;
+  userId: string;
+  description: string;
+  status: 'completed' | 'failed';
+  rawResult: string;
+  images: ChatImageAttachment[];
+  files: ChatFileAttachment[];
+  payment: { merchant: string; amount: string } | null;
+  fetchImpl: typeof fetch;
+}): Promise<{ picks: number[] | null; paymentOutcome: PaymentOutcome | null } | null> {
+  const totalAttachments = input.images.length + input.files.length;
+  if (totalAttachments === 0 && !input.payment) return null;
+
+  const questions: Record<string, DecisionQuestionSpec> = {};
+  const inputParts: DecisionInputPart[] = [
+    {
+      type: 'text',
+      text: [
+        `User task: ${input.description.trim().slice(0, 400)}`,
+        `Task status: ${input.status}`,
+        `Outcome details:\n${input.rawResult.slice(0, 4_000)}`,
+      ].join('\n\n'),
+    },
+  ];
+
+  const maxItems = Math.min(totalAttachments, 10);
+  for (let i = 0; i < maxItems; i++) {
+    const num = i + 1;
+    if (i < input.images.length) {
+      const img = input.images[i]!;
+      const label = img.title ?? `Image ${num}`;
+      inputParts.push({ type: 'text', text: `Candidate attachment #${num} (image): ${label}` });
+      const inline = parseDataUrlForDecision(img.url);
+      if (inline) {
+        inputParts.push({ type: 'image', data: inline.data, mime_type: inline.mimeType });
+      }
+      questions[`send_${num}`] = {
+        type: 'noul',
+        instructions: `Should candidate image #${num} ("${label.slice(0, 100)}") be sent to the user in chat?`,
+        criteria: {
+          true_description:
+            'Clearly shows the answer, seat map, chart, confirmation, receipt, or visual deliverable the user needs.',
+          false_description:
+            'Blank page, loading spinner, cookie banner, login wall, duplicate screenshot, or unhelpful debug capture.',
+        },
+      };
+    } else {
+      const file = input.files[i - input.images.length]!;
+      const label = file.title;
+      inputParts.push({ type: 'text', text: `Candidate attachment #${num} (file): ${label} (${file.mimeType ?? 'file'})` });
+      questions[`send_${num}`] = {
+        type: 'noul',
+        instructions: `Should candidate file #${num} ("${label.slice(0, 100)}") be sent to the user in chat?`,
+        criteria: {
+          true_description:
+            'A real deliverable the user asked for or needs: ticket PDF, receipt, boarding pass, exported spreadsheet/archive, or an explicitly requested document.',
+          false_description:
+            'An unrequested .md summary/report/notes file, working scratch file, or duplicate.',
+        },
+      };
+    }
+  }
+
+  if (input.payment) {
+    questions.payment_outcome = {
+      type: 'choice',
+      instructions: `The user approved paying ${input.payment.amount} at ${input.payment.merchant}. What does the outcome say happened to that charge?`,
+      criteria: {
+        paid: 'The merchant or bank explicitly confirmed the payment/order went through.',
+        failed: 'The payment was declined, failed, cancelled, or never submitted.',
+        unknown: 'The outcome does not clearly confirm whether the charge succeeded or failed.',
+      },
+    };
+  }
+
+  const res = await runGeminiDecision({
+    apiKey: input.apiKey,
+    inputParts,
+    questions,
+    feature: 'task_decision',
+    userId: input.userId,
+    timeoutMs: 2_500,
+    fetchImpl: input.fetchImpl,
+  }).catch(() => null);
+  if (!res) return null;
+
+  let picks: number[] | null = null;
+  if (maxItems > 0) {
+    const decidedPicks: number[] = [];
+    let sawAny = false;
+    for (let i = 1; i <= maxItems; i++) {
+      const prob = res.answers[`send_${i}`]?.noul;
+      if (typeof prob === 'number' && Number.isFinite(prob)) {
+        sawAny = true;
+        if (prob >= 0.55) decidedPicks.push(i);
+      }
+    }
+    if (sawAny) picks = decidedPicks;
+  }
+
+  let paymentOutcome: PaymentOutcome | null = null;
+  if (input.payment) {
+    const choice = res.answers.payment_outcome?.choice;
+    if (choice === 'paid' || choice === 'failed' || choice === 'unknown') {
+      paymentOutcome = choice;
+    }
+  }
+
+  return { picks, paymentOutcome };
 }
 
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled']);
@@ -401,6 +532,28 @@ export async function reportTaskCompletionToChat(
 
   const images = input.images ?? [];
   const files = input.files ?? [];
+  const rawResultForCheck =
+    input.status === 'completed'
+      ? (input.result || input.stdout || '').trim().slice(0, MAX_RAW_RESULT_CHARS) || '(no output returned)'
+      : `Failed. Internal detail: ${(input.error || input.stderr || 'unknown').trim().slice(0, 600)}`;
+
+  // Run multimodal `gemini-decision-2` verification in parallel with chat reply synthesis when
+  // Gemini is configured and there are attachments or an unsettled payment to judge accurately.
+  const decisionVerifyPromise =
+    geminiKey && (images.length > 0 || files.length > 0 || payment)
+      ? verifyCompletionWithDecision({
+          apiKey: geminiKey,
+          userId: input.userId,
+          description: input.description,
+          status: input.status,
+          rawResult: rawResultForCheck,
+          images,
+          files,
+          payment,
+          fetchImpl: doFetch,
+        })
+      : Promise.resolve(null);
+
   let choice: { picks: number[] | null } = { picks: null };
   let parsedLinks: LinkAttachmentInput[] = [];
   /** The text to send, once Eevee's pick of attachments is taken out of it. */
@@ -517,6 +670,14 @@ export async function reportTaskCompletionToChat(
   if (!reply && parsedLinks.length === 0) {
     reply = fallback;
     mode = 'fallback';
+  }
+
+  const decisionVerify = await decisionVerifyPromise.catch(() => null);
+  if (decisionVerify?.paymentOutcome && paymentOutcome === 'unknown') {
+    paymentOutcome = decisionVerify.paymentOutcome;
+  }
+  if (decisionVerify?.picks !== null && decisionVerify?.picks !== undefined && choice.picks === null) {
+    choice = { picks: decisionVerify.picks };
   }
 
   if (payment) {

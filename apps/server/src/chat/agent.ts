@@ -107,7 +107,6 @@ import {
   PROACTIVE_LIVE_TOOLS,
 } from '../proactive/tools.js';
 import { executeCheckInTool, isCheckInToolName } from '../proactive/check-in-tools.js';
-import { runGeminiDecision } from '../proactive/decision-model.js';
 import type { ProactiveAlertRecord, ProactiveWatchRecord } from '../proactive/types.js';
 import { executePlacesTool } from '../reflex/places.js';
 import { executeServerTimerTool } from '../reflex/timers.js';
@@ -118,6 +117,11 @@ import { postEeveeChatMessage } from '../tasks/notify.js';
 import { resolveOpenAiApiKey } from '../live/interactions.js';
 import { searchUserTasks } from '../tasks/search.js';
 import { runZeroVmLookup } from '../tasks/fast-lookup.js';
+import {
+  routeDelegatedTaskWithDecision,
+  toHostedTaskRouteHint,
+  type DelegatedTaskRouteDecision,
+} from '../tasks/task-router.js';
 import {
   evaluateInlineDelegationRedirect,
   selectAdaptiveThinkingLevel,
@@ -424,10 +428,12 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   ]);
   let model = routeDecision.model;
   let thinkingLevel = routeDecision.thinkingLevel;
-  // Hydrate warm Helium route from TextSession DO so implicit cache warmth survives Worker isolate hops.
+  // Hydrate warm Helium route from TextSession DO for Gemini-only deployments so implicit cache
+  // warmth survives Worker isolate hops without overriding 12h-cached OpenAI Terra.
   if (proactiveCtx.warmRoute) {
     rememberWarmRoute(userId, proactiveCtx.warmRoute.model, proactiveCtx.warmRoute.thinkingLevel, proactiveCtx.warmRoute.at);
     if (
+      !openaiApiKey &&
       routeDecision.tier === 'standard' &&
       routeDecision.source === 'decision_model' &&
       isWarmStandardRoute(proactiveCtx.warmRoute) &&
@@ -1330,6 +1336,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           ? args.inputNames.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
           : undefined;
 
+        let taskRouteDecision: DelegatedTaskRouteDecision | null = null;
         if (!delegationRedirectedOnce) {
           const guard = evaluateInlineDelegationRedirect({
             task: description,
@@ -1346,51 +1353,44 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
               hint: guard.hint,
             };
           }
-          // Secondary conservative Decision 2 check ($0.10/1M input, $0 output) before booting a cloud VM:
-          // only redirects once when very confident the inline tools can handle it.
-          if (
-            apiKey &&
-            rawTarget !== 'computer' &&
-            (!inputNames || inputNames.length === 0) &&
-            (input.enableDecisionRouting ?? input.fetchImpl === undefined)
-          ) {
-            const gate = await runGeminiDecision({
-              apiKey,
-              inputText: `Task requested: ${description.slice(0, 600)}\nAvailable inline tools: ${availableToolNames.slice(0, 40).join(', ')}`,
-              feature: 'chat_route',
-              userId,
-              timeoutMs: 2_000,
-              ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-              questions: {
-                can_handle_inline: {
-                  type: 'noul',
-                  instructions:
-                    'Can this task be answered completely using the available inline tools (web search, email/calendar/MCP reads, timers, reminders, places, travel time, memory) without needing a headless browser, shell, coding environment, login portal, seat map, checkout, or form submission?',
-                },
-                needs_browser_vm: {
-                  type: 'noul',
-                  instructions:
-                    'Does this task genuinely require a real browser, shell, coding/git, interactive seat map/inventory, live checkout/booking, logged-in portal, or deep multi-site scraping?',
-                },
-              },
-            }).catch(() => null);
-            const inlineProb = gate?.answers.can_handle_inline?.noul ?? 0;
-            const vmProb = gate?.answers.needs_browser_vm?.noul ?? 1;
-            if (inlineProb >= 0.85 && vmProb <= 0.15) {
-              delegationRedirectedOnce = true;
-              return {
-                ok: false,
-                redirected: true,
-                hint: 'This looks doable directly with your inline tools — try those first before starting background work.',
-              };
-            }
+        }
+
+        // Single-pass `gemini-decision-2` pre-router ($0.10/1M input, $0 output, ~123ms):
+        // evaluates inline redirect, zero-VM eligibility, multilingual skills, and VM lane together.
+        if (
+          apiKey &&
+          rawTarget !== 'computer' &&
+          (input.enableDecisionRouting ?? input.fetchImpl === undefined)
+        ) {
+          taskRouteDecision = await routeDelegatedTaskWithDecision({
+            apiKey,
+            description,
+            availableToolNames,
+            target: rawTarget,
+            inputNames,
+            userId,
+            ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+          });
+          if (!delegationRedirectedOnce && taskRouteDecision?.redirectInline) {
+            delegationRedirectedOnce = true;
+            return {
+              ok: false,
+              redirected: true,
+              hint:
+                taskRouteDecision.hint ??
+                'This looks doable directly with your inline tools — try those first before starting background work.',
+            };
           }
         }
 
-        // Zero-VM fast path: pure read-only web/info lookups run directly on the Worker
-        // via Exa + gpt-6-luna / gpt-6.1-terra (~1-2s) without waking a Fly Machine.
-        // Anything needing Chrome, login, screenshots, files, or returning uncertain falls through.
-        if (rawTarget !== 'computer' && (!inputNames || inputNames.length === 0) && env.EXA_API_KEY?.trim()) {
+        // Zero-VM fast path: pure read-only web/info lookups & direct public URL reads run directly
+        // on the Worker (~1-2s) without waking a Fly Machine. Anything needing Chrome, login,
+        // screenshots, files, or returning uncertain falls through cleanly to the VM.
+        if (
+          rawTarget !== 'computer' &&
+          (!inputNames || inputNames.length === 0) &&
+          (env.EXA_API_KEY?.trim() || /https?:\/\//i.test(description))
+        ) {
           const fastOpenAiKey = await resolveOpenAiApiKey(env, userId).catch(() => undefined);
           const fastRes = await runZeroVmLookup({
             description,
@@ -1398,6 +1398,15 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
             inputNames,
             exaApiKey: env.EXA_API_KEY,
             openAiApiKey: fastOpenAiKey,
+            ...(apiKey ? { geminiApiKey: apiKey } : {}),
+            ...(taskRouteDecision
+              ? {
+                  decisionRoute: {
+                    eligible: taskRouteDecision.zeroVmEligible,
+                    complexity: taskRouteDecision.zeroVmComplexity,
+                  },
+                }
+              : {}),
             userId,
             ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
           }).catch(() => null);
@@ -1417,6 +1426,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         ackFilter?.taskRequested();
         const requestedTarget: 'cloud' | 'computer' = rawTarget === 'computer' ? 'computer' : 'cloud';
         const computerId = requestedTarget === 'computer' ? desktopComputer?.id : undefined;
+        const taskRouteHint = taskRouteDecision ? toHostedTaskRouteHint(taskRouteDecision) : undefined;
 
         const taskStub = env.TASKS.get(env.TASKS.idFromName(`user:${userId}`));
         const taskRes = await taskStub.fetch('https://task-coordinator/tasks', {
@@ -1429,6 +1439,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
             target: requestedTarget,
             ...(computerId ? { computerId } : {}),
             ...(inputNames && inputNames.length > 0 ? { inputNames } : {}),
+            ...(taskRouteHint ? { taskRoute: taskRouteHint } : {}),
             ...(input.serverOrigin ? { serverOrigin: input.serverOrigin } : {}),
             sessionId,
             urgency:

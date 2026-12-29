@@ -301,8 +301,17 @@ export class EpochContextCompactor {
 }
 
 const EXPLICIT_OPENAI_BP = { promptCacheBreakpoint: { mode: 'explicit' as const } };
+const EPHEMERAL_ANTHROPIC_BP = { cacheControl: { type: 'ephemeral' as const } };
 
-function attachBreakpointToMessage(msg: ModelMessage): ModelMessage {
+type CacheBreakpointOption =
+  | { promptCacheBreakpoint: { mode: 'explicit' } }
+  | { cacheControl: { type: 'ephemeral' } };
+
+function attachProviderBreakpointToMessage(
+  msg: ModelMessage,
+  providerKey: 'openai' | 'anthropic',
+  bp: CacheBreakpointOption,
+): ModelMessage {
   if (msg.role === 'tool' && Array.isArray(msg.content) && msg.content.length > 0) {
     const nextContent = msg.content.map((part, i) => {
       if (i !== msg.content.length - 1 || !part || typeof part !== 'object' || part.type !== 'tool-result') {
@@ -316,19 +325,19 @@ function attachBreakpointToMessage(msg: ModelMessage): ModelMessage {
           if (idx !== lastIdx || !item || typeof item !== 'object') return item;
           const itemRec = item as Record<string, unknown>;
           const prevPo = (itemRec.providerOptions as Record<string, unknown> | undefined) ?? {};
-          const prevOpenAi = (prevPo.openai as Record<string, unknown> | undefined) ?? {};
+          const prevProvider = (prevPo[providerKey] as Record<string, unknown> | undefined) ?? {};
           return {
             ...itemRec,
-            providerOptions: { ...prevPo, openai: { ...prevOpenAi, ...EXPLICIT_OPENAI_BP } },
+            providerOptions: { ...prevPo, [providerKey]: { ...prevProvider, ...bp } },
           };
         });
         return { ...rec, output: { ...output, value: nextVal } };
       }
       const prevPo = (rec.providerOptions as Record<string, unknown> | undefined) ?? {};
-      const prevOpenAi = (prevPo.openai as Record<string, unknown> | undefined) ?? {};
+      const prevProvider = (prevPo[providerKey] as Record<string, unknown> | undefined) ?? {};
       return {
         ...rec,
-        providerOptions: { ...prevPo, openai: { ...prevOpenAi, ...EXPLICIT_OPENAI_BP } },
+        providerOptions: { ...prevPo, [providerKey]: { ...prevProvider, ...bp } },
       };
     });
     return { ...msg, content: nextContent as typeof msg.content };
@@ -342,7 +351,7 @@ function attachBreakpointToMessage(msg: ModelMessage): ModelMessage {
           {
             type: 'text',
             text: msg.content,
-            providerOptions: { openai: { ...EXPLICIT_OPENAI_BP } },
+            providerOptions: { [providerKey]: { ...bp } },
           },
         ],
       };
@@ -353,10 +362,10 @@ function attachBreakpointToMessage(msg: ModelMessage): ModelMessage {
         if (i !== lastIdx || !part || typeof part !== 'object') return part;
         const rec = part as unknown as Record<string, unknown>;
         const prevPo = (rec.providerOptions as Record<string, unknown> | undefined) ?? {};
-        const prevOpenAi = (prevPo.openai as Record<string, unknown> | undefined) ?? {};
+        const prevProvider = (prevPo[providerKey] as Record<string, unknown> | undefined) ?? {};
         return {
           ...rec,
-          providerOptions: { ...prevPo, openai: { ...prevOpenAi, ...EXPLICIT_OPENAI_BP } },
+          providerOptions: { ...prevPo, [providerKey]: { ...prevProvider, ...bp } },
         };
       });
       return { ...msg, content: nextContent as typeof msg.content };
@@ -364,6 +373,17 @@ function attachBreakpointToMessage(msg: ModelMessage): ModelMessage {
   }
 
   return msg;
+}
+
+function findHistoryBreakpointTarget(messages: readonly ModelMessage[]): number {
+  if (messages.length < 2) return -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'tool') return i;
+  }
+  for (let i = messages.length - 2; i >= 0; i--) {
+    if (messages[i]?.role === 'user') return i;
+  }
+  return -1;
 }
 
 /**
@@ -374,28 +394,24 @@ function attachBreakpointToMessage(msg: ModelMessage): ModelMessage {
  * Returns a new array without mutating `messages`.
  */
 export function withOpenAiHistoryCacheBreakpoint(messages: readonly ModelMessage[]): ModelMessage[] {
-  if (messages.length < 2) return [...messages];
-  // Find the last `tool` message (preferred) or last `user` message before the current tail.
-  let targetIdx = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const role = messages[i]?.role;
-    if (role === 'tool') {
-      targetIdx = i;
-      break;
-    }
-  }
-  if (targetIdx < 0) {
-    // Resumed multi-turn session with no tool result yet: cache up to the previous user message.
-    for (let i = messages.length - 2; i >= 0; i--) {
-      if (messages[i]?.role === 'user') {
-        targetIdx = i;
-        break;
-      }
-    }
-  }
+  const targetIdx = findHistoryBreakpointTarget(messages);
   if (targetIdx < 0) return [...messages];
+  return messages.map((msg, idx) =>
+    idx === targetIdx ? attachProviderBreakpointToMessage(msg, 'openai', EXPLICIT_OPENAI_BP) : msg,
+  );
+}
 
-  return messages.map((msg, idx) => (idx === targetIdx ? attachBreakpointToMessage(msg) : msg));
+/**
+ * Places a rolling Anthropic ephemeral `cacheControl` breakpoint on the latest tool result
+ * (or prior user turn on resumed sessions) so Claude Haiku 5.5 reads the full prefix at
+ * 90% off (`$0.01/1M` for prompts <= 100K tokens).
+ */
+export function withAnthropicHistoryCacheBreakpoint(messages: readonly ModelMessage[]): ModelMessage[] {
+  const targetIdx = findHistoryBreakpointTarget(messages);
+  if (targetIdx < 0) return [...messages];
+  return messages.map((msg, idx) =>
+    idx === targetIdx ? attachProviderBreakpointToMessage(msg, 'anthropic', EPHEMERAL_ANTHROPIC_BP) : msg,
+  );
 }
 
 function stableCanonicalJson(value: unknown): string {
@@ -491,6 +507,33 @@ export function chooseOpenAiReasoningEffort(input: {
   return 'low';
 }
 
+/**
+ * Dynamically tunes Anthropic `effort` for `claude-haiku-5-5` (adaptive thinking):
+ * - Final wrap-up step: `'low'` (fast Markdown synthesis).
+ * - Error or doom-loop recovery on the hot `$0.01/1M` Anthropic KV cache: `'high'`.
+ * - Standard browser/shopping steps: `'low'` (fast burst speed + minimal thinking tokens).
+ */
+export function chooseAnthropicEffort(input: {
+  isFinalStep: boolean;
+  consecutiveToolErrors: number;
+  doomLoopCount: number;
+}): 'low' | 'medium' | 'high' {
+  if (input.isFinalStep) return 'low';
+  if (input.consecutiveToolErrors >= 1 || input.doomLoopCount >= 2) return 'high';
+  return 'low';
+}
+
+/**
+ * True for low-cost models strong enough for full multi-step browser/shopping/visual automation:
+ * - `claude-haiku-5-5` ($0.10/$0.50, 72.4% OSWorld 2.1 vs `gpt-6.1-terra` 74.2% at 10x cost)
+ * - `gemini-3.5-flash-lite` ($0.30/$2.50, 74.0% OSWorld-Verified, 350+ tok/s)
+ */
+export function isAgenticCheapModel(modelId?: string | null): boolean {
+  if (!modelId) return false;
+  const lower = modelId.trim().toLowerCase();
+  return lower.includes('claude-haiku-5-5') || lower.includes('haiku-5-5') || lower.includes('3.5-flash-lite');
+}
+
 const COMPLEX_TASK_RE =
   /\b(buy|purchase|order|checkout|pay|book|reserve|ticket|flight|hotel|login|sign\s*in|password|2fa|otp|compare|multi|all\s+\d+|spreadsheet|csv|pdf|repo|git|github|pr\b|code|fix|bug|test|build|deploy|script|refactor|screenshot|seat\s*map|compra|pagar|reservar)\b/i;
 
@@ -498,26 +541,40 @@ const SIMPLE_LOOKUP_RE =
   /\b(check|what\s+is|what's|get|find|lookup|look\s+up|fetch|read|status|price\s+of|hours|open|weather|stock\s+price|score|summary|summarize|extract|verify|confirm|cu[aá]nto|horario|precio)\b/i;
 
 /**
- * Decides whether a brand-new task is a simple, read-only lookup/extraction eligible for
- * Luna-first cascade (`gpt-6-luna` at $0.10/$0.50 per 1M, 10x cheaper + zero reasoning latency).
- * Automatically promotes to `gpt-6.1-terra` on the first error, doom loop, CAPTCHA, or step >= 3.
+ * Decides whether a task should start on `cheapModel`:
+ * - For `claude-haiku-5-5` (72.4% OSWorld 2.1 at $0.10/$0.50) or `gemini-3.5-flash-lite`: handles
+ *   browser, shopping, visual, and everyday tasks directly, reserving `gpt-6.1-terra` for coding,
+ *   high-stakes checkout, or `hard_vm` tasks.
+ * - For `gpt-6-luna` (48.9% OSWorld 2.1): stays restricted to simple read-only lookups (<= 3 steps)
+ *   or tasks explicitly pre-routed to `light_vm` without coding/checkout/visual skills.
  */
 export function shouldStartOnCheapModel(input: {
   description: string;
   initialSkills: readonly string[];
   isResume: boolean;
   cheapModelAvailable: boolean;
+  cheapModelId?: string | null;
+  taskRouteLane?: 'light_vm' | 'standard_vm' | 'hard_vm';
 }): boolean {
-  if (!input.cheapModelAvailable || input.isResume) return false;
+  if (!input.cheapModelAvailable) return false;
+  if (input.taskRouteLane === 'hard_vm') return false;
+
+  const isCoding = input.initialSkills.includes('coding');
+  const isCheckout = input.initialSkills.includes('checkout');
+
+  if (isAgenticCheapModel(input.cheapModelId)) {
+    if (isCoding || isCheckout) return false;
+    return true;
+  }
+
+  if (input.isResume) return false;
   const desc = input.description.trim();
-  if (!desc || desc.length > 260) return false;
-  if (
-    input.initialSkills.includes('checkout') ||
-    input.initialSkills.includes('coding') ||
-    input.initialSkills.includes('visual')
-  ) {
+  if (!desc) return false;
+  if (isCheckout || isCoding || input.initialSkills.includes('visual')) {
     return false;
   }
+  if (input.taskRouteLane === 'light_vm') return true;
+  if (desc.length > 260) return false;
   if (COMPLEX_TASK_RE.test(desc)) return false;
   return SIMPLE_LOOKUP_RE.test(desc);
 }

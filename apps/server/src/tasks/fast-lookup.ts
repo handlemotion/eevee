@@ -10,6 +10,7 @@
 
 import { runExaAnswerSearch } from '../chat/search-quota.js';
 import { runOpenAiLunaCompletion } from '../openai/responses-chat.js';
+import { runGeminiDecision } from '../proactive/decision-model.js';
 import { emptyLlmUsage, type LlmUsageMetrics } from '../telemetry/llm-usage.js';
 
 export const FAST_LOOKUP_SIMPLE_MODEL = 'gpt-6-luna';
@@ -244,15 +245,39 @@ export async function runZeroVmLookup(input: {
   inputNames?: string[];
   exaApiKey?: string;
   openAiApiKey?: string;
+  /** When set, verifies Exa `/answer` sufficiency in ~120ms via `gemini-decision-2` ($0 output) instead of running a redundant middle LLM re-synthesis. */
+  geminiApiKey?: string;
+  /** Optional pre-computed `gemini-decision-2` eligibility hint from `routeDelegatedTaskWithDecision`. */
+  decisionRoute?: {
+    eligible: boolean;
+    complexity: 'simple' | 'research';
+  };
   userId?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }): Promise<ZeroVmLookupResult> {
-  const classification = classifyZeroVmLookup({
+  let classification = classifyZeroVmLookup({
     description: input.description,
     target: input.target,
     inputNames: input.inputNames,
   });
+  // Allow a confident `gemini-decision-2` pre-route to unlock read-only lookups phrased in other
+  // languages or formats missed by English regexes, while still respecting hard safety disqualifiers.
+  if (
+    !classification.eligible &&
+    input.decisionRoute?.eligible &&
+    classification.reason === 'no_read_only_lookup_intent'
+  ) {
+    const directUrls = extractPublicUrls(input.description);
+    classification = {
+      eligible: true,
+      reason: directUrls.length > 0 ? 'direct_url_read' : 'decision_zero_vm_lookup',
+      preferredModel:
+        input.decisionRoute.complexity === 'research' ? FAST_LOOKUP_RESEARCH_MODEL : FAST_LOOKUP_SIMPLE_MODEL,
+      complexity: input.decisionRoute.complexity,
+      ...(directUrls.length > 0 ? { directUrls } : {}),
+    };
+  }
   if (!classification.eligible) {
     return { ok: false, fallbackReason: classification.reason, classification };
   }
@@ -358,8 +383,47 @@ export async function runZeroVmLookup(input: {
 
   let usage = emptyLlmUsage();
   let answer = rawSummary;
+  let usedModel = 'exa-answer';
+  const geminiApiKey = input.geminiApiKey?.trim() || '';
 
-  if (openAiApiKey) {
+  // Fast path: Exa `/answer` already synthesized `rawSummary`, and the outer chat agent will phrase
+  // it in Eevee's voice. Verify completeness/browser-need with a single 120ms `gemini-decision-2`
+  // pass ($0 output) instead of paying 600–1,450ms for a redundant middle generative call.
+  let verifiedByDecision = false;
+  if (geminiApiKey) {
+    const check = await runGeminiDecision({
+      apiKey: geminiApiKey,
+      inputText: `Question:\n${input.description.trim().slice(0, 600)}\n\nSearch summary:\n${rawSummary.slice(0, 3_500)}\n\nSources:\n${sources.map((s, i) => `${i + 1}. ${s.title} — ${s.url}`).join('\n')}`,
+      feature: 'task_decision',
+      ...(input.userId ? { userId: input.userId } : {}),
+      ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+      timeoutMs: Math.min(input.timeoutMs ?? 8_000, 2_500),
+      questions: {
+        answers_question: {
+          type: 'noul',
+          instructions: 'Does the Search summary directly and accurately answer the Question with concrete facts?',
+        },
+        needs_live_browser: {
+          type: 'noul',
+          instructions:
+            'Are the search results incomplete, outdated, or missing live interactive data (such as real-time checkout totals, seat availability, or logged-in details) that require opening a real browser?',
+        },
+      },
+    }).catch(() => null);
+
+    if (check) {
+      usage = check.usage;
+      usedModel = check.model;
+      verifiedByDecision = true;
+      const answersProb = check.answers.answers_question?.noul ?? 1;
+      const browserProb = check.answers.needs_live_browser?.noul ?? 0;
+      if (browserProb >= 0.6 || answersProb < 0.45) {
+        return { ok: false, fallbackReason: 'decision_requested_browser', classification };
+      }
+    }
+  }
+
+  if (!verifiedByDecision && openAiApiKey) {
     const synthesized = await runOpenAiLunaCompletion({
       apiKey: openAiApiKey,
       model: classification.preferredModel,
@@ -384,6 +448,7 @@ export async function runZeroVmLookup(input: {
     }
     if (synthesized && synthesized.trim()) {
       answer = synthesized.trim();
+      usedModel = classification.preferredModel;
     }
   }
 
@@ -391,7 +456,7 @@ export async function runZeroVmLookup(input: {
     ok: true,
     answer,
     sources,
-    model: openAiApiKey ? classification.preferredModel : 'exa-answer',
+    model: usedModel,
     complexity: classification.complexity,
     latencyMs: Math.max(0, Date.now() - startedAt),
     usage,

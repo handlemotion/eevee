@@ -6,6 +6,7 @@
 
 import type { TaskPauseKind, TaskUpdateItem } from '@eevee/shared';
 import type { Env } from '../env.js';
+import type { HostedTaskRouteHint } from './llm-proxy.js';
 
 export interface TaskCheckpoint {
   summary: string;
@@ -95,9 +96,59 @@ export async function ensureTaskRuntimeTables(db: D1Database): Promise<void> {
     )
     .run();
   await db
+    .prepare(
+      `create table if not exists task_route_hints (
+        task_id text primary key,
+        user_id text not null,
+        route_json text not null,
+        created_at integer not null
+      )`,
+    )
+    .run();
+  await db
     .prepare('create index if not exists task_updates_task_idx on task_updates (task_id, created_at asc)')
     .run();
   ensuredDbs.add(db);
+}
+
+/** Saves the pre-computed `gemini-decision-2` task route hint so the Fly worker claim picks it up cleanly. */
+export async function saveTaskRouteHint(
+  env: Env,
+  userId: string,
+  taskId: string,
+  hint: HostedTaskRouteHint,
+): Promise<void> {
+  try {
+    await ensureTaskRuntimeTables(env.DB);
+    await env.DB.prepare(
+      'insert or replace into task_route_hints (task_id, user_id, route_json, created_at) values (?, ?, ?, ?)',
+    )
+      .bind(taskId, userId, JSON.stringify(hint), Date.now())
+      .run();
+  } catch {
+    // Non-fatal: VM falls back cleanly to heuristic skill/model selection.
+  }
+}
+
+/** Loads a previously saved task route hint (or null if unavailable). */
+export async function getTaskRouteHint(
+  env: Env,
+  userId: string,
+  taskId: string,
+): Promise<HostedTaskRouteHint | null> {
+  try {
+    await ensureTaskRuntimeTables(env.DB);
+    const row = await env.DB.prepare(
+      'select route_json from task_route_hints where task_id = ? and user_id = ?',
+    )
+      .bind(taskId, userId)
+      .first<{ route_json: string | null }>();
+    if (!row?.route_json) return null;
+    const parsed = JSON.parse(row.route_json) as HostedTaskRouteHint;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function parseCheckpoint(raw: string | null): TaskCheckpoint | null {

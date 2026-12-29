@@ -27,7 +27,7 @@ export interface TaskEvalCase {
   expectZeroVmFastPath: boolean;
   /** Expected model trajectory for deterministic offline simulation. */
   simulatedCalls: Array<{
-    model: 'gpt-6-luna' | 'gpt-6.1-terra' | 'gemini-helium';
+    model: 'gpt-6-luna' | 'claude-haiku-5-5' | 'gpt-6.1-terra' | 'gemini-helium' | 'gemini-decision-2';
     inputTokens: number;
     cachedInputTokens: number;
     outputTokens: number;
@@ -69,10 +69,11 @@ export const TASK_EVAL_CORPUS: TaskEvalCase[] = [
     description: 'Find the exact shipped total for a Seeed Studio XIAO ESP32S3 on amazon with live price',
     expectZeroVmFastPath: false,
     simulatedCalls: [
-      { model: 'gpt-6-luna', inputTokens: 4_500, cachedInputTokens: 0, outputTokens: 180, latencyMs: 900 },
-      { model: 'gpt-6.1-terra', inputTokens: 6_200, cachedInputTokens: 4_000, outputTokens: 320, latencyMs: 1_800 },
-      { model: 'gpt-6-luna', inputTokens: 7_100, cachedInputTokens: 5_800, outputTokens: 210, latencyMs: 950 },
-      { model: 'gpt-6-luna', inputTokens: 8_000, cachedInputTokens: 6_800, outputTokens: 240, latencyMs: 1_050 },
+      { model: 'gemini-decision-2', inputTokens: 600, cachedInputTokens: 0, outputTokens: 0, latencyMs: 120 },
+      { model: 'claude-haiku-5-5', inputTokens: 4_500, cachedInputTokens: 0, outputTokens: 180, latencyMs: 720 },
+      { model: 'claude-haiku-5-5', inputTokens: 6_200, cachedInputTokens: 4_000, outputTokens: 260, latencyMs: 850 },
+      { model: 'claude-haiku-5-5', inputTokens: 7_100, cachedInputTokens: 5_800, outputTokens: 210, latencyMs: 760 },
+      { model: 'claude-haiku-5-5', inputTokens: 8_000, cachedInputTokens: 6_800, outputTokens: 240, latencyMs: 800 },
     ],
   },
   {
@@ -81,9 +82,10 @@ export const TASK_EVAL_CORPUS: TaskEvalCase[] = [
     description: 'Check if the Sony WH-1000XM5 is in stock at Best Buy near downtown Austin',
     expectZeroVmFastPath: false,
     simulatedCalls: [
-      { model: 'gpt-6-luna', inputTokens: 5_000, cachedInputTokens: 0, outputTokens: 200, latencyMs: 1_100 },
-      { model: 'gpt-6-luna', inputTokens: 6_400, cachedInputTokens: 4_800, outputTokens: 180, latencyMs: 880 },
-      { model: 'gpt-6-luna', inputTokens: 7_200, cachedInputTokens: 6_000, outputTokens: 230, latencyMs: 920 },
+      { model: 'gemini-decision-2', inputTokens: 550, cachedInputTokens: 0, outputTokens: 0, latencyMs: 120 },
+      { model: 'claude-haiku-5-5', inputTokens: 5_000, cachedInputTokens: 0, outputTokens: 200, latencyMs: 760 },
+      { model: 'claude-haiku-5-5', inputTokens: 6_400, cachedInputTokens: 4_800, outputTokens: 180, latencyMs: 710 },
+      { model: 'claude-haiku-5-5', inputTokens: 7_200, cachedInputTokens: 6_000, outputTokens: 230, latencyMs: 740 },
     ],
   },
   {
@@ -117,9 +119,10 @@ export const TASK_EVAL_CORPUS: TaskEvalCase[] = [
     description: 'Take a screenshot of our staging landing page and check if the hero button clips on mobile',
     expectZeroVmFastPath: false,
     simulatedCalls: [
-      { model: 'gpt-6-luna', inputTokens: 4_200, cachedInputTokens: 0, outputTokens: 180, latencyMs: 950 },
-      { model: 'gemini-helium', inputTokens: 6_800, cachedInputTokens: 2_000, outputTokens: 520, latencyMs: 2_400 },
-      { model: 'gpt-6.1-terra', inputTokens: 8_100, cachedInputTokens: 5_500, outputTokens: 290, latencyMs: 1_600 },
+      { model: 'gemini-decision-2', inputTokens: 580, cachedInputTokens: 0, outputTokens: 0, latencyMs: 120 },
+      { model: 'claude-haiku-5-5', inputTokens: 4_200, cachedInputTokens: 0, outputTokens: 180, latencyMs: 740 },
+      { model: 'claude-haiku-5-5', inputTokens: 6_800, cachedInputTokens: 4_000, outputTokens: 290, latencyMs: 880 },
+      { model: 'gemini-decision-2', inputTokens: 1_200, cachedInputTokens: 0, outputTokens: 0, latencyMs: 130 },
     ],
   },
   {
@@ -128,9 +131,10 @@ export const TASK_EVAL_CORPUS: TaskEvalCase[] = [
     description: 'Capture a screenshot of the quarterly metrics dashboard and inspect the UI layout',
     expectZeroVmFastPath: false,
     simulatedCalls: [
-      { model: 'gpt-6-luna', inputTokens: 4_600, cachedInputTokens: 0, outputTokens: 170, latencyMs: 900 },
-      { model: 'gemini-helium', inputTokens: 7_200, cachedInputTokens: 2_200, outputTokens: 410, latencyMs: 2_200 },
-      { model: 'gpt-6-luna', inputTokens: 8_400, cachedInputTokens: 6_900, outputTokens: 210, latencyMs: 980 },
+      { model: 'gemini-decision-2', inputTokens: 580, cachedInputTokens: 0, outputTokens: 0, latencyMs: 120 },
+      { model: 'claude-haiku-5-5', inputTokens: 4_600, cachedInputTokens: 0, outputTokens: 170, latencyMs: 720 },
+      { model: 'claude-haiku-5-5', inputTokens: 7_200, cachedInputTokens: 4_400, outputTokens: 240, latencyMs: 810 },
+      { model: 'gemini-decision-2', inputTokens: 1_200, cachedInputTokens: 0, outputTokens: 0, latencyMs: 130 },
     ],
   },
   {

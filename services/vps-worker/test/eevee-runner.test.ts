@@ -8,14 +8,17 @@ import { tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai';
 import { z } from 'zod/v4';
 import type { VpsWorkerConfig } from '../src/config.js';
 import {
+  chooseAnthropicEffort,
   chooseOpenAiReasoningEffort,
   compactMessagesForStep,
   detectActiveCaptchaChallenge,
   DoomLoopDetector,
   EpochContextCompactor,
+  isAgenticCheapModel,
   shouldEscalateStep,
   shouldStartOnCheapModel,
   stripTerminalNoise,
+  withAnthropicHistoryCacheBreakpoint,
 } from '../src/eevee/compaction.js';
 import { WarmMcpPool } from '../src/eevee/mcp-pool.js';
 import { runEeveeTask } from '../src/eevee/runner.js';
@@ -1363,6 +1366,131 @@ test('http_fetch strips HTML, flags JS/bot walls, blocks metadata hosts, scrubs 
     assert.deepEqual(Object.keys(codingMcp.tools), []);
     assert.deepEqual(codingMcp.warnings, []);
     await codingMcp.closeAll();
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('claude-haiku-5-5 handles browser/shopping/visual tasks with Anthropic caching and Decision 2 promotion', async () => {
+  assert.equal(isAgenticCheapModel('claude-haiku-5-5'), true);
+  assert.equal(isAgenticCheapModel('gemini-3.5-flash-lite'), true);
+  assert.equal(isAgenticCheapModel('gpt-6-luna'), false);
+
+  assert.equal(
+    shouldStartOnCheapModel({
+      description: 'Compare live prices for Sony WH-1000XM5 on Best Buy and Amazon and screenshot the best deal',
+      initialSkills: ['browser', 'shopping', 'visual'],
+      isResume: true,
+      cheapModelAvailable: true,
+      cheapModelId: 'claude-haiku-5-5',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldStartOnCheapModel({
+      description: 'Fix the failing auth.test.ts unit test and open a PR',
+      initialSkills: ['coding'],
+      isResume: false,
+      cheapModelAvailable: true,
+      cheapModelId: 'claude-haiku-5-5',
+    }),
+    false,
+  );
+  assert.equal(chooseAnthropicEffort({ isFinalStep: false, consecutiveToolErrors: 0, doomLoopCount: 0 }), 'low');
+  assert.equal(chooseAnthropicEffort({ isFinalStep: false, consecutiveToolErrors: 1, doomLoopCount: 0 }), 'high');
+
+  const bpMsgs = withAnthropicHistoryCacheBreakpoint([
+    { role: 'user', content: 'check price' },
+    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 't1', toolName: 'http_fetch', output: { type: 'text', value: 'ok' } }] },
+  ]);
+  const toolPart = (bpMsgs[1]!.content as Array<{ providerOptions?: { anthropic?: { cacheControl?: { type: string } } } }>)[0]!;
+  assert.deepEqual(toolPart.providerOptions?.anthropic?.cacheControl, { type: 'ephemeral' });
+
+  // Run a 5-step task on claude-haiku-5-5: stays on Haiku past step 3, promotes to Terra only when Decision 2 requests it.
+  const tmp = mkdtempSync(join(tmpdir(), 'eevee-haiku-runner-'));
+  try {
+    const config = makeWorkerConfig(tmp);
+    const seenModels: string[] = [];
+    let decisionCalls = 0;
+    const haikuModel = makeFakeModel(
+      [
+        { toolCalls: [{ toolCallId: 'c1', toolName: 'noop_check', input: { n: 1 } }] },
+        { toolCalls: [{ toolCallId: 'c2', toolName: 'noop_check', input: { n: 2 } }] },
+        { toolCalls: [{ toolCallId: 'c3', toolName: 'noop_check', input: { n: 3 } }] },
+        { toolCalls: [{ toolCallId: 'c4', toolName: 'noop_check', input: { n: 4 } }] },
+      ],
+      seenModels,
+      'claude-haiku-5-5',
+    );
+    const terraModel = makeFakeModel([{ text: 'Verified price is $249 with free shipping.' }], seenModels, 'gpt-6.1-terra');
+
+    const res = await runEeveeTask(
+      config,
+      {
+        task: {
+          id: 'task-haiku-1',
+          description: 'Find the live price for WH-1000XM5 on Best Buy',
+          runner: 'eevee',
+          model: 'gpt-6.1-terra',
+          sessionId: 'chat-h1',
+          urgency: 'routine',
+        },
+        eeveeConfig: {
+          defaultModel: 'gpt-6.1-terra',
+          cheapModel: 'claude-haiku-5-5',
+          extractModel: 'gpt-6-luna',
+          escalationModel: 'gemini-helium',
+          decisionProxyEnabled: true,
+          taskRoute: { lane: 'light_vm', skills: ['browser', 'shopping'], maxSteps: 12, source: 'decision_model' },
+          maxUsd: 1.5,
+          maxSteps: 12,
+        },
+        taskRuntime: {
+          serverUrl: 'https://eevee.work',
+          taskId: 'task-haiku-1',
+          token: 'task_v1.u1.task-haiku-1.mac',
+        },
+      },
+      { PATH: process.env.PATH },
+      {},
+      {
+        skipMcp: true,
+        modelFactory: (id) => (id === 'claude-haiku-5-5' ? haikuModel : terraModel),
+        extraTools: {
+          noop_check: tool({
+            description: 'Simple test step tool',
+            inputSchema: z.object({ n: z.number() }),
+            execute: async ({ n }) => ({ ok: true, step: n }),
+          }),
+        } as ToolSet,
+        fetchImpl: (async (url) => {
+          if (String(url).endsWith('/llm/decisions')) {
+            decisionCalls += 1;
+            return Response.json({
+              answers: {
+                has_active_captcha: { noul: 0.01 },
+                has_blocking_wall: { noul: 0.01 },
+                making_progress: { noul: 0.3 },
+                needs_stronger_model: { noul: 0.92 },
+              },
+            });
+          }
+          return Response.json({ ok: true });
+        }) as typeof fetch,
+      },
+    );
+
+    assert.equal(res.status, 'completed');
+    // Steps 1..4 all ran on claude-haiku-5-5 (not prematurely kicked to Terra at step 4!),
+    // then Decision 2 ran on step 4 and promoted step 5 to gpt-6.1-terra.
+    assert.deepEqual(seenModels, [
+      'claude-haiku-5-5',
+      'claude-haiku-5-5',
+      'claude-haiku-5-5',
+      'claude-haiku-5-5',
+      'gpt-6.1-terra',
+    ]);
+    assert.equal(decisionCalls, 1);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

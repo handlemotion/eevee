@@ -23,6 +23,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI, type OpenAIProvider } from '@ai-sdk/openai';
 import {
@@ -37,14 +38,18 @@ import {
 import type { VpsWorkerConfig } from '../config.js';
 import type { ClaimedCloudTask, ExecuteTaskCallbacks, TaskExecutionResult } from '../executor.js';
 import {
+  chooseAnthropicEffort,
   chooseOpenAiReasoningEffort,
   detectActiveCaptchaChallenge,
   DoomLoopDetector,
   EpochContextCompactor,
+  isAgenticCheapModel,
   shouldEscalateStep,
   shouldStartOnCheapModel,
+  withAnthropicHistoryCacheBreakpoint,
   withOpenAiHistoryCacheBreakpoint,
 } from './compaction.js';
+import { evaluateStepWithDecision, type StepDecisionImage } from './decision-client.js';
 import { EeveeSecretGuard } from './secrets.js';
 import {
   buildEeveeStaticSystemPrompt,
@@ -102,6 +107,46 @@ function isGoogleModel(modelId: string): boolean {
 
 function isOpenAiModel(modelId: string): boolean {
   return modelId.trim().toLowerCase().startsWith('gpt-');
+}
+
+function isAnthropicModel(modelId: string): boolean {
+  return modelId.trim().toLowerCase().startsWith('claude-');
+}
+
+function extractLatestScreenshotFromToolResults(
+  toolResults?: ReadonlyArray<{ output?: unknown }>,
+): StepDecisionImage | null {
+  if (!toolResults) return null;
+  for (let i = toolResults.length - 1; i >= 0; i--) {
+    const out = toolResults[i]?.output;
+    if (!out || typeof out !== 'object') continue;
+    const rec = out as Record<string, unknown>;
+    const content = Array.isArray(rec.content)
+      ? rec.content
+      : rec.type === 'content' && Array.isArray(rec.value)
+        ? rec.value
+        : null;
+    if (!content) continue;
+    for (let j = content.length - 1; j >= 0; j--) {
+      const part = content[j];
+      if (!part || typeof part !== 'object') continue;
+      const p = part as Record<string, unknown>;
+      if (
+        (p.type === 'image' || p.type === 'image-data') &&
+        typeof p.data === 'string' &&
+        p.data.length > 0
+      ) {
+        const mime =
+          typeof p.mimeType === 'string'
+            ? p.mimeType
+            : typeof p.mediaType === 'string'
+              ? p.mediaType
+              : 'image/jpeg';
+        return { data: p.data, mimeType: mime };
+      }
+    }
+  }
+  return null;
 }
 
 function supportsOpenAiToolSearch(modelId: string): boolean {
@@ -263,6 +308,12 @@ function createProxyModelBundle(
     fetch: authedFetch,
   });
 
+  const anthropicProvider = createAnthropic({
+    baseURL: `${base}/anthropic`,
+    apiKey: 'eevee-proxied',
+    fetch: authedFetch,
+  });
+
   const googleProvider = createGoogleGenerativeAI({
     baseURL: `${base}/google`,
     apiKey: 'eevee-proxied',
@@ -274,6 +325,9 @@ function createProxyModelBundle(
     getModel: (modelId: string): LanguageModel => {
       if (isGoogleModel(modelId)) {
         return googleProvider(modelId);
+      }
+      if (isAnthropicModel(modelId)) {
+        return anthropicProvider(modelId);
       }
       return openaiProvider.responses(modelId);
     },
@@ -342,8 +396,11 @@ export async function runEeveeTask(
 
   const defaultModelId = claimed.eeveeConfig?.defaultModel || claimed.task.model?.trim() || 'gpt-6.1-terra';
   const cheapModelId = claimed.eeveeConfig?.cheapModel ?? null;
+  const extractModelId = claimed.eeveeConfig?.extractModel ?? cheapModelId;
   const escalationModelId = claimed.eeveeConfig?.escalationModel ?? null;
-  const maxSteps = Math.max(4, Math.min(80, claimed.eeveeConfig?.maxSteps ?? 40));
+  const decisionProxyEnabled = Boolean(claimed.eeveeConfig?.decisionProxyEnabled && claimed.taskRuntime);
+  const taskRoute = claimed.eeveeConfig?.taskRoute;
+  const maxSteps = Math.max(4, Math.min(80, claimed.eeveeConfig?.maxSteps ?? taskRoute?.maxSteps ?? 40));
 
   let latestSpentUsd = 0;
   let latestCapUsd = claimed.eeveeConfig?.maxUsd ?? 0;
@@ -357,13 +414,24 @@ export async function runEeveeTask(
   const getModel = proxyBundle.getModel;
   const defaultModel = getModel(defaultModelId);
   const cheapModel = cheapModelId ? getModel(cheapModelId) : null;
+  const extractModel = extractModelId
+    ? extractModelId === cheapModelId
+      ? cheapModel
+      : getModel(extractModelId)
+    : cheapModel;
   const escalationModel =
     escalationModelId && escalationModelId !== defaultModelId ? getModel(escalationModelId) : null;
 
   const secretGuard = new EeveeSecretGuard(claimed.taskRuntime, fetchImpl);
 
+  const preRoutedSkills =
+    Array.isArray(taskRoute?.skills) && taskRoute.skills.length > 0
+      ? (taskRoute.skills as BuiltinSkillName[])
+      : null;
   const loadedSkills = new Set<BuiltinSkillName>(
-    priorState?.loadedSkills?.length ? priorState.loadedSkills : selectInitialSkills(claimed.task.description),
+    priorState?.loadedSkills?.length
+      ? priorState.loadedSkills
+      : preRoutedSkills ?? selectInitialSkills(claimed.task.description),
   );
   const todos: EeveeTodoItem[] = [...(priorState?.todos ?? [])];
 
@@ -468,7 +536,7 @@ export async function runEeveeTask(
     onPause: (sig) => {
       pausedSignal = sig;
     },
-    cheapModel,
+    cheapModel: extractModel,
     fetchImpl,
     signal: abortCtrl.signal,
   });
@@ -527,13 +595,17 @@ export async function runEeveeTask(
   // 100% static system prompt stays byte-identical across tasks & resumes so OpenAI/Gemini KV caches never break.
   const systemPromptText = buildEeveeStaticSystemPrompt();
 
-  // Explicit OpenAI prompt cache breakpoint on the static system prompt caches instructions + tools at 95% off.
+  // Explicit cache breakpoints on the static system prompt cache instructions + tools at 90–95% off
+  // across both OpenAI (`gpt-6.1-terra` / `gpt-6-luna`) and Anthropic (`claude-haiku-5-5`).
   const systemMessage: SystemModelMessage = {
     role: 'system',
     content: systemPromptText,
     providerOptions: {
       openai: {
         promptCacheBreakpoint: { mode: 'explicit' },
+      },
+      anthropic: {
+        cacheControl: { type: 'ephemeral' },
       },
     },
   };
@@ -566,12 +638,17 @@ export async function runEeveeTask(
   let consecutiveToolErrors = 0;
   let lastStepUsedComputerVision = false;
   let lastStepMentionedCaptcha = false;
+  let lastDecisionRequestedPromotion = false;
+  let lastStepModelId = defaultModelId;
   let lastLoopCheck = { stuck: false, count: 0 as number, repeatedCall: undefined as string | undefined };
+  const cheapModelIsAgentic = isAgenticCheapModel(cheapModelId);
   let cheapCascadeActive = shouldStartOnCheapModel({
     description: claimed.task.description,
     initialSkills: [...loadedSkills],
     isResume,
     cheapModelAvailable: Boolean(cheapModel && cheapModelId),
+    cheapModelId,
+    ...(taskRoute?.lane ? { taskRouteLane: taskRoute.lane } : {}),
   });
   let lastEpochMessages: ModelMessage[] = [...initialMessages];
   let latestMessages: ModelMessage[] = [...initialMessages];
@@ -622,18 +699,26 @@ export async function runEeveeTask(
           appendStderr(`[eevee] step ${stepNumber + 1}: epoch compaction #${epochCompactor.compactions}`);
         }
 
-        // Luna-first cascade: promote to `defaultModel` (e.g. gpt-6.1-terra) as soon as a lookup
-        // hits an error, loop, desktop vision, CAPTCHA, or exceeds 3 steps.
-        if (
-          cheapCascadeActive &&
-          (stepNumber >= LUNA_CASCADE_MAX_STEPS ||
+        // Cheap-first cascade:
+        // - Agentic cheap models (`claude-haiku-5-5` / `gemini-3.5-flash-lite`) stay on their hot
+        //   KV cache across multi-step browser/shopping flows and only promote on repeated errors,
+        //   doom loops, CAPTCHAs, or a `gemini-decision-2` promotion verdict.
+        // - Ultra-light `gpt-6-luna` promotes on error, loop, vision/CAPTCHA, or step >= 3.
+        const shouldPromoteCheap = cheapModelIsAgentic
+          ? consecutiveToolErrors >= 2 ||
+            lastLoopCheck.stuck ||
+            lastStepMentionedCaptcha ||
+            lastDecisionRequestedPromotion
+          : stepNumber >= LUNA_CASCADE_MAX_STEPS ||
             consecutiveToolErrors > 0 ||
             lastLoopCheck.stuck ||
             lastStepUsedComputerVision ||
-            lastStepMentionedCaptcha)
-        ) {
+            lastStepMentionedCaptcha ||
+            lastDecisionRequestedPromotion;
+        if (cheapCascadeActive && shouldPromoteCheap) {
           cheapCascadeActive = false;
-          appendStderr(`[eevee] step ${stepNumber + 1}: promoting Luna cascade -> ${defaultModelId}`);
+          lastDecisionRequestedPromotion = false;
+          appendStderr(`[eevee] step ${stepNumber + 1}: promoting ${cheapModelId ?? 'cheap'} -> ${defaultModelId}`);
         }
 
         const esc = shouldEscalateStep({
@@ -656,19 +741,23 @@ export async function runEeveeTask(
           : useCheapCascade && cheapModelId
             ? cheapModelId
             : defaultModelId;
+        lastStepModelId = stepModelId;
         if (useEscalation) {
           appendStderr(`[eevee] step ${stepNumber + 1}: escalating to ${stepModelId} (${esc.reason})`);
         } else if (useCheapCascade && stepNumber === 0) {
-          appendStderr(`[eevee] step 1: starting on Luna cascade (${stepModelId})`);
+          appendStderr(`[eevee] step 1: starting on fast/cheap tier (${stepModelId})`);
         }
 
         const stepIsOpenAi = isOpenAiModel(stepModelId);
+        const stepIsAnthropic = isAnthropicModel(stepModelId);
         const stepIsGoogle = isGoogleModel(stepModelId);
         const stepSupportsOpenAiSpecialTools = supportsOpenAiToolSearch(stepModelId);
 
         let preparedMessages = stepIsOpenAi
           ? withOpenAiHistoryCacheBreakpoint(epochMessages)
-          : epochMessages;
+          : stepIsAnthropic
+            ? withAnthropicHistoryCacheBreakpoint(epochMessages)
+            : epochMessages;
 
         // Soft budget & step-limit wrap-up so the task finishes with a clean summary instead of hitting a wall.
         const budgetRatio = latestCapUsd > 0 ? latestSpentUsd / latestCapUsd : 0;
@@ -725,12 +814,34 @@ export async function runEeveeTask(
               store: false,
             },
           };
+        } else if (stepIsAnthropic) {
+          const effort = chooseAnthropicEffort({
+            isFinalStep,
+            consecutiveToolErrors,
+            doomLoopCount: lastLoopCheck.count,
+          });
+          stepProviderOptions = {
+            anthropic: {
+              thinking: { type: 'adaptive' },
+              effort,
+              cacheControl: { type: 'ephemeral' },
+            },
+          };
         } else if (stepIsGoogle) {
+          const isSingleStepEscalation = useEscalation && stepModelId.toLowerCase().includes('helium');
+          const googleThinkingLevel =
+            esc.reason === 'doom_loop_recovery' || esc.reason === 'repeated_tool_errors'
+              ? 'high'
+              : useCheapCascade
+                ? 'low'
+                : 'medium';
           stepProviderOptions = {
             google: {
               thinkingConfig: {
-                thinkingLevel: 'medium',
+                thinkingLevel: googleThinkingLevel,
               },
+              // Single-step Gemini 4 escalations never reuse their prefix: opt out of Jan 12, 2027 1.25x cache write tax.
+              ...(isSingleStepEscalation ? { cacheControl: { mode: 'OFF' } } : {}),
             },
           };
         }
@@ -745,7 +856,7 @@ export async function runEeveeTask(
           ...(stepProviderOptions ? { providerOptions: stepProviderOptions } : {}),
         };
       },
-      onStepFinish: (step: {
+      onStepFinish: async (step: {
         usage?: { inputTokens?: number; outputTokens?: number; inputTokenDetails?: { cacheReadTokens?: number }; cachedInputTokens?: number };
         text?: string;
         toolCalls?: ReadonlyArray<{ toolName: string; input: unknown }>;
@@ -800,7 +911,8 @@ export async function runEeveeTask(
           stepToolOutputTexts.push(outText);
         }
 
-        const stepCaptchaHint = detectActiveCaptchaChallenge(step.text || '', stepToolOutputTexts);
+        let stepCaptchaHint = detectActiveCaptchaChallenge(step.text || '', stepToolOutputTexts);
+        const stepScreenshot = extractLatestScreenshotFromToolResults(step.toolResults);
 
         const loopRes = doomLoopDetector.recordStep(stepToolCallsForLoop);
         lastLoopCheck = {
@@ -811,6 +923,44 @@ export async function runEeveeTask(
 
         consecutiveToolErrors = stepHadError ? consecutiveToolErrors + 1 : 0;
         lastStepUsedComputerVision = stepUsedComputer;
+
+        // Multimodal VM Decision 2 check (~120ms, $0.10/1M input, $0 output):
+        // runs only on errors, doom loops, screenshots, or longer cheap-model runs to accurately
+        // confirm visual CAPTCHAs and whether promoting to a stronger model is actually needed.
+        const shouldConsultDecision =
+          decisionProxyEnabled &&
+          Boolean(claimed.taskRuntime) &&
+          !pausedSignal &&
+          !abortCtrl.signal.aborted &&
+          (stepHadError ||
+            loopRes.stuck ||
+            stepCaptchaHint ||
+            Boolean(stepScreenshot) ||
+            (cheapCascadeActive && totalSteps >= 4 && (totalSteps - 4) % 3 === 0));
+        if (shouldConsultDecision && claimed.taskRuntime) {
+          const verdict = await evaluateStepWithDecision({
+            runtime: claimed.taskRuntime,
+            taskDescription: claimed.task.description,
+            stepNumber: Math.max(0, totalSteps - 1),
+            currentModel: lastStepModelId,
+            assistantText: step.text || '',
+            toolOutputs: stepToolOutputTexts,
+            screenshot: stepScreenshot,
+            consecutiveToolErrors,
+            doomLoopCount: loopRes.count,
+            fetchImpl,
+            signal: abortCtrl.signal,
+          });
+          if (verdict) {
+            stepCaptchaHint = verdict.hasActiveCaptcha;
+            lastDecisionRequestedPromotion = verdict.needsStrongerModel || !verdict.makingProgress;
+            if (verdict.hasActiveCaptcha) {
+              appendStderr(`[eevee] step ${totalSteps}: Decision 2 confirmed active CAPTCHA`);
+            } else if (verdict.needsStrongerModel && cheapCascadeActive) {
+              appendStderr(`[eevee] step ${totalSteps}: Decision 2 requested promotion to ${defaultModelId}`);
+            }
+          }
+        }
         lastStepMentionedCaptcha = stepCaptchaHint;
 
         if (Array.isArray(step.response?.messages) && step.response.messages.length > 0) {

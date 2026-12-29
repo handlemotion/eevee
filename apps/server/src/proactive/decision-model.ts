@@ -40,6 +40,11 @@ export interface DecisionAnswer {
   probabilities?: Record<string, number>;
 }
 
+export type DecisionInputPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mime_type: string }
+  | { type: 'image'; uri: string; mime_type: string };
+
 export interface DecisionResponse {
   answers: Record<string, DecisionAnswer>;
   usage: LlmUsageMetrics;
@@ -50,7 +55,9 @@ const DEFAULT_DECISION_TIMEOUT_MS = 8_000;
 
 export async function runGeminiDecision(input: {
   apiKey: string;
-  inputText: string;
+  inputText?: string;
+  /** Optional multimodal input blocks (text + inline base64 or URI images) per Gemini Decisions API v1beta. */
+  inputParts?: DecisionInputPart[];
   questions: Record<string, DecisionQuestionSpec>;
   model?: string;
   feature?: LlmFeature;
@@ -59,8 +66,15 @@ export async function runGeminiDecision(input: {
   fetchImpl?: typeof fetch;
 }): Promise<DecisionResponse | null> {
   const apiKey = input.apiKey.trim();
-  const text = input.inputText.trim();
-  if (!apiKey || !text || Object.keys(input.questions).length === 0) return null;
+  const text = input.inputText?.trim() ?? '';
+  const parts = Array.isArray(input.inputParts) ? input.inputParts.filter(Boolean) : [];
+  if (!apiKey || (!text && parts.length === 0) || Object.keys(input.questions).length === 0) return null;
+
+  const decisionInput: string | DecisionInputPart[] =
+    parts.length > 0 ? (text ? [{ type: 'text', text }, ...parts] : parts) : text;
+  const approxFallbackChars =
+    text.length +
+    parts.reduce((sum, p) => sum + (p.type === 'text' ? p.text.length : 1_200), 0);
 
   const model = input.model?.trim() || DECISION_MODEL;
   const doFetch = input.fetchImpl ?? globalThis.fetch;
@@ -77,7 +91,7 @@ export async function runGeminiDecision(input: {
       },
       body: JSON.stringify({
         model,
-        input: text,
+        input: decisionInput,
         questions: input.questions,
       }),
       signal: controller.signal,
@@ -97,7 +111,7 @@ export async function runGeminiDecision(input: {
       payload.usage?.input_tokens ??
       payload.usage?.prompt_tokens ??
       // Fallback estimate (~4 chars/token) if the API omits usage metadata
-      Math.max(1, Math.ceil(text.length / 4));
+      Math.max(1, Math.ceil(approxFallbackChars / 4));
     const inputTokens = Math.max(0, Math.trunc(rawInputTokens));
     const usage: LlmUsageMetrics = {
       inputTokens,

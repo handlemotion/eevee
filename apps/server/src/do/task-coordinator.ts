@@ -27,7 +27,7 @@ import { resolveProactiveModelAdapter } from '../proactive/model.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
 import { sendPush } from '../push/apns.js';
 import { encodeBytesToBase64 } from '../tasks/artifacts.js';
-import { resolveHostedTaskDefaultModel } from '../tasks/llm-proxy.js';
+import { resolveHostedTaskDefaultModel, type HostedTaskRouteHint } from '../tasks/llm-proxy.js';
 import {
   CLOUD_WORKER_CAPABILITY,
   parseCapabilitiesList,
@@ -45,6 +45,7 @@ import {
   appendTaskUpdate,
   getTaskRuntimeState,
   resolveEffectiveTaskStatus,
+  saveTaskRouteHint,
   trySetTaskPausedStatus,
   upsertTaskRuntimeState,
 } from '../tasks/runtime-state.js';
@@ -72,6 +73,7 @@ export interface CreateTaskInput {
   timeoutSeconds?: number;
   urgency?: 'routine' | 'urgent' | 'context_only';
   inputNames?: string[];
+  taskRoute?: HostedTaskRouteHint;
   serverOrigin?: string;
 }
 
@@ -329,6 +331,10 @@ export class TaskCoordinator extends DurableObject<Env> {
     this.ctx.storage.sql.exec('insert into start_timestamps (ts) values (?)', now);
     if (!explicitTitle) {
       this.ctx.waitUntil(this.nameTask(input.userId, taskId, description, title).catch(() => {}));
+    }
+
+    if (input.taskRoute && target === 'cloud') {
+      await saveTaskRouteHint(this.env, input.userId, taskId, input.taskRoute).catch(() => {});
     }
 
     // Attach any recent chat-scoped secure inputs to this task.

@@ -8,7 +8,7 @@
 
 import { roundUsd, type LlmUsageMetrics } from '../telemetry/llm-usage.js';
 
-export type TaskModelBucket = 'luna' | 'terra' | 'gemini_escalation' | 'other';
+export type TaskModelBucket = 'luna' | 'haiku' | 'terra' | 'gemini_escalation' | 'decision' | 'other';
 
 export interface TaskEconomicsThresholds {
   /** Minimum steps before flagging low KV-cache hit rate. */
@@ -66,11 +66,15 @@ export interface TaskEconomicsSummary {
   thoughtTokens: number;
   cacheHitRate: number;
   lunaSteps: number;
+  haikuSteps?: number;
   terraSteps: number;
   escalationCount: number;
+  decisionSteps?: number;
   otherSteps: number;
-  /** Fraction of Luna+Terra steps handled by Luna (0..1), or null when neither ran. */
+  /** Fraction of Luna+Haiku+Terra steps handled by Luna (0..1), or null when neither ran. */
   lunaShare: number | null;
+  /** Fraction of cheap (Luna + Haiku) steps out of Luna+Haiku+Terra (0..1), or null when none ran. */
+  cheapShare?: number | null;
   /** Ratio `lunaSteps / terraSteps` when terraSteps > 0, else null. */
   lunaTerraRatio: number | null;
   /** Fraction of total steps escalated to Gemini (0..1). */
@@ -80,6 +84,8 @@ export interface TaskEconomicsSummary {
 
 export function classifyTaskModelBucket(model: string): TaskModelBucket {
   const key = model.trim().toLowerCase();
+  if (key.includes('decision')) return 'decision';
+  if (key.includes('claude-haiku') || key.includes('haiku')) return 'haiku';
   if (key.includes('gpt-6-luna') || key.includes('luna')) return 'luna';
   if (key.includes('gpt-6.1-terra') || key.includes('terra')) return 'terra';
   if (key.includes('gemini')) return 'gemini_escalation';
@@ -156,8 +162,10 @@ export function summarizeTaskEconomics(input: {
   let outputTokens = 0;
   let thoughtTokens = 0;
   let lunaSteps = 0;
+  let haikuSteps = 0;
   let terraSteps = 0;
   let escalationCount = 0;
+  let decisionSteps = 0;
   let otherSteps = 0;
 
   for (const call of input.calls) {
@@ -171,16 +179,21 @@ export function summarizeTaskEconomics(input: {
 
     const bucket = classifyTaskModelBucket(call.model);
     if (bucket === 'luna') lunaSteps += 1;
+    else if (bucket === 'haiku') haikuSteps += 1;
     else if (bucket === 'terra') terraSteps += 1;
     else if (bucket === 'gemini_escalation') escalationCount += 1;
+    else if (bucket === 'decision') decisionSteps += 1;
     else otherSteps += 1;
   }
 
   const cacheHitRate = inputTokens > 0 ? Math.round((cachedInputTokens / inputTokens) * 1000) / 1000 : 0;
   const openAiSteps = lunaSteps + terraSteps;
+  const primarySteps = lunaSteps + haikuSteps + terraSteps;
   const lunaShare = openAiSteps > 0 ? Math.round((lunaSteps / openAiSteps) * 1000) / 1000 : null;
+  const cheapShare = primarySteps > 0 ? Math.round(((lunaSteps + haikuSteps) / primarySteps) * 1000) / 1000 : null;
   const lunaTerraRatio = terraSteps > 0 ? Math.round((lunaSteps / terraSteps) * 1000) / 1000 : null;
-  const escalationRate = steps > 0 ? Math.round((escalationCount / steps) * 1000) / 1000 : 0;
+  const generativeSteps = Math.max(0, steps - decisionSteps);
+  const escalationRate = generativeSteps > 0 ? Math.round((escalationCount / generativeSteps) * 1000) / 1000 : 0;
 
   const base: Omit<TaskEconomicsSummary, 'anomalies'> = {
     taskId: input.taskId,
@@ -196,10 +209,13 @@ export function summarizeTaskEconomics(input: {
     thoughtTokens,
     cacheHitRate,
     lunaSteps,
+    ...(haikuSteps > 0 ? { haikuSteps } : {}),
     terraSteps,
     escalationCount,
+    ...(decisionSteps > 0 ? { decisionSteps } : {}),
     otherSteps,
     lunaShare,
+    ...(haikuSteps > 0 ? { cheapShare } : {}),
     lunaTerraRatio,
     escalationRate,
   };
