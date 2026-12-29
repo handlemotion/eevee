@@ -52,6 +52,8 @@ interface DurableSendResponse {
 interface ChatApi {
   load: LoadState;
   retry(): void;
+  /** Re-sync latest messages, tasks, inputs and connections (pull-to-refresh). */
+  refresh(): Promise<void>;
   /** What the chat shows: a reply joins once Eevee is writing it. */
   entries: ChatEntry[];
   /** Sending (clock), Sent (one check), and Read (two blue checks) for the newest message. */
@@ -738,6 +740,10 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
     void bootstrap();
   }, [bootstrap]);
 
+  const refresh = useCallback(async () => {
+    await Promise.all([bootstrap(), flushOutboxRef.current(true)]);
+  }, [bootstrap]);
+
   const shownEntries = useMemo(() => {
     const visible = entries.filter((e) => !isReplyHidden(e, receipt));
     if (receipt?.phase === 'typing') {
@@ -754,8 +760,8 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
   }, [entries, receipt]);
 
   const chat = useMemo<ChatApi>(
-    () => ({ load, retry, entries: shownEntries, receipt, hasMore, loadOlder, send, saveCall }),
-    [load, retry, shownEntries, receipt, hasMore, loadOlder, send, saveCall],
+    () => ({ load, retry, refresh, entries: shownEntries, receipt, hasMore, loadOlder, send, saveCall }),
+    [load, retry, refresh, shownEntries, receipt, hasMore, loadOlder, send, saveCall],
   );
   const account = useMemo<AccountApi>(
     () => ({

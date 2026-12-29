@@ -134,7 +134,7 @@ export function General() {
   const canManage = !isLegacyGrace && Boolean(billing?.active || billing?.hasCustomer);
 
   return (
-    <Page>
+    <Page onRefresh={refresh}>
       <Section
         title="Plan"
         {...(isLegacyGrace

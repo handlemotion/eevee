@@ -90,6 +90,8 @@
   --auth-field-active: #262626;
   --auth-field-border: rgba(255, 255, 255, 0.1);
   --auth-err: #f87171;
+  --ptr-track: rgba(255, 255, 255, 0.09);
+  --ptr-aura: rgba(102, 219, 255, 0.18);
 
   color-scheme: dark;
   -webkit-tap-highlight-color: transparent;
@@ -177,6 +179,8 @@
     --auth-field-active: #f5f5f5;
     --auth-field-border: #e8e8e8;
     --auth-err: #dc2626;
+    --ptr-track: rgba(0, 0, 0, 0.065);
+    --ptr-aura: rgba(255, 138, 18, 0.16);
     color-scheme: light;
   }
 }
@@ -262,6 +266,8 @@
   --auth-field-active: #f5f5f5;
   --auth-field-border: #e8e8e8;
   --auth-err: #dc2626;
+  --ptr-track: rgba(0, 0, 0, 0.065);
+  --ptr-aura: rgba(255, 138, 18, 0.16);
   color-scheme: light;
 }
 
@@ -796,12 +802,60 @@
   .eevee-typing-dot,
   .eevee-typing-in,
   .eevee-reply-in,
-  .animate-text-in {
+  .animate-text-in,
+  .eevee-ptr-ring-spinning,
+  .eevee-ptr-orb-refreshing {
     animation: none;
   }
   .ui-dialog,
   .ui-popup {
     transform: none !important;
+  }
+}
+
+/* Pull-to-refresh Eevee logo mark (26px) + calm orbital spin */
+.orb-ptr {
+  width: 26px;
+  height: 26px;
+  animation: none;
+}
+.orb-ptr .orb-orange {
+  left: 3.4px;
+  top: 11px;
+  width: 19.2px;
+  height: 10px;
+  filter: blur(3.2px);
+}
+.orb-ptr .orb-cyan {
+  left: 5.8px;
+  top: 16px;
+  width: 14.4px;
+  height: 7px;
+  filter: blur(2.6px);
+}
+.orb-ptr .orb-rim-inner {
+  box-shadow:
+    inset 0 -1.2px 2.4px rgba(102, 219, 255, 0.55),
+    inset 0 -2.4px 4px rgba(255, 115, 15, 0.42);
+}
+.orb-ptr .orb-rim-outer {
+  padding: 0.9px;
+}
+.eevee-ptr-aura {
+  background: radial-gradient(circle, var(--ptr-aura) 0%, transparent 72%);
+}
+.eevee-ptr-ring-spinning {
+  animation: eevee-ptr-spin 1350ms linear infinite;
+}
+.eevee-ptr-orb-refreshing .orb-ptr {
+  animation: orb-call-breathe 1.9s ease-in-out infinite;
+}
+@keyframes eevee-ptr-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
   }
 }
 
