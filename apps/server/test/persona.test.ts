@@ -101,6 +101,40 @@ test('persona rules lock reply language to the user even across foreign-language
   assert.match(EEVEE_CORE_STYLE_RULES, /NEVER switch languages because an email/i);
   assert.match(EEVEE_TEXTING_RULES, /language of their latest message across every message/i);
   assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /same language as the user's latest message/i);
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /send_message with one ultra-short confirmation first/i);
+});
+
+test('send_message delivers immediately before slow background tools finish and pauses typing', async () => {
+  const events: string[] = [];
+  let round = 0;
+  const result = await runUnifiedChatTurn({
+    env: fakeEnv(),
+    userId: 'user-1',
+    apiKey: 'test-key',
+    enableDecisionRouting: false,
+    messages: [{ id: 'u1', role: 'user', text: 'make a 100% off promo code for wok' }],
+    onSendMessage: async (msg, index) => {
+      events.push(`msg:${index}:${msg.text}`);
+    },
+    onTypingChange: (active) => {
+      events.push(`typing:${active}`);
+    },
+    fetchImpl: async (input) => {
+      if (!/enerateContent/.test(String(input))) return new Response(null, { status: 404 });
+      round += 1;
+      if (round === 1) {
+        return modelReply(
+          { functionCall: { name: 'send_message', args: { text: 'on it' } } },
+          { functionCall: { name: 'list_tasks', args: {} } },
+        );
+      }
+      return modelReply({ text: 'done, code is WOK100' });
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(events.slice(0, 2), ['typing:false', 'msg:0:on it']);
+  assert.deepEqual(result.messages, [{ text: 'on it' }, { text: 'done, code is WOK100' }]);
 });
 
 test('persona rules treat casual service requests as actions instead of DIY how-to advice', () => {

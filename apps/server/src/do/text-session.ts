@@ -410,6 +410,7 @@ export class TextSession extends DurableObject<Env> {
           }
         }
 
+        const earlyBroadcastIds = new Set<string>();
         const outcome = await executeDurableChatTurn({
           env: this.env,
           userId: primary.userId,
@@ -421,6 +422,23 @@ export class TextSession extends DurableObject<Env> {
           ...(primary.serverOrigin ? { serverOrigin: primary.serverOrigin } : {}),
           ...(desktopContext ? { desktopContext } : {}),
           waitUntil: (p) => this.ctx.waitUntil(p),
+          onTypingChange: (active) => {
+            this.broadcastToChatClients({
+              type: 'chat.turn',
+              status: 'typing',
+              messageId: primary.userMessageId,
+              replyId: primary.replyId,
+              active,
+              ts: Date.now(),
+            });
+          },
+          onMessageSent: (message) => {
+            earlyBroadcastIds.add(message.id);
+            this.broadcastToChatClients({
+              type: 'chat.upsert',
+              messages: [message],
+            });
+          },
         });
 
         const doneAt = Date.now();
@@ -435,10 +453,13 @@ export class TextSession extends DurableObject<Env> {
           );
           const persistedMessages =
             outcome.assistantMessages ?? (outcome.assistantMessage ? [outcome.assistantMessage] : []);
-          if (persistedMessages.length > 0) {
+          const remainingMessages = persistedMessages.filter(
+            (m) => !earlyBroadcastIds.has(m.id) || Boolean(m.meta?.links?.length),
+          );
+          if (remainingMessages.length > 0) {
             this.broadcastToChatClients({
               type: 'chat.upsert',
-              messages: persistedMessages,
+              messages: remainingMessages,
             });
           }
           this.broadcastToChatClients({

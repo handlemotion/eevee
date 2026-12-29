@@ -473,6 +473,12 @@ export function EeveeProvider({ children }: { children: ReactNode }) {
             ensureActivePoll();
             return;
           }
+          if (status === 'typing' && typeof data.active === 'boolean') {
+            if (!messageId || receiptMessageIdRef.current === messageId) {
+              receiptTrackerRef.current?.setTyping(data.active);
+            }
+            return;
+          }
           if (status === 'completed') {
             if (!messageId || activeTurnRef.current?.messageId === messageId) {
               activeTurnRef.current = null;

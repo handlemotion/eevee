@@ -85,6 +85,33 @@ test('restoring a receipt from an active server turn advances read to typing cle
   tracker.cancel();
 });
 
+test('setTyping(false) pauses the typing bubble while tools run and setTyping(true) resumes it', (t) => {
+  const { tracker, seen, hidden } = setup(t);
+  tracker.delivered();
+  tracker.opened();
+  // Tool starts before sentMs elapses: receipt still advances to read, but stops before typing.
+  tracker.setTyping(false);
+  t.mock.timers.tick(RECEIPT_TIMING.sentMs + RECEIPT_TIMING.typingDelayMs * 2);
+  assert.deepEqual(seen, ['sending', 'sent', 'read']);
+  assert.equal(hidden(), true);
+
+  // When Eevee resumes composing, typing appears immediately.
+  tracker.setTyping(true);
+  assert.deepEqual(seen, ['sending', 'sent', 'read', 'typing']);
+  assert.equal(hidden(), false);
+
+  // If another tool runs while typing, typing drops back to read.
+  tracker.setTyping(false);
+  assert.deepEqual(seen, ['sending', 'sent', 'read', 'typing', 'read']);
+  assert.equal(hidden(), true);
+
+  // Once replied, setTyping(true) is a no-op.
+  tracker.replied();
+  tracker.setTyping(true);
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(seen, ['sending', 'sent', 'read', 'typing', 'read']);
+});
+
 test('outbox retry helpers back off on network/5xx errors and never retry permanent 4xx errors', async () => {
   assert.equal(outboxRetryDelayMs(0), 1_000);
   assert.equal(outboxRetryDelayMs(1), 2_000);

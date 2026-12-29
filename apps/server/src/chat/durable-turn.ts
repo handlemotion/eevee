@@ -47,6 +47,10 @@ export interface DurableTurnInput {
   serverOrigin?: string;
   desktopContext?: unknown;
   waitUntil?: (promise: Promise<unknown>) => void;
+  /** Optional callback when Eevee delivers a short message mid-turn (e.g. "on it" before MCP tools). */
+  onMessageSent?: (message: PersistedAssistantMessage) => void;
+  /** Optional callback when Eevee pauses typing to run tools (false) or resumes composing (true). */
+  onTypingChange?: (typing: boolean) => void;
   /** Optional dependency injection for unit tests. */
   runChatTurnImpl?: typeof runUnifiedChatTurn;
   resolveApiKeyImpl?: (env: Env, userId: string) => Promise<string | undefined>;
@@ -228,6 +232,36 @@ export async function executeDurableChatTurn(input: DurableTurnInput): Promise<D
   const desktopContext = normalizeDesktopContext(input.desktopContext);
   const mode = input.mode === 'deep' ? 'deep' : input.mode === 'fast' ? 'fast' : 'auto';
   const startedAt = Date.now();
+  const earlyPersistedById = new Map<string, PersistedAssistantMessage>();
+
+  const persistAssistantMessage = async (
+    msgId: string,
+    text: string,
+    msgAt: number,
+    meta?: PersistedAssistantMessage['meta'],
+  ): Promise<PersistedAssistantMessage> => {
+    await ensureChatMessagesTable(env.DB);
+    const persisted: PersistedAssistantMessage = {
+      id: msgId,
+      role: 'assistant',
+      text,
+      source: 'text',
+      at: msgAt,
+      ...(meta ? { meta } : {}),
+    };
+    await env.DB.prepare(
+      `insert into chat_messages (id, user_id, role, text, source, error, meta_json, created_at)
+       values (?, ?, 'assistant', ?, 'text', null, ?, ?)
+       on conflict(id) do update set
+         text = excluded.text,
+         error = null,
+         meta_json = excluded.meta_json
+       where chat_messages.user_id = excluded.user_id`,
+    )
+      .bind(msgId, userId, text.slice(0, 64_000), meta ? JSON.stringify(meta) : null, msgAt)
+      .run();
+    return persisted;
+  };
 
   try {
     const result = await runChatTurn({
@@ -241,6 +275,15 @@ export async function executeDurableChatTurn(input: DurableTurnInput): Promise<D
       ...(input.serverOrigin ? { serverOrigin: input.serverOrigin } : {}),
       ...(desktopContext ? { desktopContext } : {}),
       ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+      ...(input.onTypingChange ? { onTypingChange: input.onTypingChange } : {}),
+      onSendMessage: async (msg, index) => {
+        const msgId = index === 0 ? replyId : `${replyId}:${index + 1}`;
+        const msgAt = Date.now() + index;
+        const meta = msg.replyTo ? { replyTo: msg.replyTo } : undefined;
+        const persisted = await persistAssistantMessage(msgId, msg.text, msgAt, meta);
+        earlyPersistedById.set(msgId, persisted);
+        input.onMessageSent?.(persisted);
+      },
     });
 
     const telemetry = {
@@ -318,8 +361,13 @@ export async function executeDurableChatTurn(input: DurableTurnInput): Promise<D
         const msg = toPersist[i]!;
         const isLast = i === toPersist.length - 1;
         const msgId = i === 0 ? replyId : `${replyId}:${i + 1}`;
-        const msgAt = replyAt + i;
+        const early = earlyPersistedById.get(msgId);
         const msgLinks = isLast && links.length > 0 ? links : undefined;
+        if (early && !msgLinks) {
+          assistantMessages.push(early);
+          continue;
+        }
+        const msgAt = early ? early.at : replyAt + i;
         const meta =
           msg.replyTo || msgLinks
             ? {
@@ -327,25 +375,7 @@ export async function executeDurableChatTurn(input: DurableTurnInput): Promise<D
                 ...(msgLinks ? { links: msgLinks } : {}),
               }
             : undefined;
-        const persisted: PersistedAssistantMessage = {
-          id: msgId,
-          role: 'assistant',
-          text: msg.text,
-          source: 'text',
-          at: msgAt,
-          ...(meta ? { meta } : {}),
-        };
-        await env.DB.prepare(
-          `insert into chat_messages (id, user_id, role, text, source, error, meta_json, created_at)
-           values (?, ?, 'assistant', ?, 'text', null, ?, ?)
-           on conflict(id) do update set
-             text = excluded.text,
-             error = null,
-             meta_json = excluded.meta_json
-           where chat_messages.user_id = excluded.user_id`,
-        )
-          .bind(msgId, userId, msg.text.slice(0, 64_000), meta ? JSON.stringify(meta) : null, msgAt)
-          .run();
+        const persisted = await persistAssistantMessage(msgId, msg.text, msgAt, meta);
         assistantMessages.push(persisted);
       }
     }
