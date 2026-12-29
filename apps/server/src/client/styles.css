@@ -82,6 +82,7 @@
   --composer-send-disabled-bg: #3a3a40;
   --composer-send-disabled-fg: rgba(255, 255, 255, 0.42);
   --link: #8aabff;
+  --inline-link: rgba(255, 255, 255, 0.66);
   --reply-count: #4da3ff;
   --auth-bg: #0a0a0a;
   --auth-field-bg: #171717;
@@ -168,6 +169,7 @@
     --composer-send-disabled-bg: #ffffff;
     --composer-send-disabled-fg: rgba(0, 0, 0, 0.28);
     --link: #2f5fd6;
+    --inline-link: rgba(20, 20, 24, 0.72);
     --reply-count: #0a84ff;
     --auth-bg: #ffffff;
     --auth-field-bg: #ffffff;
@@ -252,6 +254,7 @@
   --composer-send-disabled-bg: #ffffff;
   --composer-send-disabled-fg: rgba(0, 0, 0, 0.28);
   --link: #2f5fd6;
+  --inline-link: rgba(20, 20, 24, 0.72);
   --reply-count: #0a84ff;
   --auth-bg: #ffffff;
   --auth-field-bg: #ffffff;
@@ -911,6 +914,32 @@
   color: var(--link);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+.eevee-md a.eevee-inline-link {
+  display: inline;
+  cursor: pointer;
+  border-radius: 3px;
+  color: var(--inline-link);
+  text-decoration: none;
+  text-decoration-color: color-mix(in oklab, currentColor 50%, transparent);
+  text-underline-offset: 2px;
+  outline: none;
+}
+.eevee-md a.eevee-inline-link:hover,
+.eevee-md a.eevee-inline-link:focus-visible {
+  text-decoration: underline;
+}
+.eevee-inline-link-icon {
+  display: inline-block;
+  width: 1.05em;
+  height: 1.05em;
+  margin-right: 0.3em;
+  vertical-align: -0.16em;
+  flex-shrink: 0;
+}
+img.eevee-inline-link-icon {
+  border-radius: 3px;
+  object-fit: contain;
 }
 .eevee-md code {
   font-family: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;

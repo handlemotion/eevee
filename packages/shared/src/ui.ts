@@ -39,6 +39,7 @@ const dark = {
   sendFg: '#141416',
   sendDisabledFg: 'rgba(255,255,255,0.42)',
   link: '#8aabff',
+  inlineLink: 'rgba(255,255,255,0.66)',
   replyCount: '#4da3ff',
   authBg: '#0a0a0a',
   authFieldBg: '#171717',
@@ -80,6 +81,7 @@ const light: UiColors = {
   sendFg: '#ffffff',
   sendDisabledFg: 'rgba(255,255,255,0.85)',
   link: '#2f5fd6',
+  inlineLink: 'rgba(20,20,24,0.72)',
   replyCount: '#0a84ff',
   authBg: '#ffffff',
   authFieldBg: '#ffffff',
@@ -188,6 +190,24 @@ export function replyOpening(images: number, hasText: boolean): ReplyOpening {
 
 /** Several links in one message share a card, one row each. Every row's picture takes the same slot. */
 export const LINK_GROUP = { slot: 48, badge: 36, pictureRadius: 12, gap: 12, paddingX: 14, paddingY: 10 } as const;
+
+/**
+ * Inline web links inside Eevee's message bubbles: a small site favicon tied to the first letter,
+ * then lighter words on the text's baseline, wrapping with the sentence, underlined only on hover
+ * and focus.
+ */
+export const INLINE_LINK = {
+  /** Text alpha relative to surrounding bubble text (`color-mix(in oklab, currentColor 72%, transparent)`). */
+  textAlpha: 0.72,
+  /** Icon size relative to font size (`1.05em` on web). */
+  iconScale: 1.05,
+  /** Space between the icon and the first letter relative to font size (`0.3em` on web). */
+  iconGapEm: 0.3,
+  /** Baseline alignment shift relative to font size (`-0.16em` on web). */
+  iconAlignEm: -0.16,
+  /** Corner radius of the favicon image. */
+  iconRadius: 3,
+} as const;
 
 /** A markdown file's card: its title over an inset preview. The preview's corners follow the card's. */
 export const MARKDOWN_CARD = {

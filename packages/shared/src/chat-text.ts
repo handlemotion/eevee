@@ -100,3 +100,108 @@ export function splitListItemLeadIn(raw: string): { label: string; rest: string 
   if (/^\d+$/.test(label)) return null;
   return { label, rest };
 }
+
+export interface ChatTextSpan {
+  text: string;
+  href?: string;
+  bold?: boolean;
+  lead?: boolean;
+  italic?: boolean;
+  code?: boolean;
+}
+
+export type ChatTextBlock =
+  | { kind: 'paragraph'; spans: ChatTextSpan[] }
+  | { kind: 'list'; ordered: boolean; items: ChatTextSpan[][] };
+
+const HEADING_PREFIX_RE = /^[ \t]*#{1,6}[ \t]+/;
+
+const INLINE_TOKEN_RE = new RegExp(
+  [
+    '`([^`\\n]+)`',
+    '\\[([^\\]]+)\\]\\(([^)\\s]+)\\)',
+    '(https?://[^\\s<>()]+)',
+    '\\*\\*([^*]+?)\\*\\*',
+    '(?<!\\w)__([^_]+?)__(?!\\w)',
+    '(?<!\\*)\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*(?!\\*)',
+    '(?<!\\w)_(?!\\s)([^_\\n]+?)(?<!\\s)_(?!\\w)',
+  ].join('|'),
+  'g',
+);
+
+/** Parses inline markdown into spans. `styled: false` strips markers and formatting, which is how chat bubbles read. */
+export function parseInlineChatText(raw: string, styled: boolean): ChatTextSpan[] {
+  const spans: ChatTextSpan[] = [];
+  const push = (span: ChatTextSpan) => {
+    const last = spans[spans.length - 1];
+    if (
+      last &&
+      !last.href &&
+      !span.href &&
+      last.bold === span.bold &&
+      last.lead === span.lead &&
+      last.italic === span.italic &&
+      last.code === span.code
+    ) {
+      last.text += span.text;
+    } else if (span.text) {
+      spans.push({ ...span });
+    }
+  };
+  const pushNested = (inner: string, mark: Partial<ChatTextSpan>) => {
+    for (const span of parseInlineChatText(inner, styled)) push(styled ? { ...span, ...mark } : span);
+  };
+
+  let index = 0;
+  for (const m of raw.matchAll(INLINE_TOKEN_RE)) {
+    push({ text: raw.slice(index, m.index) });
+    index = m.index + m[0].length;
+    const [, code, label, url, bare, bold1, bold2, italic1, italic2] = m;
+    if (code !== undefined) {
+      push(styled ? { text: code, code: true } : { text: code });
+    } else if (label !== undefined && url !== undefined) {
+      const cleanLabel = styled ? label : parseInlineChatText(label, false).map((s) => s.text).join('');
+      if (/^https?:\/\//i.test(url)) push({ text: cleanLabel, href: url });
+      else push({ text: `${cleanLabel} (${url})` });
+    } else if (bare !== undefined) {
+      const href = bare.replace(/[.,;:!?]+$/, '');
+      push({ text: href, href });
+      push({ text: bare.slice(href.length) });
+    } else if (bold1 !== undefined || bold2 !== undefined) {
+      pushNested((bold1 ?? bold2)!, { bold: true });
+    } else {
+      pushNested((italic1 ?? italic2)!, { italic: true });
+    }
+  }
+  push({ text: raw.slice(index) });
+  return spans;
+}
+
+function parseChatListItem(item: string, styled: boolean): ChatTextSpan[] {
+  if (!styled) {
+    const lead = splitListItemLeadIn(item);
+    if (lead) {
+      const labelSpans = parseInlineChatText(`${lead.label}:`, false).map((s) => ({ ...s, lead: true }));
+      const restSpans = parseInlineChatText(` ${lead.rest}`, false);
+      return [...labelSpans, ...restSpans];
+    }
+  }
+  return parseInlineChatText(item, styled);
+}
+
+/** Chat bubbles: paragraphs, simple lists, lead-in labels, and links. Other markdown is stripped so replies read like texts. */
+export function parseChatText(source: string): ChatTextBlock[] {
+  if (!source) return [];
+  return source
+    .replace(/\r\n/g, '\n')
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .flatMap((block) =>
+      splitChatLinesIntoBlocks(block.split('\n').map((l) => l.replace(HEADING_PREFIX_RE, ''))).map((run): ChatTextBlock =>
+        run.kind === 'list'
+          ? { kind: 'list', ordered: run.ordered, items: run.items.map((item) => parseChatListItem(item, false)) }
+          : { kind: 'paragraph', spans: parseInlineChatText(run.lines.join('\n'), false) },
+      ),
+    );
+}

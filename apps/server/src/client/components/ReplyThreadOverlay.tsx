@@ -11,8 +11,8 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { ChatAttachment } from '../api.js';
-import { renderChatText } from '../lib/chat-markdown.js';
 import { AssistantLinks, type AssistantBubbleEntry, type UserBubbleEntry } from './ChatBubbles.js';
+import { ChatText } from './ChatText.js';
 import { MAX_CHAT_IMAGES, readChatImages } from '../lib/chat-images.js';
 import { ComposerCard } from './ComposerCard.js';
 import { ImageDropZone } from './ImageDropZone.js';
@@ -312,11 +312,7 @@ export function ReplyThreadOverlay({
                       {mine ? (
                         <div className="mx-auto w-fit">{entry.text}</div>
                       ) : (
-                        <div
-                          className="eevee-md mx-auto w-fit"
-                          onClick={onBubbleClick}
-                          dangerouslySetInnerHTML={{ __html: renderChatText(entry.text) }}
-                        />
+                        <ChatText text={entry.text} className="eevee-md mx-auto w-fit" onClick={onBubbleClick} />
                       )}
                     </div>
                   ) : null}
