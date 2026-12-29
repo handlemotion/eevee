@@ -30,6 +30,7 @@ import {
   type LlmUsageMetrics,
 } from '../telemetry/llm-usage.js';
 import type { VerifiedTaskToken } from './runtime-auth.js';
+import { recordTaskLlmCallStats } from './economics.js';
 
 export const HOSTED_TASK_DEFAULT_MODEL = 'gpt-6.1-terra';
 export const HOSTED_TASK_CHEAP_MODEL = 'gpt-6-luna';
@@ -380,6 +381,13 @@ async function recordTaskLlmMetering(
     meta: { taskId: auth.taskId, provider: opts.provider },
   });
   const credits = computeTaskLlmCredits(opts.usage.estimatedCostUsd);
+  // Always track per-call stats (even 0-credit calls) for accurate [task/economics] summaries.
+  recordTaskLlmCallStats(env.DB, auth.userId, auth.taskId, {
+    model: opts.model,
+    usage: opts.usage,
+    credits,
+    latencyMs: opts.latencyMs,
+  });
   if (credits <= 0) return 0;
 
   // Update in-isolate spend tracker synchronously before returning so rapid back-to-back

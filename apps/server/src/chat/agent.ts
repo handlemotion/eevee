@@ -115,7 +115,9 @@ import { broadcastInputRequestUpdated, postMcpConnectCard } from '../tasks/notif
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
 import { artifactChatFile, listTaskArtifacts, saveTaskReport } from '../tasks/artifacts.js';
 import { postEeveeChatMessage } from '../tasks/notify.js';
+import { resolveOpenAiApiKey } from '../live/interactions.js';
 import { searchUserTasks } from '../tasks/search.js';
+import { runZeroVmLookup } from '../tasks/fast-lookup.js';
 import {
   evaluateInlineDelegationRedirect,
   selectAdaptiveThinkingLevel,
@@ -1371,6 +1373,33 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
                 hint: 'This looks doable directly with your inline tools — try those first before starting background work.',
               };
             }
+          }
+        }
+
+        // Zero-VM fast path: pure read-only web/info lookups run directly on the Worker
+        // via Exa + gpt-6-luna / gpt-6.1-terra (~1-2s) without waking a Fly Machine.
+        // Anything needing Chrome, login, screenshots, files, or returning uncertain falls through.
+        if (rawTarget !== 'computer' && (!inputNames || inputNames.length === 0) && env.EXA_API_KEY?.trim()) {
+          const fastOpenAiKey = await resolveOpenAiApiKey(env, userId).catch(() => undefined);
+          const fastRes = await runZeroVmLookup({
+            description,
+            target: rawTarget,
+            inputNames,
+            exaApiKey: env.EXA_API_KEY,
+            openAiApiKey: fastOpenAiKey,
+            userId,
+            ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+          }).catch(() => null);
+          if (fastRes?.ok) {
+            return {
+              ok: true,
+              fastPath: true,
+              answer: fastRes.answer,
+              sources: fastRes.sources,
+              model: fastRes.model,
+              latencyMs: fastRes.latencyMs,
+              note: 'Answered directly via zero-VM read-only lookup without starting a background machine. Reply concisely with the answer; attach any genuinely useful sources via attach_links.',
+            };
           }
         }
 

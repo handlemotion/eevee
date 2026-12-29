@@ -20,6 +20,7 @@
     "dist:win": "pnpm --filter @eevee/shared build && pnpm --filter @eevee/desktop dist:win",
     "install:mac": "bash apps/desktop/scripts/install-mac.sh",
     "ios:simulator-app": "bash scripts/ios-simulator-app.sh",
+    "eval:tasks": "pnpm --filter @eevee/server eval:tasks",
     "clean": "pnpm -r clean",
     "test": "pnpm --filter @eevee/shared run build && pnpm -r --if-present run test"
   },

@@ -49,6 +49,7 @@ import {
   upsertTaskArtifacts,
 } from './tasks/artifacts.js';
 import { reportTaskCompletionToChat } from './tasks/completion-reply.js';
+import { finalizeAndLogTaskEconomics } from './tasks/economics.js';
 import {
   broadcastInputRequestUpdated,
   broadcastTaskUpdated,
@@ -2852,6 +2853,16 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
     if (metered) {
       maybeScheduleBulkFlush(c.env, user.id, metered.pendingCount, (p) => scheduleWaitUntil(c, p));
     }
+    scheduleWaitUntil(
+      c,
+      finalizeAndLogTaskEconomics({
+        db: c.env.DB,
+        userId: user.id,
+        taskId,
+        status,
+        durationMs,
+      }).catch(() => null),
+    );
   }
 
   try {
