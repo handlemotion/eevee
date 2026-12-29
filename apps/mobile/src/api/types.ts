@@ -119,7 +119,7 @@ export interface AccountSettings {
   thinkingLevel: 'low' | 'medium' | 'high';
   idleTimeoutMs: number;
   chatEngine?: 'auto' | 'chatgpt' | 'gemini';
-  taskEngine?: 'auto' | 'eevee' | 'claude' | 'codex' | 'agy';
+  taskEngine?: 'auto' | 'eevee';
 }
 
 export interface DeviceSettings {
@@ -145,22 +145,6 @@ export interface Computer {
 
 export interface SettingsOverview {
   settings: AccountSettings;
-  antigravity: {
-    connected: boolean;
-    state?: string;
-    url?: string;
-    error?: string;
-    models?: { model: string; name?: string }[];
-  } | null;
-  chatgpt: { connected: boolean; email?: string } | null;
-  codex: {
-    connected: boolean;
-    state?: string;
-    verificationUrl?: string;
-    userCode?: string;
-    error?: string;
-  } | null;
-  claude: { connected: boolean } | null;
   onePassword: {
     connected: boolean;
     oauthConfigured: boolean;

@@ -9,20 +9,9 @@ import {
   TASK_TODO_MARKER,
 } from '@eevee/shared';
 import { runUnifiedChatTurn } from '../src/chat/agent.js';
-import {
-  buildClaudeMcpConfigJson,
-  ClaudeAuthError,
-  validateClaudeOAuthToken,
-} from '../src/claude/auth.js';
 import type { Env } from '../src/env.js';
 import { createCloudLiveInteraction } from '../src/live/interactions.js';
 import { ChatGptAuthError, parseChatGptCallbackInput } from '../src/openai/chatgpt-auth.js';
-import {
-  buildCodexMcpConfigToml,
-  CodexAuthError,
-  parseCodexDeviceAuthOutput,
-  validateCodexAuthJson,
-} from '../src/openai/codex-helpers.js';
 import { parseResponsesSseStream, runChatGptResponsesTurn } from '../src/openai/responses-chat.js';
 import { normalizeAccountSettings } from '../src/settings.js';
 
@@ -179,39 +168,6 @@ test('runUnifiedChatTurn runs completely without any Gemini API key when chatgpt
   assert.equal(result.modelUsed, 'gpt-5.4');
 });
 
-test('Codex device-auth parser, auth.json validator, and MCP config.toml generator work', () => {
-  const parsed = parseCodexDeviceAuthOutput(
-    'Open https://auth.openai.com/codex/device in your browser and enter code ABCD-1234 to continue.',
-  );
-  assert.equal(parsed.verificationUrl, 'https://auth.openai.com/codex/device');
-  assert.equal(parsed.userCode, 'ABCD-1234');
-
-  const validAuth = validateCodexAuthJson(
-    JSON.stringify({
-      auth_mode: 'chatgpt',
-      OPENAI_API_KEY: null,
-      tokens: { access_token: 'eyJ...', refresh_token: 'rrt_...' },
-    }),
-  );
-  assert.match(validAuth, /"auth_mode":"chatgpt"/);
-
-  assert.throws(
-    () => validateCodexAuthJson('{"OPENAI_API_KEY":"sk-123"}'),
-    (err: unknown) => err instanceof CodexAuthError && err.code === 'invalid_auth_json',
-  );
-
-  const toml = buildCodexMcpConfigToml({
-    mcpServers: {
-      computer: { command: 'node', args: ['/usr/local/bin/computer-mcp.js'] },
-      linear: { url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer tok' } },
-    },
-  });
-  assert.match(toml, /\[mcp_servers\.computer\]/);
-  assert.match(toml, /command = "node"/);
-  assert.match(toml, /\[mcp_servers\.linear\]/);
-  assert.match(toml, /url = "https:\/\/mcp\.linear\.app\/mcp"/);
-});
-
 test('parseTaskStream parses codex exec --json JSONL events including todos, artifacts, tools, and usage', () => {
   const todoLine = `${TASK_TODO_MARKER}${JSON.stringify([
     { content: 'Inspect repo', status: 'completed' },
@@ -272,41 +228,21 @@ test('normalizeAccountSettings preserves chatEngine and taskEngine defaults and 
     model: 'gpt-live-1.2',
     voice: 'marin',
     chatEngine: 'chatgpt',
-    taskEngine: 'claude',
+    taskEngine: 'eevee',
     chatgptModel: 'gpt-5.4',
-    codexModel: 'gpt-5.3-codex',
-    claudeModel: 'claude-sonnet-4-6',
+    eeveeModel: 'gpt-6.1-terra',
   });
   assert.equal(custom.model, 'gpt-live-1.2');
   assert.equal(custom.voice, 'marin');
   assert.equal(isOpenAiLiveModel(custom.model), true);
   assert.equal(isOpenAiLiveModel('gemini-live-duplex-1'), false);
   assert.equal(custom.chatEngine, 'chatgpt');
-  assert.equal(custom.taskEngine, 'claude');
+  assert.equal(custom.taskEngine, 'eevee');
   assert.equal(custom.chatgptModel, 'gpt-5.4');
-  assert.equal(custom.codexModel, 'gpt-5.3-codex');
-  assert.equal(custom.claudeModel, 'claude-sonnet-4-6');
+  assert.equal(custom.eeveeModel, 'gpt-6.1-terra');
 });
 
-test('Claude Code OAuth validator, MCP config builder, and stream-json parser work', () => {
-  assert.equal(validateClaudeOAuthToken('  sk-ant-oat01-valid-token-value  '), 'sk-ant-oat01-valid-token-value');
-  assert.throws(
-    () => validateClaudeOAuthToken('sk-ant-api03-raw-api-key-value'),
-    (err: unknown) => err instanceof ClaudeAuthError && err.code === 'api_key_not_allowed',
-  );
-
-  const mcpJson = JSON.parse(
-    buildClaudeMcpConfigJson({
-      mcpServers: {
-        computer: { command: 'node', args: ['/usr/local/bin/computer-mcp.js'] },
-        linear: { serverUrl: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer tok' } },
-      },
-    }),
-  ) as { mcpServers: Record<string, Record<string, unknown>> };
-  assert.equal(mcpJson.mcpServers.computer!.command, 'node');
-  assert.equal(mcpJson.mcpServers.linear!.type, 'http');
-  assert.equal(mcpJson.mcpServers.linear!.url, 'https://mcp.linear.app/mcp');
-
+test('parseTaskStream parses Claude-compatible stream-json events cleanly', () => {
   const artLine = `${TASK_ARTIFACT_MARKER}${JSON.stringify({
     kind: 'doc',
     title: 'Claude Report',

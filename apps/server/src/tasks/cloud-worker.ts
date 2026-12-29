@@ -1,10 +1,9 @@
 /**
  * Persistent VPS cloud-worker helpers.
  *
- * Allows a single always-on Linux VPS (registered in `computers` with capability
- * `cloud-worker`) to replace ephemeral per-task Boat.dev sandboxes for `target: 'cloud'`
- * tasks—running Claude Code (priority), Codex, or Antigravity CLI with built-in
- * `cua-driver mcp` computer use, Vault, 1Password, and remote MCP tools.
+ * Routes `target: 'cloud'` tasks to the user's persistent Fly.io Linux Machine running
+ * Eevee's hosted task engine (`runner: 'eevee'`) with `agent-browser` CDP, `cua-driver mcp`,
+ * Vault, 1Password, and remote MCP tools.
  */
 
 import {
@@ -12,20 +11,16 @@ import {
   isCloudWorkerDevice,
   sortDevicesCloudFirst,
 } from '@eevee/shared';
-import { buildClaudeMcpConfigJson, CLAUDE_CODE_TOKEN_SECRET } from '../claude/auth.js';
 import type { Env } from '../env.js';
 import { listAvailableInputNames } from '../inputs/store.js';
 import { buildTaskMcpConfig, withSandboxComputerMcp } from '../mcp/store.js';
-import { buildCodexMcpConfigToml } from '../openai/codex-helpers.js';
 import {
   buildOnePasswordTaskPrompt,
   type OnePasswordCredentials,
 } from '../onepassword/helpers.js';
-import { getSecret } from '../secrets.js';
 import { normalizeAccountSettings, parseSettingsJson, type AccountSettings } from '../settings.js';
 import { mintTaskRuntimeToken } from './runtime-auth.js';
 import { getTaskRuntimeState } from './runtime-state.js';
-import { buildSecureInputsAndPausePromptSection } from './sandbox-helpers.js';
 import { listVaultMetadataForTask } from '../vault/store.js';
 import { buildVaultPromptSection, type TaskVaultMetadataEntry } from '../vault/types.js';
 import type { TaskMcpConfig } from '../mcp/types.js';
@@ -43,16 +38,13 @@ import {
   type HostedTaskModelConfig,
 } from './llm-proxy.js';
 
-const CODEX_AUTH_SECRET = 'CODEX_AUTH_JSON';
-const ANTIGRAVITY_TOKEN = 'ANTIGRAVITY_OAUTH_TOKEN';
-
 type VaultMetadataItems = TaskVaultMetadataEntry[];
 
 export { CLOUD_WORKER_CAPABILITY, isCloudWorkerDevice, sortDevicesCloudFirst };
 export const CLOUD_WORKER_ONLINE_WINDOW_MS = 2 * 60_000;
 const WORKER_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
-export type CloudTaskRunner = 'eevee' | 'claude' | 'codex' | 'agy';
+export type CloudTaskRunner = 'eevee';
 
 export interface CloudWorkerRecord {
   id: string;
@@ -68,8 +60,6 @@ export interface CloudWorkerTaskPayload {
   model: string | null;
   prompt: string;
   mcpConfig: TaskMcpConfig;
-  claudeMcpConfigJson: string;
-  codexMcpConfigToml: string;
   mcpServerNames: string[];
   /** Metadata-only Vault descriptors (names, kinds, refs, card last4). NEVER carries raw secret values. */
   vaultItems: VaultMetadataItems;
@@ -90,8 +80,6 @@ export interface CloudWorkerTaskPayload {
   };
   accountEmail?: string | null;
   inputNames?: string[];
-  codexAuthJson?: string;
-  agyToken?: string;
 }
 
 export function parseCapabilitiesList(raw: string | null | undefined): string[] {
@@ -140,84 +128,38 @@ export async function resolveCloudWorkerForUser(
   return workers.find((w) => w.online) ?? workers[0] ?? null;
 }
 
-/**
- * Resolves which task runner to use.
- *
- * For a persistent VPS worker (`preferClaude = true`), Claude Code is first priority
- * when `taskEngine === 'auto'` (since the VPS can be signed into Claude directly via
- * `claude login` or via `CLAUDE_CODE_OAUTH_TOKEN`).
- */
+/** Resolves the hosted cloud task runner (`'eevee'`). */
 export function resolveCloudTaskRunner(
-  accountSettings: AccountSettings,
-  opts: {
-    claudeToken?: string;
-    codexAuthJson?: string;
-    agyToken?: string;
-    preferClaude?: boolean;
-    hostedAvailable?: boolean;
-  },
+  _accountSettings: AccountSettings,
+  _opts?: { hostedAvailable?: boolean },
 ): CloudTaskRunner {
-  if (accountSettings.taskEngine === 'eevee') return 'eevee';
-  if (accountSettings.taskEngine === 'claude') return 'claude';
-  if (accountSettings.taskEngine === 'codex') return 'codex';
-  if (accountSettings.taskEngine === 'agy') return 'agy';
-  if (opts.claudeToken) return 'claude';
-  if (opts.codexAuthJson) return 'codex';
-  if (opts.agyToken) return 'agy';
-  if (opts.hostedAvailable) return 'eevee';
-  if (opts.preferClaude) return 'claude';
-  return 'agy';
+  return 'eevee';
 }
-
-const RUNNER_SETUP = {
-  eevee: { name: 'Eevee', error: 'eevee_task_model_not_configured' },
-  claude: { name: 'Claude Code', error: 'claude_not_configured' },
-  codex: { name: 'OpenAI Codex', error: 'codex_not_configured' },
-  agy: { name: 'Google Antigravity', error: 'agy_not_configured' },
-} as const;
 
 export interface CloudTaskSetup {
   runner: CloudTaskRunner;
   accountSettings: AccountSettings;
-  /** Set when the account that runs tasks is not connected, so no cloud task can start. */
+  /** Set when Eevee's hosted task model is not configured on the server, so no cloud task can start. */
   missing: { name: string; error: string; message: string } | null;
 }
 
-/** Which account runs this user's cloud tasks, and whether it is connected. Throws when it cannot tell. */
+/** Checks whether Eevee's hosted task engine is ready to run cloud tasks. */
 export async function getCloudTaskSetup(env: Env, userId: string): Promise<CloudTaskSetup> {
-  const [claudeToken, codexAuthJson, agyToken, settingsRow] = await Promise.all([
-    getSecret(env, userId, CLAUDE_CODE_TOKEN_SECRET),
-    getSecret(env, userId, CODEX_AUTH_SECRET),
-    getSecret(env, userId, ANTIGRAVITY_TOKEN),
-    env.DB.prepare('select settings_json from user_settings where user_id = ?')
-      .bind(userId)
-      .first<{ settings_json: string }>(),
-  ]);
+  const settingsRow = await env.DB.prepare('select settings_json from user_settings where user_id = ?')
+    .bind(userId)
+    .first<{ settings_json: string }>();
   const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
   const hostedAvailable = hasHostedTaskModelConfigured(env);
-  // On "auto", use any connected custom CLI first while migrating, or Eevee's hosted engine with zero setup.
-  const runner = resolveCloudTaskRunner(accountSettings, {
-    claudeToken,
-    codexAuthJson,
-    agyToken,
-    hostedAvailable,
-    preferClaude: !codexAuthJson && !agyToken,
-  });
-  const connected = {
-    eevee: hostedAvailable ? 'hosted' : undefined,
-    claude: claudeToken,
-    codex: codexAuthJson,
-    agy: agyToken,
-  }[runner];
-  const { name, error } = RUNNER_SETUP[runner];
   return {
-    runner,
+    runner: 'eevee',
     accountSettings,
-    missing: connected
+    missing: hostedAvailable
       ? null
-      : runner === 'eevee'
-        ? { name, error, message: 'Eevee’s hosted task model is not configured on this server yet.' }
-        : { name, error, message: `${name} is not connected, so nothing was started. The user connects it in Settings.` },
+      : {
+          name: 'Eevee',
+          error: 'eevee_task_model_not_configured',
+          message: 'Eevee’s hosted task model is not configured on this server yet.',
+        },
   };
 }
 
@@ -237,7 +179,10 @@ export function buildCloudTaskPrompt(opts: {
 }): string {
   const vaultSection = buildVaultPromptSection(opts.vaultItems);
   const basePrompt = buildOnePasswordTaskPrompt(opts.description, opts.opCreds);
-  const interactiveSection = buildSecureInputsAndPausePromptSection(opts.inputNames ?? []);
+  const interactiveSection =
+    opts.inputNames && opts.inputNames.length > 0
+      ? `Task secure inputs already provided: ${opts.inputNames.map((n) => `{{secret:${n}}}`).join(', ')}`
+      : '';
   const machineHint =
     '\n\nEnvironment (Eevee\'s Machine):\n' +
     '- You are running on a persistent Linux machine (`DISPLAY=:99`) with Google Chrome already open (persistent cookies/profile, CDP on `http://127.0.0.1:9222`), `git`, `gh`, `op`, `rg`, `uv`, `sqlite3`, `node`/`pnpm`, and two local MCP servers:\n' +
@@ -310,9 +255,6 @@ export async function buildCloudWorkerTaskPayload(
   },
 ): Promise<CloudWorkerTaskPayload> {
   const [
-    claudeToken,
-    codexAuthJson,
-    agyToken,
     settingsRow,
     opCreds,
     taskMcp,
@@ -322,67 +264,38 @@ export async function buildCloudWorkerTaskPayload(
     runtimeState,
     account,
   ] = await Promise.all([
-      getSecret(env, userId, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
-      getSecret(env, userId, CODEX_AUTH_SECRET).catch(() => undefined),
-      getSecret(env, userId, ANTIGRAVITY_TOKEN).catch(() => undefined),
-      env.DB.prepare('select settings_json from user_settings where user_id = ?')
-        .bind(userId)
-        .first<{ settings_json: string }>()
-        .catch(() => null),
-      import('../onepassword/auth.js')
-        .then((m) => m.userOnePasswordCredentials(env, userId))
-        .catch(() => undefined),
-      buildTaskMcpConfig(env, userId).catch(() => ({
-        config: { mcpServers: {} },
-        serverNames: [] as string[],
-      })),
-      listVaultMetadataForTask(env, userId).catch(() => [] as VaultMetadataItems),
-      task.id ? mintTaskRuntimeToken(env, userId, task.id).catch(() => null) : Promise.resolve(null),
-      task.id ? listAvailableInputNames(env, userId, task.id).catch(() => []) : Promise.resolve([]),
-      task.id ? getTaskRuntimeState(env, userId, task.id).catch(() => null) : Promise.resolve(null),
-      env.DB.prepare('select email from "user" where id = ?')
-        .bind(userId)
-        .first<{ email: string | null }>()
-        .catch(() => null),
-    ]);
+    env.DB.prepare('select settings_json from user_settings where user_id = ?')
+      .bind(userId)
+      .first<{ settings_json: string }>()
+      .catch(() => null),
+    import('../onepassword/auth.js')
+      .then((m) => m.userOnePasswordCredentials(env, userId))
+      .catch(() => undefined),
+    buildTaskMcpConfig(env, userId).catch(() => ({
+      config: { mcpServers: {} },
+      serverNames: [] as string[],
+    })),
+    listVaultMetadataForTask(env, userId).catch(() => [] as VaultMetadataItems),
+    task.id ? mintTaskRuntimeToken(env, userId, task.id).catch(() => null) : Promise.resolve(null),
+    task.id ? listAvailableInputNames(env, userId, task.id).catch(() => []) : Promise.resolve([]),
+    task.id ? getTaskRuntimeState(env, userId, task.id).catch(() => null) : Promise.resolve(null),
+    env.DB.prepare('select email from "user" where id = ?')
+      .bind(userId)
+      .first<{ email: string | null }>()
+      .catch(() => null),
+  ]);
 
   const accountSettings = normalizeAccountSettings(parseSettingsJson(settingsRow?.settings_json));
-  const hostedAvailable = hasHostedTaskModelConfigured(env);
-  const explicitRunner: CloudTaskRunner | null =
-    task.runner === 'eevee' || task.runner === 'claude' || task.runner === 'codex' || task.runner === 'agy'
-      ? task.runner
-      : null;
-  const runner =
-    explicitRunner ??
-    resolveCloudTaskRunner(accountSettings, {
-      claudeToken,
-      codexAuthJson,
-      agyToken,
-      hostedAvailable,
-      preferClaude: true,
-    });
-
-  const effectiveModel =
-    task.model?.trim() ||
-    (runner === 'eevee'
-      ? resolveHostedTaskDefaultModel(env, accountSettings.eeveeModel)
-      : runner === 'claude'
-        ? accountSettings.claudeModel || env.CLAUDE_MODEL?.trim() || null
-        : runner === 'codex'
-          ? accountSettings.codexModel || env.CODEX_MODEL?.trim() || null
-          : accountSettings.agyModel || env.AGY_MODEL?.trim() || null);
+  const runner: CloudTaskRunner = 'eevee';
+  const effectiveModel = task.model?.trim() || resolveHostedTaskDefaultModel(env, accountSettings.eeveeModel);
 
   const mcpConfig = withSandboxComputerMcp(taskMcp.config);
   const mcpServerNames = [
-    ...(taskMcp.serverNames.includes('browser') ? [] : ['browser']),
     ...(taskMcp.serverNames.includes('computer') ? [] : ['computer']),
     ...taskMcp.serverNames,
   ];
 
   const workerEnv: Record<string, string> = {};
-  if (runner === 'claude' && claudeToken) {
-    workerEnv.CLAUDE_CODE_OAUTH_TOKEN = claudeToken;
-  }
   if (opCreds?.mode === 'service_account') {
     workerEnv.OP_SERVICE_ACCOUNT_TOKEN = opCreds.serviceAccountToken;
   } else if (opCreds?.mode === 'agentic_autofill') {
@@ -436,8 +349,6 @@ export async function buildCloudWorkerTaskPayload(
     model: effectiveModel,
     prompt,
     mcpConfig,
-    claudeMcpConfigJson: buildClaudeMcpConfigJson(mcpConfig),
-    codexMcpConfigToml: buildCodexMcpConfigToml(mcpConfig),
     mcpServerNames,
     vaultItems,
     env: workerEnv,
@@ -451,16 +362,10 @@ export async function buildCloudWorkerTaskPayload(
           },
         }
       : {}),
-    ...(runner === 'eevee'
-      ? {
-          eeveeConfig: buildHostedTaskModelConfig(env, effectiveModel),
-          ...(eeveeResume ? { eeveeResume } : {}),
-          ...(account?.email ? { accountEmail: account.email } : {}),
-          ...(inputNames.length > 0 ? { inputNames } : {}),
-        }
-      : {}),
-    ...(runner === 'codex' && codexAuthJson ? { codexAuthJson } : {}),
-    ...(runner === 'agy' && agyToken ? { agyToken } : {}),
+    eeveeConfig: buildHostedTaskModelConfig(env, effectiveModel),
+    ...(eeveeResume ? { eeveeResume } : {}),
+    ...(account?.email ? { accountEmail: account.email } : {}),
+    ...(inputNames.length > 0 ? { inputNames } : {}),
   };
 }
 

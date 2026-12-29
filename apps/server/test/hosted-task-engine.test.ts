@@ -142,21 +142,13 @@ test('normalizeAccountSettings and resolveCloudTaskRunner support hosted eevee e
   assert.equal(settings.taskEngine, 'eevee');
   assert.equal(settings.eeveeModel, 'gpt-6.1-terra');
 
-  // Explicit eevee wins even if Claude is connected.
-  assert.equal(
-    resolveCloudTaskRunner(settings, { claudeToken: 'sk-ant-oat', hostedAvailable: true }),
-    'eevee',
-  );
-  // Auto falls back to hosted eevee when no BYO CLI subscription is connected.
-  assert.equal(
-    resolveCloudTaskRunner(DEFAULT_ACCOUNT_SETTINGS, { hostedAvailable: true, preferClaude: true }),
-    'eevee',
-  );
-  // Auto preserves connected Claude while migrating.
-  assert.equal(
-    resolveCloudTaskRunner(DEFAULT_ACCOUNT_SETTINGS, { claudeToken: 'sk-ant-oat', hostedAvailable: true }),
-    'claude',
-  );
+  // Legacy BYOS engine values stored in old rows normalize cleanly to hosted eevee.
+  assert.equal(normalizeAccountSettings({ taskEngine: 'claude' }).taskEngine, 'eevee');
+  assert.equal(normalizeAccountSettings({ taskEngine: 'codex' }).taskEngine, 'eevee');
+  assert.equal(normalizeAccountSettings({ taskEngine: 'agy' }).taskEngine, 'eevee');
+
+  assert.equal(resolveCloudTaskRunner(settings, { hostedAvailable: true }), 'eevee');
+  assert.equal(resolveCloudTaskRunner(DEFAULT_ACCOUNT_SETTINGS, { hostedAvailable: true }), 'eevee');
 });
 
 test('getCloudTaskSetup succeeds with zero CLI subscriptions when hosted API keys are set', async () => {

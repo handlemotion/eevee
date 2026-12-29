@@ -283,7 +283,7 @@ export class TaskCoordinator extends DurableObject<Env> {
             'queued',
             dbTarget,
             input.computerId ?? null,
-            'claude',
+            'eevee',
             model,
             urgency,
             now,
@@ -305,7 +305,7 @@ export class TaskCoordinator extends DurableObject<Env> {
             'queued',
             dbTarget,
             input.computerId ?? null,
-            'claude',
+            'eevee',
             model,
             urgency,
             now,
@@ -356,15 +356,7 @@ export class TaskCoordinator extends DurableObject<Env> {
     // Target === 'cloud': route to the user's persistent Fly.io cloud worker (or wake their SaaS Fly Machine).
     const { runner, accountSettings } = setup!;
 
-    const effectiveModel =
-      model ||
-      (runner === 'eevee'
-        ? resolveHostedTaskDefaultModel(this.env, accountSettings.eeveeModel)
-        : runner === 'claude'
-          ? accountSettings.claudeModel || this.env.CLAUDE_MODEL?.trim() || null
-          : runner === 'codex'
-            ? accountSettings.codexModel || this.env.CODEX_MODEL?.trim() || null
-            : accountSettings.agyModel || this.env.AGY_MODEL?.trim() || null);
+    const effectiveModel = model || resolveHostedTaskDefaultModel(this.env, accountSettings.eeveeModel);
 
     await this.env.DB.prepare(
       "update tasks set status = 'queued', computer_id = ?, runner = ?, model = ?, updated_at = ? where id = ?",

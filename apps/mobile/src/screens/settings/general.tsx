@@ -4,7 +4,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { useState } from 'react';
 import { formatUsdPrice } from '@eevee/shared';
 import { api, errorMessage } from '@/api/client';
-import type { SessionUser } from '@/api/types';
+import type { AccountSettings, SessionUser } from '@/api/types';
 import { Avatar, Button, Page, Row, Section, SelectRow } from '@/components/kit';
 import { useAppearance, type AppearanceChoice } from '@/providers/appearance';
 import { useAccount } from '@/providers/eevee';
@@ -20,10 +20,16 @@ const THEMES: { value: AppearanceChoice; label: string }[] = [
   { value: 'dark', label: 'Dark' },
 ];
 
+const THINKING: { value: AccountSettings['thinkingLevel']; label: string }[] = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+];
+
 export function General() {
   const toast = useToast();
   const { user, setUser } = useAccount();
-  const { overview, refresh } = useSettings();
+  const { overview, refresh, update } = useSettings();
   const { choice, setChoice } = useAppearance();
   const updates = Updates.useUpdates();
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -190,8 +196,14 @@ export function General() {
         <Row title="Name" value={user?.name ?? ''} onPress={() => edit('name')} />
         <Row title="Email" value={user?.email ?? ''} onPress={() => edit('email')} />
       </Section>
-      <Section title="Appearance">
+      <Section title="Preferences">
         <SelectRow title="Theme" value={choice} options={THEMES} onChange={setChoice} />
+        <SelectRow
+          title="Thinking depth"
+          value={overview?.settings.thinkingLevel ?? 'low'}
+          options={THINKING}
+          onChange={(thinkingLevel) => void update({ thinkingLevel })}
+        />
       </Section>
       <Section title="About">
         <Row title="Version" value={Constants.expoConfig?.version ?? ''} />

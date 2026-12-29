@@ -4,9 +4,6 @@ import {
   api,
   openOAuthUrl,
   type AccountSettings,
-  type AntigravityStatus,
-  type ClaudeStatus,
-  type CodexStatus,
   type Computer,
   type DeviceSettings,
   type OnePasswordStatus,
@@ -14,10 +11,7 @@ import {
 } from '../api.js';
 import { AddTvDialog } from '../components/AddTvDialog.js';
 import { ConnectionsSection } from '../components/ConnectionsSection.js';
-import {
-  OPENAI_VOICE_OPTIONS,
-  TaskEngineDialog,
-} from '../components/EngineDialogs.js';
+import { OPENAI_VOICE_OPTIONS } from '../components/EngineDialogs.js';
 import {
   THEME_CHANGED_EVENT,
   applyThemeToDocument,
@@ -323,18 +317,12 @@ export function SettingsPage({
 
   // Engine configuration dialogs
   const [voiceRecognitionDialogOpen, setVoiceRecognitionDialogOpen] = useState(false);
-  const [taskEngineDialogOpen, setTaskEngineDialogOpen] = useState(false);
   const [voiceProfile, setVoiceProfile] = useState<VoiceProfileSummary | null>(null);
 
   // SaaS Plan & Billing state
   const [billing, setBilling] = useState<BillingSummary | null>(null);
   const [billingBusy, setBillingBusy] = useState(false);
   const [machineProvisionBusy, setMachineProvisionBusy] = useState(false);
-
-  // Connected task engine provider statuses (subscriptions only)
-  const [agy, setAgy] = useState<AntigravityStatus | null>(null);
-  const [codex, setCodex] = useState<CodexStatus | null>(null);
-  const [claude, setClaude] = useState<ClaudeStatus | null>(null);
 
   // 1Password state
   const [onePassword, setOnePassword] = useState<OnePasswordStatus | null>(null);
@@ -407,33 +395,6 @@ export function SettingsPage({
       // Keep defaults on transient load error.
     } finally {
       setSettingsLoaded(true);
-    }
-  }, []);
-
-  const loadAgy = useCallback(async () => {
-    try {
-      const st = await api<AntigravityStatus>('/v1/antigravity/status');
-      setAgy(st);
-    } catch {
-      // Keep previous status on transient error
-    }
-  }, []);
-
-  const loadCodex = useCallback(async () => {
-    try {
-      const st = await api<CodexStatus>('/v1/codex/status');
-      setCodex(st);
-    } catch {
-      // Keep previous status on transient error
-    }
-  }, []);
-
-  const loadClaude = useCallback(async () => {
-    try {
-      const st = await api<ClaudeStatus>('/v1/claude/status');
-      setClaude(st);
-    } catch {
-      // Keep previous status on transient error
     }
   }, []);
 
@@ -552,9 +513,6 @@ export function SettingsPage({
     let cancelled = false;
     void api<{
       settings: AccountSettings;
-      antigravity: AntigravityStatus;
-      codex: CodexStatus;
-      claude: ClaudeStatus;
       onePassword: OnePasswordStatus;
       computers: Computer[];
       autoWakeConfigured?: boolean;
@@ -565,9 +523,6 @@ export function SettingsPage({
         if (cancelled) return;
         if (res.settings) setAccountSettings(res.settings);
         setSettingsLoaded(true);
-        if (res.antigravity) setAgy(res.antigravity);
-        if (res.codex) setCodex(res.codex);
-        if (res.claude) setClaude(res.claude);
         if (res.onePassword) {
           setOnePassword(res.onePassword);
           if (res.onePassword.lastFailure?.reason) {
@@ -601,9 +556,6 @@ export function SettingsPage({
         if (cancelled) return;
         // Fallback to individual endpoints if overview fails.
         void loadAccountSettings();
-        void loadAgy();
-        void loadCodex();
-        void loadClaude();
         void loadOnePassword();
         void loadBilling();
         void loadComputers();
@@ -611,7 +563,7 @@ export function SettingsPage({
     return () => {
       cancelled = true;
     };
-  }, [loadAccountSettings, loadAgy, loadCodex, loadClaude, loadOnePassword, loadBilling, loadComputers]);
+  }, [loadAccountSettings, loadOnePassword, loadBilling, loadComputers]);
 
   useEffect(() => {
     if (!computers) return;
@@ -1104,84 +1056,6 @@ export function SettingsPage({
             : `${planPriceLabel} · Renews ${planDateLabel || 'monthly'}`
           : `${planPriceLabel} · Subscription required`;
 
-  const hostedStatusLabel = planActive
-    ? isLegacyGrace
-      ? 'Hosted by Eevee · Migration period'
-      : 'Hosted by Eevee · Included in your plan'
-    : 'Hosted by Eevee · Subscription required';
-  const chatEngineSubtitle = hostedStatusLabel;
-  const voiceEngineSubtitle = hostedStatusLabel;
-
-  const taskEngine = accountSettings.taskEngine ?? 'auto';
-  const agyConnected = Boolean(agy?.connected);
-  const agySigningIn = !agyConnected && agy?.state === 'signing_in' && Boolean(agy?.url);
-  const taskResolvedProvider: 'eevee' | 'claude' | 'codex' | 'agy' =
-    taskEngine !== 'auto'
-      ? taskEngine
-      : claude?.connected
-        ? 'claude'
-        : codex?.connected
-          ? 'codex'
-          : agyConnected
-            ? 'agy'
-            : 'eevee';
-  const taskEngineTone: 'connected' | 'signing_in' | 'idle' =
-    taskEngine === 'eevee'
-      ? planActive
-        ? 'connected'
-        : 'idle'
-      : taskEngine === 'claude'
-        ? claude?.connected
-          ? 'connected'
-          : 'idle'
-        : taskEngine === 'codex'
-          ? codex?.connected
-            ? 'connected'
-            : codex?.state === 'signing_in'
-              ? 'signing_in'
-              : 'idle'
-          : taskEngine === 'agy'
-            ? agyConnected
-              ? 'connected'
-              : agySigningIn
-                ? 'signing_in'
-                : 'idle'
-            : claude?.connected || codex?.connected || agyConnected || planActive
-              ? 'connected'
-              : codex?.state === 'signing_in' || agySigningIn
-                ? 'signing_in'
-                : 'idle';
-  const taskEngineSubtitle =
-    taskEngine === 'eevee'
-      ? planActive
-        ? 'Hosted by Eevee · Included in your plan'
-        : 'Hosted by Eevee · Subscription required'
-      : taskEngine === 'claude'
-        ? claude?.connected
-          ? 'Claude Code · Subscription'
-          : 'Claude Code · Not connected'
-        : taskEngine === 'codex'
-          ? codex?.connected
-            ? 'OpenAI Codex · Subscription'
-            : codex?.state === 'signing_in'
-              ? 'OpenAI Codex · Signing in'
-              : 'OpenAI Codex · Not connected'
-          : taskEngine === 'agy'
-            ? agyConnected
-              ? 'Google Antigravity · Subscription'
-              : agySigningIn
-                ? 'Google Antigravity · Signing in'
-                : 'Google Antigravity · Not connected'
-            : claude?.connected
-              ? 'Auto · Claude Code'
-              : codex?.connected
-                ? 'Auto · OpenAI Codex'
-                : agyConnected
-                  ? 'Auto · Google Antigravity'
-                  : planActive
-                    ? 'Auto · Hosted by Eevee'
-                    : 'Auto · Subscription required';
-
   const editingProvider = editingDevice ? deviceProvider(editingDevice.platform) : null;
   const editingSubtitle = editingDevice
     ? [editingProvider?.label, formatLastSeen(editingDevice.lastSeenAt)].filter(Boolean).join(' · ')
@@ -1446,60 +1320,9 @@ export function SettingsPage({
             </SettingsCard>
           </SettingsSection>
 
-          {/* Assistant (Hosted Chat, Hosted Voice, Subscription-only Tasks & Voice preferences) */}
+          {/* Assistant */}
           <SettingsSection title="Assistant">
             <SettingsCard>
-              {/* Chat */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    <GeminiIcon />
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Chat
-                      </span>
-                      <StatusDot
-                        tone={planActive ? 'connected' : 'idle'}
-                        title={planActive ? 'Hosted by Eevee' : 'Subscription required'}
-                      />
-                    </div>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      {chatEngineSubtitle}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <RowDivider />
-
-              {/* Voice */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    <ServiceFavicon
-                      url="https://platform.openai.com"
-                      fallback={<span className="text-[12px] font-semibold">OA</span>}
-                    />
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Voice
-                      </span>
-                      <StatusDot
-                        tone={planActive ? 'connected' : 'idle'}
-                        title={planActive ? 'Hosted by Eevee' : 'Subscription required'}
-                      />
-                    </div>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      {voiceEngineSubtitle}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <RowDivider />
-
               {/* Voice recognition */}
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -1527,59 +1350,6 @@ export function SettingsPage({
                   <Button onClick={() => setVoiceRecognitionDialogOpen(true)}>
                     {voiceProfile?.enrolled ? 'Manage' : 'Set up'}
                   </Button>
-                </div>
-              </div>
-              <RowDivider />
-
-              {/* Tasks */}
-              <div className="flex items-center justify-between gap-3 h-[56px] px-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <IconBadge>
-                    {taskResolvedProvider === 'eevee' ? (
-                      <span
-                        aria-hidden="true"
-                        className="w-4 h-4 rounded-full"
-                        style={{
-                          background: 'radial-gradient(circle at 35% 30%, #7dd3fc 0%, #60a5fa 45%, #fb923c 100%)',
-                        }}
-                      />
-                    ) : taskResolvedProvider === 'claude' ? (
-                      <ServiceFavicon
-                        url="https://claude.ai"
-                        fallback={<span className="text-[12px] font-semibold">CL</span>}
-                      />
-                    ) : taskResolvedProvider === 'codex' ? (
-                      <ServiceFavicon
-                        url="https://openai.com"
-                        fallback={<span className="text-[12px] font-semibold">CX</span>}
-                      />
-                    ) : (
-                      <GoogleIcon />
-                    )}
-                  </IconBadge>
-                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-[7px] min-w-0">
-                      <span className="text-[13.5px] font-normal text-[var(--text)] truncate">
-                        Tasks
-                      </span>
-                      <StatusDot
-                        tone={taskEngineTone}
-                        title={
-                          taskEngineTone === 'connected'
-                            ? 'Connected'
-                            : taskEngineTone === 'signing_in'
-                              ? 'Signing in'
-                              : 'Not connected'
-                        }
-                      />
-                    </div>
-                    <span className="text-[12px] text-[var(--muted)] truncate">
-                      {taskEngineSubtitle}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Button onClick={() => setTaskEngineDialogOpen(true)}>Configure</Button>
                 </div>
               </div>
               <RowDivider />
@@ -2209,23 +1979,6 @@ export function SettingsPage({
         profile={voiceProfile}
         userName={user.name || user.email}
         onProfileChange={setVoiceProfile}
-      />
-
-      <TaskEngineDialog
-        open={taskEngineDialogOpen}
-        onOpenChange={setTaskEngineDialogOpen}
-        taskEngine={taskEngine}
-        planActive={planActive}
-        settingsLoaded={settingsLoaded}
-        onChangeEngine={(next) => void updateAccountSetting({ taskEngine: next })}
-        claude={claude}
-        codex={codex}
-        agy={agy}
-        onSetClaude={setClaude}
-        onSetCodex={setCodex}
-        onRefreshClaude={loadClaude}
-        onRefreshCodex={loadCodex}
-        onRefreshAgy={loadAgy}
       />
 
       {/* 1Password Connection Dialog */}

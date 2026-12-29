@@ -781,7 +781,7 @@ const COMPUTERS: SeedComputer[] = [
     id: 'dev-computer-cloud',
     name: "Eevee's Machine",
     platform: 'linux-vps',
-    capabilities: ['cloud-worker', 'claude', 'codex', 'agy', 'cua', 'computer-tasks'],
+    capabilities: ['cloud-worker', 'eevee', 'cua', 'computer-tasks'],
     ago: 2 * HOUR,
   },
   {
@@ -893,7 +893,7 @@ export async function seedDevData(db: D1Database, userId: string): Promise<void>
       const taskStmt = db
         .prepare(
           'insert or ignore into tasks (id, user_id, title, description, status, target, runner, result, error, steps_json, duration_ms, created_at, started_at, finished_at, updated_at) ' +
-            "values (?, ?, ?, ?, ?, ?, 'claude', ?, ?, ?, ?, ?, ?, ?, ?)",
+            "values (?, ?, ?, ?, ?, ?, 'eevee', ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(
           taskId,

@@ -108,21 +108,6 @@ import {
   handleComputerTaskProgress,
   type ComputerTaskProgressBody,
 } from './tasks/computer-progress.js';
-import { AntigravityError } from './antigravity/agy.js';
-import {
-  disconnectAntigravity,
-  finishAntigravitySignIn,
-  getAntigravityStatus,
-  startAntigravitySignIn,
-} from './antigravity/sign-in.js';
-import {
-  buildClaudeMcpConfigJson,
-  CLAUDE_CODE_TOKEN_SECRET,
-  ClaudeAuthError,
-  connectClaudeToken,
-  disconnectClaude,
-  getClaudeStatus,
-} from './claude/auth.js';
 import {
   ChatGptAuthError,
   completeChatGptSignIn,
@@ -132,14 +117,6 @@ import {
   startChatGptSignIn,
   userChatGptAccessToken,
 } from './openai/chatgpt-auth.js';
-import {
-  CodexAuthError,
-  disconnectCodex,
-  getCodexStatus,
-  importCodexAuthJson,
-  pollCodexSignIn,
-  startCodexSignIn,
-} from './openai/codex-sign-in.js';
 import { checkSession, getAuth, signInMethods, validateProfileImage, type AuthedUser } from './auth/auth.js';
 import { createDeviceCode, DeviceFlowError, exchangeDeviceCode } from './auth/device.js';
 import {
@@ -297,16 +274,7 @@ app.onError((err, c) => {
   if (err instanceof TokenNotConfiguredError) {
     return c.json({ error: err.code, message: err.message }, 503);
   }
-  if (err instanceof AntigravityError) {
-    return c.json({ error: err.code, message: err.message }, err.status);
-  }
   if (err instanceof ChatGptAuthError) {
-    return c.json({ error: err.code, message: err.message }, err.status);
-  }
-  if (err instanceof CodexAuthError) {
-    return c.json({ error: err.code, message: err.message }, err.status);
-  }
-  if (err instanceof ClaudeAuthError) {
     return c.json({ error: err.code, message: err.message }, err.status);
   }
   if (err instanceof OnePasswordAuthError) {
@@ -595,14 +563,8 @@ async function requireUser(c: { req: { raw: Request }; env: Env; set: (k: 'user'
 app.use('/token', requireUser);
 app.use('/v1/tasks/*', requireUser);
 app.use('/v1/tasks', requireUser);
-app.use('/v1/antigravity/*', requireUser);
-app.use('/v1/antigravity', requireUser);
 app.use('/v1/chatgpt/*', requireUser);
 app.use('/v1/chatgpt', requireUser);
-app.use('/v1/codex/*', requireUser);
-app.use('/v1/codex', requireUser);
-app.use('/v1/claude/*', requireUser);
-app.use('/v1/claude', requireUser);
 app.use('/v1/onepassword/*', requireUser);
 app.use('/v1/onepassword', requireUser);
 app.use('/v1/vault/*', requireUser);
@@ -1916,9 +1878,6 @@ app.get('/v1/settings/overview', async (c) => {
   const user = c.get('user');
   const [
     settings,
-    antigravity,
-    codex,
-    claude,
     onePassword,
     secretNames,
     devicesPayload,
@@ -1926,9 +1885,6 @@ app.get('/v1/settings/overview', async (c) => {
     billing,
   ] = await Promise.all([
     loadAccountSettings(c.env, user.id).catch(() => normalizeAccountSettings(undefined)),
-    getAntigravityStatus(c.env, user.id).catch(() => ({ connected: false })),
-    getCodexStatus(c.env, user.id).catch(() => ({ connected: false })),
-    getClaudeStatus(c.env, user.id).catch(() => ({ connected: false })),
     getOnePasswordStatus(c.env, user.id).catch(() => ({
       connected: false,
       oauthConfigured: onePasswordOAuthConfigured(c.env),
@@ -1942,10 +1898,6 @@ app.get('/v1/settings/overview', async (c) => {
 
   return c.json({
     settings,
-    antigravity,
-    chatgpt: { connected: false },
-    codex,
-    claude,
     onePassword,
     secrets: secretNames,
     computers: devicesPayload.computers,
@@ -2538,8 +2490,6 @@ app.get('/v1/computers/:id/poll', async (c) => {
       },
       prompt: payload.prompt,
       mcpConfig: payload.mcpConfig,
-      claudeMcpConfigJson: payload.claudeMcpConfigJson,
-      codexMcpConfigToml: payload.codexMcpConfigToml,
       mcpServerNames: payload.mcpServerNames,
       vaultItems: payload.vaultItems,
       env: payload.env,
@@ -2549,24 +2499,16 @@ app.get('/v1/computers/:id/poll', async (c) => {
       ...(payload.eeveeResume ? { eeveeResume: payload.eeveeResume } : {}),
       ...(payload.accountEmail ? { accountEmail: payload.accountEmail } : {}),
       ...(payload.inputNames ? { inputNames: payload.inputNames } : {}),
-      ...(payload.codexAuthJson ? { codexAuthJson: payload.codexAuthJson } : {}),
-      ...(payload.agyToken ? { agyToken: payload.agyToken } : {}),
     });
   }
 
-  const [taskMcp, claudeToken, runtimeState] = await Promise.all([
+  const [taskMcp, runtimeState] = await Promise.all([
     buildTaskMcpConfig(c.env, user.id).catch(() => ({
       config: { mcpServers: {} },
       serverNames: [] as string[],
     })),
-    getSecret(c.env, user.id, CLAUDE_CODE_TOKEN_SECRET).catch(() => undefined),
     getTaskRuntimeState(c.env, user.id, candidate.id).catch(() => null),
   ]);
-
-  const desktopEnv: Record<string, string> = {};
-  if (claudeToken) {
-    desktopEnv.CLAUDE_CODE_OAUTH_TOKEN = claudeToken;
-  }
 
   const resumeSessionId =
     runtimeState && runtimeState.resumeCount > 0 && runtimeState.runnerSessionId?.trim()
@@ -2592,8 +2534,6 @@ app.get('/v1/computers/:id/poll', async (c) => {
     task: candidate,
     prompt,
     mcpConfig: taskMcp.config,
-    claudeMcpConfigJson: buildClaudeMcpConfigJson(taskMcp.config),
-    ...(Object.keys(desktopEnv).length > 0 ? { env: desktopEnv } : {}),
     ...(resumeSessionId ? { resumeSessionId } : {}),
   });
 });
@@ -3040,31 +2980,7 @@ app.post('/v1/computers/:id/tasks/:taskId/complete', async (c) => {
   return c.json({ ok: true, taskId, status, notified: completionNotified });
 });
 
-// --- Antigravity CLI (agy) Google AI Subscription Auth ---
-
-app.get('/v1/antigravity/status', async (c) => {
-  const user = c.get('user');
-  return c.json(await getAntigravityStatus(c.env, user.id));
-});
-
-app.post('/v1/antigravity/sign-in', async (c) => {
-  const user = c.get('user');
-  return c.json(await startAntigravitySignIn(c.env, user.id));
-});
-
-app.post('/v1/antigravity/sign-in/finish', async (c) => {
-  const user = c.get('user');
-  const body = await readBody<{ url: string; code: string }>(c);
-  return c.json(await finishAntigravitySignIn(c.env, user.id, body.url ?? body.code));
-});
-
-app.delete('/v1/antigravity', async (c) => {
-  const user = c.get('user');
-  await disconnectAntigravity(c.env, user.id);
-  return c.json({ ok: true });
-});
-
-// --- ChatGPT Chat OAuth (deprecated: chat is hosted by Eevee; Codex handles OpenAI task subscriptions) ---
+// --- ChatGPT Chat OAuth (deprecated: chat & tasks are hosted by Eevee) ---
 
 app.get('/v1/chatgpt/status', async (c) => {
   return c.json({ connected: false, hostedByEevee: true });
@@ -3074,7 +2990,7 @@ app.post('/v1/chatgpt/sign-in', async (c) => {
   return c.json(
     {
       error: 'hosted_by_eevee',
-      message: 'Chat is hosted by Eevee. Connect OpenAI Codex in Settings → Tasks for cloud tasks.',
+      message: 'Chat and tasks are hosted by Eevee.',
     },
     410,
   );
@@ -3084,7 +3000,7 @@ app.post('/v1/chatgpt/sign-in/finish', async (c) => {
   return c.json(
     {
       error: 'hosted_by_eevee',
-      message: 'Chat is hosted by Eevee. Connect OpenAI Codex in Settings → Tasks for cloud tasks.',
+      message: 'Chat and tasks are hosted by Eevee.',
     },
     410,
   );
@@ -3097,54 +3013,6 @@ app.get('/v1/chatgpt/callback', async (c) => {
 app.delete('/v1/chatgpt', async (c) => {
   const user = c.get('user');
   await disconnectChatGpt(c.env, user.id);
-  return c.json({ ok: true });
-});
-
-// --- OpenAI Codex CLI (ChatGPT subscription -> Boat task sandboxes, zero API keys) ---
-
-app.get('/v1/codex/status', async (c) => {
-  const user = c.get('user');
-  return c.json(await getCodexStatus(c.env, user.id));
-});
-
-app.post('/v1/codex/sign-in', async (c) => {
-  const user = c.get('user');
-  return c.json(await startCodexSignIn(c.env, user.id));
-});
-
-app.post('/v1/codex/sign-in/poll', async (c) => {
-  const user = c.get('user');
-  return c.json(await pollCodexSignIn(c.env, user.id));
-});
-
-app.post('/v1/codex/import', async (c) => {
-  const user = c.get('user');
-  const body = await readBody<{ authJson?: string }>(c);
-  return c.json(await importCodexAuthJson(c.env, user.id, typeof body.authJson === 'string' ? body.authJson : ''));
-});
-
-app.delete('/v1/codex', async (c) => {
-  const user = c.get('user');
-  await disconnectCodex(c.env, user.id);
-  return c.json({ ok: true });
-});
-
-// --- Claude Code CLI (Claude Pro/Max subscription -> Boat task sandboxes, zero API keys) ---
-
-app.get('/v1/claude/status', async (c) => {
-  const user = c.get('user');
-  return c.json(await getClaudeStatus(c.env, user.id));
-});
-
-app.post('/v1/claude/connect', async (c) => {
-  const user = c.get('user');
-  const body = await readBody<{ token?: string }>(c);
-  return c.json(await connectClaudeToken(c.env, user.id, typeof body.token === 'string' ? body.token : ''));
-});
-
-app.delete('/v1/claude', async (c) => {
-  const user = c.get('user');
-  await disconnectClaude(c.env, user.id);
   return c.json({ ok: true });
 });
 
