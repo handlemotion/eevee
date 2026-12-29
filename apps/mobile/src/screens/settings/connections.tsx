@@ -34,6 +34,7 @@ export function Connections() {
   const router = useRouter();
   const toast = useToast();
   const { connections, setConnections, refreshConnections } = useAccount();
+  const { refresh: refreshSettings } = useSettings();
   const [busy, setBusy] = useState<string | null>(null);
 
   useFocusEffect(
@@ -104,7 +105,7 @@ export function Connections() {
   };
 
   return (
-    <Page>
+    <Page onRefresh={() => Promise.all([refreshConnections(), refreshSettings()]).then(() => undefined)}>
       <Section title="Custom">
         {custom.map((c) => row(c))}
         <Row

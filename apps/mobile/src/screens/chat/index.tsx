@@ -27,6 +27,7 @@ import { Avatar, Notice, Txt } from '@/components/kit';
 import { HoldMessageContext, MessageMenu, type HeldMessage } from '@/components/message-menu';
 import { Orb } from '@/components/orb';
 import { PressableScale } from '@/components/pressable-scale';
+import { PullRefreshIndicator, usePullToRefresh } from '@/components/pull-to-refresh';
 import { ReplyThreadOverlay, type ActiveReplyThread } from '@/components/reply-thread';
 import { useVoiceCall } from '@/hooks/use-voice-call';
 import { useAccount, useChat } from '@/providers/eevee';
@@ -104,6 +105,11 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
   const dock = useKeyboardDock(rest);
   const topBoundary = insets.top + HEADER;
   const composerTopFromBottom = Math.max(56 + bottomInset, footerHeight - 14);
+  const pull = usePullToRefresh({
+    onRefresh: chat.refresh,
+    inverted: true,
+    enabled: !callExpanded && !held && !activeThread,
+  });
 
   const chatSlideStyle = useAnimatedStyle(() => {
     const p = callProgress.get();
@@ -147,52 +153,57 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
         />
       </Animated.View>
       <Animated.View style={[{ flex: 1 }, chatSlideStyle]}>
-        <ReplyThreadContext value={openThread}>
-          <HoldMessageContext value={holdMessage}>
-            <Animated.FlatList
-              ref={list}
-              inverted
-              data={rows}
-              keyExtractor={(row) => row.item.id}
-              renderItem={({ item }) => <TimelineRowView row={item} freshAfter={mountedAt} />}
-              itemLayoutAnimation={ROW_SLIDE}
-              renderScrollComponent={(props) => (
-                <ChatScrollView
-                  {...props}
-                  offset={rest}
-                  extraContentPadding={dock.extraContentPadding}
-                  onEndVisible={(visible) => {
-                    setChatAtEnd(visible);
-                    setAtEnd(visible);
-                  }}
-                />
-              )}
-              ListHeaderComponent={
-                paused.length > 0 ? (
-                  <View style={{ gap: 8, paddingTop: 8 }}>
-                    {paused.map((task) => (
-                      <PausedTaskCard key={task.id} task={task} />
-                    ))}
-                  </View>
-                ) : undefined
-              }
-              // At the end, an inverted list shows new rows by itself; further up, hold the reader's place.
-              maintainVisibleContentPosition={atEnd ? undefined : { minIndexForVisible: 0 }}
-              onEndReached={chat.loadOlder}
-              onEndReachedThreshold={0.6}
-              keyboardDismissMode="interactive"
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-              automaticallyAdjustsScrollIndicatorInsets={false}
-              scrollIndicatorInsets={{ top: footerHeight, bottom: insets.top + HEADER }}
-              contentContainerStyle={{
-                paddingHorizontal: 14,
-                paddingTop: footerHeight + (call.active ? 32 : 0),
-                paddingBottom: insets.top + HEADER + 16,
-              }}
-            />
-          </HoldMessageContext>
-        </ReplyThreadContext>
+        <Animated.View style={[{ flex: 1 }, pull.contentStyle]}>
+          <ReplyThreadContext value={openThread}>
+            <HoldMessageContext value={holdMessage}>
+              <Animated.FlatList
+                ref={list}
+                inverted
+                alwaysBounceVertical
+                data={rows}
+                keyExtractor={(row) => row.item.id}
+                renderItem={({ item }) => <TimelineRowView row={item} freshAfter={mountedAt} />}
+                itemLayoutAnimation={ROW_SLIDE}
+                onScroll={pull.scrollHandler}
+                scrollEventThrottle={16}
+                renderScrollComponent={(props) => (
+                  <ChatScrollView
+                    {...props}
+                    offset={rest}
+                    extraContentPadding={dock.extraContentPadding}
+                    onEndVisible={(visible) => {
+                      setChatAtEnd(visible);
+                      setAtEnd(visible);
+                    }}
+                  />
+                )}
+                ListHeaderComponent={
+                  paused.length > 0 ? (
+                    <View style={{ gap: 8, paddingTop: 8 }}>
+                      {paused.map((task) => (
+                        <PausedTaskCard key={task.id} task={task} />
+                      ))}
+                    </View>
+                  ) : undefined
+                }
+                // At the end, an inverted list shows new rows by itself; further up, hold the reader's place.
+                maintainVisibleContentPosition={atEnd ? undefined : { minIndexForVisible: 0 }}
+                onEndReached={chat.loadOlder}
+                onEndReachedThreshold={0.6}
+                keyboardDismissMode="interactive"
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+                automaticallyAdjustsScrollIndicatorInsets={false}
+                scrollIndicatorInsets={{ top: footerHeight, bottom: insets.top + HEADER }}
+                contentContainerStyle={{
+                  paddingHorizontal: 14,
+                  paddingTop: footerHeight + (call.active ? 32 : 0),
+                  paddingBottom: insets.top + HEADER + 16,
+                }}
+              />
+            </HoldMessageContext>
+          </ReplyThreadContext>
+        </Animated.View>
 
         {isEmpty || chat.load.status !== 'ready' ? (
           <View
@@ -227,6 +238,7 @@ export function Chat({ onOpenSettings }: { onOpenSettings: () => void }) {
       ) : null}
 
       <TopFade height={insets.top + HEADER + 28} />
+      <PullRefreshIndicator state={pull.indicator} topOffset={insets.top + HEADER - 22} />
       <View
         pointerEvents="box-none"
         style={{

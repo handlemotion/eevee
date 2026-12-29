@@ -27,6 +27,7 @@ import {
 import { VaultSection } from '../components/VaultSection.js';
 import { VoiceRecognitionDialog } from '../components/VoiceRecognitionDialog.js';
 import { DormantOrb, EeveeOrb } from '../components/Orb.js';
+import { PullRefreshIndicator, usePullToRefresh } from '../components/PullToRefresh.js';
 import { notify } from '../components/Toast.js';
 import {
   getLocalBridgeStatus,
@@ -238,6 +239,9 @@ export function SettingsPage({
 }) {
   const isEmbedded = embeddedSection !== undefined;
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const settingsMainRef = useRef<HTMLElement | null>(null);
+  const connectionsRefreshRef = useRef<(() => Promise<void>) | null>(null);
+  const vaultRefreshRef = useRef<(() => Promise<void>) | null>(null);
   const setScrollContainerNode = useCallback(
     (node: HTMLDivElement | null) => {
       scrollContainerRef.current = node;
@@ -548,70 +552,91 @@ export function SettingsPage({
     }
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    void api<{
-      settings: AccountSettings;
-      antigravity: AntigravityStatus;
-      codex: CodexStatus;
-      claude: ClaudeStatus;
-      onePassword: OnePasswordStatus;
-      computers: Computer[];
-      autoWakeConfigured?: boolean;
-      voiceProfile?: VoiceProfileSummary | null;
-      billing?: BillingSummary | null;
-    }>('/v1/settings/overview')
-      .then((res) => {
-        if (cancelled) return;
-        if (res.settings) setAccountSettings(res.settings);
-        setSettingsLoaded(true);
-        if (res.antigravity) setAgy(res.antigravity);
-        if (res.codex) setCodex(res.codex);
-        if (res.claude) setClaude(res.claude);
-        if (res.onePassword) {
-          setOnePassword(res.onePassword);
-          if (res.onePassword.lastFailure?.reason) {
-            const msg = `Last refresh warning: ${res.onePassword.lastFailure.reason}`;
-            setOpError(msg);
-            notify.error('1Password refresh failed', {
-              description: res.onePassword.lastFailure.reason,
-              id: 'op-error',
-            });
-          } else if (!res.onePassword.connected && res.onePassword.revoked?.reason) {
-            setOpError(res.onePassword.revoked.reason);
-            notify.error('1Password disconnected', {
-              description: res.onePassword.revoked.reason,
-              id: 'op-error',
-            });
-          }
+  const loadOverview = useCallback(async () => {
+    try {
+      const res = await api<{
+        settings: AccountSettings;
+        antigravity: AntigravityStatus;
+        codex: CodexStatus;
+        claude: ClaudeStatus;
+        onePassword: OnePasswordStatus;
+        computers: Computer[];
+        autoWakeConfigured?: boolean;
+        voiceProfile?: VoiceProfileSummary | null;
+        billing?: BillingSummary | null;
+      }>('/v1/settings/overview');
+      if (res.settings) setAccountSettings(res.settings);
+      setSettingsLoaded(true);
+      if (res.antigravity) setAgy(res.antigravity);
+      if (res.codex) setCodex(res.codex);
+      if (res.claude) setClaude(res.claude);
+      if (res.onePassword) {
+        setOnePassword(res.onePassword);
+        if (res.onePassword.lastFailure?.reason) {
+          const msg = `Last refresh warning: ${res.onePassword.lastFailure.reason}`;
+          setOpError(msg);
+          notify.error('1Password refresh failed', {
+            description: res.onePassword.lastFailure.reason,
+            id: 'op-error',
+          });
+        } else if (!res.onePassword.connected && res.onePassword.revoked?.reason) {
+          setOpError(res.onePassword.revoked.reason);
+          notify.error('1Password disconnected', {
+            description: res.onePassword.revoked.reason,
+            id: 'op-error',
+          });
         }
-        if (Array.isArray(res.computers)) {
-          setComputers(sortDevicesCloudFirst(res.computers));
-          setAutoWakeConfigured(Boolean(res.autoWakeConfigured));
-          setComputersError('');
-        }
-        if (res.voiceProfile !== undefined) {
-          setVoiceProfile(res.voiceProfile);
-        }
-        if (res.billing !== undefined) {
-          setBilling(res.billing);
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        // Fallback to individual endpoints if overview fails.
-        void loadAccountSettings();
-        void loadAgy();
-        void loadCodex();
-        void loadClaude();
-        void loadOnePassword();
-        void loadBilling();
-        void loadComputers();
-      });
-    return () => {
-      cancelled = true;
-    };
+      }
+      if (Array.isArray(res.computers)) {
+        setComputers(sortDevicesCloudFirst(res.computers));
+        setAutoWakeConfigured(Boolean(res.autoWakeConfigured));
+        setComputersError('');
+      }
+      if (res.voiceProfile !== undefined) {
+        setVoiceProfile(res.voiceProfile);
+      }
+      if (res.billing !== undefined) {
+        setBilling(res.billing);
+      }
+    } catch {
+      // Fallback to individual endpoints if overview fails.
+      await Promise.all([
+        loadAccountSettings(),
+        loadAgy(),
+        loadCodex(),
+        loadClaude(),
+        loadOnePassword(),
+        loadBilling(),
+        loadComputers(),
+      ]);
+    }
   }, [loadAccountSettings, loadAgy, loadCodex, loadClaude, loadOnePassword, loadBilling, loadComputers]);
+
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview]);
+
+  const handleSettingsPullRefresh = useCallback(async () => {
+    if (activeTab === 'connections') {
+      await Promise.all([
+        connectionsRefreshRef.current ? connectionsRefreshRef.current() : Promise.resolve(),
+        loadOnePassword(),
+      ]);
+      return;
+    }
+    if (activeTab === 'vault') {
+      if (vaultRefreshRef.current) await vaultRefreshRef.current();
+      return;
+    }
+    await loadOverview();
+  }, [activeTab, loadOnePassword, loadOverview]);
+
+  const settingsPull = usePullToRefresh({
+    scrollRef: scrollContainerRef,
+    contentRef: settingsMainRef,
+    onRefresh: handleSettingsPullRefresh,
+    enabled: isEmbedded,
+  });
 
   useEffect(() => {
     if (!computers) return;
@@ -1187,7 +1212,7 @@ export function SettingsPage({
     ? [editingProvider?.label, formatLastSeen(editingDevice.lastSeenAt)].filter(Boolean).join(' · ')
     : '';
 
-  return (
+  const pageBody = (
     <div
       ref={isEmbedded ? setScrollContainerNode : undefined}
       onScroll={isEmbedded ? (e) => onScrollTopChange?.(e.currentTarget.scrollTop) : undefined}
@@ -1198,6 +1223,7 @@ export function SettingsPage({
       }
     >
       <main
+        ref={settingsMainRef}
         className={
           isEmbedded
             ? 'mx-auto w-full max-w-[520px] flex flex-col gap-5'
@@ -1251,6 +1277,7 @@ export function SettingsPage({
           {visitedTabs.has('connections') ? (
           <ConnectionsSection
             active={activeTab === 'connections'}
+            refreshRef={connectionsRefreshRef}
             productivityExtraConnected={Boolean(onePassword?.connected)}
             productivityExtraRow={
               <div className="flex items-center justify-between gap-3 h-[56px] px-3">
@@ -1853,7 +1880,7 @@ export function SettingsPage({
 
 
         <div className={activeTab === 'vault' ? 'flex flex-col gap-5' : 'hidden'}>
-          {visitedTabs.has('vault') ? <VaultSection /> : null}
+          {visitedTabs.has('vault') ? <VaultSection refreshRef={vaultRefreshRef} /> : null}
         </div>
       </main>
 
@@ -2314,6 +2341,14 @@ export function SettingsPage({
           );
         }}
       />
+    </div>
+  );
+
+  if (!isEmbedded) return pageBody;
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <PullRefreshIndicator handlesRef={settingsPull.indicatorRef} topOffset={50} />
+      {pageBody}
     </div>
   );
 }

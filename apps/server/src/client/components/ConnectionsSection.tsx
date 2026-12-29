@@ -96,10 +96,12 @@ export function ConnectionsSection({
   active = true,
   productivityExtraRow,
   productivityExtraConnected = false,
+  refreshRef,
 }: {
   active?: boolean;
   productivityExtraRow?: React.ReactNode;
   productivityExtraConnected?: boolean;
+  refreshRef?: React.RefObject<(() => Promise<void>) | null>;
 } = {}) {
   const [connections, setConnectionsState] = useState<McpConnection[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -145,6 +147,14 @@ export function ConnectionsSection({
       setLoadError(e instanceof Error ? e.message : 'Failed to load MCP connections');
     }
   }, [setConnections]);
+
+  useEffect(() => {
+    if (!refreshRef) return;
+    refreshRef.current = loadConnections;
+    return () => {
+      if (refreshRef.current === loadConnections) refreshRef.current = null;
+    };
+  }, [loadConnections, refreshRef]);
 
   const verifyConnections = useCallback(async () => {
     if (verifyingRef.current) return;

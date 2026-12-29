@@ -74,6 +74,7 @@ import { McpConnectCard } from '../components/McpConnectCard.js';
 import { MiniOrb } from '../components/MiniOrb.js';
 import { PausedTaskCard } from '../components/PausedTaskCard.js';
 import { Button } from '../components/Primitives.js';
+import { PullRefreshIndicator, usePullToRefresh } from '../components/PullToRefresh.js';
 import { CHAT_CARD_SURFACE_CLASS, CHAT_CARD_WIDTH_CLASS, SmoothHeight } from '../components/SmoothHeight.js';
 import { notify } from '../components/Toast.js';
 import { controlLocalTv, getLocalBridgeStatus, type LocalBridgeStatus } from '../local-tv.js';
@@ -763,6 +764,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const threadContentRef = useRef<HTMLDivElement | null>(null);
+  const headerOrbRef = useRef<HTMLDivElement | null>(null);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const topFadeRef = useRef<HTMLDivElement | null>(null);
   const bottomFadeRef = useRef<HTMLDivElement | null>(null);
@@ -788,6 +790,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const webActiveTurnRef = useRef<ActiveChatTurn | null>(null);
   const webWsOpenRef = useRef(false);
   const flushWebOutboxRef = useRef<(force?: boolean) => void>(() => undefined);
+  const refreshWebChatRef = useRef<(() => Promise<void>) | null>(null);
+  const refreshDesktopTasksRef = useRef<(() => Promise<void>) | null>(null);
   const localBridgeRef = useRef<LocalBridgeStatus>({ reachable: false, port: null });
   const stickToBottomRef = useRef(true);
   stickToBottomRef.current = stickToBottom;
@@ -1309,11 +1313,15 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     };
 
     void loadDesktopCloudTasks();
+    refreshDesktopTasksRef.current = loadDesktopCloudTasks;
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
 
     return () => {
       cancelled = true;
+      if (refreshDesktopTasksRef.current === loadDesktopCloudTasks) {
+        refreshDesktopTasksRef.current = null;
+      }
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
@@ -1726,6 +1734,10 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     flushWebOutboxRef.current = (force = false) => {
       void flushOutbox(force);
     };
+    const refreshWebAll = async () => {
+      await Promise.all([loadWebState(), flushOutbox(true)]);
+    };
+    refreshWebChatRef.current = refreshWebAll;
 
     const connectWs = () => {
       if (cancelled) return;
@@ -2007,6 +2019,9 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
 
     return () => {
       cancelled = true;
+      if (refreshWebChatRef.current === refreshWebAll) {
+        refreshWebChatRef.current = null;
+      }
       webWsOpenRef.current = false;
       stopActivePoll();
       document.removeEventListener('visibilitychange', onVisible);
@@ -2133,6 +2148,27 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     el.scrollTop = el.scrollHeight;
     updateEdgeFades(el, topFadeRef.current, bottomFadeRef.current, lastFadeRef.current);
   }, []);
+
+  const handleChatPullRefresh = useCallback(async () => {
+    if (bridge) {
+      await Promise.all([
+        bridge.getChatState().then((snap) => setChatState(snap)).catch(() => undefined),
+        refreshDesktopTasksRef.current ? refreshDesktopTasksRef.current() : Promise.resolve(),
+      ]);
+      return;
+    }
+    if (refreshWebChatRef.current) {
+      await refreshWebChatRef.current();
+    }
+  }, [bridge]);
+
+  const chatPull = usePullToRefresh({
+    scrollRef: viewportRef,
+    contentRef: threadContentRef,
+    headerOrbRef,
+    onRefresh: handleChatPullRefresh,
+    enabled: activeSection === 'chat' && !activeThread && !previewTaskId,
+  });
 
   // Keep chat scrolled to bottom before paint when entering chat (e.g. returning from Settings)
   // or when content changes while stickToBottom is active.
@@ -2594,8 +2630,11 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                 <FadeLayers />
               </div>
 
+              <PullRefreshIndicator handlesRef={chatPull.indicatorRef} topOffset={12} />
+
               {conversation.length > 0 && !voiceActive ? (
                 <div
+                  ref={headerOrbRef}
                   className="pointer-events-none absolute top-3.5 left-1/2 z-[6] flex -translate-x-1/2 items-center justify-center"
                   aria-hidden="true"
                 >

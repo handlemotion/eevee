@@ -13,6 +13,7 @@ import {
   type TextStyle,
 } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import Animated from 'react-native-reanimated';
 import { faviconPath } from '@eevee/shared';
 import { API_URL } from '@/api/client';
 import type { SessionUser } from '@/api/types';
@@ -20,6 +21,7 @@ import { fonts, useTheme, type Colors } from '@/theme';
 import type { Tone } from '@/utils/tasks';
 import { ChevronRightIcon, EyeIcon, EyeOffIcon } from './icons';
 import { PressableScale } from './pressable-scale';
+import { PullRefreshIndicator, usePullToRefresh } from './pull-to-refresh';
 
 /** The native version of the web client's SettingsKit. */
 
@@ -42,21 +44,38 @@ export function Txt({ size = 15, weight = 'regular', color = 'text', style, ...p
   );
 }
 
-/** Scrolling body of a settings page. */
-export function Page({ children, refreshControl }: { children: ReactNode; refreshControl?: ReactElement<RefreshControlProps> }) {
+/** Scrolling body of a settings page. Pass `onRefresh` for Eevee's on-brand pull-to-refresh. */
+export function Page({
+  children,
+  refreshControl,
+  onRefresh,
+}: {
+  children: ReactNode;
+  refreshControl?: ReactElement<RefreshControlProps>;
+  onRefresh?: () => Promise<void> | void;
+}) {
   const { colors } = useTheme();
+  const pull = usePullToRefresh({ onRefresh, enabled: Boolean(onRefresh) && !refreshControl });
   return (
-    <KeyboardAwareScrollView
-      contentInsetAdjustmentBehavior="automatic"
-      keyboardShouldPersistTaps="handled"
-      keyboardDismissMode="interactive"
-      bottomOffset={24}
-      refreshControl={refreshControl}
-      style={{ flex: 1, backgroundColor: colors.bg }}
-      contentContainerStyle={{ gap: 24, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 40 }}
-    >
-      {children}
-    </KeyboardAwareScrollView>
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      {onRefresh && !refreshControl ? <PullRefreshIndicator state={pull.indicator} topOffset={-14} /> : null}
+      <Animated.View style={[{ flex: 1 }, pull.contentStyle]}>
+        <KeyboardAwareScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          alwaysBounceVertical={Boolean(onRefresh)}
+          bottomOffset={24}
+          refreshControl={refreshControl}
+          onScroll={onRefresh && !refreshControl ? pull.scrollHandler : undefined}
+          scrollEventThrottle={16}
+          style={{ flex: 1, backgroundColor: 'transparent' }}
+          contentContainerStyle={{ gap: 24, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 40 }}
+        >
+          {children}
+        </KeyboardAwareScrollView>
+      </Animated.View>
+    </View>
   );
 }
 
