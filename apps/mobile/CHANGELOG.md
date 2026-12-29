@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.7.0](https://github.com/handlemotion/eevee/compare/mobile-v1.6.0...mobile-v1.7.0) (2026-12-29)
+
+
+### Features
+
+* **chat:** style Eevee inline links with favicons and lighter text ([#188](https://github.com/handlemotion/eevee/issues/188)) ([5299bbd](https://github.com/handlemotion/eevee/commit/5299bbd066079c26b1fc795a6bcf9f559fa48eb3))
+* **mobile:** clean edge-to-edge photos tray and expanding + menu ([#175](https://github.com/handlemotion/eevee/issues/175)) ([1b410e7](https://github.com/handlemotion/eevee/commit/1b410e7f9a461ee97ae807a1f3580b1c6d272246))
+* **screen:** add WebRTC H.264 live screen streaming with VNC/JPEG fallback ([#170](https://github.com/handlemotion/eevee/issues/170)) ([06c4b9c](https://github.com/handlemotion/eevee/commit/06c4b9c44f04f8afcb84bec1f478e2e67e106731))
+* **tasks:** add hosted Eevee machine-using task engine with metered LLM proxy ([#182](https://github.com/handlemotion/eevee/issues/182)) ([4e6295f](https://github.com/handlemotion/eevee/commit/4e6295fda2d9e28a09d00e93c61043349fc52ad7))
+
+
+### Fixes
+
+* **auth:** fix Fly fetch binding, entrypoint override, and auto-poll Codex sign-in ([#153](https://github.com/handlemotion/eevee/issues/153)) ([209e15e](https://github.com/handlemotion/eevee/commit/209e15ee318122ae4b9f5b1139ebc6a5534069c2))
+* **chat:** align web & iOS reply FLIP motion, keep iOS messages above composer, soften light backdrop ([#155](https://github.com/handlemotion/eevee/issues/155)) ([f300a0b](https://github.com/handlemotion/eevee/commit/f300a0b33f3c039fc3b20694d03dfea3525ab5f3))
+* **chat:** keep bottom fade behind composer on iOS and web ([#174](https://github.com/handlemotion/eevee/issues/174)) ([4e8b654](https://github.com/handlemotion/eevee/commit/4e8b6541bfd99bdd67f664eba385ff94e53f7232))
+* **chat:** remove bottom blur white strip and match top progressive fade on web, desktop, and iOS ([#160](https://github.com/handlemotion/eevee/issues/160)) ([ed83ad0](https://github.com/handlemotion/eevee/commit/ed83ad0659210c592dba92a67f8a492c4c34f5b1))
+* **chat:** taller composer, pinned bottom blur, reset iOS height, SettingsKit toasts, 44px header buttons, lighter dark composer ([#152](https://github.com/handlemotion/eevee/issues/152)) ([f0937e8](https://github.com/handlemotion/eevee/commit/f0937e852edd62db83372bdcb979a30ee1b1dbdb))
+* **chat:** wrap iOS composer vertically and deepen light-mode Eevee bubble tint ([#171](https://github.com/handlemotion/eevee/issues/171)) ([0d416a5](https://github.com/handlemotion/eevee/commit/0d416a590602ae5517106016bfc20c1dcb3a59f6))
+* **machines:** prevent duplicate Fly machines and hide provisioned row in Plan ([#158](https://github.com/handlemotion/eevee/issues/158)) ([4fc429d](https://github.com/handlemotion/eevee/commit/4fc429d609e08f6adddde480fb05845d08a4ecad))
+
+
+### Performance
+
+* **auth:** preinstall codex and agy in Fly image and show starting status ([#159](https://github.com/handlemotion/eevee/issues/159)) ([ecab71c](https://github.com/handlemotion/eevee/commit/ecab71ce853418afa505080677e2dd147a7b9e99))
+* **tasks:** realtime VNC backpressure, fix right black strip, Codex resume, and crash recovery ([#164](https://github.com/handlemotion/eevee/issues/164)) ([e997da8](https://github.com/handlemotion/eevee/commit/e997da82db20d0d58a676f3414bc04d5766c9849))
+
 ## [1.6.0](https://github.com/handlemotion/eevee/compare/mobile-v1.5.0...mobile-v1.6.0) (2026-12-26)
 
 
