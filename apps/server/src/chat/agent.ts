@@ -161,6 +161,10 @@ export interface UnifiedChatInput {
   desktopContext?: DesktopContext;
   /** Optional incremental plain-text delta callback for live SSE streaming. */
   onTextDelta?: (delta: string) => void;
+  /** Optional callback when a `send_message` bubble is ready to deliver mid-turn. */
+  onSendMessage?: (message: SentChatMessage, index: number) => Promise<void> | void;
+  /** Optional callback when the agent pauses typing to run background tools (false) or composes the final reply (true). */
+  onTypingChange?: (typing: boolean) => void;
   waitUntil?: (promise: Promise<unknown>) => void;
   /** Override whether canonical Decision 2 turn routing runs (defaults to true in production). */
   enableDecisionRouting?: boolean;
@@ -816,7 +820,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'send_message',
       description:
-        'Send a separate chat message right now before continuing. Use this only when a reply naturally splits into 2 or 3 short texts like a friend hitting send twice (for example a quick reaction in one message and a follow-up in the next, or answering two different user messages separately). Do not call this for a normal single message, a list, or a multi-paragraph answer — just reply normally for those. After calling send_message, send your next message as your normal reply, call send_message again if needed, or reply with [NO_REPLY] if you have nothing more to say.',
+        'Send a separate chat message right now before continuing. Use this when a reply naturally splits into 2 or 3 short texts like a friend hitting send twice, OR once before a write/multi-step MCP action (like creating a Stripe promo code, updating a doc, or chaining MCP calls) to send an ultra-short confirmation like "on it" right away while you work. Do not call this for a normal single message, a quick read-only lookup, delegate_task, a list, or a multi-paragraph answer — just reply normally for those. After calling send_message, send your next message as your normal reply, call send_message again if needed, or reply with [NO_REPLY] if you have nothing more to say.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
@@ -950,6 +954,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const mcpRequests: McpConnectRequestView[] = [];
   const attachedLinks: ChatLinkAttachment[] = [];
   const sentMessages: SentChatMessage[] = [];
+  let inLightTurn = false;
   const MAX_SENT_MESSAGES_PER_TURN = 3;
   let selectedReplyTo: ReplyTo | undefined;
   const resolveReplyTarget = async (messageId: string): Promise<ReplyTo | null> => {
@@ -1238,6 +1243,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           };
         }
         const entry: SentChatMessage = { text: cleaned };
+        const index = sentMessages.length;
         sentMessages.push(entry);
         const replyToId = typeof args.reply_to_message_id === 'string' ? args.reply_to_message_id.trim() : '';
         if (replyToId) {
@@ -1245,6 +1251,11 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           if (resolved && replyNeedsQuote(input.messages, [replyToId, resolved.id])) {
             entry.replyTo = resolved;
           }
+        }
+        if (!inLightTurn && input.onSendMessage) {
+          try {
+            await input.onSendMessage(entry, index);
+          } catch {}
         }
         return {
           ok: true,
@@ -1743,7 +1754,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       turnContents: GeminiContent[],
       extra: Pick<
         Parameters<typeof runEdgeChatTurn>[0],
-        'onTextDelta' | 'canRunTool' | 'maxRounds' | 'timeoutMs' | 'answerByMs' | 'promptCacheKey' | 'promptCacheTtl'
+        'onTextDelta' | 'onTypingChange' | 'canRunTool' | 'maxRounds' | 'timeoutMs' | 'answerByMs' | 'promptCacheKey' | 'promptCacheTtl'
       > &
         Partial<Pick<Parameters<typeof runEdgeChatTurn>[0], 'systemInstruction' | 'functionDeclarations'>>,
       runTool = executeTool,
@@ -1803,6 +1814,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
               },
             ]
           : contents;
+      inLightTurn = true;
       const light = await runTurn(
         lightContents,
         {
@@ -1818,7 +1830,9 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           done.push(`${name}(${JSON.stringify(args)}) -> ${JSON.stringify(outcome).slice(0, 2_000)}`);
           return outcome;
         },
-      );
+      ).finally(() => {
+        inLightTurn = false;
+      });
       const good =
         light.ok &&
         ((!light.suppressed && light.reply.trim() !== '') || sentMessages.length > 0) &&
@@ -1870,6 +1884,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     if (!result) {
       result = await runTurn(finalContents, {
         ...(emitStreamDelta ? { onTextDelta: emitStreamDelta } : {}),
+        ...(input.onTypingChange ? { onTypingChange: input.onTypingChange } : {}),
         // Complex turns may think for as long as the turn allows.
         ...(routeDecision.tier === 'complex' ? {} : { answerByMs: ANSWER_BY_MS }),
       });

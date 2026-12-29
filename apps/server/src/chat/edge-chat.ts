@@ -118,6 +118,8 @@ export interface EdgeChatTurnInput {
   cacheControlOff?: boolean;
   /** Optional incremental plain-text delta callback for real-time SSE streaming. */
   onTextDelta?: (delta: string) => void;
+  /** Called when the loop pauses typing to run background tools (false) or starts composing the final reply (true). */
+  onTypingChange?: (typing: boolean) => void;
   fetchImpl?: typeof fetch;
 }
 
@@ -1209,38 +1211,59 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
       });
 
       toolCallsUsed += functionCalls.length;
-      const toolResults = await Promise.all(
-        functionCalls.map(async (call) => {
-          const args =
-            typeof call.args === 'object' && call.args !== null && !Array.isArray(call.args)
-              ? call.args
-              : {};
-          const callKey = makeToolCallKey(call.name, args);
-          if (executedToolCalls.has(callKey)) {
-            return {
-              call,
-              response: {
-                error:
-                  'Duplicate tool call already executed with identical arguments in this turn. Use the earlier result, try different arguments/tools, or ask the user one brief clarifying question.',
-              },
-            };
-          }
-          executedToolCalls.add(callKey);
-          const perToolTimeout = input.toolTimeouts?.[call.name];
-          const effectiveTimeoutMs =
-            typeof perToolTimeout === 'number' && perToolTimeout > 0
-              ? perToolTimeout
-              : toolTimeoutMs;
-          const raw = await executeToolWithTimeout(
-            input.executeTool,
-            call.name,
-            args,
-            effectiveTimeoutMs,
-            input.onToolTimeout,
-          );
-          return { call, response: truncateToolResult(raw, maxToolResultChars) };
-        }),
+      const hasBackgroundTool = functionCalls.some(
+        (call) => call.name !== 'send_message' && call.name !== 'reply_to_message',
       );
+      if (hasBackgroundTool) {
+        input.onTypingChange?.(false);
+      }
+      const runOneCall = async (call: { name: string; args?: Record<string, unknown>; id?: string }) => {
+        const args =
+          typeof call.args === 'object' && call.args !== null && !Array.isArray(call.args)
+            ? call.args
+            : {};
+        const callKey = makeToolCallKey(call.name, args);
+        if (executedToolCalls.has(callKey)) {
+          return {
+            call,
+            response: {
+              error:
+                'Duplicate tool call already executed with identical arguments in this turn. Use the earlier result, try different arguments/tools, or ask the user one brief clarifying question.',
+            },
+          };
+        }
+        executedToolCalls.add(callKey);
+        const perToolTimeout = input.toolTimeouts?.[call.name];
+        const effectiveTimeoutMs =
+          typeof perToolTimeout === 'number' && perToolTimeout > 0
+            ? perToolTimeout
+            : toolTimeoutMs;
+        const raw = await executeToolWithTimeout(
+          input.executeTool,
+          call.name,
+          args,
+          effectiveTimeoutMs,
+          input.onToolTimeout,
+        );
+        return { call, response: truncateToolResult(raw, maxToolResultChars) };
+      };
+
+      // Deliver any send_message calls first so short confirmations ("on it") appear before slow tools finish.
+      const toolResults = new Array<{ call: { name: string; args?: Record<string, unknown>; id?: string }; response: Record<string, unknown> }>(functionCalls.length);
+      const messageIndices: number[] = [];
+      const otherIndices: number[] = [];
+      for (let i = 0; i < functionCalls.length; i += 1) {
+        if (functionCalls[i]!.name === 'send_message') messageIndices.push(i);
+        else otherIndices.push(i);
+      }
+      if (messageIndices.length > 0) {
+        const msgResults = await Promise.all(messageIndices.map((i) => runOneCall(functionCalls[i]!)));
+        for (let j = 0; j < messageIndices.length; j += 1) toolResults[messageIndices[j]!] = msgResults[j]!;
+      }
+      if (otherIndices.length > 0) {
+        const otherResults = await Promise.all(otherIndices.map((i) => runOneCall(functionCalls[i]!)));
+        for (let j = 0; j < otherIndices.length; j += 1) toolResults[otherIndices[j]!] = otherResults[j]!;
+      }
 
       conversationContents.push({
         role: 'user',
@@ -1255,6 +1278,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
     }
 
     // If we exhausted tool rounds or time, ask for one final plain-text answer with no tools.
+    input.onTypingChange?.(true);
     const finalRes = await callGenerateContent({
       fetchImpl,
       apiKey: input.apiKey,

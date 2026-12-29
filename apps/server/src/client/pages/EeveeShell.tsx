@@ -1797,6 +1797,12 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
             ensureActivePoll();
             return;
           }
+          if (status === 'typing' && typeof data.active === 'boolean') {
+            if (!messageId || receiptMessageIdRef.current === messageId) {
+              receiptTrackerRef.current?.setTyping(data.active);
+            }
+            return;
+          }
           if (status === 'completed') {
             if (!messageId || webActiveTurnRef.current?.messageId === messageId) {
               webActiveTurnRef.current = null;

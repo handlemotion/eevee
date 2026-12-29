@@ -30,6 +30,8 @@ export interface ReceiptTracker {
   delivered(replyId?: string): void;
   /** Eevee started on the answer. */
   opened(replyId?: string): void;
+  /** Server signal for whether Eevee is actively composing (true) or working behind the scenes (false). */
+  setTyping(active: boolean): void;
   /** The answer is here. */
   replied(): void;
   /** The answer failed or was stopped. The message can still turn out to be delivered. */
@@ -50,8 +52,11 @@ export function trackReceipt(
   let phase: ReceiptPhase = ids.initialPhase ?? 'sending';
   let sentAt = phase === 'sending' ? 0 : Date.now();
   let started = phase === 'read' || phase === 'typing';
+  let stopped = false;
+  let typingSuppressed = false;
   let cancelled = false;
-  let timer: unknown;
+  let readTimer: unknown;
+  let typingTimer: unknown;
 
   const emit = () => {
     if (cancelled) return;
@@ -67,6 +72,13 @@ export function trackReceipt(
       replyId = nextReplyId;
     }
   };
+  const scheduleTyping = () => {
+    clearTimeout(typingTimer);
+    if (cancelled || stopped || typingSuppressed) return;
+    typingTimer = setTimeout(() => {
+      if (!typingSuppressed && !stopped) set('typing');
+    }, RECEIPT_TIMING.typingDelayMs);
+  };
   const delivered = (nextReplyId?: string) => {
     adoptReplyId(nextReplyId);
     if (phase !== 'sending') return;
@@ -75,12 +87,14 @@ export function trackReceipt(
   };
   const stop = () => {
     started = true;
-    clearTimeout(timer);
+    stopped = true;
+    clearTimeout(readTimer);
+    clearTimeout(typingTimer);
   };
 
   emit();
   if (phase === 'read') {
-    timer = setTimeout(() => set('typing'), RECEIPT_TIMING.typingDelayMs);
+    scheduleTyping();
   }
   return {
     delivered,
@@ -89,10 +103,20 @@ export function trackReceipt(
       if (started) return;
       started = true;
       delivered(nextReplyId);
-      timer = setTimeout(() => {
+      readTimer = setTimeout(() => {
         set('read');
-        timer = setTimeout(() => set('typing'), RECEIPT_TIMING.typingDelayMs);
+        scheduleTyping();
       }, Math.max(0, sentAt + RECEIPT_TIMING.sentMs - Date.now()));
+    },
+    setTyping(active: boolean) {
+      if (cancelled || stopped) return;
+      typingSuppressed = !active;
+      clearTimeout(typingTimer);
+      if (!active) {
+        if (phase === 'typing') set('read');
+      } else if (phase === 'read') {
+        set('typing');
+      }
     },
     replied() {
       stop();
