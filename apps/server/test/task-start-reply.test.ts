@@ -94,8 +94,8 @@ test('only a plain ack counts as one', () => {
 
 test('Eevee is told which account is missing, before she promises anything', async () => {
   assert.equal(formatTaskSetupContext(undefined), '');
-  const { bodies } = await turn([[{ text: 'i need Claude Code connected in Settings first.' }]]);
-  assert.match(bodies[0]!, /Claude Code is not connected/);
+  const { bodies } = await turn([[{ text: 'hosted tasks are not configured on this server yet.' }]]);
+  assert.match(bodies[0]!, /Eevee is not connected/);
 });
 
 test('a link to another branch than the one asked for is not attached', async () => {
