@@ -12,7 +12,19 @@ if [ "$(id -u)" -eq 0 ]; then
   # Disk hygiene: prune orphaned temp dirs and expired paused task sessions (>7 days).
   find /tmp -maxdepth 1 -name 'eevee-task-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
   find /data/task-sessions -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null || true
-  chown -R eevee:eevee /data /home/eevee
+  # Only run recursive `chown -R` on first boot (or ownership mismatch) so warm-volume cold wakes stay fast.
+  EEVEE_UID="$(id -u eevee)"
+  if [ "$(stat -c %u /data 2>/dev/null || echo 0)" != "$EEVEE_UID" ]; then
+    chown -R eevee:eevee /data
+  else
+    chown eevee:eevee \
+      /data /data/workspace /data/worker-state /data/task-sessions /data/chrome-config /data/gh \
+      /data/local /data/local/bin /data/local/npm /data/local/uv /data/local/uv/tools /data/local/uv/cache \
+      /data/local/xdg-data /data/local/xdg-cache
+  fi
+  if [ "$(stat -c %u /home/eevee 2>/dev/null || echo 0)" != "$EEVEE_UID" ]; then
+    chown -R eevee:eevee /home/eevee
+  fi
   # Leftovers of a crashed X server or Chrome profile lock would block clean startup below.
   X_NUM="${EEVEE_DISPLAY:-:99}"
   rm -f "/tmp/.X11-unix/X${X_NUM#:}" "/tmp/.X11-unix/X${X_NUM#:}-lock" "/tmp/.X${X_NUM#:}-lock"
@@ -113,6 +125,12 @@ if command -v google-chrome >/dev/null 2>&1; then
     --no-first-run \
     --no-default-browser-check \
     --disable-dev-shm-usage \
+    --disable-background-networking \
+    --disable-component-update \
+    --disable-sync \
+    --metrics-recording-only \
+    --no-pings \
+    --password-store=basic \
     --remote-debugging-address=127.0.0.1 \
     --remote-debugging-port=9222 \
     --user-data-dir=/home/eevee/.config/google-chrome \

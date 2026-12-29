@@ -285,6 +285,7 @@ function mapToolNameForStream(name: string): string {
   if (name === 'read_file') return 'Read';
   if (name === 'write_file') return 'Write';
   if (name === 'edit_file') return 'Edit';
+  if (name === 'http_fetch') return 'read_url_content';
   if (name === 'request_payment' || name === 'wait_bank' || name === 'confirm_payment' || name === 'fail_payment') {
     return 'eevee-pay';
   }
