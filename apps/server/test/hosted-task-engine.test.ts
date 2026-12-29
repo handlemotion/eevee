@@ -12,6 +12,8 @@ import {
   buildHostedTaskModelConfig,
   handleTaskGoogleProxy,
   handleTaskOpenAiProxy,
+  handleTaskStateGet,
+  handleTaskStatePut,
 } from '../src/tasks/llm-proxy.js';
 
 function createInMemoryBillingDb(opts: { active?: boolean; creditsGranted?: number; spentCredits?: number } = {}) {
@@ -394,4 +396,119 @@ test('handleTaskOpenAiProxy injects cache defaults, runs metering off critical p
   await Promise.all(bgPromises);
   assert.equal(db.usageRows.length, 1);
   assert.equal(db.usageRows[0]!.idempotencyKey, 'task_llm:task-fast-bg:fast-1');
+});
+
+test('handleTaskOpenAiProxy streams Responses SSE in real time and meters usage from response.completed', async () => {
+  const db = createInMemoryBillingDb();
+  const env = {
+    DB: db,
+    OPENAI_API_KEY: 'sk-server-only-secret',
+    EEVEE_TASK_MAX_USD: '2.00',
+  } as unknown as Env;
+  const auth = { userId: 'user-1', taskId: 'task-sse-stream' };
+  const bgPromises: Promise<unknown>[] = [];
+
+  const ssePayload = [
+    'data: {"type":"response.created","response":{"id":"resp_s1","model":"gpt-6.1-terra"}}\n\n',
+    'data: {"type":"response.output_text.delta","delta":"Hello "}\n\n',
+    'data: {"type":"response.output_text.delta","delta":"world"}\n\n',
+    'data: {"type":"response.completed","response":{"id":"resp_s1","status":"completed","usage":{"input_tokens":50000,"input_tokens_details":{"cached_tokens":40000},"output_tokens":2000,"total_tokens":52000}}}\n\n',
+  ].join('');
+
+  const res = await handleTaskOpenAiProxy(
+    env,
+    auth,
+    'responses',
+    new Request('https://eevee.work/v1/task-runtime/task-sse-stream/llm/openai/responses', {
+      method: 'POST',
+      headers: { 'x-eevee-call-id': 'sse-1' },
+      body: JSON.stringify({ model: 'gpt-6.1-terra', stream: true, input: 'hi' }),
+    }),
+    {
+      scheduleBackground: (p) => {
+        bgPromises.push(p);
+      },
+      fetchImpl: (async () =>
+        new Response(ssePayload, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+        })) as typeof fetch,
+    },
+  );
+
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/);
+  const fullStreamText = await res.text();
+  assert.equal(fullStreamText, ssePayload);
+
+  await Promise.all(bgPromises);
+  assert.equal(db.usageRows.length, 1);
+  assert.equal(db.usageRows[0]!.idempotencyKey, 'task_llm:task-sse-stream:sse-1');
+  assert.ok(db.usageRows[0]!.credits > 0);
+});
+
+test('handleTaskStatePut and handleTaskStateGet mirror durable checkpoints to R2 ARTIFACTS', async () => {
+  const store = new Map<string, string>();
+  const fakeR2 = {
+    async put(key: string, value: string) {
+      store.set(key, value);
+    },
+    async get(key: string) {
+      const val = store.get(key);
+      if (val === undefined) return null;
+      return { text: async () => val };
+    },
+  } as unknown as R2Bucket;
+
+  const auth = { userId: 'user-1', taskId: 'task-r2-1' };
+  const envWithR2 = { ARTIFACTS: fakeR2 } as unknown as Env;
+  const envWithoutR2 = {} as unknown as Env;
+
+  // Without R2 bound: graceful 204 / 404
+  const noR2Put = await handleTaskStatePut(
+    envWithoutR2,
+    auth,
+    new Request('https://eevee.work/v1/task-runtime/task-r2-1/state', {
+      method: 'PUT',
+      body: JSON.stringify({ version: 1, messages: [] }),
+    }),
+  );
+  assert.equal(noR2Put.status, 204);
+  assert.equal((await handleTaskStateGet(envWithoutR2, auth)).status, 404);
+
+  // Invalid payload rejected
+  const badPut = await handleTaskStatePut(
+    envWithR2,
+    auth,
+    new Request('https://eevee.work/v1/task-runtime/task-r2-1/state', {
+      method: 'PUT',
+      body: JSON.stringify({ version: 99 }),
+    }),
+  );
+  assert.equal(badPut.status, 400);
+
+  // Valid state stored and retrieved cleanly
+  const statePayload = JSON.stringify({
+    version: 1,
+    sessionId: 'eevee-task-r2-1',
+    messages: [{ role: 'user', content: 'hello' }],
+    loadedSkills: ['browser'],
+    todos: [],
+    totalSteps: 1,
+    usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 20 },
+    updatedAt: Date.now(),
+  });
+  const okPut = await handleTaskStatePut(
+    envWithR2,
+    auth,
+    new Request('https://eevee.work/v1/task-runtime/task-r2-1/state', {
+      method: 'PUT',
+      body: statePayload,
+    }),
+  );
+  assert.equal(okPut.status, 200);
+
+  const okGet = await handleTaskStateGet(envWithR2, auth);
+  assert.equal(okGet.status, 200);
+  assert.equal(await okGet.text(), statePayload);
 });

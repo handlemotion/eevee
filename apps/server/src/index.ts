@@ -57,6 +57,8 @@ import {
 import {
   handleTaskGoogleProxy,
   handleTaskOpenAiProxy,
+  handleTaskStateGet,
+  handleTaskStatePut,
 } from './tasks/llm-proxy.js';
 import { authenticateTaskRuntimeRequest, mintScreenTicket, verifyScreenTicket } from './tasks/runtime-auth.js';
 import { searchUserTasks } from './tasks/search.js';
@@ -1681,6 +1683,20 @@ app.post('/v1/task-runtime/:taskId/llm/google/*', async (c) => {
   return handleTaskGoogleProxy(c.env, auth, subpath, c.req.raw, {
     scheduleBackground: (p) => scheduleWaitUntil(c, p),
   });
+});
+
+app.put('/v1/task-runtime/:taskId/state', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+  return handleTaskStatePut(c.env, auth, c.req.raw);
+});
+
+app.get('/v1/task-runtime/:taskId/state', async (c) => {
+  const taskId = c.req.param('taskId');
+  const auth = await authenticateTaskRuntimeRequest(c.env, c.req.header('authorization'), taskId);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+  return handleTaskStateGet(c.env, auth);
 });
 
 // --- Connected Computers (local Mac/Linux sidecar workers) ---

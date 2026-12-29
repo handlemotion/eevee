@@ -8,7 +8,8 @@
  *   for blind `{{secret:NAME}}` substitution, payment grant enforcement, and output scrubbing.
  */
 
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import {
   existsSync,
@@ -37,8 +38,11 @@ import { EeveeSecretGuard, type TaskRuntimeCredentials } from './secrets.js';
 import { BUILTIN_SKILLS, BUILTIN_SKILL_NAMES, type BuiltinSkillName } from './skills.js';
 import {
   downscaleMcpBase64Image,
+  loadSharp,
   PlaywrightSnapshotTracker,
 } from './snapshot-pruner.js';
+
+const execFileAsync = promisify(execFile);
 
 export interface EeveeTodoItem {
   content: string;
@@ -89,9 +93,34 @@ function guessMime(ext: string, kind: string): string {
   return 'application/octet-stream';
 }
 
-function compressImageIfNeeded(srcPath: string, rawBuf: Buffer, currentMime: string): { buf: Buffer; mime: string } {
+async function compressImageIfNeeded(
+  srcPath: string,
+  rawBuf: Buffer,
+  currentMime: string,
+): Promise<{ buf: Buffer; mime: string }> {
   if (`data:${currentMime};base64,${rawBuf.toString('base64')}`.length <= MAX_IMAGE_ARTIFACT_LEN) {
     return { buf: rawBuf, mime: currentMime };
+  }
+  // Fast path: in-process native `sharp` (~15ms, zero subprocess spawn).
+  try {
+    const sharp = await loadSharp();
+    if (sharp) {
+      for (const [maxDim, quality] of [
+        [1600, 86],
+        [1400, 78],
+        [1200, 70],
+      ] as const) {
+        const outBuf = await sharp(rawBuf)
+          .resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality, mozjpeg: true })
+          .toBuffer();
+        if (`data:image/jpeg;base64,${outBuf.toString('base64')}`.length <= MAX_IMAGE_ARTIFACT_LEN) {
+          return { buf: outBuf, mime: 'image/jpeg' };
+        }
+      }
+    }
+  } catch {
+    // Fall through to Python PIL / ffmpeg fallbacks
   }
   const tmpOut = join(tmpdir(), `eevee-img-${randomBytes(6).toString('hex')}.jpg`);
   try {
@@ -283,7 +312,7 @@ export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
       if (kind === 'image' || mimeType.startsWith('image/')) {
         kind = 'image';
         const rawBuf = readFileSync(fullPath);
-        const compressed = compressImageIfNeeded(fullPath, rawBuf, mimeType);
+        const compressed = await compressImageIfNeeded(fullPath, rawBuf, mimeType);
         mimeType = compressed.mime;
         sizeBytes = compressed.buf.length;
         encodedContent = `data:${mimeType};base64,${compressed.buf.toString('base64')}`;
@@ -340,6 +369,52 @@ export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
   };
 
   const tools: ToolSet = {
+    agent_browser: tool({
+      description:
+        'Fast Rust CDP browser CLI attached to live Chrome on port 9222. Prefer `snapshot -i` for ultra-compact interactive `@eN` refs (~70% fewer tokens), `open <url>`, `click @e1`, `fill @e2 "..."`, `get text @e3`, `eval <js>`. Supports blind `{{secret:NAME}}` placeholders.',
+      inputSchema: z.object({
+        args: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(12)
+          .describe('Subcommand and arguments, e.g. ["open", "https://example.com"] or ["snapshot", "-i"] or ["click", "@e2"].'),
+        timeoutSeconds: z.number().int().min(1).max(120).optional().describe('Timeout in seconds (default 30).'),
+      }),
+      execute: async (rawInput) => {
+        const resolved = await ctx.secretGuard.resolveToolInput('agent_browser', rawInput);
+        if (!resolved.ok) return { ok: false, error: resolved.reason };
+        const cliArgs = ['--cdp', '9222', ...resolved.input.args];
+        try {
+          const { stdout, stderr } = await execFileAsync('agent-browser', cliArgs, {
+            cwd: ctx.workspaceDir,
+            env: ctx.safeEnv,
+            timeout: (resolved.input.timeoutSeconds ?? 30) * 1000,
+            maxBuffer: 2 * 1024 * 1024,
+            signal: ctx.signal,
+          });
+          const out = truncateToolText(stripTerminalNoise(ctx.secretGuard.scrubText(stdout || '')), 14_000);
+          const err = truncateToolText(stripTerminalNoise(ctx.secretGuard.scrubText(stderr || '')), 4_000);
+          return {
+            ok: true,
+            ...(out ? { stdout: out } : {}),
+            ...(err ? { stderr: err } : {}),
+          };
+        } catch (err) {
+          const e = err as { stdout?: string; stderr?: string; message?: string; code?: string | number };
+          const out = truncateToolText(stripTerminalNoise(ctx.secretGuard.scrubText(e.stdout || '')), 8_000);
+          const stderr = truncateToolText(
+            stripTerminalNoise(ctx.secretGuard.scrubText(e.stderr || e.message || String(err))),
+            4_000,
+          );
+          return {
+            ok: false,
+            error: stderr || 'agent-browser failed',
+            ...(out ? { stdout: out } : {}),
+          };
+        }
+      },
+    }),
+
     bash: tool({
       description:
         'Execute a bash command on Eevee’s persistent Linux machine in /data/workspace. Supports blind `{{secret:NAME}}` placeholders (resolved via env vars and automatically scrubbed from output).',
@@ -868,6 +943,7 @@ const EAGER_BROWSER_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const EAGER_CORE_NATIVE_TOOLS: ReadonlySet<string> = new Set([
+  'agent_browser',
   'bash',
   'read_file',
   'write_file',
@@ -878,6 +954,25 @@ const EAGER_CORE_NATIVE_TOOLS: ReadonlySet<string> = new Set([
   'save_artifact',
   'send_file',
   'extract_with_luna',
+]);
+
+/**
+ * Tools safe to invoke from OpenAI Programmatic Tool Calling ("Code Mode") scripts.
+ * Strictly excludes payment, pause, secret-input, and destructive/side-effecting tools.
+ */
+export const PROGRAMMATIC_ELIGIBLE_TOOLS: ReadonlySet<string> = new Set([
+  'agent_browser',
+  'bash',
+  'read_file',
+  'extract_with_luna',
+  'browser_navigate',
+  'browser_snapshot',
+  'browser_click',
+  'browser_type',
+  'browser_fill_form',
+  'browser_evaluate',
+  'browser_tabs',
+  'browser_wait_for',
 ]);
 
 const CHECKOUT_NATIVE_TOOLS: ReadonlySet<string> = new Set([
@@ -894,7 +989,8 @@ const CHECKOUT_NATIVE_TOOLS: ReadonlySet<string> = new Set([
  * extra remote MCP tools—slashing input token overhead and improving tool selection speed.
  */
 export function shouldDeferToolForOpenAi(toolName: string, initialSkills: ReadonlySet<BuiltinSkillName>): boolean {
-  if (toolName === 'tool_search') return false;
+  if (toolName === 'tool_search' || toolName === 'programmatic_tool_calling') return false;
+  if (toolName === 'agent_browser') return !initialSkills.has('browser');
   if (EAGER_CORE_NATIVE_TOOLS.has(toolName)) return false;
   if (CHECKOUT_NATIVE_TOOLS.has(toolName)) {
     return !initialSkills.has('checkout');
@@ -909,18 +1005,24 @@ export function shouldDeferToolForOpenAi(toolName: string, initialSkills: Readon
 }
 
 /**
- * Applies OpenAI `deferLoading: true` metadata to secondary tools when `tool_search` is active.
- * Non-OpenAI models (e.g. Gemini escalation) ignore `providerOptions.openai` cleanly.
+ * Applies OpenAI `deferLoading: true` metadata to secondary tools when `tool_search` is active,
+ * and `allowedCallers: ['direct', 'programmatic']` on batch-safe tools when Programmatic Tool
+ * Calling ("Code Mode") is enabled. Non-OpenAI models ignore `providerOptions.openai` cleanly.
  */
 export function applyOpenAiDeferredToolOptions(
   tools: ToolSet,
   initialSkills: ReadonlySet<BuiltinSkillName>,
-): { tools: ToolSet; deferredCount: number } {
+  opts: { enableProgrammatic?: boolean } = {},
+): { tools: ToolSet; deferredCount: number; programmaticCount: number } {
   let deferredCount = 0;
+  let programmaticCount = 0;
   const out: ToolSet = {};
   for (const [name, def] of Object.entries(tools)) {
-    if (shouldDeferToolForOpenAi(name, initialSkills)) {
-      deferredCount += 1;
+    const defer = shouldDeferToolForOpenAi(name, initialSkills);
+    const allowProgrammatic = Boolean(opts.enableProgrammatic && PROGRAMMATIC_ELIGIBLE_TOOLS.has(name));
+    if (defer) deferredCount += 1;
+    if (allowProgrammatic) programmaticCount += 1;
+    if (defer || allowProgrammatic) {
       const existingPo = (def as { providerOptions?: Record<string, Record<string, unknown>> }).providerOptions ?? {};
       out[name] = {
         ...def,
@@ -928,7 +1030,8 @@ export function applyOpenAiDeferredToolOptions(
           ...existingPo,
           openai: {
             ...(existingPo.openai ?? {}),
-            deferLoading: true,
+            ...(defer ? { deferLoading: true } : {}),
+            ...(allowProgrammatic ? { allowedCallers: ['direct', 'programmatic'] as const } : {}),
           },
         },
       };
@@ -936,7 +1039,7 @@ export function applyOpenAiDeferredToolOptions(
       out[name] = def;
     }
   }
-  return { tools: out, deferredCount };
+  return { tools: out, deferredCount, programmaticCount };
 }
 
 async function sanitizeMcpOutput(

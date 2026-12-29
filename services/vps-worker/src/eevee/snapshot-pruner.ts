@@ -366,11 +366,28 @@ export function readImageDimensions(buf: Buffer): { width: number; height: numbe
   return null;
 }
 
+type SharpFn = (input: Buffer) => {
+  resize: (opts: { width: number; height: number; fit: 'inside'; withoutEnlargement: boolean }) => {
+    jpeg: (opts: { quality: number; mozjpeg?: boolean }) => { toBuffer: () => Promise<Buffer> };
+  };
+};
+
+let sharpLoader: Promise<SharpFn | null> | null = null;
+
+/** Lazily loads native `sharp` once (~15ms in-process resize vs ~250ms Python PIL spawn). */
+export function loadSharp(): Promise<SharpFn | null> {
+  if (!sharpLoader) {
+    sharpLoader = import('sharp')
+      .then((mod) => ((mod.default ?? mod) as unknown as SharpFn))
+      .catch(() => null);
+  }
+  return sharpLoader;
+}
+
 /**
- * Async downscaler for MCP screenshots (`browser_take_screenshot`, `computer_screenshot`).
+ * Fast in-process image downscaler using `sharp` (~15ms), with Python PIL fallback.
  * Checks both byte size AND pixel dimensions (via O(1) header inspection) so 1920x1080 PNGs
- * are always resized to crisp max-1024px JPEG (cutting OpenAI vision tokens by 35–65%) without
- * blocking the Node.js event loop during parallel tool execution.
+ * are always resized to crisp max-1024px JPEG (cutting OpenAI vision tokens by 35–65%).
  */
 export async function downscaleMcpBase64Image(
   base64Data: string,
@@ -384,6 +401,28 @@ export async function downscaleMcpBase64Image(
   if (approxBytes <= IMAGE_RESIZE_THRESHOLD_BYTES && !exceedsDim) {
     return { data: base64Data, mimeType };
   }
+
+  // Fast path: in-process native libvips (`sharp`, ~15ms, zero subprocess spawn).
+  try {
+    const sharp = await loadSharp();
+    if (sharp) {
+      const outBuf = await sharp(rawBuf)
+        .resize({
+          width: IMAGE_MAX_DIMENSION_PX,
+          height: IMAGE_MAX_DIMENSION_PX,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .jpeg({ quality: 72, mozjpeg: true })
+        .toBuffer();
+      if (outBuf.length > 0 && (exceedsDim || outBuf.length < approxBytes)) {
+        return { data: outBuf.toString('base64'), mimeType: 'image/jpeg' };
+      }
+    }
+  } catch {
+    // Fall through to Python PIL fallback
+  }
+
   const id = randomBytes(6).toString('hex');
   const tmpIn = join(tmpdir(), `eevee-mcp-in-${id}.bin`);
   const tmpOut = join(tmpdir(), `eevee-mcp-out-${id}.jpg`);
@@ -402,7 +441,7 @@ export async function downscaleMcpBase64Image(
       return { data: outBuf.toString('base64'), mimeType: 'image/jpeg' };
     }
   } catch {
-    // Keep original image if PIL/python3 is unavailable in this environment.
+    // Keep original image if neither sharp nor PIL/python3 is available.
   } finally {
     try {
       unlinkSync(tmpIn);

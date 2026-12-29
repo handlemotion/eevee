@@ -14,6 +14,7 @@ import {
   DoomLoopDetector,
   EpochContextCompactor,
   shouldEscalateStep,
+  shouldStartOnCheapModel,
   stripTerminalNoise,
 } from '../src/eevee/compaction.js';
 import { WarmMcpPool } from '../src/eevee/mcp-pool.js';
@@ -22,6 +23,7 @@ import { EeveeSecretGuard } from '../src/eevee/secrets.js';
 import { buildEeveeStaticSystemPrompt, buildEeveeSystemPrompt, selectInitialSkills } from '../src/eevee/skills.js';
 import {
   cleanTrackingUrl,
+  downscaleMcpBase64Image,
   PlaywrightSnapshotTracker,
   prunePlaywrightMcpText,
   readImageDimensions,
@@ -606,7 +608,7 @@ test('runEeveeTask sends explicit OpenAI prompt caching, low reasoning/verbosity
     const claimed: ClaimedCloudTask = {
       task: {
         id: 'task-wire-opt',
-        description: 'Check workspace file and summarize',
+        description: 'Compare workspace product prices across 3 stores and summarize',
         runner: 'eevee',
         model: 'gpt-6.1-terra',
         sessionId: 'chat-wire',
@@ -642,10 +644,15 @@ test('runEeveeTask sends explicit OpenAI prompt caching, low reasoning/verbosity
     assert.equal(shouldDeferToolForOpenAi('request_payment', new Set(['browser', 'checkout'])), false);
 
     const capturedBodies: Array<Record<string, unknown>> = [];
+    let statePutCount = 0;
     let callIdx = 0;
 
     const fakeFetch: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/v1/task-runtime/task-wire-opt/state') && init?.method === 'PUT') {
+        statePutCount += 1;
+        return Response.json({ ok: true });
+      }
       assert.match(url, /\/v1\/task-runtime\/task-wire-opt\/llm\/openai\/responses$/);
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       capturedBodies.push(body);
@@ -777,11 +784,12 @@ test('runEeveeTask sends explicit OpenAI prompt caching, low reasoning/verbosity
       claimed,
       { PATH: process.env.PATH, HOME: tmp },
       {},
-      { fetchImpl: fakeFetch, skipMcp: true, extraTools },
+      { fetchImpl: fakeFetch, skipMcp: true, extraTools, streaming: false },
     );
 
     assert.equal(res.status, 'completed');
     assert.equal(capturedBodies.length, 4);
+    assert.ok(statePutCount >= 1, 'expected remote R2 state checkpoint mirror PUT');
 
     // Inspect Step 1 wire payload:
     const step1 = capturedBodies[0]!;
@@ -800,15 +808,22 @@ test('runEeveeTask sends explicit OpenAI prompt caching, low reasoning/verbosity
     const devContent = devMsg.content as Array<Record<string, unknown>>;
     assert.deepEqual(devContent[0]?.prompt_cache_breakpoint, { mode: 'explicit' });
 
-    // Tools include server-side tool_search and defer_loading on secondary tools:
+    // Tools include server-side tool_search, programmatic_tool_calling ("Code Mode"), and defer_loading on secondary tools:
     const wireTools = step1.tools as Array<Record<string, unknown>>;
     assert.ok(wireTools.some((t) => t.type === 'tool_search'), 'expected tool_search in OpenAI tools');
+    assert.ok(
+      wireTools.some((t) => t.type === 'programmatic_tool_calling' || t.type === 'code_interpreter'),
+      'expected programmatic_tool_calling in OpenAI tools',
+    );
     const computerTool = wireTools.find((t) => t.name === 'computer_screenshot');
     const consoleTool = wireTools.find((t) => t.name === 'browser_console_messages');
     const navTool = wireTools.find((t) => t.name === 'browser_navigate');
+    const payTool = wireTools.find((t) => t.name === 'request_payment');
     assert.equal(computerTool?.defer_loading, true);
     assert.equal(consoleTool?.defer_loading, true);
     assert.equal(navTool?.defer_loading, undefined);
+    assert.deepEqual(navTool?.allowed_callers, ['direct', 'programmatic']);
+    assert.equal(payTool?.allowed_callers, undefined, 'payment tools must never be callable programmatically');
 
     // Inspect Step 2 wire payload: rolling cache breakpoint on tool result output!
     const step2Input = capturedBodies[1]!.input as Array<Record<string, unknown>>;
@@ -951,4 +966,268 @@ test('chooseOpenAiReasoningEffort, stripTerminalNoise, readImageDimensions, stat
   await lease.release(true);
   assert.equal(pool.idleCount, 1);
   await pool.closeAll();
+});
+
+test('Luna-first cascade starts simple lookups on gpt-6-luna, promotes on error, and streams SSE over the proxy', async () => {
+  assert.equal(
+    shouldStartOnCheapModel({
+      description: 'Check the current status of example.com',
+      initialSkills: ['browser'],
+      isResume: false,
+      cheapModelAvailable: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldStartOnCheapModel({
+      description: 'Buy two concert tickets and pay with my card',
+      initialSkills: ['browser', 'checkout'],
+      isResume: false,
+      cheapModelAvailable: true,
+    }),
+    false,
+  );
+
+  const tmp = mkdtempSync(join(tmpdir(), 'eevee-runner-luna-sse-'));
+  try {
+    const config = makeWorkerConfig(tmp);
+    const claimed: ClaimedCloudTask = {
+      task: {
+        id: 'task-luna-sse',
+        description: 'Check the current status of example.com',
+        runner: 'eevee',
+        model: 'gpt-6.1-terra',
+        sessionId: 'chat-luna',
+        urgency: 'routine',
+      },
+      eeveeConfig: {
+        defaultModel: 'gpt-6.1-terra',
+        cheapModel: 'gpt-6-luna',
+        escalationModel: 'gemini-helium',
+        maxUsd: 1.0,
+        maxSteps: 6,
+      },
+      taskRuntime: {
+        serverUrl: 'https://eevee.work',
+        taskId: 'task-luna-sse',
+        token: 'task_v1.u1.task-luna-sse.sig',
+      },
+    };
+
+    const modelsCalled: string[] = [];
+    let streamedFlag = false;
+    let stepIdx = 0;
+
+    const sseResponse = (events: Array<Record<string, unknown>>) => {
+      const payload = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('');
+      return new Response(payload, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+      });
+    };
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/state')) return Response.json({ ok: true });
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      modelsCalled.push(String(body.model));
+      if (body.stream === true) streamedFlag = true;
+      stepIdx += 1;
+
+      if (stepIdx === 1) {
+        // Step 1 on gpt-6-luna calls read_file on a missing file -> tool returns { ok: false } -> triggers promotion!
+        return sseResponse([
+          { type: 'response.created', response: { id: 'resp_sse_1', created_at: 1700000000, model: 'gpt-6-luna' } },
+          {
+            type: 'response.output_item.added',
+            output_index: 0,
+            item: { type: 'function_call', id: 'fc_s1', call_id: 'call_s1', name: 'read_file', arguments: '', status: 'in_progress' },
+          },
+          {
+            type: 'response.function_call_arguments.delta',
+            item_id: 'fc_s1',
+            output_index: 0,
+            delta: JSON.stringify({ path: 'does-not-exist.txt' }),
+          },
+          {
+            type: 'response.output_item.done',
+            output_index: 0,
+            item: {
+              type: 'function_call',
+              id: 'fc_s1',
+              call_id: 'call_s1',
+              name: 'read_file',
+              arguments: JSON.stringify({ path: 'does-not-exist.txt' }),
+              status: 'completed',
+            },
+          },
+          {
+            type: 'response.completed',
+            response: {
+              id: 'resp_sse_1',
+              status: 'completed',
+              usage: { input_tokens: 400, output_tokens: 20, total_tokens: 420 },
+            },
+          },
+        ]);
+      }
+
+      // Step 2 must have promoted to gpt-6.1-terra!
+      return sseResponse([
+        { type: 'response.created', response: { id: 'resp_sse_2', created_at: 1700000001, model: 'gpt-6.1-terra' } },
+        {
+          type: 'response.output_item.added',
+          output_index: 0,
+          item: { type: 'message', id: 'msg_s2', role: 'assistant', status: 'in_progress', content: [] },
+        },
+        {
+          type: 'response.output_text.delta',
+          item_id: 'msg_s2',
+          output_index: 0,
+          content_index: 0,
+          delta: 'Status checked: all systems operational.',
+        },
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            type: 'message',
+            id: 'msg_s2',
+            role: 'assistant',
+            status: 'completed',
+            content: [{ type: 'output_text', text: 'Status checked: all systems operational.', annotations: [] }],
+          },
+        },
+        {
+          type: 'response.completed',
+          response: {
+            id: 'resp_sse_2',
+            status: 'completed',
+            usage: { input_tokens: 500, output_tokens: 15, total_tokens: 515 },
+          },
+        },
+      ]);
+    };
+
+    const res = await runEeveeTask(
+      config,
+      claimed,
+      { PATH: process.env.PATH, HOME: tmp },
+      {},
+      { fetchImpl: fakeFetch, skipMcp: true },
+    );
+
+    assert.equal(res.status, 'completed');
+    assert.equal(streamedFlag, true, 'expected streaming SSE calls over hosted proxy');
+    assert.deepEqual(modelsCalled, ['gpt-6-luna', 'gpt-6.1-terra']);
+    assert.match(parseTaskStream(res.stdout).result ?? '', /all systems operational/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('runEeveeTask hydrates remote R2 state checkpoint when local Fly volume is empty on resume, and sharp downscales large PNGs in-process', async () => {
+  // 1. Verify native `sharp` downscales a 1600x1200 PNG to <= 1024px JPEG in-process.
+  const sharpMod = await import('sharp');
+  const sharpFn = sharpMod.default;
+  const bigPng = await sharpFn({
+    create: { width: 1600, height: 1200, channels: 3, background: { r: 240, g: 245, b: 255 } },
+  })
+    .png()
+    .toBuffer();
+  const resized = await downscaleMcpBase64Image(bigPng.toString('base64'), 'image/png');
+  assert.equal(resized.mimeType, 'image/jpeg');
+  const outDims = readImageDimensions(Buffer.from(resized.data, 'base64'));
+  assert.ok(outDims && Math.max(outDims.width, outDims.height) <= 1024, `expected <= 1024px, got ${JSON.stringify(outDims)}`);
+
+  // 2. Verify cross-machine resume hydrates from GET /v1/task-runtime/:taskId/state on an empty volume.
+  const tmp = mkdtempSync(join(tmpdir(), 'eevee-runner-r2-resume-'));
+  try {
+    const config = makeWorkerConfig(tmp);
+    const remoteState = {
+      version: 1,
+      sessionId: 'eevee-task-r2-resume',
+      messages: [
+        { role: 'user', content: 'Original checkout task' },
+        { role: 'assistant', content: 'Paused at checkout waiting for approval.' },
+      ],
+      loadedSkills: ['browser', 'checkout'],
+      inputNames: [],
+      todos: [],
+      totalSteps: 3,
+      usage: { inputTokens: 1000, cachedInputTokens: 800, outputTokens: 100 },
+      updatedAt: Date.now() - 5000,
+    };
+
+    let stateGetCalled = false;
+    let sentMessages: unknown[] = [];
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/state') && (!init?.method || init.method === 'GET')) {
+        stateGetCalled = true;
+        return Response.json(remoteState);
+      }
+      if (url.endsWith('/state') && init?.method === 'PUT') {
+        return Response.json({ ok: true });
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as { input?: unknown[] };
+      sentMessages = body.input ?? [];
+      return Response.json({
+        id: 'resp_r2_1',
+        created_at: Math.floor(Date.now() / 1000),
+        model: 'gpt-6.1-terra',
+        status: 'completed',
+        output: [
+          {
+            type: 'message',
+            id: 'msg_r2_1',
+            role: 'assistant',
+            status: 'completed',
+            content: [{ type: 'output_text', text: 'Resumed and completed from R2 state.', annotations: [] }],
+          },
+        ],
+        usage: { input_tokens: 600, output_tokens: 12, total_tokens: 612 },
+      });
+    };
+
+    const res = await runEeveeTask(
+      config,
+      {
+        task: {
+          id: 'task-r2-resume',
+          description: 'Original checkout task',
+          runner: 'eevee',
+          model: 'gpt-6.1-terra',
+          sessionId: 'chat-r2',
+          urgency: 'routine',
+        },
+        resumeSessionId: 'eevee-task-r2-resume',
+        eeveeResume: { wasPaused: true, pauseMessage: 'Approve payment', userMessage: 'Approved' },
+        eeveeConfig: {
+          defaultModel: 'gpt-6.1-terra',
+          cheapModel: 'gpt-6-luna',
+          escalationModel: 'gemini-helium',
+          maxUsd: 1.0,
+          maxSteps: 6,
+        },
+        taskRuntime: {
+          serverUrl: 'https://eevee.work',
+          taskId: 'task-r2-resume',
+          token: 'task_v1.u1.task-r2-resume.sig',
+        },
+      },
+      { PATH: process.env.PATH, HOME: tmp },
+      {},
+      { fetchImpl: fakeFetch, skipMcp: true, streaming: false },
+    );
+
+    assert.equal(res.status, 'completed');
+    assert.equal(stateGetCalled, true, 'expected remote R2 checkpoint GET on empty volume');
+    const serializedInput = JSON.stringify(sentMessages);
+    assert.match(serializedInput, /Original checkout task/, 'expected hydrated history from R2');
+    assert.match(serializedInput, /Resuming paused task/, 'expected resume turn appended');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

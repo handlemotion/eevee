@@ -483,10 +483,43 @@ export function chooseOpenAiReasoningEffort(input: {
   isFinalStep: boolean;
   consecutiveToolErrors: number;
   doomLoopCount: number;
+  isCheapModel?: boolean;
 }): 'none' | 'low' | 'medium' {
+  if (input.isCheapModel) return 'none';
   if (input.isFinalStep) return 'none';
   if (input.consecutiveToolErrors >= 1 || input.doomLoopCount >= 2) return 'medium';
   return 'low';
+}
+
+const COMPLEX_TASK_RE =
+  /\b(buy|purchase|order|checkout|pay|book|reserve|ticket|flight|hotel|login|sign\s*in|password|2fa|otp|compare|multi|all\s+\d+|spreadsheet|csv|pdf|repo|git|github|pr\b|code|fix|bug|test|build|deploy|script|refactor|screenshot|seat\s*map|compra|pagar|reservar)\b/i;
+
+const SIMPLE_LOOKUP_RE =
+  /\b(check|what\s+is|what's|get|find|lookup|look\s+up|fetch|read|status|price\s+of|hours|open|weather|stock\s+price|score|summary|summarize|extract|verify|confirm|cu[aá]nto|horario|precio)\b/i;
+
+/**
+ * Decides whether a brand-new task is a simple, read-only lookup/extraction eligible for
+ * Luna-first cascade (`gpt-6-luna` at $0.10/$0.50 per 1M, 10x cheaper + zero reasoning latency).
+ * Automatically promotes to `gpt-6.1-terra` on the first error, doom loop, CAPTCHA, or step >= 3.
+ */
+export function shouldStartOnCheapModel(input: {
+  description: string;
+  initialSkills: readonly string[];
+  isResume: boolean;
+  cheapModelAvailable: boolean;
+}): boolean {
+  if (!input.cheapModelAvailable || input.isResume) return false;
+  const desc = input.description.trim();
+  if (!desc || desc.length > 260) return false;
+  if (
+    input.initialSkills.includes('checkout') ||
+    input.initialSkills.includes('coding') ||
+    input.initialSkills.includes('visual')
+  ) {
+    return false;
+  }
+  if (COMPLEX_TASK_RE.test(desc)) return false;
+  return SIMPLE_LOOKUP_RE.test(desc);
 }
 
 export interface EscalationCheckInput {

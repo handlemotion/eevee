@@ -20,6 +20,7 @@
     "@ai-sdk/openai": "^4.0.145",
     "@eevee/shared": "workspace:*",
     "ai": "^7.1.21",
+    "sharp": "^0.35.6",
     "werift": "^0.29.4",
     "zod": "^4.6.7"
   },
