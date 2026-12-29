@@ -28,7 +28,14 @@ import {
   prunePlaywrightMcpText,
   readImageDimensions,
 } from '../src/eevee/snapshot-pruner.js';
-import { shouldDeferToolForOpenAi } from '../src/eevee/tools.js';
+import {
+  buildEeveeNativeTools,
+  detectJsOrBotWall,
+  extractReadableHtmlText,
+  isBlockedFetchHost,
+  PROGRAMMATIC_ELIGIBLE_TOOLS,
+  shouldDeferToolForOpenAi,
+} from '../src/eevee/tools.js';
 import type { ClaimedCloudTask } from '../src/executor.js';
 
 function makeWorkerConfig(rootDir: string): VpsWorkerConfig {
@@ -1227,6 +1234,124 @@ test('runEeveeTask hydrates remote R2 state checkpoint when local Fly volume is 
     const serializedInput = JSON.stringify(sentMessages);
     assert.match(serializedInput, /Original checkout task/, 'expected hydrated history from R2');
     assert.match(serializedInput, /Resuming paused task/, 'expected resume turn appended');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('http_fetch strips HTML, flags JS/bot walls, blocks metadata hosts, scrubs secrets, and screenshot gating defers on non-visual tasks', async () => {
+  // Screenshot gating: deferred on non-visual browser tasks, eager on visual tasks
+  assert.equal(shouldDeferToolForOpenAi('browser_take_screenshot', new Set(['browser'])), true);
+  assert.equal(shouldDeferToolForOpenAi('browser_take_screenshot', new Set(['browser', 'shopping'])), true);
+  assert.equal(shouldDeferToolForOpenAi('browser_take_screenshot', new Set(['browser', 'visual'])), false);
+  assert.equal(shouldDeferToolForOpenAi('http_fetch', new Set(['coding'])), false);
+  assert.equal(shouldDeferToolForOpenAi('http_fetch', new Set(['browser'])), false);
+  assert.equal(PROGRAMMATIC_ELIGIBLE_TOOLS.has('http_fetch'), true);
+
+  // Pure HTML readability & bot-wall helpers
+  const parsed = extractReadableHtmlText(
+    '<html><head><title>Node.js &amp; LTS</title><style>body{color:red}</style></head><body><script>evil()</script><h1>Node 22</h1><p>Active LTS &mdash; ready.</p></body></html>',
+  );
+  assert.equal(parsed.title, 'Node.js & LTS');
+  assert.match(parsed.text, /Node 22/);
+  assert.doesNotMatch(parsed.text, /evil\(\)|color:red/);
+
+  assert.equal(detectJsOrBotWall(403, '<html><title>Just a moment...</title>cf-turnstile</html>', 'Just a moment...'), 'anti_bot_challenge');
+  assert.equal(detectJsOrBotWall(200, `<div id="root"></div>${'x'.repeat(4500)}`, 'Loading'), 'js_spa_shell');
+  assert.equal(detectJsOrBotWall(200, '<html><body><p>Real article text here</p></body></html>', 'Real article text here'), null);
+  assert.equal(isBlockedFetchHost('169.254.169.254'), true);
+  assert.equal(isBlockedFetchHost('metadata.google.internal'), true);
+  assert.equal(isBlockedFetchHost('example.com'), false);
+
+  const tmp = mkdtempSync(join(tmpdir(), 'eevee-http-fetch-'));
+  try {
+    const runtime = {
+      serverUrl: 'https://eevee.work',
+      taskId: 'task-http-fetch',
+      token: 'task_v1.u1.task-http-fetch.sig',
+    };
+    let seenAuthHeader = '';
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/inputs/values')) {
+        return Response.json({ values: { api_tok: 'super-secret-token-xyz' } });
+      }
+      if (url === 'https://docs.example.com/guide') {
+        return new Response(
+          '<!doctype html><html><head><title>Guide</title></head><body><script>ignore()</script><h1>Install</h1><p>Run pnpm install</p></body></html>',
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (url === 'https://api.example.com/data') {
+        const hdrs = new Headers(init?.headers);
+        seenAuthHeader = hdrs.get('authorization') ?? '';
+        return new Response(JSON.stringify({ ok: true, echo: seenAuthHeader }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === 'https://walled.example.com/') {
+        return new Response('<html><title>Just a moment...</title><body>Verify you are human (cf-turnstile)</body></html>', {
+          status: 403,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      if (url === 'https://cdn.example.com/file.pdf') {
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
+          status: 200,
+          headers: { 'content-type': 'application/pdf' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const secretGuard = new EeveeSecretGuard(runtime, fakeFetch);
+    const tools = buildEeveeNativeTools({
+      workspaceDir: tmp,
+      stateDir: tmp,
+      holdAliveFile: join(tmp, 'hold.json'),
+      safeEnv: { PATH: process.env.PATH },
+      runtime,
+      secretGuard,
+      loadedSkills: new Set(['browser']),
+      todos: [],
+      onMarker: () => {},
+      onPause: () => {},
+      fetchImpl: fakeFetch,
+    });
+    const execFetch = tools.http_fetch!.execute as unknown as (input: Record<string, unknown>, opts: Record<string, unknown>) => Promise<Record<string, unknown>>;
+
+    // 1. Clean HTML extraction
+    const htmlRes = await execFetch({ url: 'https://docs.example.com/guide' }, {});
+    assert.equal(htmlRes.ok, true);
+    assert.equal(htmlRes.title, 'Guide');
+    assert.match(String(htmlRes.content), /Install/);
+    assert.doesNotMatch(String(htmlRes.content), /ignore\(\)/);
+
+    // 2. Blind secret substitution + response scrubbing on JSON API
+    const jsonRes = await execFetch(
+      { url: 'https://api.example.com/data', headers: [{ name: 'Authorization', value: 'Bearer {{secret:api_tok}}' }] },
+      {},
+    );
+    assert.equal(jsonRes.ok, true);
+    assert.equal(seenAuthHeader, 'Bearer super-secret-token-xyz');
+    assert.doesNotMatch(String(jsonRes.content), /super-secret-token-xyz/);
+
+    // 3. Anti-bot wall returns needsBrowser hint
+    const wallRes = await execFetch({ url: 'https://walled.example.com/' }, {});
+    assert.equal(wallRes.ok, false);
+    assert.equal(wallRes.needsBrowser, true);
+    assert.equal(wallRes.wallReason, 'anti_bot_challenge');
+
+    // 4. Metadata host blocked
+    const metaRes = await execFetch({ url: 'http://169.254.169.254/latest/meta-data/' }, {});
+    assert.equal(metaRes.ok, false);
+    assert.match(String(metaRes.error), /Blocked metadata host/);
+
+    // 5. Non-text binary rejected cleanly
+    const pdfRes = await execFetch({ url: 'https://cdn.example.com/file.pdf' }, {});
+    assert.equal(pdfRes.ok, false);
+    assert.match(String(pdfRes.error), /Non-text content-type/);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

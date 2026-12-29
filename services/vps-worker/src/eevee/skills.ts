@@ -17,15 +17,17 @@ export interface BuiltinSkill {
 export const BUILTIN_SKILLS: Record<BuiltinSkillName, BuiltinSkill> = {
   browser: {
     name: 'browser',
-    summary: 'Fast Playwright CDP browsing, DOM refs, cookie dismissal, parallel lookups, and keeping Chrome on the outcome page.',
+    summary: 'Fast HTTP fetch, Playwright CDP browsing, DOM-only default, cookie dismissal, parallel lookups, and keeping Chrome on the outcome page.',
     body: [
-      '# Skill: Browser (Playwright CDP & agent-browser)',
-      '- Prefer `agent_browser` (fast Rust CDP CLI on port 9222, e.g. `snapshot -i` for compact interactive `@eN` refs, `open`, `click @e1`, `fill @e2 "..."`) or `browser_*` (Playwright MCP) for ALL web work. Only fall back to `computer_*` (`cua-driver`) for OS dialogs, non-browser/canvas apps, or CAPTCHAs.',
+      '# Skill: Browser (HTTP Fetch, Playwright CDP & agent-browser)',
+      '- For static public pages, documentation, RSS feeds, or JSON APIs, call `http_fetch` first (instant, zero Chrome overhead). If it returns `needsBrowser: true` or the task needs login/interaction, switch to `agent_browser` or `browser_*`.',
+      '- Prefer `agent_browser` (fast Rust CDP CLI on port 9222, e.g. `snapshot -i` for compact interactive `@eN` refs, `open`, `click @e1`, `fill @e2 "..."`) or `browser_*` (Playwright MCP) for interactive web work. Only fall back to `computer_*` (`cua-driver`) for OS dialogs, non-browser/canvas apps, or CAPTCHAs.',
+      '- Stay DOM-only by default: do NOT take screenshots (`browser_take_screenshot` / `computer_screenshot`) just to verify routine page states when the DOM snapshot already shows the result. Only take screenshots when (a) the user explicitly asked for a visual check/screenshot/seat map/chart, (b) a DOM click or form action fails repeatedly or hits a canvas/iframe, or (c) an active CAPTCHA appears.',
       '- `browser_navigate` and `browser_click` already return the updated accessibility snapshot—act directly on those `[ref=eN]` handles without calling an extra `browser_snapshot` unless the page changed asynchronously.',
       '- Dismiss cookie banners, locale popups, and newsletter modals early so they do not block clicks or final screenshots.',
-      '- For multi-item comparisons or reading structured page data (prices, specs, direct product URLs), use a single `browser_evaluate` script or parallel tabs instead of slow serial clicking.',
+      '- For multi-item comparisons or reading structured page data (prices, specs, direct product URLs), use parallel `http_fetch` calls, a single `browser_evaluate` script, or parallel tabs instead of slow serial clicking.',
       '- If a page dump or local file is huge/noisy, call `extract_with_luna` (supports `text` or `filePath`) rather than keeping megabytes of text in context.',
-      '- The user watches DISPLAY=:99 live and the screen freezes on the last frame when you finish. Leave Chrome open and in front on the page showing the outcome, scrolled to it with popups dismissed—never close the tab or browser.',
+      '- When Chrome was used, the user watches DISPLAY=:99 live and the screen freezes on the last frame when you finish. Leave Chrome open and in front on the page showing the outcome, scrolled to it with popups dismissed—never close the tab or browser.',
     ].join('\n'),
   },
   checkout: {

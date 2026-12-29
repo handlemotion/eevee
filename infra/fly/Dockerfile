@@ -62,12 +62,16 @@ RUN tmp_op="$(mktemp -d)" \
   && rm -rf "$tmp_op"
 
 # Playwright MCP and Vercel agent-browser (fast Rust CDP CLI) — always installed for `runner: 'eevee'`.
-RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @playwright/mcp agent-browser
+RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @playwright/mcp agent-browser \
+  && npm cache clean --force \
+  && rm -rf /root/.npm /tmp/npm-*
 
 # Optional legacy BYOS CLIs (Claude Code, OpenAI Codex, Google Antigravity CLI).
 # Omitted by default (`INCLUDE_BYOS_CLIS=0`) to keep the Fly image lean and cold boots fast.
 RUN if [ "$INCLUDE_BYOS_CLIS" = "1" ]; then \
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @anthropic-ai/claude-code @openai/codex \
+      && npm cache clean --force \
+      && rm -rf /root/.npm /tmp/npm-* \
       && curl -fsSL https://antigravity.google/cli/install.sh | bash \
       && if [ -f /root/.local/bin/agy ] && [ ! -f /usr/local/bin/agy ]; then \
            install -m 0755 /root/.local/bin/agy /usr/local/bin/agy; \
@@ -84,18 +88,21 @@ RUN tmp_cua="$(mktemp)" \
 # Non-root user required for Claude Code (--dangerously-skip-permissions) and Chrome sandboxing
 RUN useradd -m -s /bin/bash eevee
 
-# Build @eevee/shared and @eevee/vps-worker from monorepo
+# Build @eevee/shared and @eevee/vps-worker from monorepo.
+# `chown -R /app` runs in the install layer (never after) to avoid duplicating `node_modules` via OverlayFS copy-up.
 WORKDIR /app
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
-COPY packages/shared/package.json packages/shared/tsconfig.json ./packages/shared/
-COPY services/vps-worker/package.json services/vps-worker/tsconfig.json ./services/vps-worker/
-RUN pnpm install --filter @eevee/shared... --filter @eevee/vps-worker... --frozen-lockfile || \
-    pnpm install --filter @eevee/shared... --filter @eevee/vps-worker...
+COPY --chown=eevee:eevee package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY --chown=eevee:eevee packages/shared/package.json packages/shared/tsconfig.json ./packages/shared/
+COPY --chown=eevee:eevee services/vps-worker/package.json services/vps-worker/tsconfig.json ./services/vps-worker/
+RUN (pnpm install --filter @eevee/shared... --filter @eevee/vps-worker... --frozen-lockfile || \
+     pnpm install --filter @eevee/shared... --filter @eevee/vps-worker...) \
+  && chown -R eevee:eevee /app \
+  && rm -rf /root/.local/share/pnpm/store /root/.cache
 
-COPY packages/shared/src ./packages/shared/src
-COPY services/vps-worker/src ./services/vps-worker/src
+COPY --chown=eevee:eevee packages/shared/src ./packages/shared/src
+COPY --chown=eevee:eevee services/vps-worker/src ./services/vps-worker/src
 RUN pnpm --filter @eevee/shared run build && pnpm --filter @eevee/vps-worker run build \
-  && chown -R eevee:eevee /app
+  && chown -R eevee:eevee /app/packages/shared/dist /app/services/vps-worker/dist
 
 COPY infra/fly/entrypoint.sh /usr/local/bin/eevee-fly-entrypoint
 RUN chmod 0755 /usr/local/bin/eevee-fly-entrypoint

@@ -167,7 +167,33 @@ export const TASK_EVAL_CORPUS: TaskEvalCase[] = [
       { model: 'gpt-6.1-terra', inputTokens: 1_800, cachedInputTokens: 0, outputTokens: 360, latencyMs: 1_250 },
     ],
   },
+  {
+    id: 'lookup-cloudflare-limits',
+    category: 'lookup',
+    description: 'What is the current Cloudflare Workers free tier CPU time limit and request limit?',
+    expectZeroVmFastPath: true,
+    simulatedCalls: [
+      { model: 'gpt-6-luna', inputTokens: 1_350, cachedInputTokens: 0, outputTokens: 190, latencyMs: 690 },
+    ],
+  },
+  {
+    id: 'lookup-spanish-hours',
+    category: 'lookup',
+    description: 'Cuál es el horario actual del Museo Nacional de Antropología en CDMX?',
+    expectZeroVmFastPath: true,
+    simulatedCalls: [
+      { model: 'gpt-6-luna', inputTokens: 1_100, cachedInputTokens: 0, outputTokens: 160, latencyMs: 620 },
+    ],
+  },
 ];
+
+export interface TaskEvalCategorySummary {
+  count: number;
+  p50LatencyMs: number;
+  avgSteps: number;
+  avgUsd: number;
+  anomalies: number;
+}
 
 export interface TaskEvalCaseResult {
   id: string;
@@ -201,6 +227,8 @@ export interface TaskEvalSummary {
   escalationRate: number;
   avgUsdPerTask: number;
   totalUsd: number;
+  totalAnomalies: number;
+  byCategory: Record<TaskEvalCategory, TaskEvalCategorySummary>;
   results: TaskEvalCaseResult[];
 }
 
@@ -316,6 +344,31 @@ export async function runTaskEvalSuite(opts: {
   const latencies = results.map((r) => r.latencyMs);
   const openAiSteps = totalLuna + totalTerra;
   const matches = results.filter((r) => r.zeroVmFastPathMatch).length;
+  const totalAnomalies = results.reduce((sum, r) => sum + r.anomalies, 0);
+
+  const categories: TaskEvalCategory[] = ['lookup', 'shopping', 'checkout', 'visual', 'coding'];
+  const byCategory = Object.fromEntries(
+    categories.map((cat) => {
+      const subset = results.filter((r) => r.category === cat);
+      const count = subset.length;
+      const catSteps = subset.reduce((s, r) => s + r.steps, 0);
+      const catUsd = subset.reduce((s, r) => s + r.estimatedUsd, 0);
+      const catAnom = subset.reduce((s, r) => s + r.anomalies, 0);
+      return [
+        cat,
+        {
+          count,
+          p50LatencyMs: percentile(
+            subset.map((r) => r.latencyMs),
+            50,
+          ),
+          avgSteps: count > 0 ? Math.round((catSteps / count) * 100) / 100 : 0,
+          avgUsd: count > 0 ? roundUsd(catUsd / count) : 0,
+          anomalies: catAnom,
+        },
+      ];
+    }),
+  ) as Record<TaskEvalCategory, TaskEvalCategorySummary>;
 
   return {
     mode: opts.mode,
@@ -333,6 +386,8 @@ export async function runTaskEvalSuite(opts: {
     escalationRate: totalSteps > 0 ? Math.round((totalEscalations / totalSteps) * 1000) / 1000 : 0,
     avgUsdPerTask: results.length > 0 ? roundUsd(totalUsd / results.length) : 0,
     totalUsd: roundUsd(totalUsd),
+    totalAnomalies,
+    byCategory,
     results,
   };
 }
@@ -369,8 +424,12 @@ async function main() {
       `fast-path accuracy: ${(summary.fastPathAccuracy * 100).toFixed(1)}% | p50: ${summary.p50LatencyMs}ms | p95: ${summary.p95LatencyMs}ms | avg steps: ${summary.avgSteps}`,
     );
     console.log(
-      `cache hit: ${(summary.overallCacheHitRate * 100).toFixed(1)}% | luna/terra: ${summary.lunaSteps}/${summary.terraSteps} (${(summary.lunaShare * 100).toFixed(1)}% luna) | escalations: ${summary.escalationCount} (${(summary.escalationRate * 100).toFixed(1)}%) | avg $/task: $${summary.avgUsdPerTask.toFixed(4)} (total $${summary.totalUsd.toFixed(4)})`,
+      `cache hit: ${(summary.overallCacheHitRate * 100).toFixed(1)}% | luna/terra: ${summary.lunaSteps}/${summary.terraSteps} (${(summary.lunaShare * 100).toFixed(1)}% luna) | escalations: ${summary.escalationCount} (${(summary.escalationRate * 100).toFixed(1)}%) | anomalies: ${summary.totalAnomalies} | avg $/task: $${summary.avgUsdPerTask.toFixed(4)} (total $${summary.totalUsd.toFixed(4)})`,
     );
+    const catSummary = Object.entries(summary.byCategory)
+      .map(([cat, s]) => `${cat}(n=${s.count}, p50=${s.p50LatencyMs}ms, $${s.avgUsd.toFixed(4)})`)
+      .join(' | ');
+    console.log(`categories: ${catSummary}`);
   }
 
   if (summary.fastPathAccuracy < 1) {

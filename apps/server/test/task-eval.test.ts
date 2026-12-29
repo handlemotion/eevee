@@ -30,4 +30,7 @@ test('runTaskEvalSuite runs offline mode with 100% fast-path accuracy and positi
   assert.ok(summary.escalationCount > 0);
   assert.ok(summary.totalUsd > 0);
   assert.ok(summary.avgUsdPerTask > 0);
+  assert.equal(summary.totalAnomalies, 0);
+  assert.ok(summary.byCategory.lookup.count >= 4);
+  assert.ok(summary.byCategory.checkout.count >= 2);
 });

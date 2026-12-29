@@ -75,6 +75,111 @@ export interface EeveeToolsContext {
 const MAX_TEXT_ARTIFACT_LEN = 450_000;
 const MAX_IMAGE_ARTIFACT_LEN = 880_000;
 const MAX_BINARY_ARTIFACT_BYTES = 10 * 1024 * 1024;
+const MAX_HTTP_FETCH_BYTES = 2 * 1024 * 1024;
+const DEFAULT_HTTP_FETCH_CHARS = 14_000;
+
+const BLOCKED_FETCH_HOSTS = new Set([
+  '169.254.169.254',
+  'metadata.google.internal',
+  'metadata.goog',
+  '100.100.100.200',
+  'fd00:ec2::254',
+]);
+
+export function isBlockedFetchHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return BLOCKED_FETCH_HOSTS.has(lower);
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    });
+}
+
+/** Strips scripts/styles/markup from HTML into compact, readable plain text + page title. */
+export function extractReadableHtmlText(html: string): { title: string | null; text: string } {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  const title = titleMatch ? decodeHtmlEntities(titleMatch[1]!.replace(/\s+/g, ' ').trim()) || null : null;
+
+  const stripped = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|noscript|svg|template|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<\/?(?:p|div|section|article|main|header|footer|aside|nav|li|ul|ol|tr|td|th|table|blockquote|pre|h[1-6]|br|hr)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ');
+
+  const text = decodeHtmlEntities(stripped)
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { title, text };
+}
+
+const BOT_WALL_RE =
+  /\b(?:just a moment\.\.\.|verify you are human|checking your browser|cf-turnstile|challenge-platform|attention required!\s*\|\s*cloudflare|access denied|datadome|perimeterx|incapsula|enable cookies and javascript|please enable javascript)\b/i;
+
+const SPA_SHELL_RE = /id=["'](?:root|app|__next|__nuxt)["']|__NEXT_DATA__|window\.__INITIAL_STATE__/i;
+
+/** Detects bot-protection walls or empty JS-required SPA shells where Chrome is needed. */
+export function detectJsOrBotWall(status: number, rawHtml: string, extractedText: string): string | null {
+  if ((status === 403 || status === 429 || status === 503) && BOT_WALL_RE.test(rawHtml)) {
+    return 'anti_bot_challenge';
+  }
+  if (BOT_WALL_RE.test(extractedText.slice(0, 1_500))) {
+    return 'js_or_bot_wall';
+  }
+  if (rawHtml.length > 4_000 && extractedText.length < 180 && SPA_SHELL_RE.test(rawHtml)) {
+    return 'js_spa_shell';
+  }
+  return null;
+}
+
+async function readResponseTextBounded(res: Response, maxBytes: number): Promise<{ text: string; truncatedBytes: boolean }> {
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      return { text: Buffer.from(text, 'utf8').subarray(0, maxBytes).toString('utf8'), truncatedBytes: true };
+    }
+    return { text, truncatedBytes: false };
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  let truncatedBytes = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (received + value.byteLength > maxBytes) {
+        const remaining = maxBytes - received;
+        if (remaining > 0) chunks.push(value.subarray(0, remaining));
+        truncatedBytes = true;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      received += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return { text: Buffer.concat(chunks).toString('utf8'), truncatedBytes };
+}
 
 function guessMime(ext: string, kind: string): string {
   const e = ext.toLowerCase();
@@ -369,6 +474,168 @@ export function buildEeveeNativeTools(ctx: EeveeToolsContext): ToolSet {
   };
 
   const tools: ToolSet = {
+    http_fetch: tool({
+      description:
+        'Fast lightweight HTTP GET/HEAD fetch for public web pages, docs, RSS, and JSON APIs without waking or driving Chrome (~10x faster and far fewer tokens than browser snapshots). Strips HTML boilerplate into clean text and flags JS-only/bot-walled pages so you can fall back to `agent_browser` or `browser_navigate`. Supports blind `{{secret:NAME}}` placeholders.',
+      inputSchema: z.object({
+        url: z.string().url().describe('Public http:// or https:// URL to fetch.'),
+        method: z.enum(['GET', 'HEAD']).optional().describe('HTTP method (default GET).'),
+        headers: z
+          .array(z.object({ name: z.string().min(1), value: z.string() }))
+          .max(16)
+          .optional()
+          .describe('Optional HTTP headers as [{ name, value }].'),
+        maxChars: z.number().int().min(500).max(40_000).optional().describe('Max characters to return (default 14000).'),
+        timeoutSeconds: z.number().int().min(1).max(30).optional().describe('Request timeout in seconds (default 15).'),
+      }),
+      execute: async (rawInput) => {
+        const resolved = await ctx.secretGuard.resolveToolInput('http_fetch', rawInput);
+        if (!resolved.ok) return { ok: false, error: resolved.reason };
+
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(resolved.input.url);
+        } catch {
+          return { ok: false, error: 'Invalid URL.' };
+        }
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          return { ok: false, error: `Unsupported URL protocol: ${parsedUrl.protocol}` };
+        }
+        if (isBlockedFetchHost(parsedUrl.hostname)) {
+          return { ok: false, error: `Blocked metadata host: ${parsedUrl.hostname}` };
+        }
+
+        const method = resolved.input.method ?? 'GET';
+        const maxChars = resolved.input.maxChars ?? DEFAULT_HTTP_FETCH_CHARS;
+        const timeoutMs = (resolved.input.timeoutSeconds ?? 15) * 1000;
+
+        const reqHeaders = new Headers({
+          'user-agent': 'Mozilla/5.0 (compatible; EeveeBot/1.0; +https://eevee.work)',
+          accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8',
+        });
+        if (resolved.input.headers) {
+          for (const h of resolved.input.headers) {
+            reqHeaders.set(h.name, h.value);
+          }
+        }
+
+        const ctrl = new AbortController();
+        const onParentAbort = () => ctrl.abort(ctx.signal?.reason);
+        ctx.signal?.addEventListener('abort', onParentAbort, { once: true });
+        const timer = setTimeout(() => ctrl.abort(new Error(`http_fetch timed out after ${timeoutMs}ms`)), timeoutMs);
+        timer.unref?.();
+
+        try {
+          const res = await fetchImpl(parsedUrl.toString(), {
+            method,
+            headers: reqHeaders,
+            redirect: 'follow',
+            signal: ctrl.signal,
+          });
+          const finalUrl = res.url || parsedUrl.toString();
+          try {
+            const finalHost = new URL(finalUrl).hostname;
+            if (isBlockedFetchHost(finalHost)) {
+              return { ok: false, error: `Blocked redirect to metadata host: ${finalHost}` };
+            }
+          } catch {
+            // ignore non-standard final URL
+          }
+
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          const contentLength = res.headers.get('content-length');
+          if (method === 'HEAD') {
+            return {
+              ok: res.ok,
+              status: res.status,
+              url: ctx.secretGuard.scrubText(finalUrl),
+              contentType,
+              ...(contentLength ? { contentLength: Number(contentLength) || contentLength } : {}),
+            };
+          }
+
+          const isTextLike =
+            !contentType ||
+            contentType.startsWith('text/') ||
+            contentType.includes('json') ||
+            contentType.includes('xml') ||
+            contentType.includes('javascript') ||
+            contentType.includes('xhtml');
+
+          if (!isTextLike) {
+            await res.body?.cancel().catch(() => {});
+            return {
+              ok: false,
+              status: res.status,
+              url: ctx.secretGuard.scrubText(finalUrl),
+              contentType,
+              error: `Non-text content-type (${contentType}). Use bash (curl -o) to download binary files or agent_browser to view them.`,
+            };
+          }
+
+          const { text: rawBody, truncatedBytes } = await readResponseTextBounded(res, MAX_HTTP_FETCH_BYTES);
+
+          if (contentType.includes('json')) {
+            let formatted = rawBody;
+            try {
+              formatted = JSON.stringify(JSON.parse(rawBody), null, 2);
+            } catch {
+              // keep raw text if invalid JSON
+            }
+            const scrubbed = truncateToolText(ctx.secretGuard.scrubText(formatted), maxChars);
+            return {
+              ok: res.ok,
+              status: res.status,
+              url: ctx.secretGuard.scrubText(finalUrl),
+              contentType,
+              ...(truncatedBytes ? { truncatedBytes: true } : {}),
+              content: scrubbed,
+            };
+          }
+
+          if (contentType.includes('html') || contentType.includes('xhtml') || /^\s*<!doctype\s+html|<html\b/i.test(rawBody)) {
+            const { title, text } = extractReadableHtmlText(rawBody);
+            const wallReason = detectJsOrBotWall(res.status, rawBody, text);
+            const scrubbed = truncateToolText(ctx.secretGuard.scrubText(text), maxChars);
+            return {
+              ok: res.ok && !wallReason,
+              status: res.status,
+              url: ctx.secretGuard.scrubText(finalUrl),
+              contentType,
+              ...(title ? { title: ctx.secretGuard.scrubText(title) } : {}),
+              ...(truncatedBytes ? { truncatedBytes: true } : {}),
+              ...(wallReason
+                ? {
+                    needsBrowser: true,
+                    wallReason,
+                    hint: 'Page appears to require JavaScript or anti-bot verification. Open it with agent_browser or browser_navigate instead.',
+                  }
+                : {}),
+              content: scrubbed,
+            };
+          }
+
+          const scrubbed = truncateToolText(ctx.secretGuard.scrubText(rawBody), maxChars);
+          return {
+            ok: res.ok,
+            status: res.status,
+            url: ctx.secretGuard.scrubText(finalUrl),
+            contentType,
+            ...(truncatedBytes ? { truncatedBytes: true } : {}),
+            content: scrubbed,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            error: ctx.secretGuard.scrubText(err instanceof Error ? err.message : String(err)),
+          };
+        } finally {
+          clearTimeout(timer);
+          ctx.signal?.removeEventListener('abort', onParentAbort);
+        }
+      },
+    }),
+
     agent_browser: tool({
       description:
         'Fast Rust CDP browser CLI attached to live Chrome on port 9222. Prefer `snapshot -i` for ultra-compact interactive `@eN` refs (~70% fewer tokens), `open <url>`, `click @e1`, `fill @e2 "..."`, `get text @e3`, `eval <js>`. Supports blind `{{secret:NAME}}` placeholders.',
@@ -928,7 +1195,7 @@ export interface ConnectedMcpTools {
 
 const MCP_CONNECT_TIMEOUT_MS = 10_000;
 
-/** Core browser tools kept eagerly loaded; secondary/rare tools can be deferred via OpenAI `tool_search`. */
+/** Core browser tools kept eagerly loaded; secondary/rare tools (including screenshots on non-visual tasks) can be deferred via OpenAI `tool_search`. */
 const EAGER_BROWSER_TOOLS: ReadonlySet<string> = new Set([
   'browser_navigate',
   'browser_snapshot',
@@ -939,10 +1206,10 @@ const EAGER_BROWSER_TOOLS: ReadonlySet<string> = new Set([
   'browser_evaluate',
   'browser_tabs',
   'browser_wait_for',
-  'browser_take_screenshot',
 ]);
 
 const EAGER_CORE_NATIVE_TOOLS: ReadonlySet<string> = new Set([
+  'http_fetch',
   'agent_browser',
   'bash',
   'read_file',
@@ -961,6 +1228,7 @@ const EAGER_CORE_NATIVE_TOOLS: ReadonlySet<string> = new Set([
  * Strictly excludes payment, pause, secret-input, and destructive/side-effecting tools.
  */
 export const PROGRAMMATIC_ELIGIBLE_TOOLS: ReadonlySet<string> = new Set([
+  'http_fetch',
   'agent_browser',
   'bash',
   'read_file',
@@ -985,8 +1253,8 @@ const CHECKOUT_NATIVE_TOOLS: ReadonlySet<string> = new Set([
 /**
  * Decides whether a tool schema should be marked `defer_loading: true` for OpenAI `tool_search`.
  * Keeps the hot path (~15-20 tools) immediately available while deferring rare browser tools,
- * `computer_*` fallback tools (unless visual/CAPTCHA focused), non-checkout payment tools, and
- * extra remote MCP tools—slashing input token overhead and improving tool selection speed.
+ * `browser_take_screenshot` on non-visual tasks, `computer_*` fallback tools, non-checkout
+ * payment tools, and extra remote MCP tools—slashing input token overhead and keeping tasks DOM-first.
  */
 export function shouldDeferToolForOpenAi(toolName: string, initialSkills: ReadonlySet<BuiltinSkillName>): boolean {
   if (toolName === 'tool_search' || toolName === 'programmatic_tool_calling') return false;
@@ -994,6 +1262,9 @@ export function shouldDeferToolForOpenAi(toolName: string, initialSkills: Readon
   if (EAGER_CORE_NATIVE_TOOLS.has(toolName)) return false;
   if (CHECKOUT_NATIVE_TOOLS.has(toolName)) {
     return !initialSkills.has('checkout');
+  }
+  if (toolName === 'browser_take_screenshot') {
+    return !initialSkills.has('visual');
   }
   if (toolName.startsWith('browser_')) {
     // Pure coding/shell tasks (no `browser` skill) defer all browser_* schemas (~1.8K tokens/step saved).
