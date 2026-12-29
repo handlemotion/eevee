@@ -162,12 +162,9 @@ export interface AccountSettings {
   thinkingLevel: 'low' | 'medium' | 'high';
   idleTimeoutMs: number;
   chatEngine?: 'auto' | 'chatgpt' | 'gemini';
-  taskEngine?: 'auto' | 'eevee' | 'claude' | 'codex' | 'agy';
+  taskEngine?: 'auto' | 'eevee';
   chatgptModel?: string;
   eeveeModel?: string;
-  codexModel?: string;
-  claudeModel?: string;
-  agyModel?: string;
   proactive?: ProactiveSettings;
 }
 

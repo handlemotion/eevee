@@ -21,7 +21,7 @@ import type { ProactiveSettings } from './proactive/types.js';
 export { AVAILABLE_VOICES, type DiscoveredTv, type LiveModelId, type ProactiveSettings, type ThinkingLevel };
 
 export type ChatEngine = 'auto' | 'chatgpt' | 'gemini';
-export type TaskEngine = 'auto' | 'eevee' | 'claude' | 'codex' | 'agy';
+export type TaskEngine = 'auto' | 'eevee';
 
 export interface AccountSettings {
   model: LiveModelId;
@@ -32,9 +32,6 @@ export interface AccountSettings {
   taskEngine: TaskEngine;
   chatgptModel?: string;
   eeveeModel?: string;
-  codexModel?: string;
-  claudeModel?: string;
-  agyModel?: string;
   proactive: ProactiveSettings;
 }
 
@@ -110,13 +107,11 @@ export function normalizeAccountSettings(
       ? input.chatEngine
       : base.chatEngine;
   const taskEngine: TaskEngine =
-    input.taskEngine === 'auto' ||
-    input.taskEngine === 'eevee' ||
-    input.taskEngine === 'claude' ||
-    input.taskEngine === 'codex' ||
-    input.taskEngine === 'agy'
+    input.taskEngine === 'auto' || input.taskEngine === 'eevee'
       ? input.taskEngine
-      : base.taskEngine;
+      : input.taskEngine === 'claude' || input.taskEngine === 'codex' || input.taskEngine === 'agy'
+        ? 'eevee'
+        : base.taskEngine;
   const chatgptModel =
     'chatgptModel' in input
       ? typeof input.chatgptModel === 'string' && input.chatgptModel.trim()
@@ -129,24 +124,6 @@ export function normalizeAccountSettings(
         ? input.eeveeModel.trim().slice(0, 80)
         : undefined
       : base.eeveeModel;
-  const codexModel =
-    'codexModel' in input
-      ? typeof input.codexModel === 'string' && input.codexModel.trim()
-        ? input.codexModel.trim().slice(0, 80)
-        : undefined
-      : base.codexModel;
-  const claudeModel =
-    'claudeModel' in input
-      ? typeof input.claudeModel === 'string' && input.claudeModel.trim()
-        ? input.claudeModel.trim().slice(0, 80)
-        : undefined
-      : base.claudeModel;
-  const agyModel =
-    'agyModel' in input
-      ? typeof input.agyModel === 'string' && input.agyModel.trim()
-        ? input.agyModel.trim().slice(0, 80)
-        : undefined
-      : base.agyModel;
   const rawProactive =
     input.proactive && typeof input.proactive === 'object' && !Array.isArray(input.proactive)
       ? (input.proactive as Partial<Record<string, unknown>>)
@@ -162,9 +139,6 @@ export function normalizeAccountSettings(
     taskEngine,
     ...(chatgptModel ? { chatgptModel } : {}),
     ...(eeveeModel ? { eeveeModel } : {}),
-    ...(codexModel ? { codexModel } : {}),
-    ...(claudeModel ? { claudeModel } : {}),
-    ...(agyModel ? { agyModel } : {}),
     proactive,
   };
 }

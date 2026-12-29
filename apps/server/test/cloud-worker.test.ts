@@ -87,22 +87,11 @@ test('resolveCloudWorkerForUser returns null when no cloud-worker is registered'
   assert.equal(worker, null);
 });
 
-test('resolveCloudTaskRunner prioritizes Claude Code on VPS when taskEngine is auto', () => {
+test('resolveCloudTaskRunner always resolves to hosted eevee engine', () => {
+  assert.equal(resolveCloudTaskRunner(DEFAULT_ACCOUNT_SETTINGS), 'eevee');
   assert.equal(
-    resolveCloudTaskRunner(DEFAULT_ACCOUNT_SETTINGS, { preferClaude: true }),
-    'claude',
-  );
-  assert.equal(
-    resolveCloudTaskRunner({ ...DEFAULT_ACCOUNT_SETTINGS, taskEngine: 'codex' }, { preferClaude: true }),
-    'codex',
-  );
-  assert.equal(
-    resolveCloudTaskRunner({ ...DEFAULT_ACCOUNT_SETTINGS, taskEngine: 'agy' }, { preferClaude: true }),
-    'agy',
-  );
-  assert.equal(
-    resolveCloudTaskRunner(DEFAULT_ACCOUNT_SETTINGS, { preferClaude: false }),
-    'agy',
+    resolveCloudTaskRunner({ ...DEFAULT_ACCOUNT_SETTINGS, taskEngine: 'eevee' }, { hostedAvailable: true }),
+    'eevee',
   );
 });
 
@@ -219,28 +208,15 @@ async function envWithSignIns(signIns: Record<string, string>, opts: { kek?: str
   return { env: { DB, SECRETS_KEK: opts.kek ?? NEW_KEK } as unknown as Env, saved: sealed };
 }
 
-test('a sign-in sealed with a retired key is disconnected, and tasks run on another', async () => {
-  const { env, saved } = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK, CODEX_AUTH_JSON: NEW_KEK });
-  const setup = await getCloudTaskSetup(env, 'u-1');
-  assert.equal(setup.runner, 'codex');
-  assert.equal(setup.missing, null);
-  assert.deepEqual([...saved.keys()], ['CODEX_AUTH_JSON']);
-});
+test('getCloudTaskSetup requires hosted model API key and succeeds with zero CLI sign-ins', async () => {
+  const { env: noKeyEnv } = await envWithSignIns({});
+  const missing = await getCloudTaskSetup(noKeyEnv, 'u-1');
+  assert.equal(missing.runner, 'eevee');
+  assert.equal(missing.missing?.error, 'eevee_task_model_not_configured');
 
-test('when the only sign-in was sealed with a retired key, the user is asked to connect', async () => {
-  const { env } = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK });
-  const { missing } = await getCloudTaskSetup(env, 'u-1');
-  assert.equal(missing?.error, 'claude_not_configured');
-});
-
-test('a server still on the old key does not remove a sign-in that was just saved', async () => {
-  const { env, saved } = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK }, { savedAt: Date.now() });
-  assert.ok((await getCloudTaskSetup(env, 'u-1')).missing);
-  assert.equal(saved.size, 1);
-});
-
-test('a server without its encryption key fails and removes nothing', async () => {
-  const { env, saved } = await envWithSignIns({ CLAUDE_CODE_OAUTH_TOKEN: OLD_KEK }, { kek: '' });
-  await assert.rejects(getCloudTaskSetup(env, 'u-1'), /SECRETS_KEK is not set/);
-  assert.equal(saved.size, 1);
+  const { env: baseEnv } = await envWithSignIns({});
+  const hostedEnv = { ...baseEnv, OPENAI_API_KEY: 'sk-test' } as unknown as Env;
+  const ready = await getCloudTaskSetup(hostedEnv, 'u-1');
+  assert.equal(ready.runner, 'eevee');
+  assert.equal(ready.missing, null);
 });

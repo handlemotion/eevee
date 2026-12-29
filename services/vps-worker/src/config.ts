@@ -20,9 +20,6 @@ export interface VpsWorkerConfig {
   idleShutdownSeconds: number;
   /** Hard uptime safety cap in seconds (0 = disabled; use ~3600 on Fly.io to prevent runaway billing). */
   maxUptimeSeconds: number;
-  claudeBin: string;
-  codexBin: string;
-  agyBin: string;
   cuaDriverBin: string;
 }
 
@@ -80,9 +77,6 @@ export function loadVpsWorkerConfig(env: NodeJS.ProcessEnv = process.env): VpsWo
     defaultTimeoutSeconds: readPositiveInt(env.EEVEE_DEFAULT_TIMEOUT_SECONDS, 900, 30, 3600),
     idleShutdownSeconds: readPositiveInt(env.EEVEE_IDLE_SHUTDOWN_SECONDS, 0, 0, 86_400),
     maxUptimeSeconds: readPositiveInt(env.EEVEE_MAX_UPTIME_SECONDS, 0, 0, 86_400),
-    claudeBin: (env.CLAUDE_BIN || 'claude').trim(),
-    codexBin: (env.CODEX_BIN || 'codex').trim(),
-    agyBin: (env.AGY_BIN || 'agy').trim(),
     cuaDriverBin: (env.CUA_DRIVER_BIN || 'cua-driver').trim(),
   };
 }

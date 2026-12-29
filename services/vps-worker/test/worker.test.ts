@@ -4,11 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { VpsWorkerConfig } from '../src/config.js';
-import {
-  buildClaudeMcpConfigForVps,
-  executeCloudTask,
-  type ClaimedCloudTask,
-} from '../src/executor.js';
+import { executeCloudTask } from '../src/executor.js';
 import { VPS_WORKER_CAPABILITIES, VpsCloudWorker } from '../src/worker.js';
 
 function makeTestConfig(overrides: Partial<VpsWorkerConfig> = {}): VpsWorkerConfig {
@@ -28,229 +24,26 @@ function makeTestConfig(overrides: Partial<VpsWorkerConfig> = {}): VpsWorkerConf
     defaultTimeoutSeconds: 30,
     idleShutdownSeconds: 0,
     maxUptimeSeconds: 0,
-    claudeBin: 'claude',
-    codexBin: 'codex',
-    agyBin: 'agy',
     cuaDriverBin: '/usr/local/bin/cua-driver',
     ...overrides,
   };
 }
 
-test('buildClaudeMcpConfigForVps always includes cua-driver computer MCP alongside remote MCP servers', () => {
-  const claimed: ClaimedCloudTask = {
-    task: {
-      id: 't-1',
-      description: 'Open browser',
-      runner: 'claude',
-      sessionId: 'browser',
-      urgency: 'routine',
-    },
-    mcpConfig: {
-      mcpServers: {
-        linear: { url: 'https://mcp.linear.app/sse', headers: { authorization: 'Bearer abc' } },
-      },
-    },
-  };
-
-  const parsed = JSON.parse(buildClaudeMcpConfigForVps(claimed, '/opt/bin/cua-driver')) as {
-    mcpServers: Record<string, Record<string, unknown>>;
-  };
-
-  assert.deepEqual(parsed.mcpServers.computer, {
-    command: '/opt/bin/cua-driver',
-    args: ['mcp'],
-  });
-  assert.deepEqual(parsed.mcpServers.linear, {
-    type: 'http',
-    url: 'https://mcp.linear.app/sse',
-    headers: { authorization: 'Bearer abc' },
-  });
-});
-
-test('executeCloudTask runs Claude Code with cua-driver MCP, isolated task dir, blind eevee-vault/eevee-pay helpers, and cleans up', async () => {
-  const fixtureDir = mkdtempSync(join(tmpdir(), 'eevee-fake-claude-'));
-  const fakeClaude = join(fixtureDir, 'fake-claude.cjs');
-  writeFileSync(
-    fakeClaude,
-    `#!/usr/bin/env node
-const fs = require('node:fs');
-const path = require('node:path');
-const { execFileSync, spawnSync } = require('node:child_process');
-const args = process.argv.slice(2);
-const mcpIdx = args.indexOf('--mcp-config');
-const mcpJson = JSON.parse(fs.readFileSync(args[mcpIdx + 1], 'utf8'));
-const todoOut = execFileSync('eevee-todo', ['title', 'Check VPS'], { encoding: 'utf8' });
-const vaultList = JSON.parse(execFileSync('eevee-vault', ['list'], { encoding: 'utf8' }));
-const vaultFieldAttempt = spawnSync('eevee-vault', ['field', 'demo', 'api_key'], { encoding: 'utf8' });
-const vaultDiskRaw = fs.readFileSync(path.join(process.env.EEVEE_TASK_DIR, 'vault.json'), 'utf8');
-const hasPayCli = fs.existsSync(path.join(process.env.EEVEE_TASK_DIR, 'bin', 'eevee-pay'));
-process.stdout.write(todoOut);
-process.stdout.write(JSON.stringify({
-  display: process.env.DISPLAY,
-  taskDir: process.env.EEVEE_TASK_DIR,
-  claudeConfigDir: process.env.CLAUDE_CONFIG_DIR,
-  leakedEeveeToken: Boolean(process.env.EEVEE_TOKEN),
-  leakedAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY),
-  hasClaudeOauth: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN),
-  hasSettingsFlag: args.includes('--settings'),
-  hasRuntimeJson: fs.existsSync(path.join(process.env.EEVEE_TASK_DIR, 'runtime.json')),
-  hasComputerMcp: Boolean(mcpJson.mcpServers?.computer),
-  computerCmd: mcpJson.mcpServers?.computer?.command,
-  hasPayCli,
-  vaultList,
-  vaultFieldStatus: vaultFieldAttempt.status,
-  vaultDiskLeaksSecret: vaultDiskRaw.includes('secret-xyz'),
-  vaultFieldLeaksSecret: (vaultFieldAttempt.stdout + vaultFieldAttempt.stderr).includes('secret-xyz'),
-  args,
-}) + '\\n');
-`,
-    { mode: 0o755 },
-  );
-
-  const config = makeTestConfig({ claudeBin: fakeClaude });
-  const prevEeveeTok = process.env.EEVEE_TOKEN;
-  const prevAnthropicKey = process.env.ANTHROPIC_API_KEY;
-  process.env.EEVEE_TOKEN = 'must-not-leak';
-  process.env.ANTHROPIC_API_KEY = 'sk-ant-api-must-not-leak';
-  try {
-    const res = await executeCloudTask(config, {
-      task: {
-        id: 'task-12345678',
-        description: 'Run test',
-        runner: 'claude',
-        model: 'claude-sonnet-4-6',
-        sessionId: 'browser',
-        urgency: 'routine',
-      },
-      prompt: 'Do the thing',
-      env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-test-token' },
-      taskRuntime: {
-        serverUrl: 'https://eevee.test',
-        taskId: 'task-12345678',
-        token: 'task-scoped-token',
-      },
-      vaultItems: [
-        {
-          name: 'demo',
-          title: 'Demo',
-          kind: 'secret',
-          fields: ['value'],
-          refs: ['demo'],
-          values: { value: 'secret-xyz' },
-        },
-      ],
-    });
-
-    assert.equal(res.status, 'completed');
-    assert.equal(res.exitCode, 0);
-    const lines = res.stdout.trim().split('\n');
-    const info = JSON.parse(lines[lines.length - 1]!) as {
-      display: string;
-      taskDir: string;
-      claudeConfigDir: string;
-      leakedEeveeToken: boolean;
-      leakedAnthropicKey: boolean;
-      hasClaudeOauth: boolean;
-      hasSettingsFlag: boolean;
-      hasRuntimeJson: boolean;
-      hasComputerMcp: boolean;
-      computerCmd: string;
-      hasPayCli: boolean;
-      vaultList: Array<{ name: string; refs: string[] }>;
-      vaultFieldStatus: number;
-      vaultDiskLeaksSecret: boolean;
-      vaultFieldLeaksSecret: boolean;
-      args: string[];
-    };
-    assert.equal(info.display, ':99');
-    assert.equal(info.leakedEeveeToken, false);
-    assert.equal(info.leakedAnthropicKey, false);
-    assert.equal(info.hasClaudeOauth, true);
-    assert.equal(info.hasSettingsFlag, true);
-    assert.equal(info.hasRuntimeJson, true);
-    assert.equal(info.hasPayCli, true);
-    assert.ok(info.claudeConfigDir.startsWith(config.sessionsDir));
-    assert.equal(info.hasComputerMcp, true);
-    assert.equal(info.computerCmd, '/usr/local/bin/cua-driver');
-    assert.equal(info.vaultList.length, 1);
-    assert.deepEqual(info.vaultList[0]?.refs, ['{{secret:demo}}']);
-    assert.notEqual(info.vaultFieldStatus, 0);
-    assert.equal(info.vaultDiskLeaksSecret, false);
-    assert.equal(info.vaultFieldLeaksSecret, false);
-    assert.ok(info.args.includes('--dangerously-skip-permissions'));
-    assert.ok(info.args.includes('--model'));
-    assert.ok(info.args.includes('claude-sonnet-4-6'));
-    // Isolated task dir (containing vault.json & claude-mcp.json) must be cleaned up on exit.
-    assert.equal(existsSync(info.taskDir), false);
-  } finally {
-    if (prevEeveeTok === undefined) delete process.env.EEVEE_TOKEN;
-    else process.env.EEVEE_TOKEN = prevEeveeTok;
-    if (prevAnthropicKey === undefined) delete process.env.ANTHROPIC_API_KEY;
-    else process.env.ANTHROPIC_API_KEY = prevAnthropicKey;
-    rmSync(fixtureDir, { recursive: true, force: true });
-    rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });
-  }
-});
-
-test('executeCloudTask rejects Claude tasks without CLAUDE_CODE_OAUTH_TOKEN from Eevee', async () => {
+test('executeCloudTask routes to hosted Eevee engine and rejects missing taskRuntime token cleanly', async () => {
   const config = makeTestConfig();
   try {
     const res = await executeCloudTask(config, {
       task: {
-        id: 'task-no-auth',
-        description: 'Run without token',
-        runner: 'claude',
+        id: 't-no-runtime',
+        description: 'Check status',
+        runner: 'eevee',
         sessionId: 'browser',
         urgency: 'routine',
       },
     });
     assert.equal(res.status, 'failed');
-    assert.match(res.error ?? '', /Claude Code is not connected/i);
+    assert.match(res.error ?? '', /runtime token is missing/i);
   } finally {
-    rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });
-  }
-});
-
-test('executeCloudTask terminates child immediately when progress endpoint signals cancellation', async () => {
-  const fixtureDir = mkdtempSync(join(tmpdir(), 'eevee-fake-slow-'));
-  const fakeSlow = join(fixtureDir, 'fake-slow.cjs');
-  writeFileSync(
-    fakeSlow,
-    `#!/usr/bin/env node
-console.log('starting');
-setInterval(() => console.log('tick'), 1000);
-`,
-    { mode: 0o755 },
-  );
-
-  const config = makeTestConfig({ claudeBin: fakeSlow, progressIntervalMs: 60 });
-  try {
-    let progressCalls = 0;
-    const res = await executeCloudTask(
-      config,
-      {
-        task: {
-          id: 'task-cancel-1',
-          description: 'Long running task',
-          runner: 'claude',
-          sessionId: 'browser',
-          urgency: 'routine',
-        },
-        env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-test-token' },
-      },
-      {
-        onProgress: async () => {
-          progressCalls++;
-          return { cancelled: true };
-        },
-      },
-    );
-
-    assert.equal(res.cancelled, true);
-    assert.equal(res.status, 'failed');
-    assert.ok(progressCalls >= 1);
-  } finally {
-    rmSync(fixtureDir, { recursive: true, force: true });
     rmSync(join(config.workspaceDir, '..'), { recursive: true, force: true });
   }
 });
@@ -277,7 +70,7 @@ test('VpsCloudWorker registers as cloud-worker, claims task, streams progress, a
             task: {
               id: 'task-abc',
               description: 'Say hello',
-              runner: 'claude',
+              runner: 'eevee',
               sessionId: 'browser',
               urgency: 'routine',
             },

@@ -19,9 +19,6 @@ import { WebRtcScreenManager } from './webrtc-bridge.js';
 export const VPS_WORKER_CAPABILITIES = [
   'cloud-worker',
   'eevee',
-  'claude',
-  'codex',
-  'agy',
   'cua',
   'computer-tasks',
 ] as const;
@@ -335,7 +332,7 @@ export class VpsCloudWorker {
     this.activeTasks.set(taskId, ctrl);
 
     this.logger.info(
-      `Started task ${taskId} (runner=${claimed.task.runner || 'claude'}, model=${claimed.task.model || 'default'})`,
+      `Started task ${taskId} (runner=${claimed.task.runner || 'eevee'}, model=${claimed.task.model || 'default'})`,
     );
 
     void this.runClaimedTask(claimed, ctrl.signal).finally(() => {
