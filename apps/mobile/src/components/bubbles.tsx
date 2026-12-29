@@ -211,6 +211,7 @@ export function MessageBubble({
     <RichText
       blocks={parseChatText(entry.text)}
       style={{ ...bubbleText, color }}
+      inlineLinks={!mine}
       {...(mine
         ? {
             linkColor: color,

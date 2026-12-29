@@ -37,10 +37,10 @@ import {
 } from '@eevee/shared';
 import { memo, useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent, type ReactNode, type TouchEvent } from 'react';
 import { api, isDesktopApp, openExternalUrl, type ChatAttachment, type ChatImageAttachment, type SyncedChatMessage } from '../api.js';
-import { renderChatText } from '../lib/chat-markdown.js';
 import { useDotsMorph } from '../lib/use-dots-morph.js';
 import { hasLastFrame, preloadLiveScreen, prepareLiveScreen } from '../lib/live-screen.js';
 import { isTaskActive, useTaskProgress } from '../lib/use-task-progress.js';
+import { ChatText } from './ChatText.js';
 import { ImageLightbox, ImageTrigger } from './ImageLightbox.js';
 import { MiddleTruncate } from './MiddleTruncate.js';
 import { MarkdownFileCard } from './MarkdownFileCard.js';
@@ -1179,16 +1179,15 @@ export const AssistantBubble = memo(function AssistantBubble({
   }`;
 
   const join = replyJoin({ link: replyLink, parentSide: replyParentSide, replyTo: entry.replyTo, flushTop: afterCall });
-  const html = useMemo(() => (entry.text ? renderChatText(entry.text) : ''), [entry.text]);
   const bubbleBody = entry.error ? (
     entry.error
   ) : typing ? (
     <TypingDots />
   ) : (
-    <div
+    <ChatText
+      text={entry.text}
       className={`eevee-md mx-auto w-fit ${fromDots ? 'eevee-reply-in' : ''}`}
       onClick={onBubbleClick}
-      dangerouslySetInnerHTML={{ __html: html }}
     />
   );
 

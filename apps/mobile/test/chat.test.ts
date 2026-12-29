@@ -71,7 +71,7 @@ test('an hour of silence starts a new conversation; replies in a row sit togethe
 });
 
 test('chat bubbles strip markdown but keep links tappable', () => {
-  const [p] = parseChatText('## Hi **Ana**, see [docs](https://a.dev/x) or https://b.dev/y_z.');
+  const [p] = parseChatText('## Hi **Ana**, see [**docs**](https://a.dev/x) or https://b.dev/y_z.');
   assert.ok(p?.kind === 'paragraph');
   assert.deepEqual(p.spans, [
     { text: 'Hi Ana, see ' },

@@ -43,6 +43,21 @@ export function linkHostOf(rawUrl: string): string {
   return host.replace(/^www\./i, '') || trimmed;
 }
 
+/**
+ * Visible words for an inline link inside a message bubble: keeps explicit markdown link labels
+ * as written, and strips scheme, leading `www.`, and a trailing slash when the text is the URL.
+ */
+export function inlineLinkLabel(text: string, url: string): string {
+  const words = text.trim();
+  const bare = (s: string) =>
+    s
+      .replace(/^https?:\/\//i, '')
+      .replace(/^www\./i, '')
+      .replace(/\/$/, '');
+  if (!words) return bare(url);
+  return /^https?:\/\//i.test(words) && bare(words) === bare(url) ? bare(url) : words;
+}
+
 function cleanText(raw: unknown, maxChars: number): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const collapsed = raw.replace(/\s+/g, ' ').trim();

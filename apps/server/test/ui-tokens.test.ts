@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { CHAT_MOTION, TASK_PILL, TASK_SHIMMER, UI_COLORS, VOICE_CALL_UI, chatBackdropGradient, type UiColors } from '@eevee/shared';
+import { CHAT_MOTION, INLINE_LINK, TASK_PILL, TASK_SHIMMER, UI_COLORS, VOICE_CALL_UI, chatBackdropGradient, inlineLinkLabel, type UiColors } from '@eevee/shared';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const web = read('../src/client/styles.css');
@@ -93,4 +93,15 @@ test('the pill mark has even space around it', () => {
 test('voice call UI tokens define valid orb and end-button proportions', () => {
   assert.ok(VOICE_CALL_UI.floatingSize.phone > 0 && VOICE_CALL_UI.expandedSize.phone > VOICE_CALL_UI.floatingSize.phone);
   assert.ok(VOICE_CALL_UI.endButtonSize.phone >= 44 && VOICE_CALL_UI.endButtonSize.desktop >= 44);
+});
+
+test('inline link CSS matches shared tokens and label formatting', () => {
+  const css = squash(web);
+  assert.ok(css.includes(`width:${INLINE_LINK.iconScale}em;`));
+  assert.ok(css.includes(`margin-right:${INLINE_LINK.iconGapEm}em;`));
+  assert.ok(css.includes(`vertical-align:${INLINE_LINK.iconAlignEm}em;`));
+  assert.ok(css.includes(`border-radius:${INLINE_LINK.iconRadius}px;`));
+  assert.equal(inlineLinkLabel('save the keys', 'https://dotenvx.com/pricing'), 'save the keys');
+  assert.equal(inlineLinkLabel('https://www.dotenvx.com/pricing/', 'https://www.dotenvx.com/pricing/'), 'dotenvx.com/pricing');
+  assert.equal(inlineLinkLabel('', 'https://github.com/'), 'github.com');
 });

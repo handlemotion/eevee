@@ -1,29 +1,127 @@
-import { MESSAGE_TYPOGRAPHY } from '@eevee/shared';
+import { faviconPath, INLINE_LINK, inlineLinkLabel, MESSAGE_TEXT, MESSAGE_TYPOGRAPHY } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
+import { Image } from 'expo-image';
 import * as WebBrowser from 'expo-web-browser';
+import { useEffect, useState } from 'react';
 import { ScrollView, Text, View, type TextStyle } from 'react-native';
+import { API_URL } from '@/api/client';
 import { fonts, useTheme } from '@/theme';
 import type { TextBlock, TextSpan } from '@/utils/chat-text';
+import { GlobeIcon } from './icons';
 import { Button, Txt } from './kit';
+
+const failedFaviconPaths = new Set<string>();
 
 export function openLink(url: string) {
   void WebBrowser.openBrowserAsync(url).catch(() => undefined);
 }
 
-function Spans({ spans, link, leadColor }: { spans: TextSpan[]; link: string; leadColor?: string }) {
+/**
+ * Inline link for Eevee messages: site favicon tied to the first letter, then lighter words
+ * flowing with the sentence (no blue underline).
+ */
+function InlineLinkSpan({
+  href,
+  text,
+  color,
+  fontSize,
+  extraStyle,
+}: {
+  href: string;
+  text: string;
+  color: string;
+  fontSize: number;
+  extraStyle: TextStyle;
+}) {
+  const path = faviconPath(href);
+  const [failed, setFailed] = useState(() => !path || failedFaviconPaths.has(path));
+
+  useEffect(() => {
+    setFailed(!path || failedFaviconPaths.has(path));
+  }, [path]);
+
+  const label = inlineLinkLabel(text, href);
+  const iconSize = Math.round(fontSize * INLINE_LINK.iconScale);
+  const iconGap = Math.round(fontSize * INLINE_LINK.iconGapEm);
+  const iconShift = Math.round(fontSize * Math.abs(INLINE_LINK.iconAlignEm));
+
+  return (
+    <Text
+      onPress={() => openLink(href)}
+      accessibilityRole="link"
+      style={[extraStyle, { color }]}
+    >
+      <View
+        pointerEvents="none"
+        style={{
+          width: iconSize + iconGap,
+          height: iconSize,
+          justifyContent: 'center',
+          transform: [{ translateY: iconShift }],
+        }}
+      >
+        {!failed && path ? (
+          <Image
+            source={`${API_URL}${path}`}
+            contentFit="contain"
+            style={{ width: iconSize, height: iconSize, borderRadius: INLINE_LINK.iconRadius }}
+            onError={() => {
+              failedFaviconPaths.add(path);
+              setFailed(true);
+            }}
+            accessible={false}
+          />
+        ) : (
+          <GlobeIcon size={iconSize} color={color} />
+        )}
+      </View>
+      {'\u2060'}
+      {label}
+    </Text>
+  );
+}
+
+function Spans({
+  spans,
+  link,
+  leadColor,
+  inlineLinks,
+  fontSize,
+}: {
+  spans: TextSpan[];
+  link: string;
+  leadColor?: string;
+  inlineLinks: boolean;
+  fontSize: number;
+}) {
   return spans.map((span, i) => {
     const { href } = span;
     if (!href && !span.bold && !span.lead && !span.italic && !span.code) return span.text;
+    const formatting: TextStyle = {
+      ...(span.bold ? { fontFamily: fonts.semibold } : {}),
+      ...(span.lead ? { fontFamily: fonts.medium, ...(leadColor ? { color: leadColor } : {}) } : {}),
+      ...(span.italic ? { fontStyle: 'italic' as const } : {}),
+      ...(span.code ? { fontFamily: fonts.mono } : {}),
+    };
+    if (href && inlineLinks) {
+      return (
+        <InlineLinkSpan
+          key={i}
+          href={href}
+          text={span.text}
+          color={link}
+          fontSize={fontSize}
+          extraStyle={formatting}
+        />
+      );
+    }
     return (
       <Text
         key={i}
         {...(href ? { onPress: () => openLink(href), accessibilityRole: 'link' as const } : {})}
         style={{
           ...(href ? { color: link, textDecorationLine: 'underline' as const } : {}),
-          ...(span.bold ? { fontFamily: fonts.semibold } : {}),
-          ...(span.lead ? { fontFamily: fonts.medium, ...(leadColor ? { color: leadColor } : {}) } : {}),
-          ...(span.italic ? { fontStyle: 'italic' as const } : {}),
-          ...(span.code ? { fontFamily: fonts.mono } : {}),
+          ...formatting,
         }}
       >
         {span.text}
@@ -38,6 +136,7 @@ export function RichText({
   linkColor,
   leadColor,
   markerColor,
+  inlineLinks = false,
   onLongPress,
 }: {
   blocks: TextBlock[];
@@ -45,12 +144,14 @@ export function RichText({
   linkColor?: string;
   leadColor?: string;
   markerColor?: string;
+  inlineLinks?: boolean;
   onLongPress?: () => void;
 }) {
   const { colors } = useTheme();
-  const link = linkColor ?? colors.link;
+  const link = linkColor ?? (inlineLinks ? colors.inlineLink : colors.link);
   const lead = leadColor ?? colors.ink;
   const marker = markerColor ?? colors.muted;
+  const fontSize = style.fontSize ?? MESSAGE_TEXT.phone.fontSize;
   // Task results can be selected; in chat bubbles a long press opens the message menu instead.
   const selectable = !onLongPress;
   const { paragraphGap, introToListGap, listItemGap } = MESSAGE_TYPOGRAPHY.phone;
@@ -76,7 +177,7 @@ export function RichText({
                 suppressHighlighting
                 style={[style, { marginTop }, block.kind === 'heading' ? { fontFamily: fonts.semibold } : null]}
               >
-                <Spans spans={block.spans} link={link} leadColor={lead} />
+                <Spans spans={block.spans} link={link} leadColor={lead} inlineLinks={inlineLinks} fontSize={fontSize} />
               </Text>
             );
           case 'list':
@@ -86,7 +187,7 @@ export function RichText({
                   <View key={n} style={{ flexDirection: 'row', gap: 8 }}>
                     <Text style={[style, { color: marker }]}>{block.ordered ? `${n + 1}.` : '•'}</Text>
                     <Text selectable={selectable} onLongPress={onLongPress} suppressHighlighting style={[style, { flexShrink: 1 }]}>
-                      <Spans spans={item} link={link} leadColor={lead} />
+                      <Spans spans={item} link={link} leadColor={lead} inlineLinks={inlineLinks} fontSize={fontSize} />
                     </Text>
                   </View>
                 ))}
@@ -120,7 +221,7 @@ export function RichText({
                           selectable
                           style={[style, { width: 150, paddingVertical: 8, paddingRight: 12 }, r === 0 ? { fontFamily: fonts.semibold } : null]}
                         >
-                          <Spans spans={cell} link={link} leadColor={lead} />
+                          <Spans spans={cell} link={link} leadColor={lead} inlineLinks={inlineLinks} fontSize={fontSize} />
                         </Text>
                       ))}
                     </View>

@@ -552,6 +552,13 @@ const MESSAGES: SeedMessage[] = [
     text: "four things and you're set:\n\n- board: ESP32-S3 DevKitC-1\n- mics: 2x INMP441\n- amp: MAX98357A\n- speaker: 4 ohm, 40mm\n\naround $700 MXN all in, so there's plenty left for luisa's shell",
     ago: 25_000,
   },
+  // Inline link inside an Eevee message: favicon + lighter text, no blue underline.
+  {
+    role: 'assistant',
+    source: 'proactive',
+    text: "dotenvx says it'll permanently delete the handlemotion Armor team and its 3 private keys on january 7, unless you subscribe. want me to help you [save the keys](https://dotenvx.com/pricing) or check the [export docs](https://github.com/dotenvx/dotenvx)?",
+    ago: 15_000,
+  },
 ];
 
 type SeedInputRequest = {
