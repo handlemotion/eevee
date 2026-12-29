@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   classifyZeroVmLookup,
+  extractPublicUrls,
   FAST_LOOKUP_RESEARCH_MODEL,
   FAST_LOOKUP_SIMPLE_MODEL,
   runZeroVmLookup,
@@ -121,4 +122,65 @@ test('runZeroVmLookup falls back cleanly when model requests a browser or Exa is
   });
   assert.equal(escalated.ok, false);
   if (!escalated.ok) assert.equal(escalated.fallbackReason, 'model_requested_browser');
+});
+
+test('runZeroVmLookup fetches explicit public URLs directly in the Worker without Exa or VM wake', async () => {
+  assert.deepEqual(
+    extractPublicUrls('Summarize https://docs.example.com/pricing. Also ignore http://169.254.169.254/meta and http://localhost:3000'),
+    ['https://docs.example.com/pricing'],
+  );
+
+  const cls = classifyZeroVmLookup({
+    description: 'Summarize https://docs.example.com/pricing',
+  });
+  assert.equal(cls.eligible, true);
+  assert.equal(cls.reason, 'direct_url_read');
+  assert.deepEqual(cls.directUrls, ['https://docs.example.com/pricing']);
+
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === 'https://docs.example.com/pricing') {
+      return new Response(
+        '<!doctype html><html><head><title>Pricing</title></head><body><h1>Plans</h1><p>Pro plan is $20/mo with unlimited projects.</p></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    }
+    if (url === 'https://walled.example.com/app') {
+      return new Response('<html><title>Just a moment...</title><body>cf-turnstile verify you are human</body></html>', {
+        status: 403,
+        headers: { 'content-type': 'text/html' },
+      });
+    }
+    if (url.includes('api.openai.com/v1/responses')) {
+      return Response.json({
+        output: [{ content: [{ type: 'output_text', text: 'Pro plan costs $20/mo.' }] }],
+        usage: { input_tokens: 90, output_tokens: 12 },
+      });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  // Works even with NO EXA_API_KEY
+  const direct = await runZeroVmLookup({
+    description: 'Summarize https://docs.example.com/pricing',
+    openAiApiKey: 'sk-test',
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(direct.ok, true);
+  if (direct.ok) {
+    assert.equal(direct.searchProvider, 'direct_http');
+    assert.equal(direct.answer, 'Pro plan costs $20/mo.');
+    assert.equal(direct.sources[0]?.title, 'Pricing');
+  }
+
+  // Falls back cleanly to VM when page is bot-walled
+  const walled = await runZeroVmLookup({
+    description: 'Summarize https://walled.example.com/app',
+    openAiApiKey: 'sk-test',
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(walled.ok, false);
+  if (!walled.ok) {
+    assert.equal(walled.fallbackReason, 'url_needs_browser');
+  }
 });

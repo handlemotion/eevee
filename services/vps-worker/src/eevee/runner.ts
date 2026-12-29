@@ -286,6 +286,7 @@ function mapToolNameForStream(name: string): string {
   if (name === 'write_file') return 'Write';
   if (name === 'edit_file') return 'Edit';
   if (name === 'http_fetch') return 'read_url_content';
+  if (name === 'agent_browser') return 'open_browser_url';
   if (name === 'request_payment' || name === 'wait_bank' || name === 'confirm_payment' || name === 'fail_payment') {
     return 'eevee-pay';
   }
@@ -428,6 +429,12 @@ export async function runEeveeTask(
 
   appendJsonl({ type: 'system', subtype: 'init', session_id: sessionId, engine: 'eevee', model: defaultModelId });
 
+  const needsLocalComputerMcp =
+    loadedSkills.has('browser') ||
+    loadedSkills.has('visual') ||
+    loadedSkills.has('checkout') ||
+    loadedSkills.has('shopping');
+
   const mcpConn = deps.skipMcp
     ? { tools: {} as ToolSet, closeAll: async () => {}, warnings: [] as string[] }
     : await connectEeveeMcpTools({
@@ -435,6 +442,7 @@ export async function runEeveeTask(
         cuaDriverBin: config.cuaDriverBin,
         baseEnv: { ...safeBaseEnv, DISPLAY: config.display },
         secretGuard,
+        includeLocalComputerMcp: needsLocalComputerMcp,
       });
 
   for (const w of mcpConn.warnings) appendStderr(`[mcp] ${w}`);

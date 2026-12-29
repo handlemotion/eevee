@@ -89,6 +89,7 @@ export class VpsCloudWorker {
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
   private watchdogTimer: ReturnType<typeof setInterval> | undefined;
   private pollInFlight = false;
+  private sleepRequestInFlight = false;
   private currentDelayMs: number;
   private readonly startedAt = Date.now();
   private lastActivityAt = Date.now();
@@ -243,16 +244,58 @@ export class VpsCloudWorker {
       this.config.idleShutdownSeconds > 0 &&
       this.activeTasks.size === 0 &&
       !holdingForBank &&
+      !this.sleepRequestInFlight &&
       now - this.lastActivityAt >= this.config.idleShutdownSeconds * 1000
     ) {
+      this.sleepRequestInFlight = true;
       this.logger.info(
-        `No tasks for ${this.config.idleShutdownSeconds}s; shutting down cleanly to scale to zero.`,
+        `No tasks for ${this.config.idleShutdownSeconds}s; requesting fast Firecracker suspend (falling back to clean exit).`,
       );
-      this.stop();
-      this.onIdleShutdown?.();
+      void this.requestIdleSuspendOrShutdown();
       return true;
     }
     return false;
+  }
+
+  private async requestIdleSuspendOrShutdown(): Promise<void> {
+    try {
+      const res = await this.fetchImpl(
+        `${this.config.serverUrl}/v1/computers/${encodeURIComponent(this.config.workerId)}/sleep`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${this.config.token}`,
+            'content-type': 'application/json',
+          },
+          body: '{}',
+          signal: AbortSignal.timeout(3_000),
+        },
+      );
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          suspended?: boolean;
+          reason?: string;
+        };
+        if (data.suspended) {
+          // VM is about to freeze in RAM via Fly /suspend; reset idle clock so upon resume it polls immediately.
+          this.lastActivityAt = Date.now();
+          this.sleepRequestInFlight = false;
+          return;
+        }
+        if (data.reason === 'active_or_queued_task') {
+          this.lastActivityAt = Date.now();
+          this.sleepRequestInFlight = false;
+          this.scheduleNextPoll(100);
+          return;
+        }
+      }
+    } catch {
+      // Server offline or non-Fly worker: fall through to local clean shutdown.
+    }
+    this.sleepRequestInFlight = false;
+    this.stop();
+    this.onIdleShutdown?.();
   }
 
   /** Claims up to available concurrency slots in a single poll tick. */

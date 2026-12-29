@@ -1539,17 +1539,12 @@ export async function buildTaskMcpConfig(
 }
 
 /**
- * Ensures cloud sandbox `mcp_config.json` exposes Playwright MCP (`browser`, attached over local CDP
- * to the visible Chrome on DISPLAY=:99) and `cua-driver mcp` (`computer`), without overriding explicit user entries.
+ * Ensures cloud sandbox `mcp_config.json` exposes `cua-driver mcp` (`computer`) for OS/visual
+ * fallback without overriding explicit user entries. Browser automation uses the fast native
+ * `agent-browser` Rust CDP CLI directly against Chrome on port 9222 (no `playwright-mcp` overhead).
  */
 export function withSandboxComputerMcp(config: TaskMcpConfig): TaskMcpConfig {
   const mcpServers = { ...config.mcpServers };
-  if (!('browser' in mcpServers)) {
-    mcpServers.browser = {
-      command: 'playwright-mcp',
-      args: ['--cdp-endpoint', 'http://127.0.0.1:9222'],
-    };
-  }
   if (!('computer' in mcpServers)) {
     mcpServers.computer = {
       command: 'cua-driver',

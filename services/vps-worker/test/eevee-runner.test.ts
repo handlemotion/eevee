@@ -30,6 +30,7 @@ import {
 } from '../src/eevee/snapshot-pruner.js';
 import {
   buildEeveeNativeTools,
+  connectEeveeMcpTools,
   detectJsOrBotWall,
   extractReadableHtmlText,
   isBlockedFetchHost,
@@ -1352,6 +1353,19 @@ test('http_fetch strips HTML, flags JS/bot walls, blocks metadata hosts, scrubs 
     const pdfRes = await execFetch({ url: 'https://cdn.example.com/file.pdf' }, {});
     assert.equal(pdfRes.ok, false);
     assert.match(String(pdfRes.error), /Non-text content-type/);
+
+    // 6. Lazy local MCP: coding tasks skip spawning cua-driver completely
+    const codingMcp = await connectEeveeMcpTools({
+      mcpServers: { computer: { command: 'definitely-missing-cua-driver-bin', args: ['mcp'] } },
+      cuaDriverBin: 'definitely-missing-cua-driver-bin',
+      baseEnv: { PATH: process.env.PATH },
+      secretGuard,
+      pool: null,
+      includeLocalComputerMcp: false,
+    });
+    assert.deepEqual(Object.keys(codingMcp.tools), []);
+    assert.deepEqual(codingMcp.warnings, []);
+    await codingMcp.closeAll();
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

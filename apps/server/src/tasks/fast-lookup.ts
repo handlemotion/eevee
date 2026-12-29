@@ -20,6 +20,8 @@ export interface ZeroVmLookupClassification {
   reason: string;
   preferredModel: typeof FAST_LOOKUP_SIMPLE_MODEL | typeof FAST_LOOKUP_RESEARCH_MODEL;
   complexity: 'simple' | 'research';
+  /** Explicit public http(s) URLs eligible for direct Worker-side fetch without waking a VM. */
+  directUrls?: string[];
 }
 
 const DISQUALIFYING_PATTERNS: Array<[string, RegExp]> = [
@@ -36,6 +38,127 @@ const LOOKUP_INTENT_PATTERN =
 
 const COMPLEX_LOOKUP_PATTERN =
   /\b(compare|comparison|difference between|vs\.?|versus|pros and cons|trade[- ]?offs?|deep|research|overview|summarize multiple|best \d+|top \d+|alternatives?)\b/i;
+
+const URL_READ_INTENT_PATTERN =
+  /\b(read|check|extract|summarize|summary|tldr|tl;dr|key points|pricing|tiers|docs?|documentation|article|post|page|what does|what is|explain|lee|resume|resumen|revisa)\b/i;
+
+const PRIVATE_OR_METADATA_HOST_RE =
+  /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|::1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|100\.100\.100\.200|fd00:ec2::254|metadata\.google\.internal|metadata\.goog)$/i;
+
+/** Extracts up to 2 explicit public http(s) URLs safe for direct Worker-side fetch. */
+export function extractPublicUrls(description: string): string[] {
+  const matches = description.match(/https?:\/\/[^\s<>"'`]+/gi) ?? [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[.,;:!?)}\]]+$/, '');
+    try {
+      const u = new URL(cleaned);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      if (!host || PRIVATE_OR_METADATA_HOST_RE.test(host) || host.endsWith('.local') || host.endsWith('.internal')) {
+        continue;
+      }
+      const norm = u.toString();
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        out.push(norm);
+        if (out.length >= 2) break;
+      }
+    } catch {
+      // ignore malformed URL
+    }
+  }
+  return out;
+}
+
+function stripHtmlForFastLookup(html: string): { title: string | null; text: string } {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  const title = titleMatch ? titleMatch[1]!.replace(/\s+/g, ' ').trim() || null : null;
+  const text = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|noscript|svg|template|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<\/?(?:p|div|section|article|main|header|footer|aside|nav|li|ul|ol|tr|td|th|table|blockquote|pre|h[1-6]|br|hr)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { title, text };
+}
+
+const DIRECT_BOT_WALL_RE =
+  /\b(?:just a moment\.\.\.|verify you are human|checking your browser|cf-turnstile|challenge-platform|attention required!\s*\|\s*cloudflare|access denied|datadome|perimeterx|please enable javascript)\b/i;
+
+const DIRECT_SPA_SHELL_RE = /id=["'](?:root|app|__next|__nuxt)["']|__NEXT_DATA__|window\.__INITIAL_STATE__/i;
+
+async function fetchPublicUrlDirectly(
+  url: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+): Promise<
+  | { ok: true; title: string; url: string; content: string }
+  | { ok: false; needsBrowser: boolean; reason: string }
+> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
+  timer.unref?.();
+  try {
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        'user-agent': 'Mozilla/5.0 (compatible; EeveeBot/1.0; +https://eevee.work)',
+        accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8',
+      },
+      signal: ctrl.signal,
+    });
+    const finalUrl = res.url || url;
+    try {
+      const finalHost = new URL(finalUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      if (PRIVATE_OR_METADATA_HOST_RE.test(finalHost)) {
+        return { ok: false, needsBrowser: false, reason: 'blocked_redirect_host' };
+      }
+    } catch {
+      // ignore
+    }
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    const isText =
+      !ct || ct.startsWith('text/') || ct.includes('json') || ct.includes('xml') || ct.includes('xhtml');
+    if (!isText) {
+      await res.body?.cancel().catch(() => {});
+      return { ok: false, needsBrowser: true, reason: `non_text:${ct}` };
+    }
+    const raw = (await res.text()).slice(0, 512_000);
+    if (ct.includes('json')) {
+      return { ok: res.ok, title: finalUrl, url: finalUrl, content: raw.slice(0, 12_000) } as
+        | { ok: true; title: string; url: string; content: string }
+        | { ok: false; needsBrowser: boolean; reason: string };
+    }
+    const { title, text } = stripHtmlForFastLookup(raw);
+    if (
+      ((res.status === 403 || res.status === 429 || res.status === 503) && DIRECT_BOT_WALL_RE.test(raw)) ||
+      DIRECT_BOT_WALL_RE.test(text.slice(0, 1_500)) ||
+      (raw.length > 4_000 && text.length < 180 && DIRECT_SPA_SHELL_RE.test(raw))
+    ) {
+      return { ok: false, needsBrowser: true, reason: 'url_needs_browser' };
+    }
+    if (!res.ok || text.length < 40) {
+      return { ok: false, needsBrowser: true, reason: `http_${res.status}` };
+    }
+    return { ok: true, title: title || finalUrl, url: finalUrl, content: text.slice(0, 12_000) };
+  } catch (err) {
+    return { ok: false, needsBrowser: true, reason: err instanceof Error ? err.message : String(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Conservatively decides whether a task can be answered directly from the Worker
@@ -61,6 +184,18 @@ export function classifyZeroVmLookup(input: {
     if (pattern.test(desc)) {
       return { eligible: false, reason, preferredModel: FAST_LOOKUP_SIMPLE_MODEL, complexity: 'simple' };
     }
+  }
+
+  const directUrls = extractPublicUrls(desc);
+  if (directUrls.length > 0 && (LOOKUP_INTENT_PATTERN.test(desc) || URL_READ_INTENT_PATTERN.test(desc))) {
+    const isComplex = COMPLEX_LOOKUP_PATTERN.test(desc) || directUrls.length > 1 || desc.length > 180;
+    return {
+      eligible: true,
+      reason: 'direct_url_read',
+      preferredModel: isComplex ? FAST_LOOKUP_RESEARCH_MODEL : FAST_LOOKUP_SIMPLE_MODEL,
+      complexity: isComplex ? 'research' : 'simple',
+      directUrls,
+    };
   }
 
   if (!LOOKUP_INTENT_PATTERN.test(desc)) {
@@ -90,7 +225,7 @@ export type ZeroVmLookupResult =
       complexity: 'simple' | 'research';
       latencyMs: number;
       usage: LlmUsageMetrics;
-      searchProvider: 'exa';
+      searchProvider: 'exa' | 'direct_http';
     }
   | {
       ok: false;
@@ -122,12 +257,74 @@ export async function runZeroVmLookup(input: {
     return { ok: false, fallbackReason: classification.reason, classification };
   }
 
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const startedAt = Date.now();
+  const openAiApiKey = input.openAiApiKey?.trim() || '';
+
+  // Direct Worker-side URL fetch fast path: skip Exa AND Fly VM for public page/doc/API reads.
+  if (classification.directUrls && classification.directUrls.length > 0) {
+    const fetched = await Promise.all(
+      classification.directUrls.map((u) => fetchPublicUrlDirectly(u, input.timeoutMs ?? 8_000, fetchImpl)),
+    );
+    const okPages = fetched.filter((r): r is { ok: true; title: string; url: string; content: string } => r.ok);
+    if (okPages.length === 0) {
+      const firstFail = fetched.find((r): r is { ok: false; needsBrowser: boolean; reason: string } => !r.ok);
+      return { ok: false, fallbackReason: firstFail?.reason || 'url_needs_browser', classification };
+    }
+
+    const sources: ZeroVmLookupSource[] = okPages.map((p) => ({ title: p.title, url: p.url }));
+    const combinedText = okPages
+      .map((p, i) => `Source ${i + 1}: ${p.title} (${p.url})\n${p.content.slice(0, 6_000)}`)
+      .join('\n\n---\n\n');
+
+    let usage = emptyLlmUsage();
+    let answer = okPages[0]!.content.slice(0, 1_500);
+
+    if (openAiApiKey) {
+      const synthesized = await runOpenAiLunaCompletion({
+        apiKey: openAiApiKey,
+        model: classification.preferredModel,
+        reasoningEffort: classification.complexity === 'research' ? 'low' : 'none',
+        maxOutputTokens: classification.complexity === 'research' ? 700 : 350,
+        timeoutMs: input.timeoutMs ?? 8_000,
+        feature: 'web_search',
+        ...(input.userId ? { userId: input.userId } : {}),
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        systemInstruction:
+          'You are answering a user request directly from the fetched public webpage text below. ' +
+          'Stick strictly to the provided text. If the page content is incomplete, JS-gated, or requires opening a real browser to answer, reply with exactly [NEEDS_BROWSER]. ' +
+          'Be concise and direct.',
+        prompt: `Request:\n${input.description.trim()}\n\nFetched content:\n${combinedText}`,
+        onUsage: (u) => {
+          usage = u;
+        },
+      });
+
+      if (synthesized?.includes('[NEEDS_BROWSER]')) {
+        return { ok: false, fallbackReason: 'model_requested_browser', classification };
+      }
+      if (synthesized && synthesized.trim()) {
+        answer = synthesized.trim();
+      }
+    }
+
+    return {
+      ok: true,
+      answer,
+      sources,
+      model: openAiApiKey ? classification.preferredModel : 'direct-http',
+      complexity: classification.complexity,
+      latencyMs: Math.max(0, Date.now() - startedAt),
+      usage,
+      searchProvider: 'direct_http',
+    };
+  }
+
   const exaApiKey = input.exaApiKey?.trim() || '';
   if (!exaApiKey) {
     return { ok: false, fallbackReason: 'exa_not_configured', classification };
   }
 
-  const startedAt = Date.now();
   const today = new Date().toISOString().slice(0, 10);
   const exaRes = await runExaAnswerSearch(exaApiKey, input.description.trim(), {
     systemPrompt:
@@ -161,7 +358,6 @@ export async function runZeroVmLookup(input: {
 
   let usage = emptyLlmUsage();
   let answer = rawSummary;
-  const openAiApiKey = input.openAiApiKey?.trim() || '';
 
   if (openAiApiKey) {
     const synthesized = await runOpenAiLunaCompletion({
