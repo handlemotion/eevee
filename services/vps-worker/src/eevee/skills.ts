@@ -19,8 +19,8 @@ export const BUILTIN_SKILLS: Record<BuiltinSkillName, BuiltinSkill> = {
     name: 'browser',
     summary: 'Fast Playwright CDP browsing, DOM refs, cookie dismissal, parallel lookups, and keeping Chrome on the outcome page.',
     body: [
-      '# Skill: Browser (Playwright CDP)',
-      '- Prefer `browser_*` (Playwright MCP over Chrome CDP on 127.0.0.1:9222) for ALL web work. Only fall back to `computer_*` (`cua-driver`) for OS dialogs, non-browser/canvas apps, or CAPTCHAs.',
+      '# Skill: Browser (Playwright CDP & agent-browser)',
+      '- Prefer `agent_browser` (fast Rust CDP CLI on port 9222, e.g. `snapshot -i` for compact interactive `@eN` refs, `open`, `click @e1`, `fill @e2 "..."`) or `browser_*` (Playwright MCP) for ALL web work. Only fall back to `computer_*` (`cua-driver`) for OS dialogs, non-browser/canvas apps, or CAPTCHAs.',
       '- `browser_navigate` and `browser_click` already return the updated accessibility snapshot—act directly on those `[ref=eN]` handles without calling an extra `browser_snapshot` unless the page changed asynchronously.',
       '- Dismiss cookie banners, locale popups, and newsletter modals early so they do not block clicks or final screenshots.',
       '- For multi-item comparisons or reading structured page data (prices, specs, direct product URLs), use a single `browser_evaluate` script or parallel tabs instead of slow serial clicking.',

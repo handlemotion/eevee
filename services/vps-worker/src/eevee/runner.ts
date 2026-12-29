@@ -28,6 +28,7 @@ import { createOpenAI, type OpenAIProvider } from '@ai-sdk/openai';
 import {
   generateText,
   stepCountIs,
+  streamText,
   type LanguageModel,
   type ModelMessage,
   type SystemModelMessage,
@@ -41,6 +42,7 @@ import {
   DoomLoopDetector,
   EpochContextCompactor,
   shouldEscalateStep,
+  shouldStartOnCheapModel,
   withOpenAiHistoryCacheBreakpoint,
 } from './compaction.js';
 import { EeveeSecretGuard } from './secrets.js';
@@ -81,6 +83,10 @@ export interface EeveeRunnerDeps {
   /** Skip spawning real MCP servers (useful in unit tests). */
   extraTools?: ToolSet;
   skipMcp?: boolean;
+  /** Enable/disable SSE streaming over the hosted proxy (default true when using proxy). */
+  streaming?: boolean;
+  /** Enable/disable OpenAI Programmatic Tool Calling ("Code Mode", default true on gpt-6.1-terra). */
+  enableProgrammaticToolCalling?: boolean;
 }
 
 const MAX_OUTPUT_CHARS = 120_000;
@@ -88,6 +94,7 @@ const TOOL_SEARCH_MIN_TOOLS = 16;
 const TOOL_CALL_CONCURRENCY = 6;
 const BUDGET_WARN_RATIO = 0.8;
 const BUDGET_WRAPUP_RATIO = 0.9;
+const LUNA_CASCADE_MAX_STEPS = 3;
 
 function isGoogleModel(modelId: string): boolean {
   return modelId.trim().toLowerCase().startsWith('gemini-');
@@ -102,10 +109,8 @@ function supportsOpenAiToolSearch(modelId: string): boolean {
   return lower.startsWith('gpt-') && !lower.includes('luna');
 }
 
-function loadPersistedState(statePath: string): EeveePersistedState | null {
-  if (!existsSync(statePath)) return null;
+function parsePersistedStateRaw(raw: string): EeveePersistedState | null {
   try {
-    const raw = readFileSync(statePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<EeveePersistedState>;
     if (parsed.version === 1 && Array.isArray(parsed.messages)) {
       return {
@@ -125,15 +130,65 @@ function loadPersistedState(statePath: string): EeveePersistedState | null {
       };
     }
   } catch {
-    // Corrupted state file; start fresh cleanly.
+    // Corrupted state; start fresh cleanly.
   }
   return null;
 }
 
-function savePersistedStateAtomic(statePath: string, state: EeveePersistedState): void {
+function loadPersistedState(statePath: string): EeveePersistedState | null {
+  if (!existsSync(statePath)) return null;
+  try {
+    return parsePersistedStateRaw(readFileSync(statePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function loadRemotePersistedState(
+  runtime: ClaimedCloudTask['taskRuntime'] | undefined,
+  fetchImpl: typeof fetch,
+): Promise<EeveePersistedState | null> {
+  if (!runtime?.serverUrl || !runtime?.token) return null;
+  const url = `${runtime.serverUrl.replace(/\/+$/, '')}/v1/task-runtime/${encodeURIComponent(runtime.taskId)}/state`;
+  try {
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${runtime.token}` },
+    });
+    if (!res.ok) return null;
+    return parsePersistedStateRaw(await res.text());
+  } catch {
+    return null;
+  }
+}
+
+async function syncRemotePersistedState(
+  runtime: ClaimedCloudTask['taskRuntime'] | undefined,
+  serializedState: string,
+  fetchImpl: typeof fetch,
+): Promise<void> {
+  if (!runtime?.serverUrl || !runtime?.token) return;
+  const url = `${runtime.serverUrl.replace(/\/+$/, '')}/v1/task-runtime/${encodeURIComponent(runtime.taskId)}/state`;
+  try {
+    await fetchImpl(url, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${runtime.token}`,
+        'content-type': 'application/json',
+      },
+      body: serializedState,
+    });
+  } catch {
+    // Best-effort remote mirror; local volume checkpoint is already durable.
+  }
+}
+
+function savePersistedStateAtomic(statePath: string, state: EeveePersistedState): string {
+  const serialized = JSON.stringify(state);
   const tmp = `${statePath}.tmp`;
-  writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
+  writeFileSync(tmp, serialized, { mode: 0o600 });
   renameSync(tmp, statePath);
+  return serialized;
 }
 
 function buildUserTurnMessage(
@@ -267,8 +322,20 @@ export async function runEeveeTask(
   mkdirSync(config.workspaceDir, { recursive: true });
   const statePath = join(sessionDir, 'eevee-state.json');
 
-  const priorState = loadPersistedState(statePath);
-  const isResume = Boolean(priorState && (claimed.resumeSessionId || claimed.eeveeResume));
+  let priorState = loadPersistedState(statePath);
+  const wantsResume = Boolean(claimed.resumeSessionId || claimed.eeveeResume);
+  if (!priorState && wantsResume && claimed.taskRuntime) {
+    // Cross-machine durability: if this Fly Machine is fresh or replaced, hydrate checkpoint from R2.
+    priorState = await loadRemotePersistedState(claimed.taskRuntime, fetchImpl);
+    if (priorState) {
+      try {
+        savePersistedStateAtomic(statePath, priorState);
+      } catch {
+        // Ignore local disk write error; in-memory priorState is still hydrated.
+      }
+    }
+  }
+  const isResume = Boolean(priorState && wantsResume);
   const sessionId = priorState?.sessionId ?? `eevee-${safeTaskKey}`;
 
   const defaultModelId = claimed.eeveeConfig?.defaultModel || claimed.task.model?.trim() || 'gpt-6.1-terra';
@@ -404,7 +471,7 @@ export async function runEeveeTask(
   };
 
   // Enable OpenAI server-side `tool_search` + `defer_loading: true` for secondary/MCP tools
-  // when running on an OpenAI model with a large tool catalog (>= 16 tools).
+  // and Programmatic Tool Calling ("Code Mode") for batch-safe tools on GPT-6.1 Terra.
   const openAiToolSearchProvider =
     proxyBundle.openaiProvider ??
     (supportsOpenAiToolSearch(defaultModelId) ? createOpenAI({ apiKey: 'eevee-tool-def' }) : null);
@@ -412,23 +479,41 @@ export async function runEeveeTask(
     Boolean(openAiToolSearchProvider) &&
     supportsOpenAiToolSearch(defaultModelId) &&
     Object.keys(mergedTools).length >= TOOL_SEARCH_MIN_TOOLS;
+  const enableProgrammatic =
+    deps.enableProgrammaticToolCalling !== false &&
+    Boolean(openAiToolSearchProvider) &&
+    supportsOpenAiToolSearch(defaultModelId);
 
   let allTools: ToolSet = mergedTools;
   let hasToolSearch = false;
-  if (enableOpenAiToolSearch && openAiToolSearchProvider) {
-    const deferred = applyOpenAiDeferredToolOptions(mergedTools, loadedSkills);
-    if (deferred.deferredCount > 0) {
-      allTools = {
-        ...deferred.tools,
-        tool_search: openAiToolSearchProvider.tools.toolSearch({ execution: 'server' }),
-      };
+  let hasProgrammatic = false;
+  if (openAiToolSearchProvider && (enableOpenAiToolSearch || enableProgrammatic)) {
+    const decorated = applyOpenAiDeferredToolOptions(mergedTools, loadedSkills, {
+      enableProgrammatic,
+    });
+    const nextTools: ToolSet = { ...(enableOpenAiToolSearch && decorated.deferredCount > 0 ? decorated.tools : mergedTools) };
+    if (enableOpenAiToolSearch && decorated.deferredCount > 0) {
+      nextTools.tool_search = openAiToolSearchProvider.tools.toolSearch({ execution: 'server' });
       hasToolSearch = true;
     }
+    if (enableProgrammatic && decorated.programmaticCount > 0) {
+      // Ensure eligible tools carry `allowedCallers` even if `tool_search` was below threshold.
+      if (!hasToolSearch) {
+        Object.assign(nextTools, decorated.tools);
+      }
+      nextTools.programmatic_tool_calling = openAiToolSearchProvider.tools.programmaticToolCalling() as unknown as ToolSet[string];
+      hasProgrammatic = true;
+    }
+    allTools = nextTools;
   }
 
   // Deterministic sorted tool order preserves OpenAI/Gemini KV prompt caches across steps & resumes.
   const allToolNames = Object.keys(allTools).sort();
-  const nonSearchToolNames = hasToolSearch ? allToolNames.filter((n) => n !== 'tool_search') : allToolNames;
+  const openAiOnlyToolNames = new Set(['tool_search', 'programmatic_tool_calling']);
+  const portableToolNames =
+    hasToolSearch || hasProgrammatic
+      ? allToolNames.filter((n) => !openAiOnlyToolNames.has(n))
+      : allToolNames;
 
   // 100% static system prompt stays byte-identical across tasks & resumes so OpenAI/Gemini KV caches never break.
   const systemPromptText = buildEeveeStaticSystemPrompt();
@@ -473,11 +558,43 @@ export async function runEeveeTask(
   let lastStepUsedComputerVision = false;
   let lastStepMentionedCaptcha = false;
   let lastLoopCheck = { stuck: false, count: 0 as number, repeatedCall: undefined as string | undefined };
+  let cheapCascadeActive = shouldStartOnCheapModel({
+    description: claimed.task.description,
+    initialSkills: [...loadedSkills],
+    isResume,
+    cheapModelAvailable: Boolean(cheapModel && cheapModelId),
+  });
   let lastEpochMessages: ModelMessage[] = [...initialMessages];
   let latestMessages: ModelMessage[] = [...initialMessages];
+  let latestSerializedState: string | null = null;
+  let remoteSyncInFlight: Promise<void> | null = null;
+
+  const scheduleRemoteStateSync = (serialized: string) => {
+    latestSerializedState = serialized;
+    if (!claimed.taskRuntime || remoteSyncInFlight) return;
+    const toSend = latestSerializedState;
+    latestSerializedState = null;
+    remoteSyncInFlight = syncRemotePersistedState(claimed.taskRuntime, toSend, fetchImpl).finally(() => {
+      remoteSyncInFlight = null;
+      if (latestSerializedState) {
+        scheduleRemoteStateSync(latestSerializedState);
+      }
+    });
+  };
+
+  const flushRemoteStateSync = async () => {
+    if (remoteSyncInFlight) await remoteSyncInFlight;
+    if (latestSerializedState && claimed.taskRuntime) {
+      const toSend = latestSerializedState;
+      latestSerializedState = null;
+      await syncRemotePersistedState(claimed.taskRuntime, toSend, fetchImpl);
+    }
+  };
+
+  const useStreaming = !deps.modelFactory && deps.streaming !== false;
 
   try {
-    const result = await generateText({
+    const sharedRunConfig = {
       model: defaultModel,
       instructions: systemMessage,
       messages: initialMessages,
@@ -489,11 +606,25 @@ export async function runEeveeTask(
         stepCountIs(maxSteps),
         () => pausedSignal !== null || abortCtrl.signal.aborted,
       ],
-      prepareStep: ({ stepNumber, messages }) => {
+      prepareStep: ({ stepNumber, messages }: { stepNumber: number; messages: ModelMessage[] }) => {
         const { messages: epochMessages, compactedThisStep } = epochCompactor.prepare(messages);
         lastEpochMessages = epochMessages;
         if (compactedThisStep) {
           appendStderr(`[eevee] step ${stepNumber + 1}: epoch compaction #${epochCompactor.compactions}`);
+        }
+
+        // Luna-first cascade: promote to `defaultModel` (e.g. gpt-6.1-terra) as soon as a lookup
+        // hits an error, loop, desktop vision, CAPTCHA, or exceeds 3 steps.
+        if (
+          cheapCascadeActive &&
+          (stepNumber >= LUNA_CASCADE_MAX_STEPS ||
+            consecutiveToolErrors > 0 ||
+            lastLoopCheck.stuck ||
+            lastStepUsedComputerVision ||
+            lastStepMentionedCaptcha)
+        ) {
+          cheapCascadeActive = false;
+          appendStderr(`[eevee] step ${stepNumber + 1}: promoting Luna cascade -> ${defaultModelId}`);
         }
 
         const esc = shouldEscalateStep({
@@ -505,14 +636,26 @@ export async function runEeveeTask(
           escalationAvailable: Boolean(escalationModel),
         });
         const useEscalation = Boolean(esc.escalate && escalationModel);
-        const stepModel = useEscalation ? escalationModel! : defaultModel;
-        const stepModelId = useEscalation && escalationModelId ? escalationModelId : defaultModelId;
+        const useCheapCascade = !useEscalation && cheapCascadeActive && Boolean(cheapModel && cheapModelId);
+        const stepModel = useEscalation
+          ? escalationModel!
+          : useCheapCascade
+            ? cheapModel!
+            : defaultModel;
+        const stepModelId = useEscalation && escalationModelId
+          ? escalationModelId
+          : useCheapCascade && cheapModelId
+            ? cheapModelId
+            : defaultModelId;
         if (useEscalation) {
           appendStderr(`[eevee] step ${stepNumber + 1}: escalating to ${stepModelId} (${esc.reason})`);
+        } else if (useCheapCascade && stepNumber === 0) {
+          appendStderr(`[eevee] step 1: starting on Luna cascade (${stepModelId})`);
         }
 
         const stepIsOpenAi = isOpenAiModel(stepModelId);
         const stepIsGoogle = isGoogleModel(stepModelId);
+        const stepSupportsOpenAiSpecialTools = supportsOpenAiToolSearch(stepModelId);
 
         let preparedMessages = stepIsOpenAi
           ? withOpenAiHistoryCacheBreakpoint(epochMessages)
@@ -560,6 +703,7 @@ export async function runEeveeTask(
             isFinalStep,
             consecutiveToolErrors,
             doomLoopCount: lastLoopCheck.count,
+            isCheapModel: useCheapCascade,
           });
           stepProviderOptions = {
             openai: {
@@ -585,21 +729,26 @@ export async function runEeveeTask(
         return {
           model: stepModel,
           messages: preparedMessages,
-          ...(hasToolSearch
-            ? { activeTools: stepIsOpenAi ? allToolNames : nonSearchToolNames }
+          ...(hasToolSearch || hasProgrammatic
+            ? { activeTools: stepSupportsOpenAiSpecialTools ? allToolNames : portableToolNames }
             : {}),
           ...(isFinalStep ? { toolChoice: 'none' as const } : {}),
           ...(stepProviderOptions ? { providerOptions: stepProviderOptions } : {}),
         };
       },
-      onStepFinish: (step) => {
+      onStepFinish: (step: {
+        usage?: { inputTokens?: number; outputTokens?: number; inputTokenDetails?: { cacheReadTokens?: number }; cachedInputTokens?: number };
+        text?: string;
+        toolCalls?: ReadonlyArray<{ toolName: string; input: unknown }>;
+        toolResults?: ReadonlyArray<{ output?: unknown }>;
+        response?: { messages?: unknown[] };
+      }) => {
         totalSteps += 1;
         const stepInput = step.usage?.inputTokens ?? 0;
         const stepOutput = step.usage?.outputTokens ?? 0;
         const stepCached =
-          (step.usage as { inputTokenDetails?: { cacheReadTokens?: number }; cachedInputTokens?: number } | undefined)
-            ?.inputTokenDetails?.cacheReadTokens ??
-          (step.usage as { cachedInputTokens?: number } | undefined)?.cachedInputTokens ??
+          step.usage?.inputTokenDetails?.cacheReadTokens ??
+          step.usage?.cachedInputTokens ??
           0;
         totalInputTokens += stepInput;
         totalCachedInputTokens += stepCached;
@@ -616,7 +765,7 @@ export async function runEeveeTask(
         const stepToolCallsForLoop: Array<{ toolName: string; input: unknown }> = [];
         for (const tc of step.toolCalls ?? []) {
           const rawName = tc.toolName;
-          if (rawName === 'tool_search') continue;
+          if (rawName === 'tool_search' || rawName === 'programmatic_tool_calling') continue;
           stepToolCallsForLoop.push({ toolName: rawName, input: tc.input });
           if (rawName.startsWith('computer_')) stepUsedComputer = true;
           assistantBlocks.push({
@@ -660,11 +809,9 @@ export async function runEeveeTask(
           lastEpochMessages = latestMessages;
         }
 
-        // Durable step checkpoint on persistent Fly volume.
-        // Persist the exact live epoch-compacted message prefix (without retroactive re-compaction)
-        // so resuming a paused task within OpenAI's 30m cache TTL hits ~90% KV cache immediately.
+        // Durable step checkpoint on persistent Fly volume + async R2 mirror for cross-machine durability.
         try {
-          savePersistedStateAtomic(statePath, {
+          const serialized = savePersistedStateAtomic(statePath, {
             version: 1,
             sessionId,
             messages: latestMessages,
@@ -679,16 +826,28 @@ export async function runEeveeTask(
             },
             updatedAt: Date.now(),
           });
+          scheduleRemoteStateSync(secretGuard.scrubText(serialized));
         } catch (err) {
           appendStderr(`[state] checkpoint write failed: ${err instanceof Error ? err.message : String(err)}`);
         }
 
         void flushProgress();
       },
-    });
+    };
 
+    let resultText = '';
+    if (useStreaming) {
+      const streamRes = streamText(sharedRunConfig as Parameters<typeof streamText>[0]);
+      await streamRes.consumeStream();
+      resultText = await streamRes.text;
+    } else {
+      const genRes = await generateText(sharedRunConfig as Parameters<typeof generateText>[0]);
+      resultText = genRes.text;
+    }
+
+    await flushRemoteStateSync();
     const paused = pausedSignal as EeveePauseSignal | null;
-    const finalText = secretGuard.scrubText(result.text?.trim() || (paused ? paused.message : ''));
+    const finalText = secretGuard.scrubText(resultText?.trim() || (paused ? paused.message : ''));
     appendJsonl({
       type: 'result',
       subtype: 'success',
@@ -731,6 +890,7 @@ export async function runEeveeTask(
         },
       });
     }
+    await flushRemoteStateSync().catch(() => {});
     await flushProgress();
     return {
       status: 'failed',

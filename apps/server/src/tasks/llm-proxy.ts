@@ -447,9 +447,10 @@ export async function handleTaskOpenAiProxy(
       { status: 403 },
     );
   }
-  if (parsedBody.stream === true) {
+  const isStreaming = parsedBody.stream === true;
+  if (isStreaming && cleanSubpath !== 'responses') {
     return Response.json(
-      { error: { type: 'invalid_request_error', message: 'Hosted task proxy uses non-streaming JSON steps for exact metering.' } },
+      { error: { type: 'invalid_request_error', message: 'Streaming is only supported on the Responses API proxy endpoint.' } },
       { status: 400 },
     );
   }
@@ -481,9 +482,77 @@ export async function handleTaskOpenAiProxy(
     headers: {
       authorization: `Bearer ${apiKey}`,
       'content-type': 'application/json',
+      ...(isStreaming ? { accept: 'text/event-stream' } : {}),
     },
     body: outboundBody,
   });
+
+  if (isStreaming && upstream.ok && upstream.body) {
+    const callId = request.headers.get('x-eevee-call-id')?.trim() || crypto.randomUUID();
+    const decoder = new TextDecoder();
+    let lineBuf = '';
+    let finalResponseObj: unknown = null;
+
+    const inspectLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      // Fast pre-check before JSON.parse so deltas stay zero-overhead.
+      if (!payload.includes('"usage"')) return;
+      try {
+        const evt = JSON.parse(payload) as { type?: string; response?: unknown; usage?: unknown };
+        if (evt.response && typeof evt.response === 'object') {
+          finalResponseObj = evt.response;
+        } else if (evt.usage) {
+          finalResponseObj = evt;
+        }
+      } catch {
+        // Ignore malformed SSE fragments
+      }
+    };
+
+    const meteringStream = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        controller.enqueue(chunk);
+        lineBuf += decoder.decode(chunk, { stream: true });
+        let nl = lineBuf.indexOf('\n');
+        while (nl >= 0) {
+          inspectLine(lineBuf.slice(0, nl));
+          lineBuf = lineBuf.slice(nl + 1);
+          nl = lineBuf.indexOf('\n');
+        }
+      },
+      async flush() {
+        lineBuf += decoder.decode();
+        if (lineBuf.trim()) inspectLine(lineBuf);
+        if (!finalResponseObj) return;
+        const usage = extractOpenAiTaskUsage(model, finalResponseObj);
+        const latencyMs = Date.now() - startedAt;
+        await recordTaskLlmMetering(env, auth, {
+          provider: 'openai',
+          model,
+          usage,
+          latencyMs,
+          callId,
+          baseSpentCredits: budget.spentCredits,
+          scheduleBackground: opts.scheduleBackground,
+        });
+      },
+    });
+
+    const spentUsdBefore = roundUsd(budget.spentCredits / EEVEE_PLAN.rates.taskCreditsPerUsd);
+    return new Response(upstream.body.pipeThrough(meteringStream), {
+      status: upstream.status,
+      headers: {
+        'content-type': upstream.headers.get('content-type') || 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        'x-eevee-task-spent-usd': String(spentUsdBefore),
+        'x-eevee-task-cap-usd': String(budget.maxUsd),
+      },
+    });
+  }
+
   const text = await upstream.text();
   const latencyMs = Date.now() - startedAt;
 
@@ -599,5 +668,70 @@ export async function handleTaskGoogleProxy(
       'x-eevee-task-spent-usd': String(spentUsd),
       'x-eevee-task-cap-usd': String(budget.maxUsd),
     },
+  });
+}
+
+const MAX_REMOTE_STATE_BYTES = 4 * 1024 * 1024;
+
+function taskStateR2Key(userId: string, taskId: string): string {
+  const safeUser = userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'user';
+  const safeTask = taskId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'task';
+  return `eevee-state/${safeUser}/${safeTask}.json`;
+}
+
+/**
+ * Mirrors a hosted task's scrubbed step checkpoint to Cloudflare R2 (`env.ARTIFACTS`)
+ * so tasks survive Fly Machine crashes, OOMs, or machine replacements and can resume
+ * cleanly on any fresh worker with an empty local volume.
+ */
+export async function handleTaskStatePut(
+  env: Env,
+  auth: VerifiedTaskToken,
+  request: Request,
+): Promise<Response> {
+  if (!env.ARTIFACTS) {
+    return new Response(null, { status: 204 });
+  }
+  const raw = await request.text();
+  const byteLen = new TextEncoder().encode(raw).byteLength;
+  if (byteLen === 0 || byteLen > MAX_REMOTE_STATE_BYTES) {
+    return Response.json(
+      { error: `State checkpoint must be between 1 byte and ${MAX_REMOTE_STATE_BYTES} bytes.` },
+      { status: 413 },
+    );
+  }
+  try {
+    const parsed = JSON.parse(raw) as { version?: number; messages?: unknown };
+    if (parsed?.version !== 1 || !Array.isArray(parsed.messages)) {
+      return Response.json({ error: 'Invalid Eevee persisted state payload.' }, { status: 400 });
+    }
+  } catch {
+    return Response.json({ error: 'Invalid JSON payload.' }, { status: 400 });
+  }
+  const key = taskStateR2Key(auth.userId, auth.taskId);
+  await env.ARTIFACTS.put(key, raw, {
+    httpMetadata: { contentType: 'application/json' },
+    customMetadata: { userId: auth.userId, taskId: auth.taskId },
+  });
+  return Response.json({ ok: true, key, bytes: byteLen });
+}
+
+/** Retrieves a hosted task's remote R2 checkpoint when local Fly volume state is absent. */
+export async function handleTaskStateGet(
+  env: Env,
+  auth: VerifiedTaskToken,
+): Promise<Response> {
+  if (!env.ARTIFACTS) {
+    return Response.json({ error: 'Remote state storage not configured.' }, { status: 404 });
+  }
+  const key = taskStateR2Key(auth.userId, auth.taskId);
+  const obj = await env.ARTIFACTS.get(key);
+  if (!obj) {
+    return Response.json({ error: 'State checkpoint not found.' }, { status: 404 });
+  }
+  const body = await obj.text();
+  return new Response(body, {
+    status: 200,
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
   });
 }
