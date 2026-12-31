@@ -23,7 +23,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createAnthropic } from '@ai-sdk/anthropic';
+import { anthropic, createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI, type OpenAIProvider } from '@ai-sdk/openai';
 import {
@@ -396,6 +396,7 @@ export async function runEeveeTask(
 
   const defaultModelId = claimed.eeveeConfig?.defaultModel || claimed.task.model?.trim() || 'gpt-6.1-terra';
   const cheapModelId = claimed.eeveeConfig?.cheapModel ?? null;
+  const advisorModelId = claimed.eeveeConfig?.advisorModel?.trim() || null;
   const extractModelId = claimed.eeveeConfig?.extractModel ?? cheapModelId;
   const escalationModelId = claimed.eeveeConfig?.escalationModel ?? null;
   const decisionProxyEnabled = Boolean(claimed.eeveeConfig?.decisionProxyEnabled && claimed.taskRuntime);
@@ -547,8 +548,9 @@ export async function runEeveeTask(
     ...(deps.extraTools ?? {}),
   };
 
-  // Enable OpenAI server-side `tool_search` + `defer_loading: true` for secondary/MCP tools
-  // and Programmatic Tool Calling ("Code Mode") for batch-safe tools on GPT-6.1 Terra.
+  // Enable provider-native `tool_search` + `defer_loading: true` for secondary/MCP tools:
+  // - OpenAI (`gpt-6.1-terra`): server-side `tool_search` + Programmatic Tool Calling ("Code Mode")
+  // - Anthropic (`claude-haiku-5-5`): `tool_search_tool_bm25_20251119` + `advisor_20260301` (`claude-sonnet-5-6`)
   const openAiToolSearchProvider =
     proxyBundle.openaiProvider ??
     (supportsOpenAiToolSearch(defaultModelId) ? createOpenAI({ apiKey: 'eevee-tool-def' }) : null);
@@ -560,37 +562,62 @@ export async function runEeveeTask(
     deps.enableProgrammaticToolCalling !== false &&
     Boolean(openAiToolSearchProvider) &&
     supportsOpenAiToolSearch(defaultModelId);
+  const hasAnthropicStepModel =
+    isAnthropicModel(defaultModelId) || (Boolean(cheapModelId) && isAnthropicModel(cheapModelId!));
+  const enableAnthropicToolSearch =
+    hasAnthropicStepModel && Object.keys(mergedTools).length >= TOOL_SEARCH_MIN_TOOLS;
+  const enableAnthropicAdvisor = Boolean(hasAnthropicStepModel && advisorModelId);
 
   let allTools: ToolSet = mergedTools;
-  let hasToolSearch = false;
+  let hasOpenAiToolSearch = false;
   let hasProgrammatic = false;
-  if (openAiToolSearchProvider && (enableOpenAiToolSearch || enableProgrammatic)) {
+  let hasAnthropicToolSearch = false;
+  let hasAnthropicAdvisor = false;
+  if (enableOpenAiToolSearch || enableProgrammatic || enableAnthropicToolSearch || enableAnthropicAdvisor) {
     const decorated = applyOpenAiDeferredToolOptions(mergedTools, loadedSkills, {
       enableProgrammatic,
+      enableOpenAiDefer: enableOpenAiToolSearch,
+      enableAnthropicDefer: enableAnthropicToolSearch,
     });
-    const nextTools: ToolSet = { ...(enableOpenAiToolSearch && decorated.deferredCount > 0 ? decorated.tools : mergedTools) };
-    if (enableOpenAiToolSearch && decorated.deferredCount > 0) {
+    const useDecorated =
+      (enableOpenAiToolSearch && decorated.deferredCount > 0) ||
+      (enableAnthropicToolSearch && decorated.deferredCount > 0) ||
+      (enableProgrammatic && decorated.programmaticCount > 0);
+    const nextTools: ToolSet = { ...(useDecorated ? decorated.tools : mergedTools) };
+    if (openAiToolSearchProvider && enableOpenAiToolSearch && decorated.deferredCount > 0) {
       nextTools.tool_search = openAiToolSearchProvider.tools.toolSearch({ execution: 'server' });
-      hasToolSearch = true;
+      hasOpenAiToolSearch = true;
     }
-    if (enableProgrammatic && decorated.programmaticCount > 0) {
-      // Ensure eligible tools carry `allowedCallers` even if `tool_search` was below threshold.
-      if (!hasToolSearch) {
-        Object.assign(nextTools, decorated.tools);
-      }
+    if (openAiToolSearchProvider && enableProgrammatic && decorated.programmaticCount > 0) {
       nextTools.programmatic_tool_calling = openAiToolSearchProvider.tools.programmaticToolCalling() as unknown as ToolSet[string];
       hasProgrammatic = true;
+    }
+    if (enableAnthropicToolSearch && decorated.deferredCount > 0) {
+      nextTools.anthropic_tool_search = anthropic.tools.toolSearchBm25_20251119() as unknown as ToolSet[string];
+      hasAnthropicToolSearch = true;
+    }
+    if (enableAnthropicAdvisor && advisorModelId) {
+      nextTools.advisor = anthropic.tools.advisor_20260301({
+        model: advisorModelId,
+        maxUses: 2,
+        maxTokens: 2048,
+      }) as unknown as ToolSet[string];
+      hasAnthropicAdvisor = true;
     }
     allTools = nextTools;
   }
 
-  // Deterministic sorted tool order preserves OpenAI/Gemini KV prompt caches across steps & resumes.
+  // Deterministic sorted tool order preserves OpenAI/Anthropic/Gemini KV prompt caches across steps & resumes.
   const allToolNames = Object.keys(allTools).sort();
   const openAiOnlyToolNames = new Set(['tool_search', 'programmatic_tool_calling']);
-  const portableToolNames =
-    hasToolSearch || hasProgrammatic
-      ? allToolNames.filter((n) => !openAiOnlyToolNames.has(n))
-      : allToolNames;
+  const anthropicOnlyToolNames = new Set(['anthropic_tool_search', 'advisor']);
+  const hasProviderSpecificTools =
+    hasOpenAiToolSearch || hasProgrammatic || hasAnthropicToolSearch || hasAnthropicAdvisor;
+  const openAiToolNames = allToolNames.filter((n) => !anthropicOnlyToolNames.has(n));
+  const anthropicToolNames = allToolNames.filter((n) => !openAiOnlyToolNames.has(n));
+  const portableToolNames = allToolNames.filter(
+    (n) => !openAiOnlyToolNames.has(n) && !anthropicOnlyToolNames.has(n),
+  );
 
   // 100% static system prompt stays byte-identical across tasks & resumes so OpenAI/Gemini KV caches never break.
   const systemPromptText = buildEeveeStaticSystemPrompt();
@@ -639,6 +666,9 @@ export async function runEeveeTask(
   let lastStepUsedComputerVision = false;
   let lastStepMentionedCaptcha = false;
   let lastDecisionRequestedPromotion = false;
+  let lastDecisionRequestedHigherEffort = false;
+  let lastDecisionSawBlockingWall = false;
+  let lastDecisionSolvedTask = false;
   let lastStepModelId = defaultModelId;
   let lastLoopCheck = { stuck: false, count: 0 as number, repeatedCall: undefined as string | undefined };
   const cheapModelIsAgentic = isAgenticCheapModel(cheapModelId);
@@ -648,6 +678,7 @@ export async function runEeveeTask(
     isResume,
     cheapModelAvailable: Boolean(cheapModel && cheapModelId),
     cheapModelId,
+    advisorEnabled: hasAnthropicAdvisor && Boolean(cheapModelId && isAnthropicModel(cheapModelId)),
     ...(taskRoute?.lane ? { taskRouteLane: taskRoute.lane } : {}),
   });
   let lastEpochMessages: ModelMessage[] = [...initialMessages];
@@ -759,21 +790,34 @@ export async function runEeveeTask(
             ? withAnthropicHistoryCacheBreakpoint(epochMessages)
             : epochMessages;
 
-        // Soft budget & step-limit wrap-up so the task finishes with a clean summary instead of hitting a wall.
+        // Soft budget, step-limit, and Decision 2 fast-exit wrap-up so the task finishes cleanly without wasted steps.
         const budgetRatio = latestCapUsd > 0 ? latestSpentUsd / latestCapUsd : 0;
         const isFinalStep =
-          stepNumber >= maxSteps - 1 || (stepNumber >= 2 && budgetRatio >= BUDGET_WRAPUP_RATIO);
+          lastDecisionSolvedTask ||
+          stepNumber >= maxSteps - 1 ||
+          (stepNumber >= 2 && budgetRatio >= BUDGET_WRAPUP_RATIO);
         const isNearLimit =
           !isFinalStep &&
           (stepNumber === maxSteps - 2 || (stepNumber >= 2 && budgetRatio >= BUDGET_WARN_RATIO));
 
         if (isFinalStep) {
+          lastDecisionSolvedTask = false;
           preparedMessages = [
             ...preparedMessages,
             {
               role: 'user',
               content:
                 '[System: Final step reached. Do NOT call any more tools. Synthesize your clear, concise final Markdown answer now from what you have already verified.]',
+            },
+          ];
+        } else if (lastDecisionSawBlockingWall) {
+          lastDecisionSawBlockingWall = false;
+          preparedMessages = [
+            ...preparedMessages,
+            {
+              role: 'user',
+              content:
+                '[System: A login wall, 2FA/OTP prompt, or bank 3DS approval modal is blocking progress. Do NOT keep clicking around it—immediately call request_input (for passwords/OTP), wait_bank (for 3DS bank approval), or task_pause if human action is required.]',
             },
           ];
         } else if (lastLoopCheck.stuck && lastLoopCheck.repeatedCall) {
@@ -802,6 +846,7 @@ export async function runEeveeTask(
             consecutiveToolErrors,
             doomLoopCount: lastLoopCheck.count,
             isCheapModel: useCheapCascade,
+            decisionRequestedHigherEffort: lastDecisionRequestedHigherEffort,
           });
           stepProviderOptions = {
             openai: {
@@ -819,12 +864,16 @@ export async function runEeveeTask(
             isFinalStep,
             consecutiveToolErrors,
             doomLoopCount: lastLoopCheck.count,
+            decisionRequestedHigherEffort: lastDecisionRequestedHigherEffort,
           });
           stepProviderOptions = {
             anthropic: {
               thinking: { type: 'adaptive' },
               effort,
               cacheControl: { type: 'ephemeral' },
+              contextManagement: {
+                edits: [{ type: 'clear_thinking_20251015', keep: { type: 'thinking_turns', value: 2 } }],
+              },
             },
           };
         } else if (stepIsGoogle) {
@@ -846,12 +895,18 @@ export async function runEeveeTask(
           };
         }
 
+        const stepActiveTools = hasProviderSpecificTools
+          ? stepSupportsOpenAiSpecialTools
+            ? openAiToolNames
+            : stepIsAnthropic
+              ? anthropicToolNames
+              : portableToolNames
+          : undefined;
+
         return {
           model: stepModel,
           messages: preparedMessages,
-          ...(hasToolSearch || hasProgrammatic
-            ? { activeTools: stepSupportsOpenAiSpecialTools ? allToolNames : portableToolNames }
-            : {}),
+          ...(stepActiveTools ? { activeTools: stepActiveTools } : {}),
           ...(isFinalStep ? { toolChoice: 'none' as const } : {}),
           ...(stepProviderOptions ? { providerOptions: stepProviderOptions } : {}),
         };
@@ -885,7 +940,14 @@ export async function runEeveeTask(
         const stepToolCallsForLoop: Array<{ toolName: string; input: unknown }> = [];
         for (const tc of step.toolCalls ?? []) {
           const rawName = tc.toolName;
-          if (rawName === 'tool_search' || rawName === 'programmatic_tool_calling') continue;
+          if (
+            rawName === 'tool_search' ||
+            rawName === 'programmatic_tool_calling' ||
+            rawName === 'anthropic_tool_search' ||
+            rawName === 'advisor'
+          ) {
+            continue;
+          }
           stepToolCallsForLoop.push({ toolName: rawName, input: tc.input });
           if (rawName.startsWith('computer_')) stepUsedComputer = true;
           assistantBlocks.push({
@@ -953,10 +1015,33 @@ export async function runEeveeTask(
           });
           if (verdict) {
             stepCaptchaHint = verdict.hasActiveCaptcha;
-            lastDecisionRequestedPromotion = verdict.needsStrongerModel || !verdict.makingProgress;
+            lastDecisionSawBlockingWall = verdict.hasBlockingWall;
+            lastDecisionSolvedTask = verdict.taskAlreadySolved && !stepHadError && !verdict.hasBlockingWall;
+            const prevHigherEffort = lastDecisionRequestedHigherEffort;
+            if (verdict.needsStrongerModel) {
+              lastDecisionRequestedPromotion = true;
+              lastDecisionRequestedHigherEffort = false;
+            } else if (!verdict.makingProgress) {
+              // On agentic cheap models (Haiku 5.5), try bumping effort on the hot $0.01/1M cache once
+              // before permanently switching providers and paying a cold cache write.
+              if (cheapCascadeActive && cheapModelIsAgentic && !prevHigherEffort) {
+                lastDecisionRequestedHigherEffort = true;
+                lastDecisionRequestedPromotion = false;
+                appendStderr(`[eevee] step ${totalSteps}: Decision 2 bumped ${lastStepModelId} effort -> high on warm cache`);
+              } else {
+                lastDecisionRequestedPromotion = true;
+              }
+            } else {
+              lastDecisionRequestedHigherEffort = verdict.needsHigherEffort;
+              lastDecisionRequestedPromotion = false;
+            }
             if (verdict.hasActiveCaptcha) {
               appendStderr(`[eevee] step ${totalSteps}: Decision 2 confirmed active CAPTCHA`);
-            } else if (verdict.needsStrongerModel && cheapCascadeActive) {
+            } else if (verdict.hasBlockingWall) {
+              appendStderr(`[eevee] step ${totalSteps}: Decision 2 detected login/2FA/3DS wall`);
+            } else if (lastDecisionSolvedTask) {
+              appendStderr(`[eevee] step ${totalSteps}: Decision 2 confirmed task solved — wrapping up`);
+            } else if (lastDecisionRequestedPromotion && cheapCascadeActive) {
               appendStderr(`[eevee] step ${totalSteps}: Decision 2 requested promotion to ${defaultModelId}`);
             }
           }

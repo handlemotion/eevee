@@ -41,6 +41,7 @@ export interface ClaimedCloudTask {
   eeveeConfig?: {
     defaultModel: string;
     cheapModel: string | null;
+    advisorModel?: string | null;
     extractModel?: string | null;
     escalationModel: string | null;
     decisionProxyEnabled?: boolean;

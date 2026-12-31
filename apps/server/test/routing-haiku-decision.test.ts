@@ -14,10 +14,11 @@ import {
   handleTaskAnthropicProxy,
   handleTaskDecisionProxy,
   handleTaskGoogleProxy,
+  HOSTED_TASK_ANTHROPIC_ADVISOR_MODEL,
   HOSTED_TASK_HAIKU_MODEL,
 } from '../src/tasks/llm-proxy.js';
 import { routeDelegatedTaskWithDecision, toHostedTaskRouteHint } from '../src/tasks/task-router.js';
-import { estimateLlmCostUsd } from '../src/telemetry/llm-usage.js';
+import { estimateLlmCostUsd, GEMINI_4_CACHE_WRITE_AT } from '../src/telemetry/llm-usage.js';
 
 function createMockBillingDb() {
   const usageRows: Array<{ idempotencyKey: string; model: string | null; credits: number }> = [];
@@ -432,4 +433,203 @@ test('reportTaskCompletionToChat uses multimodal gemini-decision-2 to filter bad
   assert.equal(posted.length, 1);
   assert.equal(posted[0]!.images?.length, 1);
   assert.equal((posted[0]!.images?.[0] as { id?: string })?.id, 'img-2');
+});
+
+test('reportTaskCompletionToChat lets multimodal Decision 2 override blind text-only SEND directives', async () => {
+  const posted: Array<{ text: string; images?: unknown[] }> = [];
+  const fakeDb = {
+    prepare() {
+      return {
+        bind() {
+          return {
+            async first() {
+              return null;
+            },
+            async all() {
+              return { results: [] };
+            },
+            async run() {
+              return { meta: { changes: 0 } };
+            },
+          };
+        },
+      };
+    },
+  } as unknown as D1Database;
+
+  const res = await reportTaskCompletionToChat({
+    env: { DB: fakeDb, GEMINI_API_KEY: 'gm-key', OPENAI_API_KEY: 'sk-openai' } as unknown as Env,
+    userId: 'user-1',
+    taskId: 'task-img-override',
+    status: 'completed',
+    description: 'Check seat map for 8pm',
+    result: 'Rows F5-F7 are free at $12 each.',
+    images: [
+      { id: 'img-blank', url: 'data:image/jpeg;base64,/9j/4AAQ', title: 'Screen capture 1' },
+      { id: 'img-seats', url: 'data:image/jpeg;base64,/9j/4AAQ', title: 'Screen capture 2' },
+    ],
+    fetchImpl: (async (url) => {
+      if (String(url).endsWith('/decisions')) {
+        return Response.json({
+          answers: { send_1: { noul: 0.04 }, send_2: { noul: 0.94 } },
+          usage: { total_input_tokens: 800 },
+        });
+      }
+      // Blind text-only gpt-6-luna mistakenly picked image 1 ("SEND: 1")
+      return Response.json({
+        output: [{ content: [{ type: 'output_text', text: 'SEND: 1\nf5 to f7 are open at $12 each' }] }],
+        usage: { input_tokens: 200, output_tokens: 18 },
+      });
+    }) as typeof fetch,
+    postMessageImpl: async (_env, _userId, text, opts) => {
+      posted.push({ text, images: opts?.images });
+      return { id: 'msg-2', role: 'assistant', text, createdAt: Date.now() } as unknown as Awaited<
+        ReturnType<typeof import('../src/tasks/notify.js').postEeveeChatMessage>
+      >;
+    },
+  });
+
+  assert.equal(res.posted, true);
+  assert.equal(posted[0]!.images?.length, 1);
+  assert.equal((posted[0]!.images?.[0] as { id?: string })?.id, 'img-seats');
+});
+
+test('OpenAI /v1/decisions fallback, Gemini 4 Jan 12 cache-write pricing, and Anthropic advisor metering work end-to-end', async () => {
+  // 1. Gemini 4 Jan 12, 2027 1.25x cache write pricing
+  const preTax = estimateLlmCostUsd(
+    'gemini-helium',
+    { inputTokens: 1_000_000, cacheWriteTokens: 1_000_000, outputTokens: 0 },
+    GEMINI_4_CACHE_WRITE_AT - 1_000,
+  );
+  const postTax = estimateLlmCostUsd(
+    'gemini-helium',
+    { inputTokens: 1_000_000, cacheWriteTokens: 1_000_000, outputTokens: 0 },
+    GEMINI_4_CACHE_WRITE_AT + 1_000,
+  );
+  assert.equal(preTax, 1.5);
+  assert.equal(postTax, 1.875);
+
+  // 2. OpenAI /v1/decisions fallback when Gemini key is missing or Gemini returns 503
+  let seenOpenAiBody: Record<string, unknown> = {};
+  const routed = await routeChatTurnWithDecision({
+    openaiApiKey: 'sk-openai',
+    openai: true,
+    fallbackThinkingLevel: 'low',
+    messages: [{ role: 'user', text: 'check live cinema seat map for Dune tonight' }],
+    fetchImpl: (async (url, init) => {
+      assert.equal(String(url), 'https://api.openai.com/v1/decisions');
+      seenOpenAiBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return Response.json({
+        model: 'gpt-6-luna',
+        answers: [
+          { type: 'choice', name: 'tier', choice: 'standard', confidence: 0.91, probabilities: [{ value: 'standard', probability: 0.91 }] },
+          { type: 'predicate', name: 'needs_care', probability: 0.8 },
+          { type: 'predicate', name: 'needs_deep_thinking', probability: 0.1 },
+          { type: 'predicate', name: 'likely_needs_cloud_vm', probability: 0.93 },
+        ],
+        usage: { input_tokens: 2_000, input_tokens_details: { cached_tokens: 1_500 } },
+      });
+    }) as typeof fetch,
+  });
+  assert.equal(seenOpenAiBody.model, 'gpt-6-luna');
+  assert.equal(routed.source, 'decision_model');
+  assert.equal(routed.likelyNeedsCloudVm, true);
+
+  // 3. Anthropic proxy allowlists advisor_20260301 models & meters per-iteration advisor costs accurately
+  const cfg = buildHostedTaskModelConfig({
+    OPENAI_API_KEY: 'sk-openai',
+    ANTHROPIC_API_KEY: 'sk-ant',
+  } as unknown as Env);
+  assert.equal(cfg.advisorModel, HOSTED_TASK_ANTHROPIC_ADVISOR_MODEL);
+  assert.equal(cfg.decisionProxyEnabled, true);
+
+  const db = createMockBillingDb();
+  const env = { DB: db, ANTHROPIC_API_KEY: 'sk-ant', OPENAI_API_KEY: 'sk-openai' } as unknown as Env;
+  const auth = { userId: 'user-1', taskId: 'task-adv-1' };
+
+  const blockedAdvisor = await handleTaskAnthropicProxy(
+    env,
+    auth,
+    'messages',
+    new Request('https://eevee.work/v1/task-runtime/task-adv-1/llm/anthropic/messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        model: 'claude-haiku-5-5',
+        tools: [{ type: 'advisor_20260301', name: 'advisor', model: 'claude-fable-5-2' }],
+        messages: [],
+      }),
+    }),
+  );
+  assert.equal(blockedAdvisor.status, 403);
+
+  const advisorUsage = extractAnthropicTaskUsage('claude-haiku-5-5', {
+    usage: {
+      iterations: [
+        { type: 'message', model: 'claude-haiku-5-5', input_tokens: 1_000, cache_read_input_tokens: 10_000, cache_creation_input_tokens: 0, output_tokens: 200 },
+        { type: 'advisor_message', model: 'claude-sonnet-5-6', input_tokens: 10_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 500 },
+      ],
+    },
+  });
+  // Haiku: $0.0001 + $0.0001 + $0.0001 = $0.0003; Sonnet advisor: $0.02 + $0.005 = $0.025 -> total $0.0253
+  assert.equal(advisorUsage.estimatedCostUsd, 0.0253);
+
+  // 4. Decision proxy falls back to OpenAI /v1/decisions when Gemini key is absent
+  const decFallback = await handleTaskDecisionProxy(
+    env,
+    auth,
+    new Request('https://eevee.work/v1/task-runtime/task-adv-1/llm/decisions', {
+      method: 'POST',
+      body: JSON.stringify({
+        input: 'Check progress',
+        questions: { making_progress: { type: 'noul', instructions: 'Progress?' } },
+      }),
+    }),
+    {
+      fetchImpl: (async (url) => {
+        assert.equal(String(url), 'https://api.openai.com/v1/decisions');
+        return Response.json({
+          model: 'gpt-6-luna',
+          answers: [{ type: 'predicate', name: 'making_progress', probability: 0.91 }],
+          usage: { input_tokens: 500 },
+        });
+      }) as typeof fetch,
+    },
+  );
+  assert.equal(decFallback.status, 200);
+  const decJson = (await decFallback.json()) as { answers: { making_progress: { noul: number } } };
+  assert.equal(decJson.answers.making_progress.noul, 0.91);
+});
+
+test('runZeroVmLookup overrides soft regexes with confident Decision 2 and verifies direct URLs via Decision 2', async () => {
+  const urls: string[] = [];
+  const res = await runZeroVmLookup({
+    description: 'Explain Docker exit code 137 in https://docs.example.com/exit-codes',
+    geminiApiKey: 'gm-key',
+    openAiApiKey: 'sk-openai',
+    decisionRoute: { eligible: true, complexity: 'simple', vmProb: 0.05 },
+    fetchImpl: (async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      urls.push(url);
+      if (url === 'https://docs.example.com/exit-codes') {
+        return new Response('<html><head><title>Exit Codes</title></head><body><p>Exit code 137 means SIGKILL due to OOM.</p></body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      if (url.endsWith('/decisions')) {
+        return Response.json({
+          answers: { answers_question: { noul: 0.97 }, needs_live_browser: { noul: 0.02 } },
+          usage: { total_input_tokens: 240 },
+        });
+      }
+      throw new Error(`Unexpected call to ${url}`);
+    }) as typeof fetch,
+  });
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.searchProvider, 'direct_http');
+    assert.equal(res.model, 'gemini-decision-2');
+    assert.match(res.answer, /SIGKILL/);
+  }
+  assert.equal(urls.some((u) => u.includes('api.openai.com')), false);
 });

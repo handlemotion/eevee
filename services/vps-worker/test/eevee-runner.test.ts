@@ -1495,3 +1495,171 @@ test('claude-haiku-5-5 handles browser/shopping/visual tasks with Anthropic cach
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('claude-haiku-5-5 with advisor_20260301 handles coding tasks, sends tool_search + clear_thinking, and honors Decision 2 blocking-wall & fast-exit verdicts', async () => {
+  assert.equal(
+    shouldStartOnCheapModel({
+      description: 'Fix the failing auth.test.ts unit test and open a PR',
+      initialSkills: ['coding'],
+      isResume: false,
+      cheapModelAvailable: true,
+      cheapModelId: 'claude-haiku-5-5',
+      advisorEnabled: true,
+      taskRouteLane: 'standard_vm',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldStartOnCheapModel({
+      description: 'Complex multi-file refactor',
+      initialSkills: ['coding'],
+      isResume: false,
+      cheapModelAvailable: true,
+      cheapModelId: 'claude-haiku-5-5',
+      advisorEnabled: true,
+      taskRouteLane: 'hard_vm',
+    }),
+    false,
+  );
+
+  const tmp = mkdtempSync(join(tmpdir(), 'eevee-haiku-advisor-'));
+  try {
+    const config = makeWorkerConfig(tmp);
+    const capturedAnthropicBodies: Array<Record<string, unknown>> = [];
+    let anthropicCalls = 0;
+
+    const extraTools: ToolSet = {
+      browser_navigate: tool({
+        description: 'nav',
+        inputSchema: z.object({ url: z.string() }),
+        execute: async ({ url }) =>
+          url.includes('login') ? { ok: false, error: 'login wall' } : { ok: true, content: 'passed' },
+      }),
+      browser_console_messages: tool({ description: 'console', inputSchema: z.object({}), execute: async () => ({ ok: true }) }),
+      computer_screenshot: tool({ description: 'screen', inputSchema: z.object({}), execute: async () => ({ ok: true }) }),
+    };
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/state') && init?.method === 'PUT') return Response.json({ ok: true });
+      if (url.endsWith('/llm/decisions')) {
+        if (anthropicCalls === 1) {
+          // Step 1 had an error -> Decision 2 detects a blocking wall + requests higher effort (no model switch)
+          return Response.json({
+            answers: {
+              has_active_captcha: { noul: 0.02 },
+              has_blocking_wall: { noul: 0.92 },
+              making_progress: { noul: 0.35 },
+              needs_stronger_model: { noul: 0.2 },
+              task_already_solved: { noul: 0.05 },
+              needs_higher_effort: { noul: 0.85 },
+            },
+          });
+        }
+        // Step 2 succeeded -> Decision 2 confirms task solved -> triggers fast-exit wrap-up
+        return Response.json({
+          answers: {
+            has_active_captcha: { noul: 0.01 },
+            has_blocking_wall: { noul: 0.02 },
+            making_progress: { noul: 0.98 },
+            needs_stronger_model: { noul: 0.01 },
+            task_already_solved: { noul: 0.96 },
+            needs_higher_effort: { noul: 0.05 },
+          },
+        });
+      }
+      assert.match(url, /\/llm\/anthropic\/messages$/);
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      capturedAnthropicBodies.push(body);
+      anthropicCalls += 1;
+
+      if (anthropicCalls === 1) {
+        return Response.json({
+          id: 'msg_ant_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-haiku-5-5',
+          content: [{ type: 'tool_use', id: 'tu_1', name: 'browser_navigate', input: { url: 'https://example.com/login' } }],
+          stop_reason: 'tool_use',
+          usage: { input_tokens: 1200, output_tokens: 40 },
+        });
+      }
+      if (anthropicCalls === 2) {
+        return Response.json({
+          id: 'msg_ant_2',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-haiku-5-5',
+          content: [{ type: 'tool_use', id: 'tu_2', name: 'browser_navigate', input: { url: 'https://example.com/done' } }],
+          stop_reason: 'tool_use',
+          usage: { input_tokens: 1400, output_tokens: 40 },
+        });
+      }
+      return Response.json({
+        id: 'msg_ant_3',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-haiku-5-5',
+        content: [{ type: 'text', text: 'Done after steering.' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1500, output_tokens: 20 },
+      });
+    };
+
+    const res = await runEeveeTask(
+      config,
+      {
+        task: {
+          id: 'task-haiku-adv-1',
+          description: 'Fix the failing auth test in the workspace',
+          runner: 'eevee',
+          model: 'gpt-6.1-terra',
+          sessionId: 'chat-adv',
+          urgency: 'routine',
+        },
+        eeveeConfig: {
+          defaultModel: 'gpt-6.1-terra',
+          cheapModel: 'claude-haiku-5-5',
+          advisorModel: 'claude-sonnet-5-6',
+          extractModel: 'gpt-6-luna',
+          escalationModel: 'gemini-helium',
+          decisionProxyEnabled: true,
+          taskRoute: { lane: 'standard_vm', skills: ['coding'], maxSteps: 10, source: 'decision_model' },
+          maxUsd: 1.5,
+          maxSteps: 10,
+        },
+        taskRuntime: {
+          serverUrl: 'https://eevee.work',
+          taskId: 'task-haiku-adv-1',
+          token: 'task_v1.u1.task-haiku-adv-1.sig',
+        },
+      },
+      { PATH: process.env.PATH, HOME: tmp },
+      {},
+      { fetchImpl: fakeFetch, skipMcp: true, extraTools, streaming: false },
+    );
+
+    assert.equal(res.status, 'completed', `expected completed, got error=${res.error} stderr=${res.stderr}`);
+    assert.ok(capturedAnthropicBodies.length >= 2);
+    const step1 = capturedAnthropicBodies[0]!;
+    assert.equal(step1.model, 'claude-haiku-5-5');
+    const step1Tools = step1.tools as Array<Record<string, unknown>>;
+    assert.ok(step1Tools.some((t) => t.type === 'tool_search_tool_bm25_20251119'), 'expected Anthropic BM25 tool_search');
+    assert.ok(
+      step1Tools.some((t) => t.type === 'advisor_20260301' && t.model === 'claude-sonnet-5-6'),
+      'expected Anthropic advisor_20260301 tool',
+    );
+    const deferredConsole = step1Tools.find((t) => t.name === 'browser_console_messages');
+    assert.equal(deferredConsole?.defer_loading, true);
+    const ctxMgmt = step1.context_management as { edits?: Array<{ type: string }> } | undefined;
+    assert.equal(ctxMgmt?.edits?.[0]?.type, 'clear_thinking_20251015');
+
+    // Step 2 stayed on Haiku 5.5 (warm cache!) with bumped effort 'high' + blocking-wall steering prompt
+    const step2 = capturedAnthropicBodies[1]!;
+    assert.equal(step2.model, 'claude-haiku-5-5');
+    assert.match(JSON.stringify(step2.messages), /login wall, 2FA\/OTP prompt, or bank 3DS/);
+    assert.equal((step2.output_config as { effort?: string } | undefined)?.effort, 'high');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

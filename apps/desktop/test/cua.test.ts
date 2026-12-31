@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   CuaDesktopAgent,
+  DEFAULT_CUA_AGENT_MODEL,
+  ESCALATION_CUA_AGENT_MODEL,
   pruneOlderScreenshots,
   type CuaAgentTurnProvider,
   type GeminiContent,
@@ -293,4 +295,54 @@ test('ComputerTaskRunner polls, executes via CuaDesktopAgent, and reports comple
   const idle = await runner.pollOnce();
   assert.equal(idle, false);
   runner.dispose();
+});
+
+test('CuaDesktopAgent defaults to gemini-3.5-flash-lite with low thinking and escalates to gemini-helium after 2 consecutive tool errors', async () => {
+  assert.equal(DEFAULT_CUA_AGENT_MODEL, 'gemini-3.5-flash-lite');
+  const seenModels: string[] = [];
+  const seenLevels: Array<string | undefined> = [];
+  let stepIdx = 0;
+
+  const mockSession: CuaMcpSessionLike = {
+    async connect() {},
+    getTools() {
+      return {
+        tools: [{ name: 'click' }],
+        declarations: [{ name: 'click', description: 'Click', parameters: { type: 'object', properties: {} } }],
+      };
+    },
+    async callTool() {
+      return { isError: true, text: 'element not found', images: [] };
+    },
+    async close() {},
+  };
+
+  const agent = new CuaDesktopAgent({
+    provider: {
+      async generateTurn(req) {
+        seenModels.push(req.model);
+        const tc = (req.generationConfig as { thinkingConfig?: { thinkingLevel?: string } } | undefined)?.thinkingConfig;
+        seenLevels.push(tc?.thinkingLevel);
+        stepIdx += 1;
+        if (stepIdx <= 2) {
+          return {
+            candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'click', args: {} } }] } }],
+          };
+        }
+        return {
+          candidates: [{ content: { role: 'model', parts: [{ text: 'Recovered on escalation.' }] } }],
+        };
+      },
+    },
+    createSession: () => mockSession,
+  });
+
+  const res = await agent.run({ task: 'Click Submit button' });
+  assert.equal(res.ok, true);
+  assert.deepEqual(seenModels, [
+    DEFAULT_CUA_AGENT_MODEL,
+    DEFAULT_CUA_AGENT_MODEL,
+    ESCALATION_CUA_AGENT_MODEL,
+  ]);
+  assert.deepEqual(seenLevels, ['low', 'low', 'medium']);
 });

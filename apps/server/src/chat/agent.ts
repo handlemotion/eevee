@@ -118,6 +118,7 @@ import { artifactChatFile, listTaskArtifacts, saveTaskReport } from '../tasks/ar
 import { postEeveeChatMessage } from '../tasks/notify.js';
 import { resolveOpenAiApiKey } from '../live/interactions.js';
 import { searchUserTasks } from '../tasks/search.js';
+import { prewarmExistingFlyMachine } from '../tasks/cloud-worker.js';
 import { runZeroVmLookup } from '../tasks/fast-lookup.js';
 import {
   routeDelegatedTaskWithDecision,
@@ -419,6 +420,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const routeDecision = (input.enableDecisionRouting ?? input.fetchImpl === undefined)
     ? await routeChatTurnWithDecision({
         ...(apiKey ? { apiKey } : {}),
+        ...(openaiApiKey ? { openaiApiKey } : {}),
         openai: Boolean(openaiApiKey),
         anthropic: Boolean(anthropicApiKey),
         userId,
@@ -433,7 +435,15 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         model: resolved.model,
         thinkingLevel: fallbackThinkingLevel,
         source: 'heuristic_fallback' as const,
+        fastLane: undefined,
+        likelyNeedsCloudVm: false,
       };
+
+  // Speculatively pre-wake the user's already-provisioned Fly Machine while the chat model thinks
+  // when Decision 2 predicts a cloud VM task, hiding 1–3s of wake latency at $0 extra LLM cost.
+  if (routeDecision.likelyNeedsCloudVm && !input.fetchImpl && input.waitUntil) {
+    input.waitUntil(prewarmExistingFlyMachine(env, userId).catch(() => false));
+  }
 
   const canRunPureChatFastLane =
     !input.chatgptAccessToken &&
@@ -1537,33 +1547,16 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           : undefined;
 
         let taskRouteDecision: DelegatedTaskRouteDecision | null = null;
-        if (!delegationRedirectedOnce) {
-          const guard = evaluateInlineDelegationRedirect({
-            task: description,
-            target: rawTarget,
-            inputNames,
-            availableToolNames,
-          });
-          if (guard.shouldRedirectInline) {
-            delegationRedirectedOnce = true;
-            return {
-              ok: false,
-              redirected: true,
-              suggestedTools: guard.suggestedTools,
-              hint: guard.hint,
-            };
-          }
-        }
-
-        // Single-pass `gemini-decision-2` pre-router ($0.10/1M input, $0 output, ~123ms):
+        // Single-pass Decision 2 pre-router ($0.10/1M input, $0 output, ~123ms, OpenAI `/v1/decisions` fallback):
         // evaluates inline redirect, zero-VM eligibility, multilingual skills, and VM lane together.
         if (
-          apiKey &&
+          (apiKey || openaiApiKey) &&
           rawTarget !== 'computer' &&
           (input.enableDecisionRouting ?? input.fetchImpl === undefined)
         ) {
           taskRouteDecision = await routeDelegatedTaskWithDecision({
-            apiKey,
+            ...(apiKey ? { apiKey } : {}),
+            ...(openaiApiKey ? { openaiApiKey } : {}),
             description,
             availableToolNames,
             target: rawTarget,
@@ -1583,6 +1576,25 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           }
         }
 
+        // Fall back to deterministic regex redirect only when Decision routing was disabled/unavailable.
+        if (!delegationRedirectedOnce && !taskRouteDecision) {
+          const guard = evaluateInlineDelegationRedirect({
+            task: description,
+            target: rawTarget,
+            inputNames,
+            availableToolNames,
+          });
+          if (guard.shouldRedirectInline) {
+            delegationRedirectedOnce = true;
+            return {
+              ok: false,
+              redirected: true,
+              suggestedTools: guard.suggestedTools,
+              hint: guard.hint,
+            };
+          }
+        }
+
         // Zero-VM fast path: pure read-only web/info lookups & direct public URL reads run directly
         // on the Worker (~1-2s) without waking a Fly Machine. Anything needing Chrome, login,
         // screenshots, files, or returning uncertain falls through cleanly to the VM.
@@ -1591,7 +1603,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           (!inputNames || inputNames.length === 0) &&
           (env.EXA_API_KEY?.trim() || /https?:\/\//i.test(description))
         ) {
-          const fastOpenAiKey = await resolveOpenAiApiKey(env, userId).catch(() => undefined);
+          const fastOpenAiKey = openaiApiKey ?? (await resolveOpenAiApiKey(env, userId).catch(() => undefined));
           const fastRes = await runZeroVmLookup({
             description,
             target: rawTarget,
@@ -1604,6 +1616,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
                   decisionRoute: {
                     eligible: taskRouteDecision.zeroVmEligible,
                     complexity: taskRouteDecision.zeroVmComplexity,
+                    vmProb: taskRouteDecision.vmProb,
                   },
                 }
               : {}),
@@ -2056,6 +2069,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           Boolean(prefetchedLookupContext) ||
           (await isLightReplyGood({
             apiKey,
+            ...(openaiApiKey ? { openaiApiKey } : {}),
             userId,
             messages: input.messages,
             reply: light.reply,

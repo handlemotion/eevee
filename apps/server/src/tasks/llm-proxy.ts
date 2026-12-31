@@ -31,10 +31,12 @@ import {
 } from '../telemetry/llm-usage.js';
 import type { VerifiedTaskToken } from './runtime-auth.js';
 import { recordTaskLlmCallStats } from './economics.js';
+import { runOpenAiDecision, type DecisionInputPart, type DecisionQuestionSpec } from '../proactive/decision-model.js';
 
 export const HOSTED_TASK_DEFAULT_MODEL = 'gpt-6.1-terra';
 export const HOSTED_TASK_CHEAP_MODEL = 'gpt-6-luna';
 export const HOSTED_TASK_HAIKU_MODEL = 'claude-haiku-5-5';
+export const HOSTED_TASK_ANTHROPIC_ADVISOR_MODEL = 'claude-sonnet-5-6';
 export const HOSTED_TASK_ESCALATION_MODEL = 'gemini-helium';
 export const HOSTED_TASK_DECISION_MODEL = 'gemini-decision-2';
 
@@ -45,6 +47,11 @@ export const ALLOWED_HOSTED_TASK_OPENAI_MODELS: ReadonlySet<string> = new Set([
 
 export const ALLOWED_HOSTED_TASK_ANTHROPIC_MODELS: ReadonlySet<string> = new Set([
   'claude-haiku-5-5',
+]);
+
+export const ALLOWED_HOSTED_TASK_ANTHROPIC_ADVISOR_MODELS: ReadonlySet<string> = new Set([
+  'claude-sonnet-5-6',
+  'claude-opus-5-6',
 ]);
 
 export const ALLOWED_HOSTED_TASK_GOOGLE_MODELS: ReadonlySet<string> = new Set([
@@ -99,10 +106,12 @@ export interface HostedTaskRouteHint {
 export interface HostedTaskModelConfig {
   defaultModel: string;
   cheapModel: string | null;
+  /** Optional server-side Anthropic advisor model (`advisor_20260301`) paired with `claude-haiku-5-5`. */
+  advisorModel?: string | null;
   /** Dedicated ultra-fast zero-reasoning extraction model (`gpt-6-luna` when available, else `cheapModel`). */
   extractModel?: string | null;
   escalationModel: string | null;
-  /** Enables VM calls to `/v1/task-runtime/:taskId/llm/decisions` (`gemini-decision-2`). */
+  /** Enables VM calls to `/v1/task-runtime/:taskId/llm/decisions` (`gemini-decision-2` + OpenAI fallback). */
   decisionProxyEnabled?: boolean;
   /** Optional pre-computed task routing hint from server-side `gemini-decision-2`. */
   taskRoute?: HostedTaskRouteHint;
@@ -118,8 +127,8 @@ export function buildHostedTaskModelConfig(
   const hasOpenAi = Boolean(env.OPENAI_API_KEY?.trim());
   const hasAnthropic = Boolean(env.ANTHROPIC_API_KEY?.trim());
   const hasGemini = Boolean(env.GEMINI_API_KEY?.trim());
-  // Prefer Claude Haiku 5.5 ($0.10/$0.50, 72.4% OSWorld 2.1) for agentic browser/everyday VM tasks,
-  // falling back to GPT-6 Luna ($0.10/$0.50) or Gemini 3.5 Flash-Lite ($0.30/$2.50, 74% OSWorld-Verified).
+  // Prefer Claude Haiku 5.5 ($0.10/$0.50, 72.4% OSWorld 2.1, 64.8% SWE-bench Pro) with server-side
+  // Sonnet 5.6 advisor (`advisor_20260301`), falling back to GPT-6 Luna or Gemini 3.5 Flash-Lite.
   const cheapModel = hasAnthropic
     ? HOSTED_TASK_HAIKU_MODEL
     : hasOpenAi
@@ -127,6 +136,7 @@ export function buildHostedTaskModelConfig(
       : hasGemini
         ? 'gemini-3.5-flash-lite'
         : null;
+  const advisorModel = hasAnthropic ? HOSTED_TASK_ANTHROPIC_ADVISOR_MODEL : null;
   const extractModel = hasOpenAi ? HOSTED_TASK_CHEAP_MODEL : cheapModel;
   const defaultModel = resolveHostedTaskDefaultModel(env, accountModel);
   const escalationModel = hasGemini
@@ -143,9 +153,10 @@ export function buildHostedTaskModelConfig(
   return {
     defaultModel,
     cheapModel,
+    ...(advisorModel ? { advisorModel } : {}),
     extractModel,
     escalationModel,
-    ...(hasGemini ? { decisionProxyEnabled: true } : {}),
+    ...(hasGemini || hasOpenAi ? { decisionProxyEnabled: true } : {}),
     ...(taskRoute ? { taskRoute } : {}),
     maxUsd: resolveHostedTaskMaxUsd(env),
     maxSteps,
@@ -212,6 +223,8 @@ export function extractOpenAiTaskUsage(model: string, payload: unknown): LlmUsag
  * Extracts exact token usage and cost from Anthropic Messages API payloads.
  * Note: Anthropic reports `input_tokens` as uncached input ONLY, while cache reads and writes
  * are reported separately in `cache_read_input_tokens` and `cache_creation_input_tokens`.
+ * When `usage.iterations` is present (e.g. `advisor_20260301` sub-inferences), each iteration
+ * is billed at its own model's rate so advisor calls are metered accurately.
  */
 export function extractAnthropicTaskUsage(model: string, payload: unknown): LlmUsageMetrics {
   const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
@@ -219,11 +232,49 @@ export function extractAnthropicTaskUsage(model: string, payload: unknown): LlmU
   if (!usage) {
     return { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, thoughtTokens: 0, totalTokens: 0, estimatedCostUsd: 0 };
   }
+  const iterations = Array.isArray(usage.iterations) ? usage.iterations : null;
+  if (iterations && iterations.length > 0) {
+    let inputTokens = 0;
+    let cachedInputTokens = 0;
+    let outputTokens = 0;
+    let estimatedCostUsd = 0;
+    for (const rawIter of iterations) {
+      if (!rawIter || typeof rawIter !== 'object') continue;
+      const iter = rawIter as Record<string, unknown>;
+      const iterModel = typeof iter.model === 'string' && iter.model.trim() ? iter.model.trim() : model;
+      const uncached = Math.max(0, Math.trunc(Number(iter.input_tokens ?? 0) || 0));
+      const cached = Math.max(0, Math.trunc(Number(iter.cache_read_input_tokens ?? 0) || 0));
+      const written = Math.max(0, Math.trunc(Number(iter.cache_creation_input_tokens ?? 0) || 0));
+      const iterIn = uncached + cached + written;
+      const iterOut = Math.max(0, Math.trunc(Number(iter.output_tokens ?? 0) || 0));
+      inputTokens += iterIn;
+      cachedInputTokens += cached;
+      outputTokens += iterOut;
+      estimatedCostUsd += estimateLlmCostUsd(iterModel, {
+        inputTokens: iterIn,
+        cachedInputTokens: cached,
+        cacheWriteTokens: written,
+        outputTokens: iterOut,
+      });
+    }
+    const outDetails = usage.output_tokens_details as Record<string, unknown> | undefined;
+    const thoughtTokens = Math.max(0, Math.trunc(Number(outDetails?.thinking_tokens ?? 0) || 0));
+    return {
+      inputTokens,
+      cachedInputTokens,
+      outputTokens,
+      thoughtTokens,
+      totalTokens: inputTokens + outputTokens,
+      estimatedCostUsd: roundUsd(estimatedCostUsd),
+    };
+  }
   const uncachedInput = Math.max(0, Math.trunc(Number(usage.input_tokens ?? 0) || 0));
   const cachedInputTokens = Math.max(0, Math.trunc(Number(usage.cache_read_input_tokens ?? 0) || 0));
   const cacheWriteTokens = Math.max(0, Math.trunc(Number(usage.cache_creation_input_tokens ?? 0) || 0));
   const inputTokens = uncachedInput + cachedInputTokens + cacheWriteTokens;
   const outputTokens = Math.max(0, Math.trunc(Number(usage.output_tokens ?? 0) || 0));
+  const outDetails = usage.output_tokens_details as Record<string, unknown> | undefined;
+  const thoughtTokens = Math.max(0, Math.trunc(Number(outDetails?.thinking_tokens ?? 0) || 0));
   const totalTokens = inputTokens + outputTokens;
   const estimatedCostUsd = estimateLlmCostUsd(model, {
     inputTokens,
@@ -235,7 +286,7 @@ export function extractAnthropicTaskUsage(model: string, payload: unknown): LlmU
     inputTokens,
     cachedInputTokens,
     outputTokens,
-    thoughtTokens: 0,
+    thoughtTokens,
     totalTokens,
     estimatedCostUsd,
   };
@@ -829,6 +880,26 @@ export async function handleTaskAnthropicProxy(
       { status: 403 },
     );
   }
+  if (Array.isArray(parsedBody.tools)) {
+    for (const rawTool of parsedBody.tools) {
+      if (!rawTool || typeof rawTool !== 'object') continue;
+      const t = rawTool as Record<string, unknown>;
+      if (t.type === 'advisor_20260301') {
+        const advisorModel = typeof t.model === 'string' ? t.model.trim() : '';
+        if (!ALLOWED_HOSTED_TASK_ANTHROPIC_ADVISOR_MODELS.has(advisorModel)) {
+          return Response.json(
+            {
+              error: {
+                type: 'permission_error',
+                message: `Advisor model "${advisorModel || '(missing)'}" is not allowed for hosted tasks.`,
+              },
+            },
+            { status: 403 },
+          );
+        }
+      }
+    }
+  }
 
   const budget = await checkTaskBudgetAndEntitlement(env, auth, opts.enforceBilling !== false);
   if (!budget.ok) return budget.response;
@@ -867,6 +938,7 @@ export async function handleTaskAnthropicProxy(
       cache_read_input_tokens: number;
       cache_creation_input_tokens: number;
       output_tokens: number;
+      iterations?: unknown[];
     } = {
       input_tokens: 0,
       cache_read_input_tokens: 0,
@@ -898,6 +970,9 @@ export async function handleTaskAnthropicProxy(
         }
         if (typeof u.output_tokens === 'number') {
           aggUsage.output_tokens = Math.max(aggUsage.output_tokens, u.output_tokens);
+        }
+        if (Array.isArray(u.iterations) && u.iterations.length > 0) {
+          aggUsage.iterations = u.iterations;
         }
       } catch {
         // Ignore malformed SSE fragments
@@ -994,9 +1069,10 @@ export async function handleTaskDecisionProxy(
   opts: TaskLlmProxyOptions = {},
 ): Promise<Response> {
   const apiKey = env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  const openaiApiKey = env.OPENAI_API_KEY?.trim();
+  if (!apiKey && !openaiApiKey) {
     return Response.json(
-      { error: { code: 503, message: 'Hosted Gemini Decision model is not configured on this server.' } },
+      { error: { code: 503, message: 'Hosted Decision model is not configured on this server.' } },
       { status: 503 },
     );
   }
@@ -1035,6 +1111,62 @@ export async function handleTaskDecisionProxy(
 
   const doFetch = opts.fetchImpl ?? fetch;
   const startedAt = Date.now();
+  const callId = request.headers.get('x-eevee-call-id')?.trim() || crypto.randomUUID();
+
+  const tryOpenAiFallback = async (): Promise<Response | null> => {
+    if (!openaiApiKey || !parsedBody.questions || typeof parsedBody.questions !== 'object') return null;
+    const rawInput = parsedBody.input;
+    const inputText = typeof rawInput === 'string' ? rawInput : undefined;
+    const inputParts = Array.isArray(rawInput) ? (rawInput as DecisionInputPart[]) : undefined;
+    const fallbackRes = await runOpenAiDecision({
+      apiKey: openaiApiKey,
+      ...(inputText ? { inputText } : {}),
+      ...(inputParts ? { inputParts } : {}),
+      questions: parsedBody.questions as Record<string, DecisionQuestionSpec>,
+      promptCacheKey: `eevee:task-dec:${auth.taskId}`,
+      feature: 'task_decision',
+      userId: auth.userId,
+      timeoutMs: 3_000,
+      fetchImpl: doFetch,
+    });
+    if (!fallbackRes) return null;
+    const latencyMs = Date.now() - startedAt;
+    const addedCredits = await recordTaskLlmMetering(env, auth, {
+      provider: 'openai',
+      model: fallbackRes.model,
+      usage: fallbackRes.usage,
+      latencyMs,
+      callId,
+      baseSpentCredits: budget.spentCredits,
+      scheduleBackground: opts.scheduleBackground,
+    });
+    const spentUsd = roundUsd((budget.spentCredits + addedCredits) / EEVEE_PLAN.rates.taskCreditsPerUsd);
+    return Response.json(
+      {
+        answers: fallbackRes.answers,
+        usage: { total_input_tokens: fallbackRes.usage.inputTokens },
+        model: fallbackRes.model,
+      },
+      {
+        status: 200,
+        headers: {
+          'x-eevee-task-cost-usd': String(fallbackRes.usage.estimatedCostUsd),
+          'x-eevee-task-spent-usd': String(spentUsd),
+          'x-eevee-task-cap-usd': String(budget.maxUsd),
+        },
+      },
+    );
+  };
+
+  if (!apiKey) {
+    const fb = await tryOpenAiFallback();
+    if (fb) return fb;
+    return Response.json(
+      { error: { code: 503, message: 'Hosted Decision model fallback failed.' } },
+      { status: 503 },
+    );
+  }
+
   const upstream = await doFetch('https://generativelanguage.googleapis.com/v1beta/decisions', {
     method: 'POST',
     headers: {
@@ -1043,6 +1175,11 @@ export async function handleTaskDecisionProxy(
     },
     body: JSON.stringify(parsedBody),
   });
+
+  if (!upstream.ok && openaiApiKey) {
+    const fb = await tryOpenAiFallback();
+    if (fb) return fb;
+  }
 
   const text = await upstream.text();
   const latencyMs = Date.now() - startedAt;
@@ -1072,7 +1209,6 @@ export async function handleTaskDecisionProxy(
         estimatedCostUsd: estimateLlmCostUsd(model, { inputTokens, outputTokens: 0 }),
       };
       stepCostUsd = usage.estimatedCostUsd;
-      const callId = request.headers.get('x-eevee-call-id')?.trim() || crypto.randomUUID();
       addedCredits = await recordTaskLlmMetering(env, auth, {
         provider: 'google',
         model,

@@ -19,6 +19,10 @@ export interface StepDecisionVerdict {
   hasBlockingWall: boolean;
   makingProgress: boolean;
   needsStrongerModel: boolean;
+  /** True when the agent already has all verified facts/outcomes and should synthesize immediately. */
+  taskAlreadySolved: boolean;
+  /** True when bumping reasoning effort on the current cached model should suffice before switching providers. */
+  needsHigherEffort: boolean;
 }
 
 const DEFAULT_STEP_DECISION_TIMEOUT_MS = 2_000;
@@ -101,6 +105,16 @@ export async function evaluateStepWithDecision(input: {
             instructions:
               'Is the current model struggling with complex reasoning, broken selectors, or multi-constraint logic such that promoting to a stronger model is necessary to finish correctly?',
           },
+          task_already_solved: {
+            type: 'noul',
+            instructions:
+              'Has the agent already gathered every concrete verified fact or completed the user-requested action so it can stop calling tools and deliver the final answer immediately?',
+          },
+          needs_higher_effort: {
+            type: 'noul',
+            instructions:
+              'Is this step mildly tricky (error recovery, subtle DOM selector, or multi-constraint check) where higher reasoning effort on the current model would help without switching models?',
+          },
         },
       }),
       signal: ctrl.signal,
@@ -116,6 +130,8 @@ export async function evaluateStepWithDecision(input: {
       hasBlockingWall: (payload.answers.has_blocking_wall?.noul ?? 0) >= 0.75,
       makingProgress: (payload.answers.making_progress?.noul ?? 1) >= 0.4,
       needsStrongerModel: (payload.answers.needs_stronger_model?.noul ?? 0) >= 0.7,
+      taskAlreadySolved: (payload.answers.task_already_solved?.noul ?? 0) >= 0.85,
+      needsHigherEffort: (payload.answers.needs_higher_effort?.noul ?? 0) >= 0.65,
     };
   } catch {
     return null;

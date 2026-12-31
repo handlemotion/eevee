@@ -500,32 +500,38 @@ export function chooseOpenAiReasoningEffort(input: {
   consecutiveToolErrors: number;
   doomLoopCount: number;
   isCheapModel?: boolean;
+  decisionRequestedHigherEffort?: boolean;
 }): 'none' | 'low' | 'medium' {
   if (input.isCheapModel) return 'none';
   if (input.isFinalStep) return 'none';
-  if (input.consecutiveToolErrors >= 1 || input.doomLoopCount >= 2) return 'medium';
+  if (input.consecutiveToolErrors >= 1 || input.doomLoopCount >= 2 || input.decisionRequestedHigherEffort) {
+    return 'medium';
+  }
   return 'low';
 }
 
 /**
  * Dynamically tunes Anthropic `effort` for `claude-haiku-5-5` (adaptive thinking):
  * - Final wrap-up step: `'low'` (fast Markdown synthesis).
- * - Error or doom-loop recovery on the hot `$0.01/1M` Anthropic KV cache: `'high'`.
- * - Standard browser/shopping steps: `'low'` (fast burst speed + minimal thinking tokens).
+ * - Error, doom-loop, or Decision 2 higher-effort recovery on the hot `$0.01/1M` Anthropic KV cache: `'high'`.
+ * - Standard browser/shopping/coding steps: `'low'` (fast burst speed + minimal thinking tokens).
  */
 export function chooseAnthropicEffort(input: {
   isFinalStep: boolean;
   consecutiveToolErrors: number;
   doomLoopCount: number;
+  decisionRequestedHigherEffort?: boolean;
 }): 'low' | 'medium' | 'high' {
   if (input.isFinalStep) return 'low';
-  if (input.consecutiveToolErrors >= 1 || input.doomLoopCount >= 2) return 'high';
+  if (input.consecutiveToolErrors >= 1 || input.doomLoopCount >= 2 || input.decisionRequestedHigherEffort) {
+    return 'high';
+  }
   return 'low';
 }
 
 /**
  * True for low-cost models strong enough for full multi-step browser/shopping/visual automation:
- * - `claude-haiku-5-5` ($0.10/$0.50, 72.4% OSWorld 2.1 vs `gpt-6.1-terra` 74.2% at 10x cost)
+ * - `claude-haiku-5-5` ($0.10/$0.50, 72.4% OSWorld 2.1, 64.8% SWE-bench Pro vs `gpt-6.1-terra` at 10x cost)
  * - `gemini-3.5-flash-lite` ($0.30/$2.50, 74.0% OSWorld-Verified, 350+ tok/s)
  */
 export function isAgenticCheapModel(modelId?: string | null): boolean {
@@ -542,9 +548,11 @@ const SIMPLE_LOOKUP_RE =
 
 /**
  * Decides whether a task should start on `cheapModel`:
- * - For `claude-haiku-5-5` (72.4% OSWorld 2.1 at $0.10/$0.50) or `gemini-3.5-flash-lite`: handles
- *   browser, shopping, visual, and everyday tasks directly, reserving `gpt-6.1-terra` for coding,
- *   high-stakes checkout, or `hard_vm` tasks.
+ * - For `claude-haiku-5-5` paired with Anthropic's server-side `advisor_20260301` (`advisorEnabled`):
+ *   handles browser, shopping, visual, AND standard coding/checkout tasks directly on its `$0.01/1M`
+ *   KV cache, reserving `gpt-6.1-terra` only for `hard_vm` tasks.
+ * - For `claude-haiku-5-5` without advisor or `gemini-3.5-flash-lite`: handles browser, shopping,
+ *   visual, and everyday tasks, reserving `gpt-6.1-terra` for coding, checkout, or `hard_vm`.
  * - For `gpt-6-luna` (48.9% OSWorld 2.1): stays restricted to simple read-only lookups (<= 3 steps)
  *   or tasks explicitly pre-routed to `light_vm` without coding/checkout/visual skills.
  */
@@ -554,6 +562,7 @@ export function shouldStartOnCheapModel(input: {
   isResume: boolean;
   cheapModelAvailable: boolean;
   cheapModelId?: string | null;
+  advisorEnabled?: boolean;
   taskRouteLane?: 'light_vm' | 'standard_vm' | 'hard_vm';
 }): boolean {
   if (!input.cheapModelAvailable) return false;
@@ -563,6 +572,10 @@ export function shouldStartOnCheapModel(input: {
   const isCheckout = input.initialSkills.includes('checkout');
 
   if (isAgenticCheapModel(input.cheapModelId)) {
+    const isHaiku = Boolean(input.cheapModelId?.toLowerCase().includes('haiku-5-5'));
+    if (isHaiku && input.advisorEnabled) {
+      return true;
+    }
     if (isCoding || isCheckout) return false;
     return true;
   }

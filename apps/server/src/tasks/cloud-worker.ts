@@ -430,6 +430,40 @@ export interface FlyWakeResult {
  * `FLY_WORKER_IMAGE` (or a discoverable template image) is available, falling back
  * to `env.FLY_MACHINE_ID` when running in single-machine mode.
  */
+/**
+ * Speculatively pre-wakes an ALREADY provisioned user Fly Machine when chat routing predicts
+ * a cloud VM task is coming. Never provisions a new machine or volume.
+ */
+export async function prewarmExistingFlyMachine(
+  env: Env,
+  userId: string,
+  fetchImpl?: typeof fetch,
+): Promise<boolean> {
+  const apiToken = (env.FLY_API_TOKEN || '').trim();
+  const defaultAppName = (env.FLY_APP_NAME || '').trim();
+  if (!apiToken || !defaultAppName) return false;
+  const existing = await getUserMachineRecord(env.DB, userId).catch(() => null);
+  if (!existing?.machineId || existing.status === 'suspended') return false;
+  const appName = existing.appName || defaultAppName;
+  const doFetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+    fetchImpl && fetchImpl !== globalThis.fetch ? fetchImpl(input, init) : globalThis.fetch(input, init);
+  try {
+    const res = await doFetch(
+      `${flyApiBase(env)}/apps/${encodeURIComponent(appName)}/machines/${encodeURIComponent(existing.machineId)}/start`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${apiToken}`,
+          'content-type': 'application/json',
+        },
+      },
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function wakeFlyMachineIfConfigured(
   env: Env,
   userId: string,

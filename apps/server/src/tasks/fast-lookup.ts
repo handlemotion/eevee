@@ -251,6 +251,7 @@ export async function runZeroVmLookup(input: {
   decisionRoute?: {
     eligible: boolean;
     complexity: 'simple' | 'research';
+    vmProb?: number;
   };
   userId?: string;
   timeoutMs?: number;
@@ -261,13 +262,22 @@ export async function runZeroVmLookup(input: {
     target: input.target,
     inputNames: input.inputNames,
   });
-  // Allow a confident `gemini-decision-2` pre-route to unlock read-only lookups phrased in other
-  // languages or formats missed by English regexes, while still respecting hard safety disqualifiers.
-  if (
-    !classification.eligible &&
-    input.decisionRoute?.eligible &&
-    classification.reason === 'no_read_only_lookup_intent'
-  ) {
+  // Allow a confident Decision 2 pre-route to unlock read-only lookups phrased in other languages
+  // or tripped by soft keyword regexes (e.g. "explain exit code 137", "Amazon return policy"),
+  // while always respecting hard safety disqualifiers (computer, sealed inputs, login, checkout, visual).
+  const SOFT_REGEX_OVERRIDABLE = new Set([
+    'no_read_only_lookup_intent',
+    'coding_or_shell',
+    'explicit_browser',
+    'interactive_availability',
+  ]);
+  const canOverrideWithDecision =
+    Boolean(input.decisionRoute?.eligible) &&
+    (classification.reason === 'no_read_only_lookup_intent' ||
+      (SOFT_REGEX_OVERRIDABLE.has(classification.reason) &&
+        typeof input.decisionRoute?.vmProb === 'number' &&
+        input.decisionRoute.vmProb <= 0.15));
+  if (!classification.eligible && canOverrideWithDecision && input.decisionRoute) {
     const directUrls = extractPublicUrls(input.description);
     classification = {
       eligible: true,
@@ -285,6 +295,7 @@ export async function runZeroVmLookup(input: {
   const fetchImpl = input.fetchImpl ?? fetch;
   const startedAt = Date.now();
   const openAiApiKey = input.openAiApiKey?.trim() || '';
+  const geminiApiKey = input.geminiApiKey?.trim() || '';
 
   // Direct Worker-side URL fetch fast path: skip Exa AND Fly VM for public page/doc/API reads.
   if (classification.directUrls && classification.directUrls.length > 0) {
@@ -303,9 +314,47 @@ export async function runZeroVmLookup(input: {
       .join('\n\n---\n\n');
 
     let usage = emptyLlmUsage();
-    let answer = okPages[0]!.content.slice(0, 1_500);
+    let answer = okPages.length === 1 ? okPages[0]!.content.slice(0, 3_500) : combinedText.slice(0, 4_500);
+    let usedModel = 'direct-http';
+    let verifiedByDecision = false;
 
-    if (openAiApiKey) {
+    // Fast path: verify fetched public page sufficiency in ~120ms via Decision 2 ($0 output)
+    // instead of spending ~800ms on a redundant middle generative synthesis call before chat replies.
+    if (geminiApiKey) {
+      const check = await runGeminiDecision({
+        apiKey: geminiApiKey,
+        ...(openAiApiKey ? { openaiApiKey: openAiApiKey } : {}),
+        inputText: `Request:\n${input.description.trim().slice(0, 600)}\n\nFetched content:\n${combinedText.slice(0, 4_000)}`,
+        feature: 'task_decision',
+        ...(input.userId ? { userId: input.userId } : {}),
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        timeoutMs: Math.min(input.timeoutMs ?? 8_000, 2_500),
+        questions: {
+          answers_question: {
+            type: 'noul',
+            instructions: 'Does the Fetched content contain the concrete facts needed to answer the Request?',
+          },
+          needs_live_browser: {
+            type: 'noul',
+            instructions:
+              'Is the Fetched content incomplete, JS-gated, blocked, or missing interactive page state that requires opening a real browser?',
+          },
+        },
+      }).catch(() => null);
+
+      if (check) {
+        usage = check.usage;
+        usedModel = check.model;
+        verifiedByDecision = true;
+        const answersProb = check.answers.answers_question?.noul ?? 1;
+        const browserProb = check.answers.needs_live_browser?.noul ?? 0;
+        if (browserProb >= 0.6 || answersProb < 0.45) {
+          return { ok: false, fallbackReason: 'decision_requested_browser', classification };
+        }
+      }
+    }
+
+    if (!verifiedByDecision && openAiApiKey) {
       const synthesized = await runOpenAiLunaCompletion({
         apiKey: openAiApiKey,
         model: classification.preferredModel,
@@ -330,6 +379,7 @@ export async function runZeroVmLookup(input: {
       }
       if (synthesized && synthesized.trim()) {
         answer = synthesized.trim();
+        usedModel = classification.preferredModel;
       }
     }
 
@@ -337,7 +387,7 @@ export async function runZeroVmLookup(input: {
       ok: true,
       answer,
       sources,
-      model: openAiApiKey ? classification.preferredModel : 'direct-http',
+      model: usedModel,
       complexity: classification.complexity,
       latencyMs: Math.max(0, Date.now() - startedAt),
       usage,
@@ -384,7 +434,6 @@ export async function runZeroVmLookup(input: {
   let usage = emptyLlmUsage();
   let answer = rawSummary;
   let usedModel = 'exa-answer';
-  const geminiApiKey = input.geminiApiKey?.trim() || '';
 
   // Fast path: Exa `/answer` already synthesized `rawSummary`, and the outer chat agent will phrase
   // it in Eevee's voice. Verify completeness/browser-need with a single 120ms `gemini-decision-2`
@@ -393,6 +442,7 @@ export async function runZeroVmLookup(input: {
   if (geminiApiKey) {
     const check = await runGeminiDecision({
       apiKey: geminiApiKey,
+      ...(openAiApiKey ? { openaiApiKey: openAiApiKey } : {}),
       inputText: `Question:\n${input.description.trim().slice(0, 600)}\n\nSearch summary:\n${rawSummary.slice(0, 3_500)}\n\nSources:\n${sources.map((s, i) => `${i + 1}. ${s.title} — ${s.url}`).join('\n')}`,
       feature: 'task_decision',
       ...(input.userId ? { userId: input.userId } : {}),
