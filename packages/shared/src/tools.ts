@@ -203,7 +203,7 @@ export const FIND_PLACES_TOOL: LiveInteractionTool = {
       },
       openNow: {
         type: 'boolean',
-        description: 'When true, prioritize places currently open right now (default true when user asks for open spots).',
+        description: 'Set true ONLY when the user asks for places currently open right now (defaults to false so daytime/future spots are not filtered out at night).',
       },
       limit: {
         type: 'integer',
@@ -234,6 +234,10 @@ export const GET_TRAVEL_TIME_TOOL: LiveInteractionTool = {
         type: 'string',
         enum: ['driving', 'walking', 'transit', 'bicycling'],
         description: 'Travel mode (defaults to "driving").',
+      },
+      liveTraffic: {
+        type: 'boolean',
+        description: 'Set false for general non-live distance/time estimates without current traffic (defaults to true for live driving ETAs).',
       },
     },
     required: ['destination'],

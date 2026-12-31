@@ -30,6 +30,7 @@ export type OpenAiRoundResult =
   | { ok: false; status: number; message: string };
 
 const CACHE_BREAKPOINT = { prompt_cache_breakpoint: { mode: 'explicit' } };
+const CACHE_BREAKPOINT_30M = { prompt_cache_breakpoint: { mode: 'explicit', ttl: '30m' } };
 const PROMPT_CACHE_EXPLICIT = { mode: 'explicit' as const };
 
 /** Maps Eevee's ThinkingLevel to OpenAI's supported `reasoning.effort` values (`minimal` -> `none`). */
@@ -79,9 +80,12 @@ function sourceItem(part: GeminiContentPart): Item | undefined {
 export function toOpenAiInput(
   systemInstruction: string,
   contents: GeminiContent[],
-  opts?: { cacheControlOff?: boolean },
+  opts?: { cacheControlOff?: boolean; promptCacheTtl?: '30m' | '12h' },
 ): Item[] {
   const markCache = !opts?.cacheControlOff;
+  // Static systemInstruction inherits request-level TTL (e.g. 12h), while the moving conversation
+  // history breakpoint stays at 30m (1.25x vs 2.5x) so active turns don't overpay 12h writes.
+  const historyBreakpoint = opts?.promptCacheTtl === '12h' ? CACHE_BREAKPOINT_30M : CACHE_BREAKPOINT;
   // The last typed message carries this turn's clock and context, so the reusable prefix ends before it.
   const typed = contents.flatMap((c, i) => (c.role === 'user' && c.parts.some((p) => typeof p.text === 'string') ? [i] : []));
   const lastStable = markCache ? typed.at(-2) : undefined;
@@ -164,7 +168,7 @@ export function toOpenAiInput(
     }
     if (index === lastStable) {
       const last = content.filter((c) => c.type === 'input_text').at(-1);
-      if (last) Object.assign(last, CACHE_BREAKPOINT);
+      if (last) Object.assign(last, historyBreakpoint);
     }
     flush();
   });
@@ -343,6 +347,7 @@ export async function callOpenAiRound(opts: {
         model: opts.model,
         input: toOpenAiInput(opts.systemInstruction, opts.contents, {
           ...(opts.cacheControlOff ? { cacheControlOff: true } : {}),
+          ...(opts.promptCacheTtl ? { promptCacheTtl: opts.promptCacheTtl } : {}),
         }),
         ...(tools.length > 0 ? { tools } : {}),
         reasoning: { effort: toOpenAiReasoningEffort(opts.thinkingLevel) },

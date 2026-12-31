@@ -17,6 +17,7 @@ import {
   DEFAULT_EDGE_CHAT_MODEL,
   LIGHT_CHAT_MODEL,
   LIGHT_UTILITY_MODEL,
+  ROUTINE_TOOLS_CHAT_MODEL,
   STANDARD_CHAT_MODEL,
   standardAgentModel,
 } from './constants.js';
@@ -24,6 +25,20 @@ import type { ThinkingLevel } from './edge-chat.js';
 import { runGeminiDecision } from '../proactive/decision-model.js';
 
 export type ChatRouteTier = 'simple' | 'standard' | 'complex';
+export type ChatPrefetchKind = 'none' | 'web_fact' | 'web_live' | 'places' | 'travel_time';
+
+export interface ChatTurnFastLane {
+  /** Pure conversational/static-knowledge turn: run with zero tools and stream directly. */
+  skipTools: boolean;
+  /** Stream light reply directly without buffering for a sequential `isLightReplyGood` check. */
+  streamDirectly: boolean;
+  /** True when the turn likely needs personal memory, tasks, or MCP context from D1. */
+  needsPersonalContext: boolean;
+  /** True when the turn asks about local weather/temperature/rain. */
+  needsWeather: boolean;
+  /** High-confidence single-shot read-only lookup to pre-fetch into `[Current context]`. */
+  prefetchKind: ChatPrefetchKind;
+}
 
 export interface ChatTurnRouteDecision {
   tier: ChatRouteTier;
@@ -32,6 +47,7 @@ export interface ChatTurnRouteDecision {
   source: 'decision_model' | 'explicit_mode' | 'env_override' | 'heuristic_fallback';
   confidence?: number;
   probabilities?: Record<string, number>;
+  fastLane?: ChatTurnFastLane;
 }
 
 const MAX_ROUTER_CONTEXT_CHARS = 1_800;
@@ -67,6 +83,12 @@ export const HAND_OVER_TOOL = {
 const LIGHT_MIN_CONFIDENCE = 0.7;
 const LIGHT_MAX_DEEP = 0.3;
 const LIGHT_MAX_CARE = 0.3;
+const PURE_CHAT_MAX_TOOL_PROB = 0.12;
+const PURE_CHAT_MAX_PERSONAL_PROB = 0.25;
+const PREFETCH_MIN_CONFIDENCE = 0.82;
+const ROUTINE_TOOLS_MIN_PROB = 0.75;
+const ROUTINE_TOOLS_MAX_DEEP = 0.35;
+const VALID_PREFETCH_KINDS = new Set<ChatPrefetchKind>(['none', 'web_fact', 'web_live', 'places', 'travel_time']);
 
 export interface WarmRoute {
   model: string;
@@ -132,6 +154,8 @@ export async function routeChatTurnWithDecision(input: {
   apiKey?: string;
   /** True when OpenAI models can run. */
   openai?: boolean;
+  /** True when Anthropic models (`claude-haiku-5-5`) can run for routine tool-calling turns. */
+  anthropic?: boolean;
   userId?: string;
   mode?: 'auto' | 'fast' | 'deep';
   envModel?: string;
@@ -220,11 +244,69 @@ export async function routeChatTurnWithDecision(input: {
         instructions:
           'Does answering the latest User message well require extended step-by-step reasoning rather than a quick direct response?',
       },
+      needs_any_tool: {
+        type: 'noul',
+        instructions:
+          'Does answering the latest User message require calling any tool (web search, timers, nearby places, travel time, memory recall, email, calendar, files, reminders, TV, clipboard, or background work) rather than replying directly from conversation or general knowledge?',
+        criteria: {
+          true_description:
+            'Needs live web info, current news/scores/prices, nearby places, travel ETA, setting/checking a timer or reminder, checking/changing email/calendar/files/apps, looking up saved personal info, or taking an action.',
+          false_description:
+            'Pure greetings, thanks, banter, emotional reactions, jokes, translations, unit conversions, static general knowledge, or quick opinion/banter with no tool needed.',
+        },
+      },
+      needs_personal_context: {
+        type: 'noul',
+        instructions:
+          'Does answering the latest User message depend on personal memories, contacts, saved facts, active tasks, connected apps, or earlier cross-channel context?',
+      },
+      needs_weather: {
+        type: 'noul',
+        instructions: 'Does the latest User message ask about local weather, temperature, rain, or forecast?',
+      },
+      quick_lookup_kind: {
+        type: 'choice',
+        instructions:
+          'If the latest User message is a standalone read-only lookup that one fast web search, places lookup, or travel-time check can answer right away, pick which kind; otherwise pick none.',
+        criteria: {
+          none: 'Not a standalone web/places/travel lookup (chat, greetings, basic trivia/capitals/definitions/math/translations any model knows without searching, local weather already in ambient context, personal email/calendar/files, timers, reminders, actions, or multi-part questions).',
+          web_fact: 'Factual/reference lookup that genuinely benefits from searching the web (product specs, software docs, niche facts, company/event details, or prices), NOT basic static trivia or definitions.',
+          web_live: 'Live or time-sensitive web lookup: current news, sports scores, stock/crypto/exchange prices, flight status, or weather in ANOTHER city.',
+          places: 'Finding nearby or local restaurants, coffee shops, pharmacies, bars, stores, or points of interest.',
+          travel_time: 'Asking for travel time, ETA, directions, or traffic from current location or an origin to a destination.',
+        },
+      },
+      routine_tools_ok: {
+        type: 'noul',
+        instructions:
+          'Can this standard turn be handled cleanly by a fast routine tool-calling model (reading email/calendar/Drive/MCP, checking status, setting a straightforward reminder, or answering a simple image question) WITHOUT sending external messages, spending money, cancelling/booking, multi-constraint logic, or tricky math/timezone arithmetic?',
+      },
     },
   });
 
   const tierChoice = decision?.answers.tier?.choice;
   const deepProb = decision?.answers.needs_deep_thinking?.noul ?? 0;
+  const careProb = decision?.answers.needs_care?.noul ?? 1;
+
+  const toolProb = decision?.answers.needs_any_tool?.noul;
+  const personalProb = decision?.answers.needs_personal_context?.noul;
+  const weatherProb = decision?.answers.needs_weather?.noul;
+  const lookupAnswer = decision?.answers.quick_lookup_kind;
+  const rawLookup = lookupAnswer?.choice as ChatPrefetchKind | undefined;
+  const lookupConf = lookupAnswer?.confidence ?? 0;
+  const prefetchKind: ChatPrefetchKind =
+    rawLookup && VALID_PREFETCH_KINDS.has(rawLookup) && rawLookup !== 'none' && lookupConf >= PREFETCH_MIN_CONFIDENCE
+      ? rawLookup
+      : 'none';
+  const routineToolsProb = decision?.answers.routine_tools_ok?.noul;
+
+  const fastLane: ChatTurnFastLane = {
+    skipTools: false,
+    streamDirectly: false,
+    needsPersonalContext: typeof personalProb === 'number' ? personalProb > PURE_CHAT_MAX_PERSONAL_PROB : true,
+    needsWeather: typeof weatherProb === 'number' ? weatherProb >= 0.35 : true,
+    prefetchKind,
+  };
 
   if (tierChoice === 'complex' || deepProb >= 0.75) {
     return {
@@ -234,17 +316,25 @@ export async function routeChatTurnWithDecision(input: {
       source: 'decision_model',
       confidence: decision?.answers.tier?.confidence,
       probabilities: decision?.answers.tier?.probabilities,
+      fastLane,
     };
   }
 
   const last = input.messages[input.messages.length - 1];
+  const hasAttachments = Boolean(last?.attachments?.length);
   const isLight =
     tierChoice === 'simple' &&
     (decision?.answers.tier?.confidence ?? 0) >= LIGHT_MIN_CONFIDENCE &&
     deepProb <= LIGHT_MAX_DEEP &&
-    (decision?.answers.needs_care?.noul ?? 1) <= LIGHT_MAX_CARE &&
-    !last?.attachments?.length;
+    careProb <= LIGHT_MAX_CARE &&
+    !hasAttachments;
   if (isLight) {
+    const isPureChat =
+      typeof toolProb === 'number' &&
+      toolProb <= PURE_CHAT_MAX_TOOL_PROB &&
+      typeof personalProb === 'number' &&
+      personalProb <= PURE_CHAT_MAX_PERSONAL_PROB &&
+      prefetchKind === 'none';
     return {
       tier: 'simple',
       model: input.openai ? LIGHT_CHAT_MODEL : LIGHT_UTILITY_MODEL,
@@ -253,10 +343,31 @@ export async function routeChatTurnWithDecision(input: {
       source: 'decision_model',
       confidence: decision?.answers.tier?.confidence,
       probabilities: decision?.answers.tier?.probabilities,
+      fastLane: {
+        ...fastLane,
+        skipTools: isPureChat,
+        streamDirectly: isPureChat,
+      },
     };
   }
 
   if (tierChoice === 'simple' || tierChoice === 'standard') {
+    const canUseRoutineHaiku =
+      Boolean(input.anthropic) &&
+      typeof routineToolsProb === 'number' &&
+      routineToolsProb >= ROUTINE_TOOLS_MIN_PROB &&
+      deepProb <= ROUTINE_TOOLS_MAX_DEEP;
+    if (canUseRoutineHaiku) {
+      return {
+        tier: 'standard',
+        model: ROUTINE_TOOLS_CHAT_MODEL,
+        thinkingLevel: 'low',
+        source: 'decision_model',
+        confidence: decision?.answers.tier?.confidence,
+        probabilities: decision?.answers.tier?.probabilities,
+        fastLane,
+      };
+    }
     // Only reuse warm Helium medium when running on Gemini (no OpenAI key); with OpenAI active,
     // `gpt-6.1-terra` already keeps a 12h warm cache at $1/$5 vs Helium's $1.50/$7.50.
     const warm = input.openai ? null : warmStandardRoute(input.userId, now);
@@ -267,6 +378,7 @@ export async function routeChatTurnWithDecision(input: {
       source: 'decision_model',
       confidence: decision?.answers.tier?.confidence,
       probabilities: decision?.answers.tier?.probabilities,
+      fastLane,
     };
   }
 

@@ -5,7 +5,7 @@
  * and Node unit tests can share exact metering and cost accounting.
  */
 
-import { FAST_AGENT_PRICE_CHANGE_AT } from '../chat/constants.js';
+import { FAST_AGENT_PRICE_CHANGE_AT, GEMINI_4_CACHE_WRITE_AT } from '../chat/constants.js';
 
 export type LlmFeature =
   | 'chat'
@@ -32,10 +32,12 @@ export type LlmFeature =
 export interface GeminiUsageMetadata {
   promptTokenCount?: number;
   cachedContentTokenCount?: number;
-  /** Only OpenAI reports these (total cache write tokens across 30m + 12h TTLs). */
+  /** OpenAI / Anthropic / Gemini 4 total cache write tokens across TTL tiers. */
   cacheWriteTokenCount?: number;
   /** Subset of `cacheWriteTokenCount` written with 12h TTL (billed at 2.5x input on OpenAI). */
   cacheWrite12hTokenCount?: number;
+  /** Subset of `cacheWriteTokenCount` written with 1h TTL (billed at 2.0x input on Anthropic). */
+  cacheWrite1hTokenCount?: number;
   candidatesTokenCount?: number;
   thoughtsTokenCount?: number;
   totalTokenCount?: number;
@@ -53,17 +55,19 @@ export interface LlmUsageMetrics {
 export interface ModelPricingPer1M {
   inputUsd: number;
   cachedInputUsd: number;
-  /** Input written to the cache (default 30m TTL, 1.25x), when it costs more than plain input. */
+  /** Input written to the cache (default 5m/30m TTL, 1.25x), when it costs more than plain input. */
   cacheWriteUsd?: number;
+  /** Input written with 1h TTL (2.0x on Anthropic Claude 5.x). */
+  cacheWrite1hUsd?: number;
   /** Input written with 12h TTL (2.5x on OpenAI GPT-6 family). */
   cacheWrite12hUsd?: number;
   outputUsd: number;
 }
 
 /**
- * Per-1M-token USD pricing table for hosted Gemini models.
+ * Per-1M-token USD pricing table for hosted Gemini, OpenAI, and Anthropic models.
  * Cached input is 95% off on Gemini 4 and 90% off on Gemini 3 (ai.google.dev/gemini-api/docs/pricing).
- * Not modeled: from January 12, 2027 Gemini 4 bills cache writes at 1.25x input.
+ * From January 12, 2027 Gemini 4 (`gemini-helium`) bills implicit cache writes at 1.25x input.
  */
 const MODEL_PRICING_PER_1M: Record<string, ModelPricingPer1M> = {
   'gemini-helium': { inputUsd: 1.5, cachedInputUsd: 0.075, outputUsd: 7.5 },
@@ -76,8 +80,8 @@ const MODEL_PRICING_PER_1M: Record<string, ModelPricingPer1M> = {
   'gemini-embedding-1': { inputUsd: 0.15, cachedInputUsd: 0.15, outputUsd: 0 },
   'gpt-6-luna': { inputUsd: 0.1, cachedInputUsd: 0.01, cacheWriteUsd: 0.125, cacheWrite12hUsd: 0.25, outputUsd: 0.5 },
   'gpt-6.1-terra': { inputUsd: 1, cachedInputUsd: 0.05, cacheWriteUsd: 1.25, cacheWrite12hUsd: 2.5, outputUsd: 5 },
-  'claude-haiku-5-5': { inputUsd: 0.1, cachedInputUsd: 0.01, cacheWriteUsd: 0.125, outputUsd: 0.5 },
-  'claude-sonnet-5-6': { inputUsd: 2, cachedInputUsd: 0.1, cacheWriteUsd: 2.5, outputUsd: 10 },
+  'claude-haiku-5-5': { inputUsd: 0.1, cachedInputUsd: 0.01, cacheWriteUsd: 0.125, cacheWrite1hUsd: 0.2, outputUsd: 0.5 },
+  'claude-sonnet-5-6': { inputUsd: 2, cachedInputUsd: 0.1, cacheWriteUsd: 2.5, cacheWrite1hUsd: 4.0, outputUsd: 10 },
 };
 
 /** Claude Haiku 5.5 >100K prompt-length pricing tier (Anthropic applies this to the entire prompt when input > 100K). */
@@ -86,19 +90,26 @@ const CLAUDE_HAIKU_5_5_LONG_PRICING: ModelPricingPer1M = {
   inputUsd: 0.5,
   cachedInputUsd: 0.05,
   cacheWriteUsd: 0.625,
+  cacheWrite1hUsd: 1.0,
   outputUsd: 2.5,
 };
 
 /** 3.8 Flash from `FAST_AGENT_PRICE_CHANGE_AT`. */
 const FAST_AGENT_PRICING_2027: ModelPricingPer1M = { inputUsd: 1.5, cachedInputUsd: 0.15, outputUsd: 7.5 };
+/** Gemini Helium from `GEMINI_4_CACHE_WRITE_AT` (Jan 12, 2027 1.25x cache write). */
+const HELIUM_PRICING_2027: ModelPricingPer1M = { inputUsd: 1.5, cachedInputUsd: 0.075, cacheWriteUsd: 1.875, outputUsd: 7.5 };
 
 const DEFAULT_PRICING: ModelPricingPer1M = MODEL_PRICING_PER_1M['gemini-helium']!;
 
 export function getModelPricing(model: string, now = Date.now()): ModelPricingPer1M {
   const pricing = lookupModelPricing(model);
-  return pricing === MODEL_PRICING_PER_1M['gemini-3.8-flash'] && now >= FAST_AGENT_PRICE_CHANGE_AT
-    ? FAST_AGENT_PRICING_2027
-    : pricing;
+  if (pricing === MODEL_PRICING_PER_1M['gemini-3.8-flash'] && now >= FAST_AGENT_PRICE_CHANGE_AT) {
+    return FAST_AGENT_PRICING_2027;
+  }
+  if (pricing === MODEL_PRICING_PER_1M['gemini-helium'] && now >= GEMINI_4_CACHE_WRITE_AT) {
+    return HELIUM_PRICING_2027;
+  }
+  return pricing;
 }
 
 function lookupModelPricing(model: string): ModelPricingPer1M {
@@ -131,6 +142,7 @@ export function estimateLlmCostUsd(
     inputTokens: number;
     cachedInputTokens?: number;
     cacheWriteTokens?: number;
+    cacheWrite1hTokens?: number;
     cacheWrite12hTokens?: number;
     outputTokens: number;
   },
@@ -145,13 +157,15 @@ export function estimateLlmCostUsd(
   const cached = Math.min(input, Math.max(0, usage.cachedInputTokens ?? 0));
   const written = Math.min(input - cached, Math.max(0, usage.cacheWriteTokens ?? 0));
   const written12h = Math.min(written, Math.max(0, usage.cacheWrite12hTokens ?? 0));
-  const written30m = written - written12h;
+  const written1h = Math.min(written - written12h, Math.max(0, usage.cacheWrite1hTokens ?? 0));
+  const writtenShort = written - written12h - written1h;
   const uncached = input - cached - written;
   const output = Math.max(0, usage.outputTokens);
   const cost =
     (uncached / 1_000_000) * pricing.inputUsd +
     (cached / 1_000_000) * pricing.cachedInputUsd +
-    (written30m / 1_000_000) * (pricing.cacheWriteUsd ?? pricing.inputUsd) +
+    (writtenShort / 1_000_000) * (pricing.cacheWriteUsd ?? pricing.inputUsd) +
+    (written1h / 1_000_000) * (pricing.cacheWrite1hUsd ?? pricing.cacheWriteUsd ?? pricing.inputUsd) +
     (written12h / 1_000_000) * (pricing.cacheWrite12hUsd ?? pricing.cacheWriteUsd ?? pricing.inputUsd) +
     (output / 1_000_000) * pricing.outputUsd;
   return roundUsd(cost);
@@ -189,6 +203,7 @@ export function extractGeminiUsage(
       inputTokens,
       cachedInputTokens,
       cacheWriteTokens: safeNonNegInt(meta.cacheWriteTokenCount),
+      cacheWrite1hTokens: safeNonNegInt(meta.cacheWrite1hTokenCount),
       cacheWrite12hTokens: safeNonNegInt(meta.cacheWrite12hTokenCount),
       outputTokens,
     }),

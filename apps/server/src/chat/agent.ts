@@ -61,9 +61,11 @@ import {
   isNoReplySentinel,
   LIGHT_CHAT_MODEL,
   LIGHT_UTILITY_MODEL,
+  ROUTINE_TOOLS_CHAT_MODEL,
   STANDARD_CHAT_MODEL,
   standardAgentModel,
 } from './constants.js';
+import { buildAmbientContextStrings } from '../context/ambient.js';
 import {
   HAND_OVER_TOOL,
   isLightReplyGood,
@@ -346,6 +348,7 @@ export function formatChatToolTimeout(name: string, timeoutMs: number): Record<s
 export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<UnifiedChatResult> {
   const { env, userId, apiKey } = input;
   const openaiApiKey = env.OPENAI_API_KEY?.trim();
+  const anthropicApiKey = env.ANTHROPIC_API_KEY?.trim();
   const fallbackThinkingLevel = resolveChatThinkingLevel(input.mode, input.messages);
   const resolved = resolveEdgeGeminiModel(env.CHAT_MODEL ?? DEFAULT_EDGE_CHAT_MODEL, DEFAULT_EDGE_CHAT_MODEL);
   const memoryEngine = new MemoryEngine(env.DB, userId, {
@@ -361,71 +364,212 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   });
   const latestUserQuery =
     [...input.messages].reverse().find((m) => m.role === 'user' && m.text.trim())?.text.trim() ?? '';
+  const customSystemInstruction = (() => {
+    const trimmed = input.systemInstruction?.trim() ?? '';
+    return trimmed && !isLegacyDefaultChatInstruction(trimmed) ? trimmed : undefined;
+  })();
 
-  // Single-wave parallel context fetch + canonical Decision 2 turn routing (~120ms hidden behind D1/MCP).
-  const [turnContext, proactiveCtx, routeDecision] = await Promise.all([
-    buildEeveeTurnContext({
-      env,
-      userId,
-      channel: 'chat',
-      memoryEngine,
-      ...(latestUserQuery ? { queryText: latestUserQuery } : {}),
-      ...(input.timeZone?.trim() ? { timeZone: input.timeZone.trim() } : {}),
-      ...(input.location !== undefined ? { location: input.location } : {}),
-      ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
-      onlineDesktopOnly: false,
-    }),
-    env.TEXT_SESSIONS
-      ? Promise.race([
-          env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`))
-            .fetch('https://text-session/proactive/context')
-            .then((res) =>
-              res.ok
-                ? (res.json() as Promise<{
-                    watches?: ProactiveWatchRecord[];
-                    recentAlerts?: ProactiveAlertRecord[];
-                    warmRoute?: WarmRoute;
-                  }>)
-                : ({ watches: [], recentAlerts: [] } as {
-                    watches?: ProactiveWatchRecord[];
-                    recentAlerts?: ProactiveAlertRecord[];
-                    warmRoute?: WarmRoute;
-                  }),
-            )
-            .catch(
-              () =>
-                ({ watches: [], recentAlerts: [] }) as {
+  // Kick off context fetches and Decision 2 routing in parallel. Await Decision 2 first so
+  // zero-tool pure-chat turns can stream immediately without stalling up to 500ms on D1/memory/weather.
+  const turnContextPromise = buildEeveeTurnContext({
+    env,
+    userId,
+    channel: 'chat',
+    memoryEngine,
+    ...(latestUserQuery ? { queryText: latestUserQuery } : {}),
+    ...(input.timeZone?.trim() ? { timeZone: input.timeZone.trim() } : {}),
+    ...(input.location !== undefined ? { location: input.location } : {}),
+    ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+    onlineDesktopOnly: false,
+  });
+  const proactiveCtxPromise = env.TEXT_SESSIONS
+    ? Promise.race([
+        env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`))
+          .fetch('https://text-session/proactive/context')
+          .then((res) =>
+            res.ok
+              ? (res.json() as Promise<{
                   watches?: ProactiveWatchRecord[];
                   recentAlerts?: ProactiveAlertRecord[];
                   warmRoute?: WarmRoute;
-                },
-            ),
-          new Promise<{ watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[]; warmRoute?: WarmRoute }>(
-            (resolve) => setTimeout(() => resolve({ watches: [], recentAlerts: [] }), 250),
+                }>)
+              : ({ watches: [], recentAlerts: [] } as {
+                  watches?: ProactiveWatchRecord[];
+                  recentAlerts?: ProactiveAlertRecord[];
+                  warmRoute?: WarmRoute;
+                }),
+          )
+          .catch(
+            () =>
+              ({ watches: [], recentAlerts: [] }) as {
+                watches?: ProactiveWatchRecord[];
+                recentAlerts?: ProactiveAlertRecord[];
+                warmRoute?: WarmRoute;
+              },
           ),
-        ])
-      : Promise.resolve({
-          watches: [] as ProactiveWatchRecord[],
-          recentAlerts: [] as ProactiveAlertRecord[],
-        } as { watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[]; warmRoute?: WarmRoute }),
-    (input.enableDecisionRouting ?? input.fetchImpl === undefined)
-      ? routeChatTurnWithDecision({
-          ...(apiKey ? { apiKey } : {}),
-          openai: Boolean(openaiApiKey),
-          userId,
-          mode: input.mode,
-          envModel: env.CHAT_MODEL?.trim() ? resolved.model : undefined,
-          fallbackThinkingLevel,
-          messages: input.messages,
-          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-        })
-      : Promise.resolve({
-          tier: 'standard' as const,
-          model: resolved.model,
-          thinkingLevel: fallbackThinkingLevel,
-          source: 'heuristic_fallback' as const,
-        }),
-  ]);
+        new Promise<{ watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[]; warmRoute?: WarmRoute }>(
+          (resolve) => setTimeout(() => resolve({ watches: [], recentAlerts: [] }), 250),
+        ),
+      ])
+    : Promise.resolve({
+        watches: [] as ProactiveWatchRecord[],
+        recentAlerts: [] as ProactiveAlertRecord[],
+      } as { watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[]; warmRoute?: WarmRoute });
+
+  const routeDecision = (input.enableDecisionRouting ?? input.fetchImpl === undefined)
+    ? await routeChatTurnWithDecision({
+        ...(apiKey ? { apiKey } : {}),
+        openai: Boolean(openaiApiKey),
+        anthropic: Boolean(anthropicApiKey),
+        userId,
+        mode: input.mode,
+        envModel: env.CHAT_MODEL?.trim() ? resolved.model : undefined,
+        fallbackThinkingLevel,
+        messages: input.messages,
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+      })
+    : {
+        tier: 'standard' as const,
+        model: resolved.model,
+        thinkingLevel: fallbackThinkingLevel,
+        source: 'heuristic_fallback' as const,
+      };
+
+  const canRunPureChatFastLane =
+    !input.chatgptAccessToken &&
+    Boolean(apiKey) &&
+    !customSystemInstruction &&
+    routeDecision.tier === 'simple' &&
+    routeDecision.source === 'decision_model' &&
+    routeDecision.fastLane?.skipTools === true &&
+    routeDecision.fastLane?.streamDirectly === true &&
+    routeDecision.fastLane?.needsPersonalContext === false &&
+    routeDecision.fastLane?.needsWeather === false;
+
+  if (canRunPureChatFastLane && apiKey) {
+    // Prevent unhandled rejections if the background context fetch is not awaited on the fast lane.
+    void turnContextPromise.catch(() => {});
+    void proactiveCtxPromise.catch(() => {});
+    const fastContents = buildMultimodalGeminiContents(input.messages);
+    if (fastContents.length > 0) {
+      const { timeContext: fastTime, ambientContext: fastAmbient } = buildAmbientContextStrings({
+        location: input.location ?? null,
+        weather: null,
+        ...(input.timeZone?.trim() ? { timeZone: input.timeZone.trim() } : {}),
+      });
+      const fastVolatile = [fastTime, fastAmbient].filter(Boolean).join('\n\n');
+      if (fastVolatile) {
+        for (let i = fastContents.length - 1; i >= 0; i -= 1) {
+          if (fastContents[i]!.role === 'user') {
+            fastContents[i]!.parts.unshift({ text: `[Current context]\n${fastVolatile}\n[/Current context]` });
+            break;
+          }
+        }
+      }
+      const fastCleaner = input.onTextDelta ? new StreamingMarkdownCleaner() : null;
+      let streamedAnyFastDelta = false;
+      const onFastDelta = fastCleaner
+        ? (rawDelta: string) => {
+            const cleaned = fastCleaner.push(rawDelta);
+            if (cleaned) {
+              streamedAnyFastDelta = true;
+              input.onTextDelta!(cleaned);
+            }
+          }
+        : undefined;
+      const fastStartedAt = Date.now();
+      const fastResult = await runEdgeChatTurn({
+        apiKey,
+        ...(openaiApiKey ? { openaiApiKey } : {}),
+        ...(anthropicApiKey ? { anthropicApiKey } : {}),
+        model: routeDecision.model,
+        thinkingLevel: routeDecision.thinkingLevel,
+        fallbackModel: routeDecision.model === LIGHT_CHAT_MODEL ? LIGHT_UTILITY_MODEL : DEFAULT_EDGE_CHAT_MODEL,
+        systemInstruction: EEVEE_LIGHT_CHAT_SYSTEM_INSTRUCTION,
+        contents: fastContents,
+        functionDeclarations: [],
+        promptCacheKey: 'eevee:light:v1:notools',
+        promptCacheTtl: '12h',
+        maxRounds: 1,
+        timeoutMs: 10_000,
+        executeTool: async () => ({ error: 'Tools disabled on pure-chat fast lane.' }),
+        ...(onFastDelta ? { onTextDelta: onFastDelta } : {}),
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+      });
+      if (fastCleaner && input.onTextDelta) {
+        const tail = fastCleaner.flush();
+        if (tail) {
+          streamedAnyFastDelta = true;
+          input.onTextDelta(tail);
+        }
+      }
+      const cleanFastReply = isNoReplySentinel(fastResult.reply)
+        ? ''
+        : dropCannedLines(stripChatMarkdown(fastResult.reply, { preserveLinks: true }));
+      if (fastResult.ok && cleanFastReply.trim()) {
+        if (fastResult.usage) {
+          logLlmUsage({
+            feature: 'chat',
+            model: fastResult.modelUsed,
+            userId,
+            usage: fastResult.usage,
+            latencyMs: Date.now() - fastStartedAt,
+            rounds: fastResult.roundsUsed,
+            toolCalls: 0,
+            meta: {
+              thinkingLevel: routeDecision.thinkingLevel,
+              routeTier: routeDecision.tier,
+              routeSource: routeDecision.source,
+              fastLane: 'pure_chat_zero_tools',
+            },
+          });
+        }
+        if (input.waitUntil) {
+          input.waitUntil(
+            Promise.all([
+              turnContextPromise.catch(() => {}),
+              proactiveCtxPromise.catch(() => {}),
+              latestUserQuery
+                ? captureObviousEntitiesFromTurn(env.DB, userId, latestUserQuery, []).catch(() => {})
+                : Promise.resolve(),
+            ]),
+          );
+        }
+        return {
+          ok: true,
+          reply: cleanFastReply,
+          messages: [{ text: cleanFastReply }],
+          modelUsed: fastResult.modelUsed,
+          thinkingLevel: routeDecision.thinkingLevel,
+          searchQueries: [],
+          startedTasks: [],
+          inputRequests: [],
+          mcpRequests: [],
+          roundsUsed: fastResult.roundsUsed,
+          toolCallsUsed: 0,
+          ...(fastResult.usage ? { usage: fastResult.usage } : {}),
+        };
+      }
+      // If we already streamed partial text and failed, return the error rather than duplicating text.
+      if (streamedAnyFastDelta && !fastResult.ok) {
+        return {
+          ok: false,
+          reply: cleanFastReply,
+          modelUsed: fastResult.modelUsed,
+          thinkingLevel: routeDecision.thinkingLevel,
+          searchQueries: [],
+          startedTasks: [],
+          inputRequests: [],
+          mcpRequests: [],
+          roundsUsed: fastResult.roundsUsed,
+          toolCallsUsed: 0,
+          ...(fastResult.error ? { error: fastResult.error } : {}),
+        };
+      }
+    }
+  }
+
+  const [turnContext, proactiveCtx] = await Promise.all([turnContextPromise, proactiveCtxPromise]);
   let model = routeDecision.model;
   let thinkingLevel = routeDecision.thinkingLevel;
   // Hydrate warm Helium route from TextSession DO for Gemini-only deployments so implicit cache
@@ -434,6 +578,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     rememberWarmRoute(userId, proactiveCtx.warmRoute.model, proactiveCtx.warmRoute.thinkingLevel, proactiveCtx.warmRoute.at);
     if (
       !openaiApiKey &&
+      !anthropicApiKey &&
       routeDecision.tier === 'standard' &&
       routeDecision.source === 'decision_model' &&
       isWarmStandardRoute(proactiveCtx.warmRoute) &&
@@ -539,11 +684,6 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     ],
   });
 
-  const customSystemInstruction = (() => {
-    const trimmed = input.systemInstruction?.trim() ?? '';
-    return trimmed && !isLegacyDefaultChatInstruction(trimmed) ? trimmed : undefined;
-  })();
-
   // Slim, globally identical prompt for light turns so every user shares one warm OpenAI cache
   // (no per-user semi-static context here; tvDevices and stable memory ride on the final turn for light calls).
   const lightSystemInstruction = assemblePromptSections({
@@ -553,6 +693,65 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     ],
   });
 
+  // Speculative 1-round prefetch: when Decision 2 confidently identifies a standalone web/places lookup,
+  // fetch it now and inject into the volatile final-turn context (after cache breakpoints) so the model
+  // answers in 1 round instead of 2.
+  const searchQueries: string[] = [];
+  let prefetchedLookupContext = '';
+  const prefetchKind = routeDecision.fastLane?.prefetchKind ?? 'none';
+  const lastMsg = input.messages[input.messages.length - 1];
+  const canSpeculativelyPrefetch =
+    !input.chatgptAccessToken &&
+    routeDecision.source === 'decision_model' &&
+    (prefetchKind === 'web_fact' || prefetchKind === 'web_live' || prefetchKind === 'places') &&
+    !(prefetchKind === 'web_live' && routeDecision.fastLane?.needsWeather && turnContext.weather) &&
+    trailingUserCount === 1 &&
+    latestUserQuery.length >= 3 &&
+    latestUserQuery.length <= 140 &&
+    !lastMsg?.attachments?.length &&
+    Boolean(apiKey || env.EXA_API_KEY?.trim());
+
+  if (canSpeculativelyPrefetch) {
+    try {
+      if (prefetchKind === 'places') {
+        const wantOpenNow = /\b(open|abiert[oa]s?|right now|ahora|ahorita)\b/i.test(latestUserQuery);
+        const placesRes = await executePlacesTool(
+          env,
+          userId,
+          'find_places',
+          { query: latestUserQuery, openNow: wantOpenNow, limit: 4 },
+          {
+            location,
+            ...(apiKey ? { geminiApiKey: apiKey } : {}),
+            model: LIGHT_UTILITY_MODEL,
+            ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+          },
+        );
+        if (placesRes.ok === true) {
+          prefetchedLookupContext = `Prefetched nearby places result for "${latestUserQuery}" (answer directly from this in one step without calling find_places again unless the user asks for something else):\n${JSON.stringify(placesRes).slice(0, 2_800)}`;
+        }
+      } else {
+        const exaApiKey = env.EXA_API_KEY?.trim() || undefined;
+        const searchRes = await runEdgeWebSearch(apiKey ?? '', latestUserQuery, {
+          model: LIGHT_UTILITY_MODEL,
+          fallbackModel: standardAgentModel(),
+          fresh: prefetchKind === 'web_live',
+          timeoutMs: 3_000,
+          ...(location ? { location } : {}),
+          ...(exaApiKey ? { exaApiKey } : {}),
+          ...(env.DB ? { db: env.DB } : {}),
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        });
+        if (!searchRes.error && typeof searchRes.summary === 'string' && searchRes.summary !== 'No results found.') {
+          searchQueries.push(latestUserQuery);
+          prefetchedLookupContext = `Prefetched live web search result for "${latestUserQuery}" (answer directly from this in one step without calling web_search again unless you need different details):\n${JSON.stringify(searchRes).slice(0, 2_800)}`;
+        }
+      }
+    } catch {
+      // Non-fatal: model still has the tool and can call it normally.
+    }
+  }
+
   // Volatile per-turn context is attached to the final user turn instead of systemInstruction
   // so changing timestamps, message IDs, or active tasks never bust the cached conversation prefix.
   const volatileTurnContext = assemblePromptSections({
@@ -560,6 +759,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     volatileSections: [
       timeContext,
       ambientContext,
+      prefetchedLookupContext,
       planAwarenessContext,
       taskSetupContext,
       formatDesktopContextHint(input.desktopContext),
@@ -954,7 +1154,6 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     }
   }
 
-  const searchQueries: string[] = [];
   const startedTasks: StartedTaskNotice[] = [];
   const inputRequests: InputRequestView[] = [];
   const mcpRequests: McpConnectRequestView[] = [];
@@ -1056,6 +1255,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         return runEdgeWebSearch(apiKey ?? '', query, {
           model: LIGHT_UTILITY_MODEL,
           fallbackModel: standardAgentModel(),
+          ...(location ? { location } : {}),
           ...(exaApiKey ? { exaApiKey } : {}),
           ...(env.DB ? { db: env.DB } : {}),
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
@@ -1765,7 +1965,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       turnContents: GeminiContent[],
       extra: Pick<
         Parameters<typeof runEdgeChatTurn>[0],
-        'onTextDelta' | 'onTypingChange' | 'canRunTool' | 'maxRounds' | 'timeoutMs' | 'answerByMs' | 'promptCacheKey' | 'promptCacheTtl'
+        'onTextDelta' | 'onTypingChange' | 'canRunTool' | 'maxRounds' | 'timeoutMs' | 'answerByMs' | 'promptCacheKey' | 'promptCacheTtl' | 'cacheControlOff'
       > &
         Partial<Pick<Parameters<typeof runEdgeChatTurn>[0], 'systemInstruction' | 'functionDeclarations'>>,
       runTool = executeTool,
@@ -1773,19 +1973,24 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       runEdgeChatTurn({
         apiKey,
         ...(openaiApiKey ? { openaiApiKey } : {}),
+        ...(anthropicApiKey ? { anthropicApiKey } : {}),
         model,
         thinkingLevel,
         fallbackModel:
           model === LIGHT_CHAT_MODEL
             ? LIGHT_UTILITY_MODEL
-            : model === DEFAULT_EDGE_CHAT_MODEL
-              ? FALLBACK_EDGE_CHAT_MODEL
-              : DEFAULT_EDGE_CHAT_MODEL,
+            : model === ROUTINE_TOOLS_CHAT_MODEL
+              ? openaiApiKey
+                ? STANDARD_CHAT_MODEL
+                : DEFAULT_EDGE_CHAT_MODEL
+              : model === DEFAULT_EDGE_CHAT_MODEL
+                ? FALLBACK_EDGE_CHAT_MODEL
+                : DEFAULT_EDGE_CHAT_MODEL,
         systemInstruction,
         contents: turnContents,
         functionDeclarations: declarations,
         promptCacheKey: `user:${userId}:chat`,
-        // 12h TTL breaks even at 3 sporadic chats/12h on Terra (31-63% savings across a workday)
+        // 12h TTL on the static prefix (moving conversation history overrides to 30m in edge-adapter)
         // and keeps the global light prefix (`eevee:light:v1:*`) warm across all users all day.
         promptCacheTtl: '12h',
         ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
@@ -1848,6 +2053,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         light.ok &&
         ((!light.suppressed && light.reply.trim() !== '') || sentMessages.length > 0) &&
         (done.length > 0 ||
+          Boolean(prefetchedLookupContext) ||
           (await isLightReplyGood({
             apiKey,
             userId,
@@ -1893,9 +2099,16 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       }
     }
     if (!result) {
+      // Avoid Gemini 4's Jan 12, 2027 1.25x cache-write surcharge on one-off complex Helium escalations
+      // when OpenAI handles everyday turns and no warm Helium prefix exists for this user.
+      const disableOneOffHeliumCacheWrite =
+        Boolean(openaiApiKey) &&
+        model === DEFAULT_EDGE_CHAT_MODEL &&
+        proactiveCtx.warmRoute?.model !== DEFAULT_EDGE_CHAT_MODEL;
       result = await runTurn(finalContents, {
         ...(emitStreamDelta ? { onTextDelta: emitStreamDelta } : {}),
         ...(input.onTypingChange ? { onTypingChange: input.onTypingChange } : {}),
+        ...(disableOneOffHeliumCacheWrite ? { cacheControlOff: true } : {}),
         // Complex turns may think for as long as the turn allows.
         ...(routeDecision.tier === 'complex' ? {} : { answerByMs: ANSWER_BY_MS }),
       });

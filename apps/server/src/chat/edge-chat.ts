@@ -10,7 +10,7 @@
  * - Streams plain-text deltas over SSE when `onTextDelta` is supplied
  */
 
-import { EEVEE_CHARACTER, EEVEE_TEXTING_RULES, LIVE_INTERACTIONS_API_BASE } from '@eevee/shared';
+import { EEVEE_CHARACTER, EEVEE_TEXTING_RULES, LIVE_INTERACTIONS_API_BASE, type UserLocation } from '@eevee/shared';
 import {
   CACHE_CONTROL_OFF,
   DEFAULT_EDGE_CHAT_MODEL,
@@ -28,12 +28,14 @@ import {
   logLlmUsage,
   type LlmUsageMetrics,
 } from '../telemetry/llm-usage.js';
+import { callAnthropicRound, isAnthropicEdgeModel, withoutAnthropicParts } from '../anthropic/edge-adapter.js';
 import { callOpenAiRound, isOpenAiEdgeModel, withoutOpenAiParts } from '../openai/edge-adapter.js';
 import {
   GOOGLE_GROUNDING_FREE_MONTHLY_LIMIT,
   getGoogleGroundingMonthlyUsage,
+  isFreshOrLiveSearchQuery,
   recordGoogleGroundingUsage,
-  runExaAnswerSearch,
+  runExaLiteSearch,
 } from './search-quota.js';
 
 /** What a retry falls back to when the full prompt was refused: still Eevee, with none of the tool rules. */
@@ -87,6 +89,8 @@ export interface EdgeChatTurnInput {
   apiKey: string;
   /** Needed to run `gpt-` models. Without it they fall back to `fallbackModel`. */
   openaiApiKey?: string;
+  /** Needed to run `claude-` models. Without it they fall back to `fallbackModel`. */
+  anthropicApiKey?: string;
   model?: string;
   thinkingLevel?: ThinkingLevel;
   fallbackModel?: string;
@@ -560,6 +564,7 @@ async function callGenerateContent(opts: {
   fetchImpl?: typeof fetch;
   apiKey: string;
   openaiApiKey?: string;
+  anthropicApiKey?: string;
   model: string;
   thinkingLevel?: ThinkingLevel;
   systemInstruction: string;
@@ -576,6 +581,14 @@ async function callGenerateContent(opts: {
   if (isOpenAiEdgeModel(opts.model)) {
     return callOpenAiRound({
       ...opts,
+      contents: withoutAnthropicParts(opts.contents),
+      ...(opts.cacheControl ? { cacheControlOff: true } : {}),
+    });
+  }
+  if (isAnthropicEdgeModel(opts.model)) {
+    return callAnthropicRound({
+      ...opts,
+      contents: withoutOpenAiParts(opts.contents),
       ...(opts.cacheControl ? { cacheControlOff: true } : {}),
     });
   }
@@ -593,7 +606,7 @@ async function callGenerateContent(opts: {
     systemInstruction: {
       parts: [{ text: opts.systemInstruction }],
     },
-    contents: withoutOpenAiParts(opts.contents),
+    contents: withoutAnthropicParts(withoutOpenAiParts(opts.contents)),
     ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
     ...(effectiveCacheControl ? { cacheControl: effectiveCacheControl } : {}),
@@ -635,6 +648,7 @@ async function callGenerateContentStream(opts: {
   fetchImpl?: typeof fetch;
   apiKey: string;
   openaiApiKey?: string;
+  anthropicApiKey?: string;
   model: string;
   thinkingLevel?: ThinkingLevel;
   systemInstruction: string;
@@ -648,7 +662,12 @@ async function callGenerateContentStream(opts: {
   onTextDelta: (delta: string) => void;
   signal: AbortSignal;
 }): Promise<{ ok: true; data: GenerateContentResponse } | { ok: false; status: number; message: string }> {
-  if (isOpenAiEdgeModel(opts.model)) return callOpenAiRound(opts);
+  if (isOpenAiEdgeModel(opts.model)) {
+    return callOpenAiRound({ ...opts, contents: withoutAnthropicParts(opts.contents) });
+  }
+  if (isAnthropicEdgeModel(opts.model)) {
+    return callAnthropicRound({ ...opts, contents: withoutOpenAiParts(opts.contents) });
+  }
   const generationConfig: Record<string, unknown> = {};
   if (opts.temperature !== undefined) generationConfig.temperature = opts.temperature;
   if (opts.maxOutputTokens !== undefined) generationConfig.maxOutputTokens = opts.maxOutputTokens;
@@ -660,7 +679,7 @@ async function callGenerateContentStream(opts: {
     systemInstruction: {
       parts: [{ text: opts.systemInstruction }],
     },
-    contents: withoutOpenAiParts(opts.contents),
+    contents: withoutAnthropicParts(withoutOpenAiParts(opts.contents)),
     ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
     ...(opts.cacheControlOff && isGemini4Model(opts.model) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
@@ -907,6 +926,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           fetchImpl,
           apiKey: input.apiKey,
           openaiApiKey: input.openaiApiKey,
+          anthropicApiKey: input.anthropicApiKey,
           model: modelName,
           thinkingLevel: thinking,
           systemInstruction: input.systemInstruction,
@@ -922,6 +942,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           fetchImpl,
           apiKey: input.apiKey,
           openaiApiKey: input.openaiApiKey,
+          anthropicApiKey: input.anthropicApiKey,
           model: modelName,
           thinkingLevel: thinking,
           systemInstruction: input.systemInstruction,
@@ -1002,7 +1023,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           toolCallsUsed,
           modelUsed: activeModel,
           ...usageSnapshot(),
-          error: `${isOpenAiEdgeModel(activeModel) ? 'OpenAI' : 'Gemini'} error (${apiRes.status}): ${apiRes.message}`,
+          error: `${isAnthropicEdgeModel(activeModel) ? 'Anthropic' : isOpenAiEdgeModel(activeModel) ? 'OpenAI' : 'Gemini'} error (${apiRes.status}): ${apiRes.message}`,
         };
       }
 
@@ -1091,6 +1112,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
               fetchImpl,
               apiKey: input.apiKey,
               openaiApiKey: input.openaiApiKey,
+              anthropicApiKey: input.anthropicApiKey,
               model: activeModel,
               thinkingLevel: retryThinking,
               systemInstruction: s.systemInstruction,
@@ -1120,6 +1142,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
             fetchImpl,
             apiKey: input.apiKey,
             openaiApiKey: input.openaiApiKey,
+            anthropicApiKey: input.anthropicApiKey,
             model: activeModel,
             thinkingLevel: retryThinking,
             systemInstruction: input.systemInstruction,
@@ -1143,6 +1166,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
             fetchImpl,
             apiKey: input.apiKey,
             openaiApiKey: input.openaiApiKey,
+            anthropicApiKey: input.anthropicApiKey,
             model: fallbackModel,
             // Helium thinks at `high` when no level is sent.
             ...(fallbackModel === DEFAULT_EDGE_CHAT_MODEL ? { thinkingLevel: 'low' as const } : {}),
@@ -1283,6 +1307,7 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
       fetchImpl,
       apiKey: input.apiKey,
       openaiApiKey: input.openaiApiKey,
+      anthropicApiKey: input.anthropicApiKey,
       model: activeModel,
       thinkingLevel: activeThinkingLevel,
       systemInstruction: input.systemInstruction,
@@ -1363,6 +1388,12 @@ export async function runEdgeWebSearch(
     exaApiKey?: string;
     db?: D1Database;
     googleMonthlyLimit?: number;
+    /** Force live/fresh routing (prefers free Google Search grounding under 5k/mo, else Exa `auto`). */
+    fresh?: boolean;
+    /** Prefer Google Search grounding first while under the free monthly cap. */
+    preferGoogle?: boolean;
+    /** Optional user location for localized Exa `/search` (`userLocation`). */
+    location?: UserLocation | null;
   },
 ): Promise<Record<string, unknown>> {
   const cleaned = query.trim();
@@ -1370,7 +1401,11 @@ export async function runEdgeWebSearch(
 
   const now = opts?.now ?? Date.now();
   const today = new Date(now).toISOString().slice(0, 10);
-  const cacheKey = cleaned.toLowerCase().replace(/\s+/g, ' ');
+  const countryTag =
+    typeof opts?.location?.country === 'string' && /^[A-Za-z]{2}$/.test(opts.location.country.trim())
+      ? opts.location.country.trim().toUpperCase()
+      : '';
+  const cacheKey = `${cleaned.toLowerCase().replace(/\s+/g, ' ')}${countryTag ? `|${countryTag}` : ''}`;
   const cfCache = opts?.bypassCache || opts?.fetchImpl ? null : edgeCacheBucket();
   if (!opts?.bypassCache) {
     const cached = webSearchCache.get(cacheKey);
@@ -1428,11 +1463,13 @@ export async function runEdgeWebSearch(
   };
 
   const runExa = async (
+    searchType: 'lite' | 'auto',
     reason: 'exa_primary' | 'monthly_limit_reached' | 'no_gemini_key' | `gemini_${number}`,
   ): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; error: string }> => {
-    const exaRes = await runExaAnswerSearch(exaApiKey, cleaned, {
-      systemPrompt: systemInstruction,
+    const exaRes = await runExaLiteSearch(exaApiKey, cleaned, {
       today,
+      searchType,
+      ...(opts?.location ? { location: opts.location } : {}),
       reason,
       fetchImpl,
       timeoutMs,
@@ -1445,61 +1482,20 @@ export async function runEdgeWebSearch(
     };
   };
 
-  const trimmedGeminiKey = apiKey.trim();
+  const runGoogleGrounding = async (): Promise<
+    { ok: true; payload: Record<string, unknown> } | { ok: false; status?: number; error: string }
+  > => {
+    let activeModel = opts?.model?.trim() || LIGHT_UTILITY_MODEL;
+    // Flash-Lite defaults to `minimal` thinking (near-zero thought tokens); larger models stay at `low`.
+    let activeThinkingLevel: ThinkingLevel | undefined =
+      opts?.thinkingLevel ?? (activeModel === LIGHT_UTILITY_MODEL ? 'minimal' : 'low');
 
-  // Prefer Exa /answer ($5/1k, clean direct URLs, flat per-request billing) whenever EXA_API_KEY is configured.
-  // Fall back to Google Search grounding (5k free/mo) if Exa fails or is unconfigured.
-  let exaError: string | null = null;
-  if (exaApiKey) {
-    const exaRes = await runExa(trimmedGeminiKey ? 'exa_primary' : 'no_gemini_key');
-    if (exaRes.ok) return exaRes.payload;
-    exaError = exaRes.error;
-    if (!trimmedGeminiKey) return { error: exaError };
-  }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = Date.now();
 
-  if (!trimmedGeminiKey) {
-    return { error: 'Web search is not configured.' };
-  }
-
-  // If Google's free monthly query allotment is already spent and Exa was already tried (or absent), stop before $14/1k overage.
-  if (exaApiKey && opts?.db) {
-    const used = await getGoogleGroundingMonthlyUsage(opts.db, now);
-    if (used >= monthlyLimit) {
-      return { error: exaError ?? 'Web search quota reached.' };
-    }
-  }
-
-  let activeModel = opts?.model?.trim() || LIGHT_UTILITY_MODEL;
-  // Flash-Lite defaults to `minimal` thinking (near-zero thought tokens); larger models stay at `low`.
-  let activeThinkingLevel: ThinkingLevel | undefined =
-    opts?.thinkingLevel ?? (activeModel === LIGHT_UTILITY_MODEL ? 'minimal' : 'low');
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const startedAt = Date.now();
-
-  try {
-    let res = await callGenerateContent({
-      fetchImpl,
-      apiKey: trimmedGeminiKey,
-      model: activeModel,
-      thinkingLevel: activeThinkingLevel,
-      systemInstruction,
-      contents: [{ role: 'user', parts: [{ text: cleaned }] }],
-      tools: [{ google_search: {} }],
-      maxOutputTokens: 2_048,
-      ...(isGemini4Model(activeModel) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
-      signal: controller.signal,
-    });
-
-    if (!res.ok && activeModel !== fallbackModel && (res.status === 400 || res.status === 404)) {
-      activeModel = fallbackModel;
-      activeThinkingLevel = supportsThinkingLevel(activeModel)
-        ? activeModel === LIGHT_UTILITY_MODEL
-          ? 'minimal'
-          : 'low'
-        : undefined;
-      res = await callGenerateContent({
+    try {
+      let res = await callGenerateContent({
         fetchImpl,
         apiKey: trimmedGeminiKey,
         model: activeModel,
@@ -1511,57 +1507,126 @@ export async function runEdgeWebSearch(
         ...(isGemini4Model(activeModel) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
         signal: controller.signal,
       });
-    }
 
-    if (!res.ok) {
-      return { error: `Web search failed (${res.status}): ${res.message}` };
-    }
+      if (!res.ok && activeModel !== fallbackModel && (res.status === 400 || res.status === 404)) {
+        activeModel = fallbackModel;
+        activeThinkingLevel = supportsThinkingLevel(activeModel)
+          ? activeModel === LIGHT_UTILITY_MODEL
+            ? 'minimal'
+            : 'low'
+          : undefined;
+        res = await callGenerateContent({
+          fetchImpl,
+          apiKey: trimmedGeminiKey,
+          model: activeModel,
+          thinkingLevel: activeThinkingLevel,
+          systemInstruction,
+          contents: [{ role: 'user', parts: [{ text: cleaned }] }],
+          tools: [{ google_search: {} }],
+          maxOutputTokens: 2_048,
+          ...(isGemini4Model(activeModel) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
+          signal: controller.signal,
+        });
+      }
 
-    const candidate = res.data.candidates?.[0];
-    const executedQueries = (candidate?.groundingMetadata?.webSearchQueries ?? []).filter(
-      (q): q is string => typeof q === 'string' && q.trim().length > 0,
-    );
-    const googleSearchQueries = Math.max(1, executedQueries.length);
+      if (!res.ok) {
+        return { ok: false, status: res.status, error: `Web search failed (${res.status}): ${res.message}` };
+      }
 
-    if (res.data.usageMetadata) {
-      logLlmUsage({
-        feature: 'web_search',
-        model: activeModel,
-        usage: extractGeminiUsage(res.data.usageMetadata, activeModel),
-        latencyMs: Date.now() - startedAt,
-        meta: { provider: 'google', googleSearchQueries },
-      });
-    }
+      const candidate = res.data.candidates?.[0];
+      const executedQueries = (candidate?.groundingMetadata?.webSearchQueries ?? []).filter(
+        (q): q is string => typeof q === 'string' && q.trim().length > 0,
+      );
+      const googleSearchQueries = Math.max(1, executedQueries.length);
 
-    if (opts?.db) {
-      await recordGoogleGroundingUsage(opts.db, googleSearchQueries, now);
-    }
+      if (res.data.usageMetadata) {
+        logLlmUsage({
+          feature: 'web_search',
+          model: activeModel,
+          usage: extractGeminiUsage(res.data.usageMetadata, activeModel),
+          latencyMs: Date.now() - startedAt,
+          meta: { provider: 'google', googleSearchQueries },
+        });
+      }
 
-    const parts = candidate?.content?.parts ?? [];
-    const summary = extractVisibleText(parts);
-    const seenSourceUrls = new Set<string>();
-    const sources: Array<{ title: string; url: string }> = [];
-    for (const chunk of candidate?.groundingMetadata?.groundingChunks ?? []) {
-      const url = typeof chunk?.web?.uri === 'string' ? chunk.web.uri.trim() : '';
-      if (!url || !/^https?:\/\//i.test(url)) continue;
-      const key = url.toLowerCase();
-      if (seenSourceUrls.has(key)) continue;
-      seenSourceUrls.add(key);
-      const title = typeof chunk?.web?.title === 'string' && chunk.web.title.trim() ? chunk.web.title.trim() : url;
-      sources.push({ title, url });
-      if (sources.length >= 8) break;
+      if (opts?.db) {
+        await recordGoogleGroundingUsage(opts.db, googleSearchQueries, now);
+      }
+
+      const parts = candidate?.content?.parts ?? [];
+      const summary = extractVisibleText(parts);
+      const seenSourceUrls = new Set<string>();
+      const sources: Array<{ title: string; url: string }> = [];
+      for (const chunk of candidate?.groundingMetadata?.groundingChunks ?? []) {
+        const url = typeof chunk?.web?.uri === 'string' ? chunk.web.uri.trim() : '';
+        if (!url || !/^https?:\/\//i.test(url)) continue;
+        const key = url.toLowerCase();
+        if (seenSourceUrls.has(key)) continue;
+        seenSourceUrls.add(key);
+        const title = typeof chunk?.web?.title === 'string' && chunk.web.title.trim() ? chunk.web.title.trim() : url;
+        sources.push({ title, url });
+        if (sources.length >= 8) break;
+      }
+      const payload: Record<string, unknown> = {
+        query: cleaned,
+        // Without this, models doubt anything newer than their training data and search again for older facts.
+        asOf: `${today}, live results. Trust them over what you remember, even when they are newer.`,
+        summary: summary || 'No results found.',
+        ...(sources.length > 0 ? { sources } : {}),
+      };
+      return { ok: true, payload: cacheAndReturn(payload, Boolean(summary)) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      clearTimeout(timer);
     }
-    const payload: Record<string, unknown> = {
-      query: cleaned,
-      // Without this, models doubt anything newer than their training data and search again for older facts.
-      asOf: `${today}, live results. Trust them over what you remember, even when they are newer.`,
-      summary: summary || 'No results found.',
-      ...(sources.length > 0 ? { sources } : {}),
-    };
-    return cacheAndReturn(payload, Boolean(summary));
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
-  } finally {
-    clearTimeout(timer);
+  };
+
+  const trimmedGeminiKey = apiKey.trim();
+  const wantsFresh = Boolean(opts?.fresh || opts?.preferGoogle || isFreshOrLiveSearchQuery(cleaned));
+
+  // Route live/fresh/local queries to Google Search grounding first while within the 5k/mo free cap
+  // (live index + $0 search fee), falling back to Exa `/search` `type: "auto"` when capped or errored.
+  if (wantsFresh && trimmedGeminiKey) {
+    const used = opts?.db ? await getGoogleGroundingMonthlyUsage(opts.db, now) : 0;
+    if (used < monthlyLimit) {
+      const gRes = await runGoogleGrounding();
+      if (gRes.ok) return gRes.payload;
+      if (exaApiKey) {
+        const exaFallback = await runExa('auto', `gemini_${gRes.status ?? 500}`);
+        if (exaFallback.ok) return exaFallback.payload;
+      }
+      return { error: gRes.error };
+    }
+    if (exaApiKey) {
+      const exaCapped = await runExa('auto', 'monthly_limit_reached');
+      if (exaCapped.ok) return exaCapped.payload;
+      return { error: exaCapped.error };
+    }
   }
+
+  // Standard evergreen/docs/factual queries: prefer Exa `/search` `type: "lite"` ($4/1k, ~134ms p50,
+  // clean direct URLs, zero redundant inner LLM synthesis) with free Google Search grounding fallback.
+  let exaError: string | null = null;
+  if (exaApiKey) {
+    const exaRes = await runExa('lite', trimmedGeminiKey ? 'exa_primary' : 'no_gemini_key');
+    if (exaRes.ok) return exaRes.payload;
+    exaError = exaRes.error;
+    if (!trimmedGeminiKey) return { error: exaError };
+  }
+
+  if (!trimmedGeminiKey) {
+    return { error: 'Web search is not configured.' };
+  }
+
+  // If Google's free monthly query allotment is already spent and Exa was already tried, stop before $14/1k overage.
+  if (exaApiKey && opts?.db) {
+    const used = await getGoogleGroundingMonthlyUsage(opts.db, now);
+    if (used >= monthlyLimit) {
+      return { error: exaError ?? 'Web search quota reached.' };
+    }
+  }
+
+  const googleRes = await runGoogleGrounding();
+  return googleRes.ok ? googleRes.payload : { error: googleRes.error };
 }

@@ -5,15 +5,46 @@
  * and Node unit tests can share quota tracking and fallback execution.
  */
 
+import type { UserLocation } from '@eevee/shared';
 import { emptyLlmUsage, logLlmUsage, roundUsd } from '../telemetry/llm-usage.js';
 
 export const GOOGLE_GROUNDING_PROVIDER = 'google_grounding';
 export const GOOGLE_GROUNDING_FREE_MONTHLY_LIMIT = 5_000;
 export const EXA_ANSWER_URL = 'https://api.exa.ai/answer';
+export const EXA_SEARCH_URL = 'https://api.exa.ai/search';
 export const EXA_ANSWER_MODEL = 'exa';
 /** List price for Exa `/answer` ($5 / 1,000 requests), used when `costDollars.total` is omitted. */
 export const EXA_ANSWER_FALLBACK_COST_USD = 0.005;
+/** List price for Exa `/search` `type: "lite"` ($4 / 1,000 requests, ~134ms p50). */
+export const EXA_SEARCH_LITE_FALLBACK_COST_USD = 0.004;
+/** List price for Exa `/search` `type: "auto"` ($7 / 1,000 requests, live-crawl capable). */
+export const EXA_SEARCH_AUTO_FALLBACK_COST_USD = 0.007;
 const MAX_SOURCES = 8;
+
+const FRESH_OR_LIVE_QUERY_RE =
+  /\b(today|tonight|right now|currently|live|latest|breaking|just happened|this week|yesterday|score|scores|standings|match|game|weather|forecast|temperature|flight status|exchange rate|stock price|share price|crypto price|traffic|open now|hours today|showtimes?|hoy|ahorita|ahora mismo|en vivo|últimas noticias|ultimas noticias|marcador|partido|clima|pron[oó]stico|tipo de cambio|precio hoy)\b/i;
+
+/** Returns true when a web query needs live/real-time indexing where Exa `lite` cache may lag. */
+export function isFreshOrLiveSearchQuery(query: string): boolean {
+  return FRESH_OR_LIVE_QUERY_RE.test(query);
+}
+
+function buildExaUserLocation(location: UserLocation | null | undefined): Record<string, unknown> | undefined {
+  if (!location) return undefined;
+  const country = typeof location.country === 'string' && /^[A-Za-z]{2}$/.test(location.country.trim())
+    ? location.country.trim().toUpperCase()
+    : undefined;
+  const hasCoords =
+    typeof location.latitude === 'number' &&
+    Number.isFinite(location.latitude) &&
+    typeof location.longitude === 'number' &&
+    Number.isFinite(location.longitude);
+  if (!country && !hasCoords) return undefined;
+  return {
+    ...(country ? { country } : {}),
+    ...(hasCoords ? { latitude: Math.round(location.latitude! * 10_000) / 10_000, longitude: Math.round(location.longitude! * 10_000) / 10_000 } : {}),
+  };
+}
 
 const initializedDbs = new WeakSet<D1Database>();
 
@@ -100,6 +131,160 @@ interface ExaAnswerResponse {
   message?: unknown;
 }
 
+interface ExaSearchResultItem {
+  url?: unknown;
+  title?: unknown;
+  highlights?: unknown;
+  text?: unknown;
+}
+
+interface ExaSearchResponse {
+  results?: ExaSearchResultItem[];
+  requestId?: unknown;
+  costDollars?: {
+    total?: unknown;
+  };
+  error?: unknown;
+  message?: unknown;
+}
+
+/**
+ * Fast, direct Exa `/search` retrieval (`type: "lite"` ~$4/1k, ~134ms p50, or `type: "auto"` ~$7/1k)
+ * returning verbatim highlights + canonical URLs directly to Eevee's outer chat model,
+ * eliminating Exa `/answer`'s redundant inner LLM synthesis pass.
+ */
+function invokeFetch(
+  fetchImpl: typeof fetch | undefined,
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  return fetchImpl && fetchImpl !== globalThis.fetch
+    ? fetchImpl(input, init)
+    : globalThis.fetch(input, init);
+}
+
+export async function runExaLiteSearch(
+  exaApiKey: string,
+  query: string,
+  opts: {
+    today: string;
+    searchType?: 'lite' | 'auto';
+    numResults?: number;
+    maxHighlightChars?: number;
+    location?: UserLocation | null;
+    reason: 'exa_primary' | 'monthly_limit_reached' | 'no_gemini_key' | `gemini_${number}`;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+  },
+): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; error: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 8_000);
+  const startedAt = Date.now();
+  const searchType = opts.searchType ?? 'lite';
+  const numResults = Math.max(1, Math.min(opts.numResults ?? 5, 8));
+  const maxCharacters = Math.max(200, Math.min(opts.maxHighlightChars ?? 800, 1_500));
+  const userLocation = buildExaUserLocation(opts.location);
+
+  try {
+    const res = await invokeFetch(opts.fetchImpl, EXA_SEARCH_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': exaApiKey,
+      },
+      body: JSON.stringify({
+        query,
+        type: searchType,
+        numResults,
+        ...(userLocation ? { userLocation } : {}),
+        contents: {
+          highlights: { maxCharacters },
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    const data = (await res.json().catch(() => null)) as ExaSearchResponse | null;
+    if (!res.ok) {
+      const msg =
+        (typeof data?.error === 'string' && data.error) ||
+        (typeof data?.message === 'string' && data.message) ||
+        `HTTP ${res.status}`;
+      return { ok: false, error: `Exa search failed (${res.status}): ${msg}` };
+    }
+
+    const seenUrls = new Set<string>();
+    const sources: Array<{ title: string; url: string }> = [];
+    const snippets: string[] = [];
+
+    for (const item of Array.isArray(data?.results) ? data.results : []) {
+      const url = typeof item?.url === 'string' ? item.url.trim() : '';
+      const validUrl = Boolean(url && /^https?:\/\//i.test(url));
+      const title =
+        typeof item?.title === 'string' && item.title.trim() ? item.title.trim() : validUrl ? url : '';
+      if (validUrl) {
+        const key = url.toLowerCase();
+        if (!seenUrls.has(key) && sources.length < MAX_SOURCES) {
+          seenUrls.add(key);
+          sources.push({ title: title || url, url });
+        }
+      }
+      const rawHighlights = Array.isArray(item?.highlights)
+        ? item.highlights.filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+        : [];
+      const excerpt = (
+        rawHighlights.length > 0
+          ? rawHighlights.join(' … ')
+          : typeof item?.text === 'string'
+            ? item.text
+            : ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxCharacters);
+      if (excerpt) {
+        snippets.push(title ? `${title}: ${excerpt}` : excerpt);
+      }
+    }
+
+    const summary = snippets.join('\n\n').slice(0, 3_600).trim();
+    const fallbackCost =
+      searchType === 'auto' ? EXA_SEARCH_AUTO_FALLBACK_COST_USD : EXA_SEARCH_LITE_FALLBACK_COST_USD;
+    const rawCost = data?.costDollars?.total;
+    const estimatedCostUsd =
+      typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0
+        ? roundUsd(rawCost)
+        : fallbackCost;
+
+    logLlmUsage({
+      feature: 'web_search',
+      model: `exa-search-${searchType}`,
+      usage: { ...emptyLlmUsage(), estimatedCostUsd },
+      latencyMs: Date.now() - startedAt,
+      meta: {
+        provider: 'exa',
+        searchType,
+        reason: opts.reason,
+        ...(typeof data?.requestId === 'string' && data.requestId ? { requestId: data.requestId } : {}),
+      },
+    });
+
+    return {
+      ok: true,
+      payload: {
+        query,
+        asOf: `${opts.today}, live results. Trust them over what you remember, even when they are newer.`,
+        summary: summary || 'No results found.',
+        ...(sources.length > 0 ? { sources } : {}),
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function runExaAnswerSearch(
   exaApiKey: string,
   query: string,
@@ -111,13 +296,12 @@ export async function runExaAnswerSearch(
     timeoutMs?: number;
   },
 ): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; error: string }> {
-  const doFetch = opts.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 10_000);
   const startedAt = Date.now();
 
   try {
-    const res = await doFetch(EXA_ANSWER_URL, {
+    const res = await invokeFetch(opts.fetchImpl, EXA_ANSWER_URL, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
