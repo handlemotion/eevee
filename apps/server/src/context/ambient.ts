@@ -180,8 +180,16 @@ export async function saveUserLocation(
   const parsed = parseSettingsJson(row?.settingsJson);
   const prev = parseStoredLocation(parsed.lastLocation);
 
+  const movedFar =
+    typeof prev?.latitude === 'number' &&
+    typeof prev?.longitude === 'number' &&
+    typeof location.latitude === 'number' &&
+    typeof location.longitude === 'number' &&
+    (Math.abs(prev.latitude - location.latitude) >= 0.005 || Math.abs(prev.longitude - location.longitude) >= 0.005);
+
   if (
     prev &&
+    !movedFar &&
     prev.city === location.city &&
     prev.country === location.country &&
     prev.timezone === location.timezone &&

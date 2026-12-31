@@ -1,26 +1,46 @@
 /**
  * Fast inline Places & Live Travel Time reflex tools (`find_places`, `get_travel_time`).
  *
- * Designed for <1s everyday voice/chat lookups without ever spawning a cloud task:
- * - Automatically grounds `near` / `origin` using the user's ambient location.
- * - Uses Google Places API (New) and Google Routes API (TRAFFIC_AWARE) when
- *   `GOOGLE_MAPS_API_KEY` is configured (~150-350ms).
- * - Falls back seamlessly to fast low-thinking Gemini grounded search when a
- *   Gemini API key is available, or OpenStreetMap Nominatim + OSRM otherwise.
- * - Caches results in-isolate (3m for places, 2m for live travel time) so
- *   immediate follow-ups return in 0ms.
+ * Designed for fast everyday voice/chat lookups without ever spawning a cloud task:
+ * - Automatically grounds `near` / `origin` using the user's ambient location & exact coords.
+ * - Uses Google Places API (New) with SKU-aware Pro vs Enterprise field masks and Google Routes
+ *   API (gating `TRAFFIC_AWARE` on live driving requests) when `GOOGLE_MAPS_API_KEY` is configured.
+ * - Falls back to Gemini Grounding with Google Maps (`tools: [{ google_maps: {} }]` + `latLng`,
+ *   5k free/mo, hyper-local with ratings/hours/Maps URIs), then Exa `/search` `type: "lite"` with
+ *   `userLocation`, and finally OpenStreetMap Nominatim + OSRM (free routing).
+ * - Caches results across isolates via Cloudflare `caches.default` + in-isolate Map (3m places, 2m travel).
  */
 
-import type { UserLocation } from '@eevee/shared';
+import { LIVE_INTERACTIONS_API_BASE, type UserLocation } from '@eevee/shared';
 import { loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
+import { LIGHT_UTILITY_MODEL } from '../chat/constants.js';
 import { runEdgeWebSearch } from '../chat/edge-chat.js';
+import {
+  GOOGLE_GROUNDING_FREE_MONTHLY_LIMIT,
+  getGoogleGroundingMonthlyUsage,
+  recordGoogleGroundingUsage,
+} from '../chat/search-quota.js';
 import { getSecret } from '../secrets.js';
+import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from '../telemetry/llm-usage.js';
 
 const PLACES_CACHE_TTL_MS = 3 * 60_000;
+const PLACES_CACHE_TTL_SECONDS = Math.round(PLACES_CACHE_TTL_MS / 1000);
 const TRAVEL_CACHE_TTL_MS = 2 * 60_000;
+const TRAVEL_CACHE_TTL_SECONDS = Math.round(TRAVEL_CACHE_TTL_MS / 1000);
 const MAX_CACHE_ENTRIES = 128;
 const EXTERNAL_API_TIMEOUT_MS = 4_500;
+const MAPS_GROUNDING_TIMEOUT_MS = 6_500;
+
+const PLACES_PRO_FIELDMASK =
+  'places.displayName,places.formattedAddress,places.location,places.googleMapsUri';
+const PLACES_ENTERPRISE_FIELDMASK =
+  'places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.currentOpeningHours.openNow,places.priceLevel,places.googleMapsUri';
+
+const ENTERPRISE_PLACES_QUERY_RE =
+  /\b(rating|rated|best|top|review|reviews|cheap|affordable|expensive|price|open|hours|abierto|abierta|horario|precio|barato|mejor|mejores|reseñ|calific)/i;
+const CLOSEST_PLACES_QUERY_RE =
+  /\b(closest|nearest|near\s+me|walking\s+distance|m[aá]s\s+cercan[oa]|cerca\s+de\s+m[ií])\b/i;
 
 interface CacheEntry {
   value: Record<string, unknown>;
@@ -33,6 +53,56 @@ const travelCache = new Map<string, CacheEntry>();
 export function clearPlacesCaches(): void {
   placesCache.clear();
   travelCache.clear();
+}
+
+function getEdgeCache(hasCustomFetch: boolean): Cache | null {
+  if (hasCustomFetch) return null;
+  try {
+    return (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function edgePlacesCacheReq(kind: 'places' | 'travel', key: string): Request {
+  return new Request(`https://eevee-places-cache.internal/v1/${kind}?k=${encodeURIComponent(key)}`);
+}
+
+async function readEdgeCache(
+  cache: Cache | null,
+  kind: 'places' | 'travel',
+  key: string,
+): Promise<Record<string, unknown> | null> {
+  if (!cache) return null;
+  try {
+    const hit = await cache.match(edgePlacesCacheReq(kind, key));
+    if (!hit) return null;
+    const parsed = (await hit.json().catch(() => null)) as Record<string, unknown> | null;
+    return parsed && parsed.ok === true ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeEdgeCache(
+  cache: Cache | null,
+  kind: 'places' | 'travel',
+  key: string,
+  value: Record<string, unknown>,
+  ttlSeconds: number,
+): void {
+  if (!cache) return;
+  void cache
+    .put(
+      edgePlacesCacheReq(kind, key),
+      new Response(JSON.stringify(value), {
+        headers: {
+          'content-type': 'application/json',
+          'cache-control': `public, max-age=${ttlSeconds}`,
+        },
+      }),
+    )
+    .catch(() => {});
 }
 
 function setBoundedCache(map: Map<string, CacheEntry>, key: string, value: Record<string, unknown>, ttlMs: number, now: number): void {
@@ -101,6 +171,219 @@ async function resolveGeminiKey(env: Env, userId: string, provided?: string): Pr
   return '';
 }
 
+function invokeFetch(
+  fetchImpl: typeof fetch | undefined,
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  return fetchImpl && fetchImpl !== globalThis.fetch
+    ? fetchImpl(input, init)
+    : globalThis.fetch(input, init);
+}
+
+interface GeminiMapsGroundingResponse {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{ text?: string; thought?: boolean }>;
+    };
+    groundingMetadata?: {
+      groundingChunks?: Array<{
+        maps?: {
+          uri?: string;
+          title?: string;
+          placeId?: string;
+          text?: string;
+        };
+      }>;
+    };
+  }>;
+  usageMetadata?: GeminiUsageMetadata;
+}
+
+async function runGeminiMapsGroundingPlaces(opts: {
+  geminiKey: string;
+  query: string;
+  nearArg: string;
+  locationLabel: string;
+  location: UserLocation | null;
+  openNow: boolean;
+  limit: number;
+  model?: string;
+  db?: D1Database;
+  userId?: string;
+  fetchImpl?: typeof fetch;
+  now: number;
+}): Promise<Record<string, unknown> | null> {
+  const model = opts.model?.trim() || LIGHT_UTILITY_MODEL;
+  const prompt = [
+    `List up to ${opts.limit}`,
+    opts.openNow ? 'currently open' : '',
+    opts.query,
+    opts.nearArg ? `near ${opts.nearArg}` : opts.locationLabel ? `near ${opts.locationLabel}` : 'near me',
+    'with exact street address, rating, and opening hours. Plain text only, concise.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const body: Record<string, unknown> = {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    tools: [{ google_maps: {} }],
+    generationConfig: {
+      maxOutputTokens: 768,
+      ...(model === LIGHT_UTILITY_MODEL || model.includes('gemini-3') || model.includes('helium')
+        ? { thinkingConfig: { thinkingLevel: model === LIGHT_UTILITY_MODEL ? 'minimal' : 'low' } }
+        : {}),
+    },
+  };
+  if (!opts.nearArg && hasCoords(opts.location)) {
+    body.toolConfig = {
+      retrievalConfig: {
+        latLng: {
+          latitude: opts.location.latitude,
+          longitude: opts.location.longitude,
+        },
+      },
+    };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const res = await invokeFetch(
+      opts.fetchImpl,
+      `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': opts.geminiKey,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(MAPS_GROUNDING_TIMEOUT_MS),
+      },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as GeminiMapsGroundingResponse | null;
+    const candidate = data?.candidates?.[0];
+    const parts = candidate?.content?.parts ?? [];
+    const summary = parts
+      .filter((p) => p.thought !== true && typeof p.text === 'string')
+      .map((p) => p.text ?? '')
+      .join('')
+      .trim();
+
+    const mapsPlaces: Array<{ name: string; mapsUrl?: string; placeId?: string; details?: string }> = [];
+    const sources: Array<{ title: string; url: string }> = [];
+    const seenUris = new Set<string>();
+    for (const chunk of candidate?.groundingMetadata?.groundingChunks ?? []) {
+      const m = chunk?.maps;
+      if (!m) continue;
+      const uri = typeof m.uri === 'string' && /^https?:\/\//i.test(m.uri.trim()) ? m.uri.trim() : undefined;
+      const rawTitle = typeof m.title === 'string' ? m.title.replace(/\s*-\s*Google Maps\s*$/i, '').trim() : '';
+      if (!rawTitle && !uri) continue;
+      if (uri) {
+        const key = uri.toLowerCase();
+        if (seenUris.has(key)) continue;
+        seenUris.add(key);
+        sources.push({ title: rawTitle || 'Google Maps', url: uri });
+      }
+      mapsPlaces.push({
+        name: rawTitle || 'Place',
+        ...(uri ? { mapsUrl: uri } : {}),
+        ...(typeof m.placeId === 'string' && m.placeId.trim() ? { placeId: m.placeId.trim() } : {}),
+        ...(typeof m.text === 'string' && m.text.trim() ? { details: m.text.trim().slice(0, 320) } : {}),
+      });
+      if (mapsPlaces.length >= opts.limit) break;
+    }
+
+    if (!summary && mapsPlaces.length === 0) return null;
+
+    if (data?.usageMetadata) {
+      logLlmUsage({
+        feature: 'reflex_places',
+        model,
+        usage: extractGeminiUsage(data.usageMetadata, model),
+        ...(opts.userId ? { userId: opts.userId } : {}),
+        latencyMs: Date.now() - startedAt,
+        meta: { provider: 'google_maps_grounding', groundedPlaces: mapsPlaces.length },
+      });
+    }
+    if (opts.db) {
+      await recordGoogleGroundingUsage(opts.db, 1, opts.now);
+    }
+
+    return {
+      ok: true,
+      source: 'google_maps_grounding',
+      query: opts.query,
+      near: opts.locationLabel || null,
+      openNowFilter: opts.openNow,
+      ...(mapsPlaces.length > 0 ? { count: mapsPlaces.length, places: mapsPlaces } : {}),
+      ...(summary ? { summary } : {}),
+      ...(sources.length > 0 ? { sources } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function runOsrmTravelEstimate(opts: {
+  originLat: number;
+  originLon: number;
+  originLabel: string;
+  destination: string;
+  mode: 'driving' | 'walking' | 'bicycling';
+  fetchImpl?: typeof fetch;
+}): Promise<Record<string, unknown> | null> {
+  try {
+    const geocodeQ = opts.originLabel ? `${opts.destination}, ${opts.originLabel}` : opts.destination;
+    const geoRes = await invokeFetch(
+      opts.fetchImpl,
+      `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(geocodeQ)}`,
+      {
+        headers: { accept: 'application/json', 'user-agent': 'EeveeAssistant/1.0' },
+        signal: AbortSignal.timeout(2_500),
+      },
+    );
+    if (!geoRes.ok) return null;
+    const rows = (await geoRes.json()) as Array<{ lat?: string; lon?: string }>;
+    const destLat = Number(rows?.[0]?.lat);
+    const destLon = Number(rows?.[0]?.lon);
+    if (!Number.isFinite(destLat) || !Number.isFinite(destLon)) return null;
+
+    const profile = opts.mode === 'walking' ? 'foot' : opts.mode === 'bicycling' ? 'bike' : 'driving';
+    const routeUrl = `https://router.project-osrm.org/route/v1/${profile}/${opts.originLon},${opts.originLat};${destLon},${destLat}?overview=false`;
+    const routeRes = await invokeFetch(opts.fetchImpl, routeUrl, {
+      headers: { accept: 'application/json', 'user-agent': 'EeveeAssistant/1.0' },
+      signal: AbortSignal.timeout(2_500),
+    });
+    if (!routeRes.ok) return null;
+    const routeData = (await routeRes.json()) as {
+      routes?: Array<{ duration?: number; distance?: number }>;
+    };
+    const route = routeData.routes?.[0];
+    if (typeof route?.duration !== 'number' || !Number.isFinite(route.duration)) return null;
+
+    const durationSec = Math.round(route.duration);
+    const distanceKm =
+      typeof route.distance === 'number' && Number.isFinite(route.distance)
+        ? Math.round((route.distance / 1000) * 10) / 10
+        : undefined;
+    return {
+      ok: true,
+      source: 'osrm',
+      origin: opts.originLabel || 'current location',
+      destination: opts.destination,
+      mode: opts.mode,
+      durationSeconds: durationSec,
+      eta: formatEtaMinutes(durationSec),
+      ...(distanceKm !== undefined ? { distanceKm } : {}),
+      note: 'Estimated without live traffic.',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function executeFindPlaces(
   env: Env,
   userId: string,
@@ -111,13 +394,17 @@ export async function executeFindPlaces(
   if (!query) return { error: 'query is required' };
 
   const nearArg = typeof args.near === 'string' ? args.near.trim() : '';
-  const openNow = args.openNow !== false;
+  // Default openNow to false so evening/night asks for daytime spots ("best brunch", "museums") are not emptied out.
+  const openNow = args.openNow === true;
+  const needsEnterpriseFields = openNow || ENTERPRISE_PLACES_QUERY_RE.test(query);
+  const isClosestQuery = CLOSEST_PLACES_QUERY_RE.test(query);
   const limit =
     typeof args.limit === 'number' && Number.isFinite(args.limit)
       ? Math.max(1, Math.min(8, Math.round(args.limit)))
       : 4;
   const now = opts.now ?? Date.now();
-  const fetchImpl = opts.fetchImpl ?? fetch;
+  const fetchImpl = opts.fetchImpl;
+  const edgeCache = getEdgeCache(Boolean(opts.fetchImpl));
 
   const location =
     opts.location !== undefined
@@ -129,6 +416,7 @@ export async function executeFindPlaces(
     query.toLowerCase().replace(/\s+/g, ' '),
     locationLabel.toLowerCase(),
     openNow ? 'open' : 'any',
+    needsEnterpriseFields ? 'ent' : 'pro',
     String(limit),
     !nearArg && hasCoords(location) ? `${location.latitude.toFixed(2)},${location.longitude.toFixed(2)}` : '',
   ].join('|');
@@ -137,31 +425,42 @@ export async function executeFindPlaces(
   if (cached && cached.expiresAt > now) {
     return cached.value;
   }
+  const edgeHit = await readEdgeCache(edgeCache, 'places', cacheKey);
+  if (edgeHit) {
+    setBoundedCache(placesCache, cacheKey, edgeHit, PLACES_CACHE_TTL_MS, now);
+    return edgeHit;
+  }
+
+  const cacheAndReturnPlaces = (payload: Record<string, unknown>): Record<string, unknown> => {
+    setBoundedCache(placesCache, cacheKey, payload, PLACES_CACHE_TTL_MS, now);
+    writeEdgeCache(edgeCache, 'places', cacheKey, payload, PLACES_CACHE_TTL_SECONDS);
+    return payload;
+  };
 
   const mapsKey = await resolveMapsKey(env, userId);
   if (mapsKey) {
     try {
       const body: Record<string, unknown> = {
         textQuery: nearArg ? `${query} near ${nearArg}` : locationLabel ? `${query} in ${locationLabel}` : query,
-        openNow,
+        ...(openNow ? { openNow: true } : {}),
+        ...(isClosestQuery ? { rankPreference: 'DISTANCE' } : {}),
         maxResultCount: limit,
       };
       if (!nearArg && hasCoords(location)) {
         body.locationBias = {
           circle: {
             center: { latitude: location.latitude, longitude: location.longitude },
-            radius: 8_000,
+            radius: isClosestQuery ? 2_500 : 8_000,
           },
         };
       }
 
-      const res = await fetchImpl('https://places.googleapis.com/v1/places:searchText', {
+      const res = await invokeFetch(fetchImpl, 'https://places.googleapis.com/v1/places:searchText', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           'x-goog-api-key': mapsKey,
-          'x-goog-fieldmask':
-            'places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.currentOpeningHours.openNow,places.priceLevel,places.googleMapsUri',
+          'x-goog-fieldmask': needsEnterpriseFields ? PLACES_ENTERPRISE_FIELDMASK : PLACES_PRO_FIELDMASK,
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(EXTERNAL_API_TIMEOUT_MS),
@@ -188,7 +487,7 @@ export async function executeFindPlaces(
           ...(p.priceLevel ? { priceLevel: p.priceLevel } : {}),
           ...(p.googleMapsUri ? { mapsUrl: p.googleMapsUri } : {}),
         }));
-        const payload: Record<string, unknown> = {
+        return cacheAndReturnPlaces({
           ok: true,
           source: 'google_places',
           query,
@@ -196,17 +495,41 @@ export async function executeFindPlaces(
           openNowFilter: openNow,
           count: places.length,
           places,
-        };
-        setBoundedCache(placesCache, cacheKey, payload, PLACES_CACHE_TTL_MS, now);
-        return payload;
+        });
       }
     } catch {
-      // Fall through to grounded search fallback.
+      // Fall through to Gemini Maps grounding fallback.
     }
   }
 
   const geminiKey = await resolveGeminiKey(env, userId, opts.geminiApiKey);
   const exaApiKey = env.EXA_API_KEY?.trim() || undefined;
+
+  // Prefer Gemini Grounding with Google Maps (exact lat/lng, 5k free/mo, real Maps URIs & hours).
+  if (geminiKey) {
+    const withinFreeCap =
+      !exaApiKey || !env.DB || (await getGoogleGroundingMonthlyUsage(env.DB, now)) < GOOGLE_GROUNDING_FREE_MONTHLY_LIMIT;
+    if (withinFreeCap) {
+      const mapsGrounded = await runGeminiMapsGroundingPlaces({
+        geminiKey,
+        query,
+        nearArg,
+        locationLabel,
+        location,
+        openNow,
+        limit,
+        model: opts.model,
+        db: env.DB,
+        userId,
+        fetchImpl,
+        now,
+      });
+      if (mapsGrounded) {
+        return cacheAndReturnPlaces(mapsGrounded);
+      }
+    }
+  }
+
   if (geminiKey || exaApiKey) {
     const searchQuery = [
       `Top ${limit}`,
@@ -220,21 +543,21 @@ export async function executeFindPlaces(
     const searchRes = await runEdgeWebSearch(geminiKey ?? '', searchQuery, {
       model: opts.model,
       ...(exaApiKey ? { exaApiKey } : {}),
+      ...(location ? { location } : {}),
       ...(env.DB ? { db: env.DB } : {}),
       fetchImpl,
       now,
     });
     if (!searchRes.error) {
-      const payload: Record<string, unknown> = {
+      return cacheAndReturnPlaces({
         ok: true,
         source: 'grounded_search',
         query,
         near: locationLabel || null,
         openNowFilter: openNow,
         summary: searchRes.summary,
-      };
-      setBoundedCache(placesCache, cacheKey, payload, PLACES_CACHE_TTL_MS, now);
-      return payload;
+        ...(Array.isArray(searchRes.sources) && searchRes.sources.length > 0 ? { sources: searchRes.sources } : {}),
+      });
     }
   }
 
@@ -242,7 +565,7 @@ export async function executeFindPlaces(
   try {
     const q = locationLabel ? `${query} ${locationLabel}` : query;
     const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=${limit}&q=${encodeURIComponent(q)}`;
-    const res = await fetchImpl(url, {
+    const res = await invokeFetch(fetchImpl, url, {
       headers: { accept: 'application/json', 'user-agent': 'EeveeAssistant/1.0' },
       signal: AbortSignal.timeout(EXTERNAL_API_TIMEOUT_MS),
     });
@@ -259,7 +582,7 @@ export async function executeFindPlaces(
         address: r.display_name ?? '',
         ...(r.type ? { category: r.type } : {}),
       }));
-      const payload: Record<string, unknown> = {
+      return cacheAndReturnPlaces({
         ok: true,
         source: 'openstreetmap',
         query,
@@ -268,9 +591,7 @@ export async function executeFindPlaces(
         count: places.length,
         places,
         note: 'OpenStreetMap results do not include live open-now status.',
-      };
-      setBoundedCache(placesCache, cacheKey, payload, PLACES_CACHE_TTL_MS, now);
-      return payload;
+      });
     }
   } catch {
     // Fall through to error.
@@ -291,9 +612,11 @@ export async function executeGetTravelTime(
   const rawMode = typeof args.mode === 'string' ? args.mode.trim().toLowerCase() : 'driving';
   const mode: 'driving' | 'walking' | 'transit' | 'bicycling' =
     rawMode === 'walking' || rawMode === 'transit' || rawMode === 'bicycling' ? rawMode : 'driving';
+  const liveTraffic = mode === 'driving' && args.liveTraffic !== false;
   const originArg = typeof args.origin === 'string' ? args.origin.trim() : '';
   const now = opts.now ?? Date.now();
-  const fetchImpl = opts.fetchImpl ?? fetch;
+  const fetchImpl = opts.fetchImpl;
+  const edgeCache = getEdgeCache(Boolean(opts.fetchImpl));
 
   const location =
     opts.location !== undefined
@@ -305,6 +628,7 @@ export async function executeGetTravelTime(
     originLabel.toLowerCase(),
     destination.toLowerCase(),
     mode,
+    liveTraffic ? 'live' : 'static',
     !originArg && hasCoords(location) ? `${location.latitude.toFixed(2)},${location.longitude.toFixed(2)}` : '',
   ].join('|');
 
@@ -312,6 +636,17 @@ export async function executeGetTravelTime(
   if (cached && cached.expiresAt > now) {
     return cached.value;
   }
+  const edgeHit = await readEdgeCache(edgeCache, 'travel', cacheKey);
+  if (edgeHit) {
+    setBoundedCache(travelCache, cacheKey, edgeHit, TRAVEL_CACHE_TTL_MS, now);
+    return edgeHit;
+  }
+
+  const cacheAndReturnTravel = (payload: Record<string, unknown>): Record<string, unknown> => {
+    setBoundedCache(travelCache, cacheKey, payload, TRAVEL_CACHE_TTL_MS, now);
+    writeEdgeCache(edgeCache, 'travel', cacheKey, payload, TRAVEL_CACHE_TTL_SECONDS);
+    return payload;
+  };
 
   const mapsKey = await resolveMapsKey(env, userId);
   if (mapsKey && (originArg || hasCoords(location) || originLabel)) {
@@ -330,10 +665,11 @@ export async function executeGetTravelTime(
         origin: originPayload,
         destination: { address: destination },
         travelMode: travelModeMap[mode],
-        ...(mode === 'driving' ? { routingPreference: 'TRAFFIC_AWARE' } : {}),
+        // Only pay Pro SKU (`TRAFFIC_AWARE`) when live driving traffic is actually requested.
+        ...(liveTraffic ? { routingPreference: 'TRAFFIC_AWARE' } : {}),
       };
 
-      const res = await fetchImpl('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      const res = await invokeFetch(fetchImpl, 'https://routes.googleapis.com/directions/v2:computeRoutes', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -358,12 +694,12 @@ export async function executeGetTravelTime(
         if (route && durationSec !== null) {
           const staticSec = parseGoogleDurationSeconds(route.staticDuration);
           const delayMin =
-            staticSec !== null ? Math.max(0, Math.round((durationSec - staticSec) / 60)) : undefined;
+            liveTraffic && staticSec !== null ? Math.max(0, Math.round((durationSec - staticSec) / 60)) : undefined;
           const distanceKm =
             typeof route.distanceMeters === 'number'
               ? Math.round((route.distanceMeters / 1000) * 10) / 10
               : undefined;
-          const payload: Record<string, unknown> = {
+          return cacheAndReturnTravel({
             ok: true,
             source: 'google_routes',
             origin: originLabel || 'current location',
@@ -374,13 +710,26 @@ export async function executeGetTravelTime(
             ...(distanceKm !== undefined ? { distanceKm } : {}),
             ...(delayMin !== undefined ? { trafficDelayMinutes: delayMin } : {}),
             ...(route.description ? { routeSummary: route.description } : {}),
-          };
-          setBoundedCache(travelCache, cacheKey, payload, TRAVEL_CACHE_TTL_MS, now);
-          return payload;
+          });
         }
       }
     } catch {
-      // Fall through to grounded search fallback.
+      // Fall through to OSRM / grounded search fallback.
+    }
+  }
+
+  // Free OSRM routing for walking, bicycling, or non-live driving when origin coords are known.
+  if (!originArg && hasCoords(location) && (mode === 'walking' || mode === 'bicycling' || (mode === 'driving' && !liveTraffic))) {
+    const osrm = await runOsrmTravelEstimate({
+      originLat: location.latitude,
+      originLon: location.longitude,
+      originLabel,
+      destination,
+      mode,
+      fetchImpl,
+    });
+    if (osrm) {
+      return cacheAndReturnTravel(osrm);
     }
   }
 
@@ -396,22 +745,23 @@ export async function executeGetTravelTime(
       .join(' ');
     const searchRes = await runEdgeWebSearch(geminiKey ?? '', searchQuery, {
       model: opts.model,
+      preferGoogle: true,
+      fresh: true,
       ...(exaApiKey ? { exaApiKey } : {}),
+      ...(location ? { location } : {}),
       ...(env.DB ? { db: env.DB } : {}),
       fetchImpl,
       now,
     });
     if (!searchRes.error) {
-      const payload: Record<string, unknown> = {
+      return cacheAndReturnTravel({
         ok: true,
         source: 'grounded_search',
         origin: originLabel || null,
         destination,
         mode,
         summary: searchRes.summary,
-      };
-      setBoundedCache(travelCache, cacheKey, payload, TRAVEL_CACHE_TTL_MS, now);
-      return payload;
+      });
     }
   }
 

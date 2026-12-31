@@ -16,6 +16,8 @@ export function standardAgentModel(now = Date.now()): string {
  * is not or OpenAI fails. Chosen with `pnpm eval:models`: as right as Helium on standard and hard turns.
  */
 export const STANDARD_CHAT_MODEL = 'gpt-6.1-terra';
+/** Routine read-only MCP/tool turns ($0.10/$0.50 <100K, $0.01 cached) when `ANTHROPIC_API_KEY` is set. */
+export const ROUTINE_TOOLS_CHAT_MODEL = 'claude-haiku-5-5';
 /** Simple chat turns ($0.10/$0.50 per 1M). It slips on turns with several steps, so it only gets light ones. */
 export const LIGHT_CHAT_MODEL = 'gpt-6-luna';
 /** Lightest Gemini model: triage, titles and web searches ($0.30/$2.50 per 1M). */
@@ -30,6 +32,7 @@ export const FALLBACK_EDGE_CHAT_MODEL = 'gemini-3.5-flash-lite';
  * One-shot calls with no reusable prefix pass `cacheControl: { mode: 'OFF' }` to
  * stay at 1.0x input while still reading any already-warm prefix.
  */
+export const GEMINI_4_CACHE_WRITE_AT = Date.UTC(2027, 0, 12);
 export const CACHE_CONTROL_OFF = { mode: 'OFF' as const };
 export function isGemini4Model(model: string): boolean {
   return model.trim().toLowerCase().includes('helium');
