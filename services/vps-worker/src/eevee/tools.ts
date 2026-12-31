@@ -1263,7 +1263,14 @@ const CHECKOUT_NATIVE_TOOLS: ReadonlySet<string> = new Set([
  * payment tools, and extra remote MCP tools—slashing input token overhead and keeping tasks DOM-first.
  */
 export function shouldDeferToolForOpenAi(toolName: string, initialSkills: ReadonlySet<BuiltinSkillName>): boolean {
-  if (toolName === 'tool_search' || toolName === 'programmatic_tool_calling') return false;
+  if (
+    toolName === 'tool_search' ||
+    toolName === 'programmatic_tool_calling' ||
+    toolName === 'anthropic_tool_search' ||
+    toolName === 'advisor'
+  ) {
+    return false;
+  }
   if (toolName === 'agent_browser') return !initialSkills.has('browser');
   if (EAGER_CORE_NATIVE_TOOLS.has(toolName)) return false;
   if (CHECKOUT_NATIVE_TOOLS.has(toolName)) {
@@ -1282,15 +1289,17 @@ export function shouldDeferToolForOpenAi(toolName: string, initialSkills: Readon
 }
 
 /**
- * Applies OpenAI `deferLoading: true` metadata to secondary tools when `tool_search` is active,
- * and `allowedCallers: ['direct', 'programmatic']` on batch-safe tools when Programmatic Tool
- * Calling ("Code Mode") is enabled. Non-OpenAI models ignore `providerOptions.openai` cleanly.
+ * Applies deferred-loading metadata (`deferLoading: true`) for OpenAI `tool_search` and/or
+ * Anthropic `tool_search_tool_bm25_20251119`, plus OpenAI `allowedCallers: ['direct', 'programmatic']`
+ * on batch-safe tools when Programmatic Tool Calling ("Code Mode") is enabled.
  */
 export function applyOpenAiDeferredToolOptions(
   tools: ToolSet,
   initialSkills: ReadonlySet<BuiltinSkillName>,
-  opts: { enableProgrammatic?: boolean } = {},
+  opts: { enableProgrammatic?: boolean; enableOpenAiDefer?: boolean; enableAnthropicDefer?: boolean } = {},
 ): { tools: ToolSet; deferredCount: number; programmaticCount: number } {
+  const enableOpenAiDefer = opts.enableOpenAiDefer !== false;
+  const enableAnthropicDefer = opts.enableAnthropicDefer === true;
   let deferredCount = 0;
   let programmaticCount = 0;
   const out: ToolSet = {};
@@ -1299,17 +1308,31 @@ export function applyOpenAiDeferredToolOptions(
     const allowProgrammatic = Boolean(opts.enableProgrammatic && PROGRAMMATIC_ELIGIBLE_TOOLS.has(name));
     if (defer) deferredCount += 1;
     if (allowProgrammatic) programmaticCount += 1;
-    if (defer || allowProgrammatic) {
+    const attachOpenAi = (defer && enableOpenAiDefer) || allowProgrammatic;
+    const attachAnthropic = defer && enableAnthropicDefer;
+    if (attachOpenAi || attachAnthropic) {
       const existingPo = (def as { providerOptions?: Record<string, Record<string, unknown>> }).providerOptions ?? {};
       out[name] = {
         ...def,
         providerOptions: {
           ...existingPo,
-          openai: {
-            ...(existingPo.openai ?? {}),
-            ...(defer ? { deferLoading: true } : {}),
-            ...(allowProgrammatic ? { allowedCallers: ['direct', 'programmatic'] as const } : {}),
-          },
+          ...(attachOpenAi
+            ? {
+                openai: {
+                  ...(existingPo.openai ?? {}),
+                  ...(defer && enableOpenAiDefer ? { deferLoading: true } : {}),
+                  ...(allowProgrammatic ? { allowedCallers: ['direct', 'programmatic'] as const } : {}),
+                },
+              }
+            : {}),
+          ...(attachAnthropic
+            ? {
+                anthropic: {
+                  ...(existingPo.anthropic ?? {}),
+                  deferLoading: true,
+                },
+              }
+            : {}),
         },
       };
     } else {

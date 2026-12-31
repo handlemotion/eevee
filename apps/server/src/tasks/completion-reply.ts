@@ -673,10 +673,12 @@ export async function reportTaskCompletionToChat(
   }
 
   const decisionVerify = await decisionVerifyPromise.catch(() => null);
-  if (decisionVerify?.paymentOutcome && paymentOutcome === 'unknown') {
+  // Multimodal `gemini-decision-2` actually inspects screenshot pixels & outcome text, so when it
+  // succeeds it is authoritative over the blind text-only completion model's `SEND:`/`PAYMENT:` lines.
+  if (decisionVerify?.paymentOutcome) {
     paymentOutcome = decisionVerify.paymentOutcome;
   }
-  if (decisionVerify?.picks !== null && decisionVerify?.picks !== undefined && choice.picks === null) {
+  if (decisionVerify?.picks !== null && decisionVerify?.picks !== undefined) {
     choice = { picks: decisionVerify.picks };
   }
 

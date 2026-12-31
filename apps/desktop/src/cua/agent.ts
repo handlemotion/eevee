@@ -5,10 +5,14 @@ import {
   type CuaMcpSessionLike,
 } from './driver.js';
 
-export const DEFAULT_CUA_AGENT_MODEL = 'gemini-helium';
+/** Fast, high-OSWorld (74.0% OSWorld-Verified, ~350 tok/s, $0.30/$2.50) default for desktop GUI loops. */
+export const DEFAULT_CUA_AGENT_MODEL = 'gemini-3.5-flash-lite';
+/** Stronger escalation model when the fast desktop model hits repeated tool errors. */
+export const ESCALATION_CUA_AGENT_MODEL = 'gemini-helium';
 export const DEFAULT_CUA_MAX_STEPS = 25;
 export const DEFAULT_CUA_TIMEOUT_MS = 300_000;
 export const MAX_RETAINED_SCREENSHOTS = 2;
+const EPOCH_SCREENSHOT_COMPACT_TRIGGER = MAX_RETAINED_SCREENSHOTS + 2;
 
 export const CUA_AGENT_SYSTEM_INSTRUCTION = [
   'You are Eevee\'s desktop computer-use agent operating the user\'s computer through Cua Driver (MCP).',
@@ -178,7 +182,6 @@ export class CuaDesktopAgent {
       return { ok: false, summary: '', logs: [], stepsUsed: 0, error: 'Task description is empty.' };
     }
 
-    const model = input.model?.trim() || DEFAULT_CUA_AGENT_MODEL;
     const maxSteps = Math.max(1, Math.min(input.maxSteps ?? DEFAULT_CUA_MAX_STEPS, 60));
     const timeoutMs = Math.max(5_000, input.timeoutMs ?? DEFAULT_CUA_TIMEOUT_MS);
     const logs: string[] = [];
@@ -224,6 +227,10 @@ export class CuaDesktopAgent {
         parts: [{ text: CUA_AGENT_SYSTEM_INSTRUCTION }],
       };
 
+      const baseModel = input.model?.trim() || DEFAULT_CUA_AGENT_MODEL;
+      const canEscalate = !input.model?.trim() && baseModel !== ESCALATION_CUA_AGENT_MODEL;
+      let consecutiveErrors = 0;
+
       for (let step = 1; step <= maxSteps; step++) {
         if (internalAbort.signal.aborted) {
           const reason = internalAbort.signal.reason;
@@ -237,14 +244,33 @@ export class CuaDesktopAgent {
         }
 
         stepsUsed = step;
-        const prunedContents = pruneOlderScreenshots(contents, MAX_RETAINED_SCREENSHOTS);
+        // Cache-preserving epoch compaction: keep `contents` append-only between compaction epochs
+        // so Gemini's implicit KV cache stays hot, compacting older screenshots in batches.
+        let screenshotCount = 0;
+        for (const turn of contents) {
+          for (const part of turn.parts) {
+            if (part?.inlineData) screenshotCount += 1;
+          }
+        }
+        if (screenshotCount >= EPOCH_SCREENSHOT_COMPACT_TRIGGER) {
+          contents = pruneOlderScreenshots(contents, MAX_RETAINED_SCREENSHOTS);
+        }
+
+        const escalateThisStep = canEscalate && consecutiveErrors >= 2;
+        const stepModel = escalateThisStep ? ESCALATION_CUA_AGENT_MODEL : baseModel;
+        const stepModelLower = stepModel.toLowerCase();
+        const supportsThinkingLevel = stepModelLower.includes('helium') || stepModelLower.startsWith('gemini-3');
+        const generationConfig = supportsThinkingLevel
+          ? { thinkingConfig: { thinkingLevel: escalateThisStep ? 'medium' : 'low' } }
+          : undefined;
 
         const turn = await this.options.provider.generateTurn(
           {
-            model,
+            model: stepModel,
             systemInstruction,
-            contents: prunedContents,
+            contents,
             tools: [{ functionDeclarations: declarations }],
+            ...(generationConfig ? { generationConfig } : {}),
           },
           internalAbort.signal,
         );
@@ -257,7 +283,7 @@ export class CuaDesktopAgent {
         }
 
         contents = [
-          ...prunedContents,
+          ...contents,
           { role: 'model', parts: modelParts },
         ];
 
@@ -284,6 +310,7 @@ export class CuaDesktopAgent {
 
         const responseParts: GeminiContentPart[] = [];
         const screenshotParts: GeminiContentPart[] = [];
+        let stepHadError = false;
 
         for (const call of functionCalls) {
           if (internalAbort.signal.aborted) {
@@ -304,6 +331,7 @@ export class CuaDesktopAgent {
 
           try {
             const result = await session.callTool(call.name, args, { signal: internalAbort.signal });
+            if (result.isError) stepHadError = true;
             responseParts.push({
               functionResponse: {
                 name: call.name,
@@ -328,6 +356,7 @@ export class CuaDesktopAgent {
               });
             }
           } catch (err) {
+            stepHadError = true;
             const errMsg = err instanceof Error ? err.message : String(err);
             logs.push(`[${step}] ${call.name} error: ${errMsg}`);
             responseParts.push({
@@ -342,6 +371,8 @@ export class CuaDesktopAgent {
             });
           }
         }
+
+        consecutiveErrors = stepHadError ? consecutiveErrors + 1 : 0;
 
         contents = [
           ...contents,

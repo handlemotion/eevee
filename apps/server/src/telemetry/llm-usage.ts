@@ -67,10 +67,14 @@ export interface ModelPricingPer1M {
 /**
  * Per-1M-token USD pricing table for hosted Gemini, OpenAI, and Anthropic models.
  * Cached input is 95% off on Gemini 4 and 90% off on Gemini 3 (ai.google.dev/gemini-api/docs/pricing).
- * From January 12, 2027 Gemini 4 (`gemini-helium`) bills implicit cache writes at 1.25x input.
+ * From January 12, 2027 Gemini 4 bills implicit cache writes at 1.25x input (`GEMINI_4_CACHE_WRITE_AT`).
  */
+export { GEMINI_4_CACHE_WRITE_AT };
+
 const MODEL_PRICING_PER_1M: Record<string, ModelPricingPer1M> = {
   'gemini-helium': { inputUsd: 1.5, cachedInputUsd: 0.075, outputUsd: 7.5 },
+  'gemini-4-hydrogen': { inputUsd: 1.5, cachedInputUsd: 0.075, outputUsd: 7.5 },
+  'gemini-4-neon': { inputUsd: 3, cachedInputUsd: 0.15, outputUsd: 15 },
   'gemini-3.8-flash': { inputUsd: 0.75, cachedInputUsd: 0.075, outputUsd: 3.75 },
   'gemini-3.5-flash-lite': { inputUsd: 0.3, cachedInputUsd: 0.03, outputUsd: 2.5 },
   'gemini-decision-2': { inputUsd: 0.1, cachedInputUsd: 0.1, outputUsd: 0 },
@@ -80,8 +84,10 @@ const MODEL_PRICING_PER_1M: Record<string, ModelPricingPer1M> = {
   'gemini-embedding-1': { inputUsd: 0.15, cachedInputUsd: 0.15, outputUsd: 0 },
   'gpt-6-luna': { inputUsd: 0.1, cachedInputUsd: 0.01, cacheWriteUsd: 0.125, cacheWrite12hUsd: 0.25, outputUsd: 0.5 },
   'gpt-6.1-terra': { inputUsd: 1, cachedInputUsd: 0.05, cacheWriteUsd: 1.25, cacheWrite12hUsd: 2.5, outputUsd: 5 },
+  'gpt-6.2-sol': { inputUsd: 2, cachedInputUsd: 0.1, cacheWriteUsd: 2.5, cacheWrite12hUsd: 5, outputUsd: 10 },
   'claude-haiku-5-5': { inputUsd: 0.1, cachedInputUsd: 0.01, cacheWriteUsd: 0.125, cacheWrite1hUsd: 0.2, outputUsd: 0.5 },
   'claude-sonnet-5-6': { inputUsd: 2, cachedInputUsd: 0.1, cacheWriteUsd: 2.5, cacheWrite1hUsd: 4.0, outputUsd: 10 },
+  'claude-opus-5-6': { inputUsd: 4, cachedInputUsd: 0.2, cacheWriteUsd: 5, cacheWrite1hUsd: 8.0, outputUsd: 20 },
 };
 
 /** Claude Haiku 5.5 >100K prompt-length pricing tier (Anthropic applies this to the entire prompt when input > 100K). */
@@ -96,8 +102,6 @@ const CLAUDE_HAIKU_5_5_LONG_PRICING: ModelPricingPer1M = {
 
 /** 3.8 Flash from `FAST_AGENT_PRICE_CHANGE_AT`. */
 const FAST_AGENT_PRICING_2027: ModelPricingPer1M = { inputUsd: 1.5, cachedInputUsd: 0.15, outputUsd: 7.5 };
-/** Gemini Helium from `GEMINI_4_CACHE_WRITE_AT` (Jan 12, 2027 1.25x cache write). */
-const HELIUM_PRICING_2027: ModelPricingPer1M = { inputUsd: 1.5, cachedInputUsd: 0.075, cacheWriteUsd: 1.875, outputUsd: 7.5 };
 
 const DEFAULT_PRICING: ModelPricingPer1M = MODEL_PRICING_PER_1M['gemini-helium']!;
 
@@ -106,8 +110,13 @@ export function getModelPricing(model: string, now = Date.now()): ModelPricingPe
   if (pricing === MODEL_PRICING_PER_1M['gemini-3.8-flash'] && now >= FAST_AGENT_PRICE_CHANGE_AT) {
     return FAST_AGENT_PRICING_2027;
   }
-  if (pricing === MODEL_PRICING_PER_1M['gemini-helium'] && now >= GEMINI_4_CACHE_WRITE_AT) {
-    return HELIUM_PRICING_2027;
+  if (
+    now >= GEMINI_4_CACHE_WRITE_AT &&
+    (pricing === MODEL_PRICING_PER_1M['gemini-helium'] ||
+      pricing === MODEL_PRICING_PER_1M['gemini-4-hydrogen'] ||
+      pricing === MODEL_PRICING_PER_1M['gemini-4-neon'])
+  ) {
+    return { ...pricing, cacheWriteUsd: pricing.inputUsd * 1.25 };
   }
   return pricing;
 }
@@ -116,10 +125,14 @@ function lookupModelPricing(model: string): ModelPricingPer1M {
   const key = model.trim().toLowerCase().replace(/-(low|medium|high)$/, '');
   if (MODEL_PRICING_PER_1M[key]) return MODEL_PRICING_PER_1M[key]!;
   if (key.includes('decision')) return MODEL_PRICING_PER_1M['gemini-decision-2']!;
+  if (key.includes('claude-opus-5-6') || key.includes('opus-5-6')) return MODEL_PRICING_PER_1M['claude-opus-5-6']!;
   if (key.includes('claude-haiku-5-5') || key.includes('haiku-5-5')) return MODEL_PRICING_PER_1M['claude-haiku-5-5']!;
   if (key.includes('claude-sonnet-5-6') || key.includes('sonnet-5-6')) return MODEL_PRICING_PER_1M['claude-sonnet-5-6']!;
+  if (key.includes('gpt-6.2-sol')) return MODEL_PRICING_PER_1M['gpt-6.2-sol']!;
   if (key.includes('gpt-6.1-terra')) return MODEL_PRICING_PER_1M['gpt-6.1-terra']!;
   if (key.includes('gpt-6-luna')) return MODEL_PRICING_PER_1M['gpt-6-luna']!;
+  if (key.includes('4-neon')) return MODEL_PRICING_PER_1M['gemini-4-neon']!;
+  if (key.includes('4-hydrogen')) return MODEL_PRICING_PER_1M['gemini-4-hydrogen']!;
   if (key.includes('3.8-flash')) return MODEL_PRICING_PER_1M['gemini-3.8-flash']!;
   if (key.includes('flash-lite')) return MODEL_PRICING_PER_1M['gemini-3.5-flash-lite']!;
   if (key.includes('flash')) return MODEL_PRICING_PER_1M['gemini-3.8-flash']!;

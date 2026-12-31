@@ -170,6 +170,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
 
     const res = await runGeminiDecision({
       apiKey: this.apiKey,
+      ...(this.openaiApiKey ? { openaiApiKey: this.openaiApiKey } : {}),
       inputText: input.prompt,
       feature: 'proactive_gate',
       ...(this.userId ? { userId: this.userId } : {}),
@@ -346,6 +347,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   }): Promise<{ happened: number; looked: number } | null> {
     const res = await runGeminiDecision({
       apiKey: this.apiKey,
+      ...(this.openaiApiKey ? { openaiApiKey: this.openaiApiKey } : {}),
       inputText: [
         input.timeContext,
         `Tracked item:\n${input.watch}`,
@@ -399,6 +401,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
         : 'tomorrow has something needing prep tonight (early flight, early high-stakes meeting, conflict, deadline) or a genuinely urgent open loop from today';
     const res = await runGeminiDecision({
       apiKey: this.apiKey,
+      ...(this.openaiApiKey ? { openaiApiKey: this.openaiApiKey } : {}),
       inputText: [input.timeContext, `Results gathered:\n${input.evidence}`].filter(Boolean).join('\n\n'),
       feature: 'proactive_gate',
       ...(this.userId ? { userId: this.userId } : {}),

@@ -48,6 +48,8 @@ export interface ChatTurnRouteDecision {
   confidence?: number;
   probabilities?: Record<string, number>;
   fastLane?: ChatTurnFastLane;
+  /** True when Decision 2 predicts this message will likely delegate to a cloud browser/shell VM (enables speculative wake). */
+  likelyNeedsCloudVm?: boolean;
 }
 
 const MAX_ROUTER_CONTEXT_CHARS = 1_800;
@@ -152,6 +154,8 @@ function buildRouterInput(
  */
 export async function routeChatTurnWithDecision(input: {
   apiKey?: string;
+  /** Optional OpenAI API key for zero-output `/v1/decisions` (`gpt-6-luna`) fallback. */
+  openaiApiKey?: string;
   /** True when OpenAI models can run. */
   openai?: boolean;
   /** True when Anthropic models (`claude-haiku-5-5`) can run for routine tool-calling turns. */
@@ -198,7 +202,7 @@ export async function routeChatTurnWithDecision(input: {
   }
 
   const routerInput = buildRouterInput(input.messages);
-  if (!input.apiKey?.trim() || !routerInput) {
+  if ((!input.apiKey?.trim() && !input.openaiApiKey?.trim()) || !routerInput) {
     return {
       tier: 'standard',
       model: standardModel,
@@ -208,7 +212,8 @@ export async function routeChatTurnWithDecision(input: {
   }
 
   const decision = await runGeminiDecision({
-    apiKey: input.apiKey,
+    ...(input.apiKey ? { apiKey: input.apiKey } : {}),
+    ...(input.openaiApiKey ? { openaiApiKey: input.openaiApiKey } : {}),
     inputText: routerInput,
     feature: 'chat_route',
     ...(input.userId ? { userId: input.userId } : {}),
@@ -281,12 +286,18 @@ export async function routeChatTurnWithDecision(input: {
         instructions:
           'Can this standard turn be handled cleanly by a fast routine tool-calling model (reading email/calendar/Drive/MCP, checking status, setting a straightforward reminder, or answering a simple image question) WITHOUT sending external messages, spending money, cancelling/booking, multi-constraint logic, or tricky math/timezone arithmetic?',
       },
+      likely_needs_cloud_vm: {
+        type: 'noul',
+        instructions:
+          'Does handling the latest User message likely require a cloud browser or Linux shell machine (buying, booking, seat maps, checking store/bill portals, screenshots, multi-site shopping, or coding/git) rather than answering inline via chat/email/calendar/search?',
+      },
     },
   });
 
   const tierChoice = decision?.answers.tier?.choice;
   const deepProb = decision?.answers.needs_deep_thinking?.noul ?? 0;
   const careProb = decision?.answers.needs_care?.noul ?? 1;
+  const likelyNeedsCloudVm = (decision?.answers.likely_needs_cloud_vm?.noul ?? 0) >= 0.8;
 
   const toolProb = decision?.answers.needs_any_tool?.noul;
   const personalProb = decision?.answers.needs_personal_context?.noul;
@@ -317,6 +328,7 @@ export async function routeChatTurnWithDecision(input: {
       confidence: decision?.answers.tier?.confidence,
       probabilities: decision?.answers.tier?.probabilities,
       fastLane,
+      ...(likelyNeedsCloudVm ? { likelyNeedsCloudVm: true } : {}),
     };
   }
 
@@ -366,6 +378,7 @@ export async function routeChatTurnWithDecision(input: {
         confidence: decision?.answers.tier?.confidence,
         probabilities: decision?.answers.tier?.probabilities,
         fastLane,
+        ...(likelyNeedsCloudVm ? { likelyNeedsCloudVm: true } : {}),
       };
     }
     // Only reuse warm Helium medium when running on Gemini (no OpenAI key); with OpenAI active,
@@ -379,6 +392,7 @@ export async function routeChatTurnWithDecision(input: {
       confidence: decision?.answers.tier?.confidence,
       probabilities: decision?.answers.tier?.probabilities,
       fastLane,
+      ...(likelyNeedsCloudVm ? { likelyNeedsCloudVm: true } : {}),
     };
   }
 
@@ -397,14 +411,16 @@ export async function routeChatTurnWithDecision(input: {
  * If the check itself fails, the reply stands: the router was already confident.
  */
 export async function isLightReplyGood(input: {
-  apiKey: string;
+  apiKey?: string;
+  openaiApiKey?: string;
   userId?: string;
   messages: ReadonlyArray<{ role: 'user' | 'model'; text: string; attachments?: unknown[] }>;
   reply: string;
   fetchImpl?: typeof fetch;
 }): Promise<boolean> {
   const decision = await runGeminiDecision({
-    apiKey: input.apiKey,
+    ...(input.apiKey ? { apiKey: input.apiKey } : {}),
+    ...(input.openaiApiKey ? { openaiApiKey: input.openaiApiKey } : {}),
     inputText: `${buildRouterInput(input.messages)}\n\nProposed reply: ${input.reply.slice(0, 1_500)}`,
     feature: 'chat_reply_check',
     ...(input.userId ? { userId: input.userId } : {}),

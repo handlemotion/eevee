@@ -71,6 +71,7 @@ function mapComplexityToMaxSteps(score: number | undefined, lane: TaskExecutionL
  */
 export async function routeDelegatedTaskWithDecision(input: {
   apiKey?: string;
+  openaiApiKey?: string;
   description: string;
   availableToolNames?: readonly string[];
   target?: 'auto' | 'cloud' | 'computer';
@@ -80,8 +81,9 @@ export async function routeDelegatedTaskWithDecision(input: {
   fetchImpl?: typeof fetch;
 }): Promise<DelegatedTaskRouteDecision | null> {
   const apiKey = input.apiKey?.trim();
+  const openaiApiKey = input.openaiApiKey?.trim();
   const description = input.description.trim();
-  if (!apiKey || !description) return null;
+  if ((!apiKey && !openaiApiKey) || !description) return null;
   if (input.target === 'computer') return null;
 
   const hasInputs = Array.isArray(input.inputNames) && input.inputNames.length > 0;
@@ -92,7 +94,8 @@ export async function routeDelegatedTaskWithDecision(input: {
   const inputsSummary = hasInputs ? `\nAttached sealed credential inputs: ${input.inputNames!.join(', ')}` : '';
 
   const decision = await runGeminiDecision({
-    apiKey,
+    ...(apiKey ? { apiKey } : {}),
+    ...(openaiApiKey ? { openaiApiKey } : {}),
     inputText: `Task requested: ${description.slice(0, 900)}${toolsSummary}${inputsSummary}`,
     feature: 'task_route',
     ...(input.userId ? { userId: input.userId } : {}),
