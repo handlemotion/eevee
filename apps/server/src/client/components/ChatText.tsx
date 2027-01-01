@@ -8,7 +8,8 @@ import {
   parseChatText,
   type ChatTextSpan,
 } from '@eevee/shared';
-import { Fragment, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { Fragment, useEffect, useMemo, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { getApiOrigin, resolveApiUrl, subscribeApiOrigin } from '../api.js';
 
 const failedFaviconPaths = new Set<string>();
 
@@ -18,7 +19,9 @@ const failedFaviconPaths = new Set<string>();
  * and underlined only on hover or focus.
  */
 function InlineLink({ href, text }: { href: string; text: string }) {
-  const src = faviconPath(href);
+  const apiOrigin = useSyncExternalStore(subscribeApiOrigin, getApiOrigin, () => '');
+  const path = faviconPath(href);
+  const src = path ? resolveApiUrl(path, apiOrigin) : null;
   const [failed, setFailed] = useState(() => !src || failedFaviconPaths.has(src));
 
   useEffect(() => {

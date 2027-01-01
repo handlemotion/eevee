@@ -338,20 +338,105 @@ export interface CloudTaskSummary {
   finishedAt?: number | null;
 }
 
+export const DEFAULT_DESKTOP_API_ORIGIN = 'https://eevee.work';
+
 interface DesktopApiBridge {
   apiFetch?: (
     path: string,
     init?: { method?: string; body?: string; headers?: Record<string, string> },
   ) => Promise<{ ok: boolean; status: number; bodyText: string }>;
   openExternal?: (url: string) => Promise<void>;
+  bootstrap?: () => Promise<{ settings?: { backendUrl?: string } }>;
+  onSettingsChanged?: (handler: (settings: { backendUrl?: string }) => void) => () => void;
 }
 
 function getDesktopApiBridge(): DesktopApiBridge | undefined {
-  return (window as unknown as { granola?: DesktopApiBridge }).granola;
+  return typeof window !== 'undefined'
+    ? (window as unknown as { granola?: DesktopApiBridge }).granola
+    : undefined;
 }
 
 export function isDesktopApp(): boolean {
   return getDesktopApiBridge()?.apiFetch !== undefined;
+}
+
+let desktopApiOrigin: string | null = null;
+let desktopOriginInitialized = false;
+const apiOriginListeners = new Set<() => void>();
+
+function normalizeApiOrigin(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function notifyApiOriginListeners(): void {
+  for (const listener of apiOriginListeners) listener();
+}
+
+export function setDesktopApiOrigin(rawUrl: string | undefined): void {
+  const next = normalizeApiOrigin(rawUrl);
+  if (!next || next === desktopApiOrigin) return;
+  desktopApiOrigin = next;
+  notifyApiOriginListeners();
+}
+
+function ensureDesktopApiOrigin(): void {
+  if (desktopOriginInitialized || typeof window === 'undefined') return;
+  const bridge = getDesktopApiBridge();
+  if (!bridge?.apiFetch) return;
+  desktopOriginInitialized = true;
+  bridge.bootstrap?.()
+    .then((boot) => setDesktopApiOrigin(boot?.settings?.backendUrl))
+    .catch(() => {});
+  bridge.onSettingsChanged?.((settings) => {
+    setDesktopApiOrigin(settings?.backendUrl);
+  });
+}
+
+function currentProtocol(): string {
+  return typeof window !== 'undefined' ? (window.location?.protocol ?? '') : '';
+}
+
+/**
+ * Origin to prepend to server-relative public asset paths such as `/v1/favicon/:host`.
+ * On web, returns `''` so relative paths resolve against the current origin.
+ * On desktop (where the bundled UI loads from `file://` or a local Vite server),
+ * resolves against the desktop's configured `backendUrl` so icons never request `file:///v1/...`.
+ */
+export function getApiOrigin(): string {
+  const protocol = currentProtocol();
+  if (!isDesktopApp()) {
+    return protocol === 'file:' ? DEFAULT_DESKTOP_API_ORIGIN : '';
+  }
+  ensureDesktopApiOrigin();
+  if (desktopApiOrigin) return desktopApiOrigin;
+  if (protocol === 'http:' || protocol === 'https:') return '';
+  return DEFAULT_DESKTOP_API_ORIGIN;
+}
+
+export function subscribeApiOrigin(listener: () => void): () => void {
+  apiOriginListeners.add(listener);
+  if (isDesktopApp()) ensureDesktopApiOrigin();
+  return () => {
+    apiOriginListeners.delete(listener);
+  };
+}
+
+export function resolveApiUrl(path: string, origin = getApiOrigin()): string {
+  if (!path.startsWith('/')) return path;
+  return origin ? `${origin}${path}` : path;
+}
+
+export function resetDesktopApiOriginForTest(): void {
+  desktopApiOrigin = null;
+  desktopOriginInitialized = false;
+  apiOriginListeners.clear();
 }
 
 /** Opens an external http(s) URL in the system browser on desktop, or a new tab on web. */
