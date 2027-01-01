@@ -692,6 +692,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     planAwarenessContext,
     taskSetupContext,
     passiveWorldContext,
+    eeveeEmailContext,
+    recentInboundEmailsContext,
   } = turnContext;
 
   if (latestUserQuery) {
@@ -772,6 +774,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         hasTvControlTool: desktopCanControlTv || hasMcpTvTool,
       }),
       formatVaultMetadataContext(vaultItems),
+      eeveeEmailContext,
       availableInputs.length > 0
         ? `Sealed secure inputs already provided by the user (pass via delegate_task inputNames or resume_task; raw values are never in chat): ${availableInputs.map((i) => i.name).join(', ')}.`
         : '',
@@ -900,6 +903,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       memorySeed.enabled && memorySeed.dynamicContext.trim() ? memorySeed.dynamicContext.trim() : '',
       crossChannelContinuity,
       passiveWorldContext,
+      recentInboundEmailsContext,
       activeWatchesHint,
       recentProactiveHint,
       leadingModelTurns.length > 0

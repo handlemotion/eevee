@@ -45,7 +45,9 @@
 - iPhone changes reach installed apps over the air on merge, unless they change native code (a new native library, `app.json`, `apps/mobile/modules`). Then merge the mobile release PR (`release-please`) to ship a new TestFlight build.
 
 ## iPhone Simulator Verification (Linux Workers)
-- On a Linux Dorks worker, always verify iPhone UI changes on a hosted iOS simulator (`simulator_build`, `simulator_lease`, `simulator_install`, `simulator_screenshot`, `simulator_use`, `simulator_release`). Never skip simulator screenshots because there is no EAS simulator profile, and never spend EAS cloud builds.
+- Only spin up a hosted iOS simulator (`simulator_build`, `simulator_lease`, `simulator_install`, `simulator_screenshot`, `simulator_use`, `simulator_release`) for changes that are iOS-specific or visually nontrivial on iPhone (custom React Native layouts, gestures, sheets, animations, native modules, or iOS-only bugs).
+- Server-backed features and simple shared rows/fields (e.g. an extra Settings row wired to the same API and verified on Web/Desktop + `pnpm --filter @eevee/mobile typecheck`) do **not** need a full iOS simulator run.
+- When a simulator check is warranted, never skip it because there is no EAS simulator profile, and never spend EAS cloud builds.
 - Fast path (~1 min, uncommitted JS edits included): run `pnpm ios:simulator-app` to embed this checkout's JavaScript into the cached native `Eevee.app` built by `.github/workflows/ios-native.yml`, then `simulator_lease` and `simulator_install` with the printed path.
 - If no cached CI artifact exists yet for this native fingerprint (or `pnpm ios:simulator-app` exits 75), either call `simulator_build` directly on Run Cloud (free remote Xcode build + fast JS rebundles — then pass its `assetId` to `simulator_lease`) or wait for the started `ios-native.yml` run with `run_wait`. Share screenshots with `screenshot_share` and call `simulator_release` as soon as you are done.
 

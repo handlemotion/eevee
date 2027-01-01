@@ -19,6 +19,11 @@ import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../t
 import { getCloudTaskSetup } from '../tasks/cloud-worker.js';
 import { listVault } from '../vault/store.js';
 import { formatPassiveWorldContext, listPassiveWorldContextForUser } from '../world/store.js';
+import {
+  formatRecentInboundEmailsContext,
+  getUserEmailHandle,
+  listRecentInboundEmails,
+} from '../email/handles.js';
 
 export type EeveeTurnChannel = 'chat' | 'voice';
 
@@ -107,6 +112,9 @@ export interface EeveeTurnContext {
   taskSetupContext: string;
   /** Recent background world events affecting the user's tools/location (passive context). */
   passiveWorldContext: string;
+  /** User's Eevee email handle context (semi-static) and recent received emails (volatile). */
+  eeveeEmailContext: string;
+  recentInboundEmailsContext: string;
 }
 
 export interface AssemblePromptSectionsInput {
@@ -425,6 +433,8 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     billingSummary,
     taskSetup,
     passiveWorldEvents,
+    emailHandle,
+    recentInboundEmails,
   ] = await Promise.all([
     getCloudMcpLiveToolset(env, userId).catch(
       (): CloudMcpToolset => ({
@@ -464,6 +474,8 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     getBillingSummary(env.DB, userId).catch(() => null),
     getCloudTaskSetup(env, userId).catch(() => null),
     listPassiveWorldContextForUser(env.DB, userId, Date.now(), 5).catch(() => []),
+    getUserEmailHandle(env.DB, userId).catch(() => null),
+    listRecentInboundEmails(env.DB, userId, { sinceMs: Date.now() - 48 * 60 * 60_000, limit: 4 }).catch(() => []),
   ]);
 
   const { timeContext, ambientContext } = buildAmbientContextStrings({
@@ -498,6 +510,10 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     planAwarenessContext,
     taskSetupContext: formatTaskSetupContext(taskSetup?.missing?.name),
     passiveWorldContext: formatPassiveWorldContext(passiveWorldEvents),
+    eeveeEmailContext: emailHandle
+      ? `User's Eevee email address: ${emailHandle.address} (they can forward emails or CC this address to send things straight to you).`
+      : '',
+    recentInboundEmailsContext: formatRecentInboundEmailsContext(recentInboundEmails),
   };
 }
 

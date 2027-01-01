@@ -11,10 +11,11 @@ import type {
   TaskStep,
   TaskUpdateItem,
   TaskUsage,
+  UserEmailHandleView,
   VoiceProfileSummary,
 } from '@eevee/shared';
 
-export type { ActiveChatTurn, BillingSummary, ChatFileAttachment, ChatLinkAttachment, InputRequestView, McpConnectRequestView, VoiceProfileSummary };
+export type { ActiveChatTurn, BillingSummary, ChatFileAttachment, ChatLinkAttachment, InputRequestView, McpConnectRequestView, UserEmailHandleView, VoiceProfileSummary };
 
 export interface SessionUser {
   id?: string;
@@ -155,6 +156,7 @@ export interface SettingsOverview {
   autoWakeConfigured?: boolean;
   voiceProfile: VoiceProfileSummary | null;
   billing?: BillingSummary | null;
+  emailHandle?: UserEmailHandleView | null;
 }
 
 export type VaultKind = 'login' | 'card' | 'secret' | 'note';
