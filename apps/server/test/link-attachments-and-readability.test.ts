@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildGoogleMapsUrl,
   EEVEE_CHAT_SYSTEM_INSTRUCTION,
+  EEVEE_LIGHT_CHAT_SYSTEM_INSTRUCTION,
+  extractMapLinkTitle,
+  faviconPath,
+  isMapUrl,
+  linkCardSubtitle,
+  mapProviderName,
   parseChatLinks,
   splitChatLinesIntoBlocks,
   splitListItemLeadIn,
@@ -327,4 +334,106 @@ test('shared block splitter and renderChatText format mixed intro+bullets with s
     html,
     /<li><span class="eevee-lead">better far-field voice \(~\$45 to \$70 USD\):<\/span> Seeed ReSpeaker Lite/,
   );
+});
+
+test('map URL helpers recognize Google/Apple Maps, format subtitles, build URLs, and resolve Maps favicons', () => {
+  const searchUrl = buildGoogleMapsUrl({ query: 'Chedraui Selecto Plaza México, Av. México 3300, Monraz' })!;
+  assert.equal(
+    searchUrl,
+    'https://www.google.com/maps/search/?api=1&query=Chedraui%20Selecto%20Plaza%20M%C3%A9xico%2C%20Av.%20M%C3%A9xico%203300%2C%20Monraz',
+  );
+  assert.equal(isMapUrl(searchUrl), true);
+  assert.equal(mapProviderName(searchUrl), 'Google Maps');
+  assert.equal(extractMapLinkTitle(searchUrl), 'Chedraui Selecto Plaza México, Av. México 3300, Monraz');
+  assert.equal(faviconPath(searchUrl), '/v1/favicon/maps.google.com');
+  assert.equal(faviconPath('https://maps.app.goo.gl/abc123'), '/v1/favicon/maps.google.com');
+  assert.equal(faviconPath('https://maps.apple.com/?q=Parque+Mexico'), '/v1/favicon/maps.apple.com');
+
+  const dirUrl = buildGoogleMapsUrl({ destination: 'Polanco, Mexico City', travelMode: 'walking' })!;
+  assert.equal(
+    dirUrl,
+    'https://www.google.com/maps/dir/?api=1&destination=Polanco%2C%20Mexico%20City&travelmode=walking',
+  );
+  assert.equal(isMapUrl(dirUrl), true);
+  assert.equal(extractMapLinkTitle(dirUrl), 'Polanco, Mexico City');
+
+  const placeIdUrl = buildGoogleMapsUrl({ query: 'Coffee Shop BY la Foule', placeId: 'places/ChIJ123' })!;
+  assert.match(placeIdUrl, /query_place_id=ChIJ123/);
+
+  assert.equal(isMapUrl('https://www.google.com/search?q=butter'), false);
+  assert.equal(
+    linkCardSubtitle({
+      url: searchUrl,
+      description: 'Av. México 3300, Monraz',
+      siteName: 'Google Maps',
+    }),
+    'Av. México 3300, Monraz · Google Maps',
+  );
+  assert.equal(
+    linkCardSubtitle({
+      url: searchUrl,
+      siteName: 'Google Maps',
+    }),
+    'Google Maps',
+  );
+  assert.equal(
+    linkCardSubtitle({
+      url: 'https://www.seeedstudio.com/ReSpeaker-Lite-p-5928.html',
+      siteName: 'Seeed Studio',
+    }),
+    'Seeed Studio · seeedstudio.com',
+  );
+  assert.match(EEVEE_CHAT_SYSTEM_INSTRUCTION, /Google Maps/i);
+  assert.match(EEVEE_LIGHT_CHAT_SYSTEM_INSTRUCTION, /Google Maps/i);
+});
+
+test('resolveChatLinkAttachments preserves place title and address for Google Maps without scraping generic OG tags', async () => {
+  clearLinkPreviewCache();
+  let fetchedUrls: string[] = [];
+  const mockFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    fetchedUrls.push(url);
+    if (url === 'https://maps.app.goo.gl/shortplace') {
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://www.google.com/maps/place/Chedraui+Selecto+Plaza+M%C3%A9xico/@20.68,-103.39,17z' },
+      });
+    }
+    // Should never scrape generic Google Maps HTML (which has title "Google Maps" and datacenter staticmap).
+    return new Response(
+      '<html><head><meta property="og:title" content="Google Maps"><meta property="og:image" content="https://maps.google.com/maps/api/staticmap?center=33.5,137.1&zoom=5"></head></html>',
+      { status: 200, headers: { 'content-type': 'text/html' } },
+    );
+  };
+
+  const links = await resolveChatLinkAttachments(
+    [
+      {
+        url: 'https://www.google.com/maps/search/?api=1&query=Chedraui+Selecto+Plaza+M%C3%A9xico+Av.+M%C3%A9xico+3300',
+        title: 'Chedraui Selecto Plaza México',
+        description: 'Av. México 3300, Monraz',
+      },
+      {
+        url: 'https://maps.app.goo.gl/shortplace',
+        title: '7-Eleven Av. México',
+        description: 'Av. México 2960, Terranova',
+      },
+    ],
+    { fetchImpl: mockFetch, bypassCache: true },
+  );
+
+  assert.equal(links.length, 2);
+  // Canonical Google Maps search URL is resolved without an HTTP round-trip.
+  assert.equal(fetchedUrls.includes('https://www.google.com/maps/search/?api=1&query=Chedraui+Selecto+Plaza+M%C3%A9xico+Av.+M%C3%A9xico+3300'), false);
+  assert.equal(links[0]!.title, 'Chedraui Selecto Plaza México');
+  assert.equal(links[0]!.description, 'Av. México 3300, Monraz');
+  assert.equal(links[0]!.siteName, 'Google Maps');
+  assert.equal(links[0]!.imageUrl, undefined);
+
+  // Shortlink resolves redirect and keeps model title/address cleanly.
+  assert.equal(links[1]!.url, 'https://www.google.com/maps/place/Chedraui+Selecto+Plaza+M%C3%A9xico/@20.68,-103.39,17z');
+  assert.equal(links[1]!.title, '7-Eleven Av. México');
+  assert.equal(links[1]!.description, 'Av. México 2960, Terranova');
+  assert.equal(links[1]!.siteName, 'Google Maps');
+  assert.equal(links[1]!.imageUrl, undefined);
 });

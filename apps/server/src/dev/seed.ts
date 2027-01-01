@@ -559,6 +559,58 @@ const MESSAGES: SeedMessage[] = [
     text: "dotenvx says it'll permanently delete the handlemotion Armor team and its 3 private keys on january 7, unless you subscribe. want me to help you [save the keys](https://dotenvx.com/pricing) or check the [export docs](https://github.com/dotenvx/dotenvx)?",
     ago: 15_000,
   },
+  // Google Maps location attachment: single place and grouped nearby options.
+  {
+    role: 'user',
+    text: 'fam asked me to get butter not margerina wtf is that and where near me on new year’s eve',
+    ago: 12_000,
+  },
+  {
+    id: 'butter-location',
+    role: 'assistant',
+    text: "butter is \"mantequilla,\" made from cream. margarine is usually made from vegetable oils, so look for mantequilla in the refrigerated dairy section\n\nChedraui Selecto Plaza México normally closes at 11 pm, though New Year's Eve hours may differ",
+    meta: {
+      links: [
+        {
+          id: 'seed-map-chedraui',
+          url: 'https://www.google.com/maps/search/?api=1&query=Chedraui+Selecto+Plaza+M%C3%A9xico+Av.+M%C3%A9xico+3300+Monraz',
+          title: 'Chedraui Selecto Plaza México',
+          description: 'Av. México 3300, Monraz',
+          siteName: 'Google Maps',
+        },
+      ],
+    },
+    ago: 10_000,
+  },
+  {
+    role: 'user',
+    text: "let's try seven eleven or smth",
+    ago: 7_000,
+  },
+  {
+    id: 'nearby-convenience',
+    role: 'assistant',
+    text: 'two 24-hour spots closest to you, the 7-Eleven on Av. México is usually better stocked for dairy',
+    meta: {
+      links: [
+        {
+          id: 'seed-map-7eleven',
+          url: 'https://www.google.com/maps/search/?api=1&query=7-Eleven+Av.+M%C3%A9xico+Monraz+Guadalajara',
+          title: '7-Eleven Av. México',
+          description: 'Av. México 2960, Terranova',
+          siteName: 'Google Maps',
+        },
+        {
+          id: 'seed-map-oxxo',
+          url: 'https://www.google.com/maps/search/?api=1&query=OXXO+Monraz+Av.+Manuel+Acu%C3%B1a+Guadalajara',
+          title: 'OXXO Monraz',
+          description: 'Av. Manuel Acuña 3120, Monraz',
+          siteName: 'Google Maps',
+        },
+      ],
+    },
+    ago: 5_000,
+  },
 ];
 
 type SeedInputRequest = {

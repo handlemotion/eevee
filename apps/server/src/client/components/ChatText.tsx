@@ -1,7 +1,9 @@
 import { IconGlobe } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconGlobe';
+import { IconMapPin } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconMapPin';
 import {
   faviconPath,
   inlineLinkLabel,
+  isMapUrl,
   linkHostOf,
   parseChatText,
   type ChatTextSpan,
@@ -43,6 +45,8 @@ function InlineLink({ href, text }: { href: string; text: string }) {
         }}
         className="eevee-inline-link-icon"
       />
+    ) : isMapUrl(href) ? (
+      <IconMapPin aria-hidden="true" data-testid="inline-link-map" className="eevee-inline-link-icon" />
     ) : (
       <IconGlobe aria-hidden="true" data-testid="inline-link-globe" className="eevee-inline-link-icon" />
     );

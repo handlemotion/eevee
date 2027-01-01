@@ -2,6 +2,7 @@ import { IconCall } from '@central-icons-react/round-filled-radius-2-stroke-2/Ic
 import { IconArrowCornerUpLeft } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowCornerUpLeft';
 import { IconArrowInbox } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconArrowInbox';
 import { IconGlobe } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconGlobe';
+import { IconMapPin } from '@central-icons-react/round-outlined-radius-2-stroke-2/IconMapPin';
 import {
   albumLayout,
   ARCHIVE_ART,
@@ -12,10 +13,11 @@ import {
   formatDuration,
   formatMonthDay,
   IMAGE_ALBUM,
+  isMapUrl,
   isMarkdownFile,
   isTaskScreenLive,
   LINK_GROUP,
-  linkHostOf,
+  linkCardSubtitle,
   MESSAGE_BUBBLE,
   MESSAGE_TEXT,
   replyJoin,
@@ -327,10 +329,8 @@ function AssistantLinkAttachment({ link, grouped = false }: { link: ChatLinkAtta
     setFaviconFailed(false);
   }, [link.faviconUrl, link.url]);
 
-  const domain = linkHostOf(link.url);
-  const rawSite = link.siteName?.trim();
-  const site = rawSite && rawSite.toLowerCase() !== domain.toLowerCase() ? rawSite : undefined;
-  const subtitle = site ? `${site} · ${domain}` : domain;
+  const isMap = isMapUrl(link.url);
+  const subtitle = linkCardSubtitle(link);
   const picture = !imageFailed && isSafeLinkImage(link.imageUrl) ? link.imageUrl : undefined;
   const explicitFavicon = !faviconFailed && isSafeLinkImage(link.faviconUrl) ? link.faviconUrl : undefined;
 
@@ -387,7 +387,7 @@ function AssistantLinkAttachment({ link, grouped = false }: { link: ChatLinkAtta
                 url={link.url}
                 size={20}
                 className="rounded-[4px]"
-                fallback={<IconGlobe size={17} aria-hidden="true" />}
+                fallback={isMap ? <IconMapPin size={17} aria-hidden="true" /> : <IconGlobe size={17} aria-hidden="true" />}
               />
             )}
           </span>
@@ -437,7 +437,11 @@ function AssistantLinkAttachment({ link, grouped = false }: { link: ChatLinkAtta
           {link.title}
         </span>
         <span className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[1.35] text-[var(--muted)]">
-          <IconGlobe size={13} aria-hidden="true" className="shrink-0 opacity-80" />
+          {isMap ? (
+            <IconMapPin size={13} aria-hidden="true" className="shrink-0 opacity-80" />
+          ) : (
+            <IconGlobe size={13} aria-hidden="true" className="shrink-0 opacity-80" />
+          )}
           <span className="truncate">{subtitle}</span>
         </span>
       </span>

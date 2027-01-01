@@ -107,10 +107,35 @@ test('a good light reply is shown and no larger model runs', async () => {
   assert.equal(result.ok, true);
   assert.deepEqual(models, ['gemini-3.5-flash-lite']);
   const names = bodies[0]!.tools![0]!.functionDeclarations.map((d) => d.name);
-  assert.ok(names.includes('set_timer') && names.includes('hand_over'));
+  assert.ok(names.includes('set_timer') && names.includes('attach_links') && names.includes('hand_over'));
   assert.ok(!names.includes('delegate_task'), 'light turns only carry tools they may run');
   assert.equal(shown, 'hey! whats up');
   assert.equal(result.reply, 'hey! whats up');
+});
+
+test('a light turn can attach Google Maps links directly and clears them if handed over', async () => {
+  const mapUrl = 'https://www.google.com/maps/search/?api=1&query=Chedraui+Selecto+Plaza+Mexico';
+  const attachCall: Part = {
+    functionCall: {
+      name: 'attach_links',
+      args: { links: [{ url: mapUrl, title: 'Chedraui Selecto Plaza México', description: 'Av. México 3300, Monraz' }] },
+    },
+  };
+  const { result, models } = await runTurn({
+    light: [[attachCall], [{ text: 'Chedraui Selecto Plaza México is closest' }]],
+  });
+  assert.deepEqual(models, ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
+  assert.equal(result.links?.length, 1);
+  assert.equal(result.links?.[0]?.title, 'Chedraui Selecto Plaza México');
+  assert.equal(result.links?.[0]?.description, 'Av. México 3300, Monraz');
+
+  // If the light turn hands over after attaching a link, the standard model starts with a clean attachment list.
+  const retry = await runTurn({
+    light: [[attachCall], [{ functionCall: { name: 'hand_over', args: {} } }]],
+    standard: [[{ text: 'handled by standard' }]],
+  });
+  assert.deepEqual(retry.models, ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', standardAgentModel()]);
+  assert.equal(retry.result.links, undefined);
 });
 
 test('a weak light reply is redone by the standard model, never shown, and not charged', async () => {

@@ -738,7 +738,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
           },
         );
         if (placesRes.ok === true) {
-          prefetchedLookupContext = `Prefetched nearby places result for "${latestUserQuery}" (answer directly from this in one step without calling find_places again unless the user asks for something else):\n${JSON.stringify(placesRes).slice(0, 2_800)}`;
+          prefetchedLookupContext = `Prefetched nearby places result for "${latestUserQuery}" (answer directly from this in one step without calling find_places again unless the user asks for something else; attach Google Maps link(s) via attach_links for the place(s) you recommend):\n${JSON.stringify(placesRes).slice(0, 2_800)}`;
         }
       } else {
         const exaApiKey = env.EXA_API_KEY?.trim() || undefined;
@@ -1056,19 +1056,19 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     {
       name: 'attach_links',
       description:
-        'Attach 1 to 6 verified https:// links as rich Open Graph preview cards directly below your chat message. ONLY attach links that genuinely match what the user asked for (e.g. articles, docs, places, or real store/product buy pages). NEVER attach wiki, datasheet, PDF, documentation, or search-result URLs as a substitute when the user asked for a store/buy/product link or exact shipped price — call delegate_task instead so a real browser opens the store. Do NOT paste attached URLs or markdown links inline in your reply text.',
+        'Attach 1 to 6 verified https:// links as rich preview cards directly below your chat message. Use this for real pages (articles, docs, store product pages) AND for Google Maps links whenever you recommend or mention a specific place, venue, store, restaurant, or street address (use mapsUrl from find_places/get_travel_time or https://www.google.com/maps/search/?api=1&query=<Place,+Address>, with the place name as title and the street address or neighborhood as description). NEVER attach wiki, datasheet, PDF, documentation, or shopping search-result URLs as a substitute when the user asked for a store/buy/product link or exact shipped price — call delegate_task instead so a real browser opens the store. Do NOT paste attached URLs or markdown links inline in your reply text.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
           links: {
             type: 'array',
-            description: 'Up to 6 real http(s) links to attach as OG preview cards.',
+            description: 'Up to 6 real http(s) links to attach as preview cards.',
             items: {
               type: 'object',
               properties: {
-                url: { type: 'string', description: 'Exact verified https:// URL.' },
-                title: { type: 'string', description: 'What this page must be, with the exact place, product or event the user asked for, e.g. "Cinemex Manacar showtimes". Checked against the real page.' },
-                description: { type: 'string', description: 'Optional brief 1-line note such as price or store (used if OG description is unavailable).' },
+                url: { type: 'string', description: 'Exact verified https:// URL (or Google Maps place/directions URL for a location).' },
+                title: { type: 'string', description: 'Exact place name or page title matching what the user asked for, e.g. "Chedraui Selecto Plaza México" or "Cinemex Manacar showtimes".' },
+                description: { type: 'string', description: 'Optional brief 1-line note such as street address/neighborhood for a place, or price/store for a product.' },
               },
               required: ['url', 'title'],
             },
@@ -2080,6 +2080,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         if (light.reply) emitStreamDelta?.(light.reply);
       } else {
         sentMessages.length = 0;
+        attachedLinks.length = 0;
         selectedReplyTo = undefined;
         // Logged on its own and left out of the turn's usage: the user does not pay for our second try.
         if (light.usage) {

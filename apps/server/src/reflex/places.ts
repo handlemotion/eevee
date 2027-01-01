@@ -11,7 +11,7 @@
  * - Caches results across isolates via Cloudflare `caches.default` + in-isolate Map (3m places, 2m travel).
  */
 
-import { LIVE_INTERACTIONS_API_BASE, type UserLocation } from '@eevee/shared';
+import { buildGoogleMapsUrl, LIVE_INTERACTIONS_API_BASE, type UserLocation } from '@eevee/shared';
 import { loadUserLocation } from '../context/ambient.js';
 import type { Env } from '../env.js';
 import { LIGHT_UTILITY_MODEL } from '../chat/constants.js';
@@ -35,7 +35,7 @@ const MAPS_GROUNDING_TIMEOUT_MS = 6_500;
 const PLACES_PRO_FIELDMASK =
   'places.displayName,places.formattedAddress,places.location,places.googleMapsUri';
 const PLACES_ENTERPRISE_FIELDMASK =
-  'places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.currentOpeningHours.openNow,places.priceLevel,places.googleMapsUri';
+  'places.displayName,places.formattedAddress,places.location,places.rating,places.userRatingCount,places.currentOpeningHours.openNow,places.priceLevel,places.googleMapsUri';
 
 const ENTERPRISE_PLACES_QUERY_RE =
   /\b(rating|rated|best|top|review|reviews|cheap|affordable|expensive|price|open|hours|abierto|abierta|horario|precio|barato|mejor|mejores|reseñ|calific)/i;
@@ -280,16 +280,23 @@ async function runGeminiMapsGroundingPlaces(opts: {
       const uri = typeof m.uri === 'string' && /^https?:\/\//i.test(m.uri.trim()) ? m.uri.trim() : undefined;
       const rawTitle = typeof m.title === 'string' ? m.title.replace(/\s*-\s*Google Maps\s*$/i, '').trim() : '';
       if (!rawTitle && !uri) continue;
-      if (uri) {
-        const key = uri.toLowerCase();
+      const rawPlaceId = typeof m.placeId === 'string' && m.placeId.trim() ? m.placeId.trim() : undefined;
+      const mapsUrl =
+        uri ??
+        buildGoogleMapsUrl({
+          query: rawTitle ? (opts.locationLabel ? `${rawTitle}, ${opts.locationLabel}` : rawTitle) : undefined,
+          ...(rawPlaceId ? { placeId: rawPlaceId } : {}),
+        });
+      if (mapsUrl) {
+        const key = mapsUrl.toLowerCase();
         if (seenUris.has(key)) continue;
         seenUris.add(key);
-        sources.push({ title: rawTitle || 'Google Maps', url: uri });
+        sources.push({ title: rawTitle || 'Google Maps', url: mapsUrl });
       }
       mapsPlaces.push({
         name: rawTitle || 'Place',
-        ...(uri ? { mapsUrl: uri } : {}),
-        ...(typeof m.placeId === 'string' && m.placeId.trim() ? { placeId: m.placeId.trim() } : {}),
+        ...(mapsUrl ? { mapsUrl } : {}),
+        ...(rawPlaceId ? { placeId: rawPlaceId } : {}),
         ...(typeof m.text === 'string' && m.text.trim() ? { details: m.text.trim().slice(0, 320) } : {}),
       });
       if (mapsPlaces.length >= opts.limit) break;
@@ -478,15 +485,24 @@ export async function executeFindPlaces(
             googleMapsUri?: string;
           }>;
         };
-        const places = (data.places ?? []).slice(0, limit).map((p) => ({
-          name: p.displayName?.text ?? 'Unknown',
-          address: p.formattedAddress ?? '',
-          ...(typeof p.rating === 'number' ? { rating: p.rating } : {}),
-          ...(typeof p.userRatingCount === 'number' ? { reviewCount: p.userRatingCount } : {}),
-          ...(typeof p.currentOpeningHours?.openNow === 'boolean' ? { openNow: p.currentOpeningHours.openNow } : {}),
-          ...(p.priceLevel ? { priceLevel: p.priceLevel } : {}),
-          ...(p.googleMapsUri ? { mapsUrl: p.googleMapsUri } : {}),
-        }));
+        const places = (data.places ?? []).slice(0, limit).map((p) => {
+          const name = p.displayName?.text ?? 'Unknown';
+          const address = p.formattedAddress ?? '';
+          const mapsUrl =
+            p.googleMapsUri ||
+            buildGoogleMapsUrl({
+              query: address ? `${name}, ${address}` : locationLabel ? `${name}, ${locationLabel}` : name,
+            });
+          return {
+            name,
+            address,
+            ...(typeof p.rating === 'number' ? { rating: p.rating } : {}),
+            ...(typeof p.userRatingCount === 'number' ? { reviewCount: p.userRatingCount } : {}),
+            ...(typeof p.currentOpeningHours?.openNow === 'boolean' ? { openNow: p.currentOpeningHours.openNow } : {}),
+            ...(p.priceLevel ? { priceLevel: p.priceLevel } : {}),
+            ...(mapsUrl ? { mapsUrl } : {}),
+          };
+        });
         return cacheAndReturnPlaces({
           ok: true,
           source: 'google_places',
@@ -577,11 +593,22 @@ export async function executeFindPlaces(
         lon?: string;
         type?: string;
       }>;
-      const places = (Array.isArray(rows) ? rows : []).slice(0, limit).map((r) => ({
-        name: r.name || r.display_name?.split(',')[0] || query,
-        address: r.display_name ?? '',
-        ...(r.type ? { category: r.type } : {}),
-      }));
+      const places = (Array.isArray(rows) ? rows : []).slice(0, limit).map((r) => {
+        const name = r.name || r.display_name?.split(',')[0] || query;
+        const address = r.display_name ?? '';
+        const lat = Number(r.lat);
+        const lon = Number(r.lon);
+        const mapsUrl = buildGoogleMapsUrl({
+          query: address || (locationLabel ? `${name}, ${locationLabel}` : name),
+          ...(Number.isFinite(lat) && Number.isFinite(lon) ? { latitude: lat, longitude: lon } : {}),
+        });
+        return {
+          name,
+          address,
+          ...(r.type ? { category: r.type } : {}),
+          ...(mapsUrl ? { mapsUrl } : {}),
+        };
+      });
       return cacheAndReturnPlaces({
         ok: true,
         source: 'openstreetmap',
@@ -643,9 +670,18 @@ export async function executeGetTravelTime(
   }
 
   const cacheAndReturnTravel = (payload: Record<string, unknown>): Record<string, unknown> => {
-    setBoundedCache(travelCache, cacheKey, payload, TRAVEL_CACHE_TTL_MS, now);
-    writeEdgeCache(edgeCache, 'travel', cacheKey, payload, TRAVEL_CACHE_TTL_SECONDS);
-    return payload;
+    const mapsUrl =
+      typeof payload.mapsUrl === 'string' && payload.mapsUrl
+        ? payload.mapsUrl
+        : buildGoogleMapsUrl({
+            destination: originLabel && !destination.includes(',') ? `${destination}, ${originLabel}` : destination,
+            ...(originArg ? { origin: originArg } : {}),
+            travelMode: mode,
+          });
+    const enriched = mapsUrl ? { ...payload, mapsUrl } : payload;
+    setBoundedCache(travelCache, cacheKey, enriched, TRAVEL_CACHE_TTL_MS, now);
+    writeEdgeCache(edgeCache, 'travel', cacheKey, enriched, TRAVEL_CACHE_TTL_SECONDS);
+    return enriched;
   };
 
   const mapsKey = await resolveMapsKey(env, userId);
