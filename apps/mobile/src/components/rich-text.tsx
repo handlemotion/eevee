@@ -1,18 +1,24 @@
-import { faviconPath, INLINE_LINK, inlineLinkLabel, MESSAGE_TEXT, MESSAGE_TYPOGRAPHY } from '@eevee/shared';
+import { faviconPath, INLINE_LINK, inlineLinkLabel, isMapUrl, MESSAGE_TEXT, MESSAGE_TYPOGRAPHY } from '@eevee/shared';
 import * as Clipboard from 'expo-clipboard';
 import { Image } from 'expo-image';
+import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useState } from 'react';
 import { ScrollView, Text, View, type TextStyle } from 'react-native';
 import { API_URL } from '@/api/client';
 import { fonts, useTheme } from '@/theme';
 import type { TextBlock, TextSpan } from '@/utils/chat-text';
-import { GlobeIcon } from './icons';
+import { GlobeIcon, MapPinIcon } from './icons';
 import { Button, Txt } from './kit';
 
 const failedFaviconPaths = new Set<string>();
 
+/** Opens links in the in-app browser, handing Google/Apple Maps links straight to native Maps via Universal Links. */
 export function openLink(url: string) {
+  if (isMapUrl(url)) {
+    void Linking.openURL(url).catch(() => WebBrowser.openBrowserAsync(url).catch(() => undefined));
+    return;
+  }
   void WebBrowser.openBrowserAsync(url).catch(() => undefined);
 }
 
@@ -71,6 +77,8 @@ function InlineLinkSpan({
             }}
             accessible={false}
           />
+        ) : isMapUrl(href) ? (
+          <MapPinIcon size={iconSize} color={color} />
         ) : (
           <GlobeIcon size={iconSize} color={color} />
         )}

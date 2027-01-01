@@ -1,9 +1,16 @@
-import { CHAT_CARD_PHONE_MAX_WIDTH, LINK_GROUP, linkHostOf, MESSAGE_BUBBLE, type ChatLinkAttachment } from '@eevee/shared';
+import {
+  CHAT_CARD_PHONE_MAX_WIDTH,
+  isMapUrl,
+  LINK_GROUP,
+  linkCardSubtitle,
+  MESSAGE_BUBBLE,
+  type ChatLinkAttachment,
+} from '@eevee/shared';
 import { Image } from 'expo-image';
 import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useTheme } from '@/theme';
-import { GlobeIcon } from './icons';
+import { GlobeIcon, MapPinIcon } from './icons';
 import { Favicon, Txt } from './kit';
 import { PressableScale } from './pressable-scale';
 import { openLink } from './rich-text';
@@ -39,10 +46,8 @@ function ChatLink({ link, grouped = false }: { link: ChatLinkAttachment; grouped
     setFaviconFailed(false);
   }, [link.faviconUrl, link.url]);
 
-  const domain = linkHostOf(link.url);
-  const rawSite = link.siteName?.trim();
-  const site = rawSite && rawSite.toLowerCase() !== domain.toLowerCase() ? rawSite : undefined;
-  const subtitle = site ? `${site} · ${domain}` : domain;
+  const isMap = isMapUrl(link.url);
+  const subtitle = linkCardSubtitle(link);
   const picture = !imageFailed && isSafeLinkImage(link.imageUrl) ? link.imageUrl : undefined;
   const explicitFavicon = !faviconFailed && isSafeLinkImage(link.faviconUrl) ? link.faviconUrl : undefined;
 
@@ -123,7 +128,7 @@ function ChatLink({ link, grouped = false }: { link: ChatLinkAttachment; grouped
                 url={link.url}
                 name={link.title}
                 size={20}
-                fallback={<GlobeIcon size={17} color={colors.muted} />}
+                fallback={isMap ? <MapPinIcon size={17} color={colors.muted} /> : <GlobeIcon size={17} color={colors.muted} />}
               />
             )}
           </View>
@@ -196,7 +201,7 @@ function ChatLink({ link, grouped = false }: { link: ChatLinkAttachment; grouped
           {link.title}
         </Txt>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <GlobeIcon size={13} color={colors.muted} />
+          {isMap ? <MapPinIcon size={13} color={colors.muted} /> : <GlobeIcon size={13} color={colors.muted} />}
           <Txt size={12.5} color="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
             {subtitle}
           </Txt>

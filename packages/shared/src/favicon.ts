@@ -1,3 +1,5 @@
+import { mapProviderName } from './chat-links.js';
+
 /** Suffixes where the next label is a different owner, so the parent's logo would be someone else's. */
 const SHARED_SUFFIXES = new Set([
   'vercel.app', 'netlify.app', 'pages.dev', 'workers.dev', 'github.io', 'gitlab.io', 'web.app', 'firebaseapp.com',
@@ -32,6 +34,9 @@ export function faviconCandidates(host: string): string[] {
 
 /** Path on Eevee's server that answers with the site's logo, or 404 when it has none. */
 export function faviconPath(url: string): string | null {
+  const provider = mapProviderName(url);
+  if (provider === 'Google Maps') return '/v1/favicon/maps.google.com';
+  if (provider === 'Apple Maps') return '/v1/favicon/maps.apple.com';
   const host = faviconHost(url);
   return host ? `/v1/favicon/${host}` : null;
 }

@@ -8,8 +8,12 @@
  */
 
 import {
+  extractMapLinkTitle,
+  isMapShortUrl,
+  isMapUrl,
   isSafeHttpUrl,
   linkHostOf,
+  mapProviderName,
   MAX_CHAT_LINKS,
   type ChatLinkAttachment,
 } from '@eevee/shared';
@@ -397,10 +401,79 @@ function stableLinkId(url: string, index: number): string {
   return `link-${index + 1}-${(hash >>> 0).toString(36)}`;
 }
 
+async function resolveMapShortRedirect(
+  initialUrl: string,
+  opts?: { fetchImpl?: typeof fetch; timeoutMs?: number },
+): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  let currentUrl = initialUrl.trim();
+  try {
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      if (!isSafePublicFetchUrl(currentUrl)) return initialUrl;
+      const res = await invokeFetch(opts?.fetchImpl, currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'user-agent': 'Mozilla/5.0 (compatible; Eevee/1.0; +https://eevee.work)',
+        },
+        signal: controller.signal,
+      });
+      try {
+        await res.body?.cancel();
+      } catch {}
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) break;
+        try {
+          const nextUrl = new URL(location, currentUrl).toString();
+          if (!isSafePublicFetchUrl(nextUrl)) break;
+          currentUrl = nextUrl;
+          continue;
+        } catch {
+          break;
+        }
+      }
+      break;
+    }
+  } catch {
+    // Keep the last valid URL on timeout/network failure.
+  } finally {
+    clearTimeout(timer);
+  }
+  return currentUrl;
+}
+
+function buildMapLinkAttachment(
+  url: string,
+  index: number,
+  fallbackTitle: string | undefined,
+  fallbackDescription: string | undefined,
+): ChatLinkAttachment {
+  const provider = mapProviderName(url) ?? linkHostOf(url);
+  const title = fallbackTitle || extractMapLinkTitle(url) || provider;
+  const description =
+    fallbackDescription &&
+    fallbackDescription.toLowerCase() !== title.toLowerCase() &&
+    fallbackDescription.toLowerCase() !== provider.toLowerCase()
+      ? fallbackDescription
+      : undefined;
+  return {
+    id: stableLinkId(url, index),
+    url,
+    title,
+    ...(description ? { description } : {}),
+    siteName: provider,
+  };
+}
+
 /**
  * Resolves 1..6 candidate links into rich `ChatLinkAttachment` cards with Open Graph metadata.
  * Always falls back gracefully to model-supplied title/description + hostname when a page
  * blocks bots or times out.
+ *
+ * Map links (Google Maps / Apple Maps) skip generic OG scraping so place titles and street
+ * addresses are never overwritten by generic "Google Maps" boilerplate or datacenter-IP thumbnails.
  */
 export async function resolveChatLinkAttachments(
   inputs: readonly LinkAttachmentInput[],
@@ -426,14 +499,25 @@ export async function resolveChatLinkAttachments(
 
   const resolved = await Promise.all(
     deduped.map(async (item, index): Promise<ChatLinkAttachment> => {
+      const fallbackTitle = cleanMetaText(item.title, 180);
+      const fallbackDescription = cleanMetaText(item.description, 280);
+      if (isMapUrl(item.url)) {
+        const resolvedMapUrl = isMapShortUrl(item.url)
+          ? await resolveMapShortRedirect(item.url, opts)
+          : item.url;
+        const finalMapUrl = isSafePublicFetchUrl(resolvedMapUrl) ? resolvedMapUrl : item.url;
+        return buildMapLinkAttachment(finalMapUrl, index, fallbackTitle, fallbackDescription);
+      }
+
       const page = await fetchOgMetadata(item.url, opts);
       // A shop that sends our fetch to its login still shows the product to the user: keep the link we were given.
       const walled = isSafePublicFetchUrl(page.finalUrl) && isSignInPage(page.finalUrl) && !isSignInPage(item.url);
       const og: ParsedOpenGraph = walled ? {} : page.og;
       const url = !walled && isSafePublicFetchUrl(page.finalUrl) ? page.finalUrl : item.url;
+      if (isMapUrl(url)) {
+        return buildMapLinkAttachment(url, index, fallbackTitle, fallbackDescription);
+      }
       const host = linkHostOf(url);
-      const fallbackTitle = cleanMetaText(item.title, 180);
-      const fallbackDescription = cleanMetaText(item.description, 280);
       const title = og.title || fallbackTitle || host;
       const description = og.description || fallbackDescription;
       const siteName = og.siteName || host;

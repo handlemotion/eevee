@@ -351,8 +351,9 @@ test('places tool uses Gemini google_maps grounding with latLng, defaults openNo
     bodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
     return Response.json({ places: [{ displayName: { text: 'Museo Tamayo' }, formattedAddress: 'Reforma 51' }] });
   };
-  await executeFindPlaces(mapsEnv, 'u1', { query: 'Museo Tamayo' }, { location: loc, fetchImpl: mapsFetch });
+  const tamayo = await executeFindPlaces(mapsEnv, 'u1', { query: 'Museo Tamayo' }, { location: loc, fetchImpl: mapsFetch });
   await executeFindPlaces(mapsEnv, 'u1', { query: 'closest pharmacy', openNow: true }, { location: loc, fetchImpl: mapsFetch });
+  assert.match((tamayo.places as Array<{ mapsUrl?: string }>)[0]!.mapsUrl ?? '', /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=/);
   assert.doesNotMatch(masks[0]!, /rating|currentOpeningHours|priceLevel/);
   assert.equal(bodies[0]!.openNow, undefined);
   assert.match(masks[1]!, /currentOpeningHours/);
@@ -362,7 +363,7 @@ test('places tool uses Gemini google_maps grounding with latLng, defaults openNo
 
   // 3. get_travel_time with liveTraffic=false omits TRAFFIC_AWARE (Essentials $5/1k); walking without Maps key uses free OSRM
   let routesBody: Record<string, unknown> | undefined;
-  await executeGetTravelTime(
+  const routesRes = await executeGetTravelTime(
     mapsEnv,
     'u1',
     { destination: 'Cuernavaca', mode: 'driving', liveTraffic: false },
@@ -375,6 +376,7 @@ test('places tool uses Gemini google_maps grounding with latLng, defaults openNo
     },
   );
   assert.equal(routesBody?.routingPreference, undefined);
+  assert.match(String(routesRes.mapsUrl ?? ''), /^https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=/);
 
   const osrmRes = await executeGetTravelTime(
     makeEnv(),

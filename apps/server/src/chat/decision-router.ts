@@ -57,6 +57,7 @@ const MAX_ROUTER_CONTEXT_CHARS = 1_800;
 /** Tools a light turn may run. Asking for any other hands the turn to the standard model first. */
 export const LIGHT_TURN_TOOLS: ReadonlySet<string> = new Set([
   'web_search',
+  'attach_links',
   'set_timer',
   'list_timers',
   'cancel_timer',
