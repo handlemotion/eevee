@@ -257,7 +257,7 @@ function ArchiveFolder() {
 function AssistantFileAttachment({ file }: { file: ChatFileAttachment }) {
   const { title: displayTitle, meta: metaText, page, archive } = describeChatFile(file);
   const rawUrl =
-    file.url && /^https?:\/\//i.test(file.url)
+    file.url && (/^https?:\/\//i.test(file.url) || file.url.startsWith('/v1/'))
       ? file.url
       : `/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}/raw`;
   const downloadUrl = rawUrl.includes('?') ? `${rawUrl}&download=1` : `${rawUrl}?download=1`;

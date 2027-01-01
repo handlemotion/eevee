@@ -232,6 +232,16 @@ export interface ProactiveDeliveryPayload {
   title: string;
   sourceRef?: string | null;
   watchId?: string | null;
+  images?: Array<{ id: string; title: string; mimeType: string; attachmentId: string }>;
+  files?: Array<{
+    id: string;
+    title: string;
+    mimeType: string;
+    sizeBytes?: number;
+    taskId: string;
+    artifactId: string;
+    url?: string;
+  }>;
   createdAt: number;
 }
 

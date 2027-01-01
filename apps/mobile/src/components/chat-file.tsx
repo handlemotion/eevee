@@ -155,7 +155,9 @@ export function ChatFile({ file }: { file: ChatFileAttachment }) {
       const url =
         file.url && /^https?:\/\//i.test(file.url)
           ? file.url
-          : `${API_URL}/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}/raw`;
+          : file.url && file.url.startsWith('/v1/')
+            ? `${API_URL}${file.url}`
+            : `${API_URL}/v1/tasks/${encodeURIComponent(file.taskId)}/artifacts/${encodeURIComponent(file.artifactId)}/raw`;
       const dest = new File(Paths.cache, safeCacheFilename(file));
       const downloaded = await File.downloadFileAsync(url, dest, {
         headers: authHeaders(),

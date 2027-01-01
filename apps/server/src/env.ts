@@ -6,6 +6,7 @@ export interface SendEmailBinding {
     text?: string;
     html?: string;
     replyTo?: string | { email: string; name?: string };
+    headers?: Record<string, string>;
   }): Promise<void>;
 }
 
