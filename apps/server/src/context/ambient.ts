@@ -16,6 +16,7 @@ import {
   type UserLocation,
 } from '@eevee/shared';
 import { parseSettingsJson } from '../settings.js';
+import { upsertLocationStakeOnWrite } from '../world/stakes.js';
 
 const OPEN_METEO_BASE = 'https://api.open-meteo.com/v1/forecast';
 const WEATHER_CACHE_TTL_SECONDS = 15 * 60; // 15 minutes
@@ -211,6 +212,11 @@ export async function saveUserLocation(
     )
     .bind(userId, nextJson, now)
     .run();
+
+  // Keep Tier 1 location world stake updated whenever the user's city changes.
+  if (location.city && prev?.city !== location.city) {
+    await upsertLocationStakeOnWrite(db, userId, location, now).catch(() => {});
+  }
 }
 
 /** Decodes WMO weather interpretation codes returned by Open-Meteo. */

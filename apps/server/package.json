@@ -17,6 +17,7 @@
     "eval:models": "node --import tsx scripts/model-eval.ts",
     "eval:persona": "node --import tsx scripts/persona-eval.ts",
     "eval:watches": "node --import tsx scripts/watch-eval.ts",
+    "eval:world": "node --experimental-sqlite --import tsx scripts/world-eval.ts",
     "eval:tasks": "node --import tsx scripts/task-eval.ts",
     "clean": "rm -rf dist .cf"
   },

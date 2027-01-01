@@ -245,7 +245,7 @@ import { IS_LOCAL_DEV } from './dev/local-dev.js';
 import { devRoutes } from './dev/routes.js';
 import { opsRoutes } from './ops/secrets.js';
 import { runWorldPulseCycle, type DeliverWorldPushPayload } from './world/engine.js';
-import { syncUserWorldStakes } from './world/stakes.js';
+import { syncUserWorldStakes, upsertServiceStakeOnWrite } from './world/stakes.js';
 import { listRecentUserWorldDeliveries, listUserWorldStakes } from './world/store.js';
 
 export { ConfirmationStoreObject } from './do/confirmation-object.js';
@@ -3079,6 +3079,14 @@ app.post('/v1/mcp/connections', async (c) => {
     ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
     ...(Array.isArray(body.disabledTools) ? { disabledTools: body.disabledTools as string[] } : {}),
   });
+  c.executionCtx.waitUntil(
+    upsertServiceStakeOnWrite(c.env.DB, {
+      userId: user.id,
+      source: 'mcp',
+      name: connection.name,
+      url: connection.url,
+    }).catch(() => {}),
+  );
   return c.json({ connection });
 });
 
@@ -3615,6 +3623,14 @@ app.post('/v1/vault', async (c) => {
   const user = c.get('user');
   const body = await readBody<Record<string, unknown>>(c);
   const item = await createVaultItem(c.env, user.id, body);
+  c.executionCtx.waitUntil(
+    upsertServiceStakeOnWrite(c.env.DB, {
+      userId: user.id,
+      source: 'vault',
+      name: item.title,
+      url: item.url,
+    }).catch(() => {}),
+  );
   return c.json({ item }, 201);
 });
 
@@ -3622,6 +3638,14 @@ app.patch('/v1/vault/:id', async (c) => {
   const user = c.get('user');
   const body = await readBody<Record<string, unknown>>(c);
   const item = await updateVaultItem(c.env, user.id, c.req.param('id'), body);
+  c.executionCtx.waitUntil(
+    upsertServiceStakeOnWrite(c.env.DB, {
+      userId: user.id,
+      source: 'vault',
+      name: item.title,
+      url: item.url,
+    }).catch(() => {}),
+  );
   return c.json({ item });
 });
 

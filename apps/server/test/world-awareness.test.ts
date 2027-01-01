@@ -5,17 +5,26 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   clusterRawWorldItems,
+  evaluateUserWorldBatch,
   fanOutPendingWorldEvents,
+  getSharedDraftCacheKey,
   ingestGlobalWorldEvents,
   isCorroboratedCluster,
+  isOvernightLocalHour,
   resolveGuardedDeliveryMode,
   runWorldPulseCycle,
   tryDeterministicPrimaryExtract,
+  WORLD_DECISION_PROMPT_CACHE_KEY,
+  WORLD_DECISION_SHARED_RUBRIC_PREFIX,
 } from '../src/world/engine.js';
 import {
+  buildGoogleNewsRssUrl,
   extractUnambiguousEntitiesFromText,
   fetchWorldFeed,
   parseCisaKevJson,
+  parseHibpBreachesJson,
+  parseHnAlgoliaJson,
+  parseNwsAlertsJson,
   parseRssOrAtomFeed,
   parseStripeStatusJson,
   resolveEntitiesFromLocation,
@@ -25,14 +34,17 @@ import {
   clearStakesSyncCache,
   decayIgnoredWorldAlerts,
   detectWorldMuteTargets,
+  extractUpcomingTripPlaces,
   processUserChatWorldFeedback,
   syncUserWorldStakes,
+  upsertServiceStakeOnWrite,
 } from '../src/world/stakes.js';
 import {
   formatPassiveWorldContext,
   formatWorldEventsForPulse,
   listPassiveWorldContextForUser,
   listPendingPulseWorldEvents,
+  listStaleStakeSyncUserIds,
   listUserWorldStakes,
   markPulseWorldEventsConsumed,
   upsertUserWorldStake,
@@ -610,7 +622,7 @@ test('guardrails downgrade push_now when weekly push cap is hit (except breaches
       recentWeeklyPushes: 3,
       entityOnCooldown: false,
     });
-    assert.equal(downgraded, 'fold_into_pulse');
+    assert.equal(downgraded.mode, 'fold_into_pulse');
 
     // Security breach bypasses weekly cap so urgent breaches still reach the user
     const breachMode = resolveGuardedDeliveryMode({
@@ -620,7 +632,7 @@ test('guardrails downgrade push_now when weekly push cap is hit (except breaches
       recentWeeklyPushes: 5,
       entityOnCooldown: true,
     });
-    assert.equal(breachMode, 'push_now');
+    assert.equal(breachMode.mode, 'push_now');
 
     // Implicit ignore decay after 24h without engagement
     await upsertUserWorldStake(db, {
@@ -691,6 +703,289 @@ test('fanOutPendingWorldEvents marks events fanned out even when zero users matc
       deliverPush: async () => ({ ok: true }),
     });
     assert.equal(out2.eventsProcessed, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test('v2 sources: HIBP breaches, HN Algolia velocity, NWS severe alerts, Google News RSS URL', () => {
+  const now = Date.parse('2027-01-01T19:00:00Z');
+  const gnewsUrl = buildGoogleNewsRssUrl('"data breach" when:1d', { hl: 'es-419', gl: 'MX' });
+  assert.match(gnewsUrl, /news\.google\.com\/rss\/search\?q=/);
+  assert.match(gnewsUrl, /gl=MX&ceid=MX%3Aes/);
+
+  const hibpItems = parseHibpBreachesJson(
+    JSON.stringify([
+      {
+        Name: 'StripeVendorBreach',
+        Title: 'Stripe',
+        Domain: 'stripe.com',
+        AddedDate: '2027-01-01T10:00:00Z',
+        PwnCount: 50000,
+        DataClasses: ['Email addresses', 'API keys'],
+        IsVerified: true,
+      },
+      {
+        Name: 'SpamList',
+        Title: 'Spam',
+        Domain: 'spam.example',
+        AddedDate: '2027-01-01T10:00:00Z',
+        IsVerified: true,
+        IsSpamList: true,
+      },
+    ]),
+    {
+      id: 'security:hibp_breaches',
+      name: 'Have I Been Pwned',
+      url: 'https://haveibeenpwned.com/api/v3/breaches',
+      kind: 'hibp_breaches',
+      isPrimarySource: true,
+      pollIntervalMinutes: 60,
+    },
+    now,
+  );
+  assert.equal(hibpItems.length, 1);
+  assert.ok(hibpItems[0]!.extraEntities?.some((e) => e.type === 'org' && e.key === 'stripe'));
+
+  const hibpCluster = clusterRawWorldItems(hibpItems)[0]!;
+  const extractedHibp = tryDeterministicPrimaryExtract(hibpCluster);
+  assert.equal(extractedHibp?.eventType, 'breach');
+  assert.ok((extractedHibp?.consequenceScore ?? 0) >= 0.9);
+
+  const hnItems = parseHnAlgoliaJson(
+    JSON.stringify({
+      hits: [
+        { objectID: '10', title: 'Cloudflare outage breaks DNS', points: 360, num_comments: 150, created_at_i: Math.floor(now / 1000) },
+        { objectID: '11', title: 'Minor blog post about Stripe', points: 210, num_comments: 20, created_at_i: Math.floor(now / 1000) },
+        { objectID: '12', title: 'Low score post', points: 50, num_comments: 5, created_at_i: Math.floor(now / 1000) },
+      ],
+    }),
+    {
+      id: 'hn:velocity',
+      name: 'Hacker News',
+      url: 'https://hn.algolia.com',
+      kind: 'hn_top',
+      isPrimarySource: false,
+      pollIntervalMinutes: 25,
+    },
+    now,
+  );
+  assert.equal(hnItems.length, 2);
+  const hnClusters = clusterRawWorldItems(hnItems);
+  assert.equal(isCorroboratedCluster(hnClusters.find((c) => c.items[0]!.guid === 'hn:10')!), true);
+  assert.equal(isCorroboratedCluster(hnClusters.find((c) => c.items[0]!.guid === 'hn:11')!), false);
+
+  const nwsItems = parseNwsAlertsJson(
+    JSON.stringify({
+      features: [
+        {
+          id: 'nws-austin',
+          properties: {
+            event: 'Flash Flood Warning',
+            headline: 'Flash Flood Warning for Austin',
+            severity: 'Extreme',
+            areaDesc: 'Austin; Travis County',
+            sent: '2027-01-01T18:00:00Z',
+          },
+        },
+      ],
+    }),
+    {
+      id: 'disaster:nws_severe',
+      name: 'NWS Severe Alerts',
+      url: 'https://api.weather.gov/alerts/active',
+      kind: 'nws_alerts',
+      isPrimarySource: true,
+      pollIntervalMinutes: 20,
+    },
+    now,
+  );
+  assert.equal(nwsItems.length, 1);
+  assert.ok(nwsItems[0]!.extraEntities?.some((e) => e.type === 'place' && e.key === 'austin'));
+});
+
+test('v2 efficiency: persistent D1 sync cursor, trip stakes, cached >=1024-token batched Decisions, shared Tier 1 drafts, overnight guard, and day-2 dedup', async () => {
+  clearStakesSyncCache();
+  const db = createTestD1();
+  try {
+    const now = Date.parse('2027-01-01T09:00:00Z'); // 03:00 AM America/Mexico_City!
+    assert.ok(WORLD_DECISION_SHARED_RUBRIC_PREFIX.length >= 4_096, 'Shared rubric prefix must exceed 1,024 tokens for OpenAI caching');
+    assert.equal(isOvernightLocalHour(now, 'America/Mexico_City'), true);
+    assert.equal(isOvernightLocalHour(Date.parse('2027-01-01T19:00:00Z'), 'America/Mexico_City'), false);
+
+    // Upcoming trip extraction
+    const trips = extractUpcomingTripPlaces('Flying to Tokyo next Friday and then heading to Austin');
+    assert.ok(trips.some((t) => t.key === 'tokyo'));
+    assert.ok(trips.some((t) => t.key === 'austin'));
+    assert.equal(extractUpcomingTripPlaces('Going to dinner tonight').length, 0);
+
+    // Persistent D1 sync cursor prevents cold-start re-scans
+    db.sqlite.prepare('insert into "user" ("id", "name", "email", "updatedAt") values (?, ?, ?, ?)').run('u1', 'A', 'a@x.com', now);
+    db.sqlite.prepare('insert into "user" ("id", "name", "email", "updatedAt") values (?, ?, ?, ?)').run('u2', 'B', 'b@x.com', now);
+    await upsertServiceStakeOnWrite(db, { userId: 'u1', source: 'vault', name: 'Claude', url: 'https://claude.ai', nowMs: now });
+    await upsertServiceStakeOnWrite(db, { userId: 'u2', source: 'vault', name: 'Claude', url: 'https://claude.ai', nowMs: now });
+    await upsertServiceStakeOnWrite(db, { userId: 'u1', source: 'mcp', name: 'GitHub', url: 'https://github.com', nowMs: now });
+    db.sqlite.prepare('insert into user_settings (user_id, settings_json) values (?, ?)').run(
+      'u1',
+      JSON.stringify({ lastLocation: { city: 'Mexico City', country: 'MX', timezone: 'America/Mexico_City' } }),
+    );
+
+    const s1 = await syncUserWorldStakes(db, 'u1', { force: true, nowMs: now });
+    assert.equal(s1.skipped, undefined);
+    // Simulate cold Worker isolate (in-memory cache cleared) -> D1 cursor still skips!
+    clearStakesSyncCache();
+    const s2 = await syncUserWorldStakes(db, 'u1', { nowMs: now + 60_000 });
+    assert.equal(s2.skipped, true);
+    const stale = await listStaleStakeSyncUserIds(db, now - 60_000, 10);
+    assert.deepEqual(stale, ['u2']);
+
+    // Verify batched OpenAI `/v1/decisions` sends prompt_cache_key and evaluates multiple candidates in 1 request
+    let decisionHttpCalls = 0;
+    let capturedCacheKey = '';
+    let capturedQuestionCount = 0;
+    const mockEventA: WorldEventRecord = {
+      id: 'ev-a',
+      clusterKey: 'ck-a',
+      eventType: 'breach',
+      title: 'Anthropic data disclosure',
+      summary: 'Anthropic shared some data by mistake.',
+      sourceUrl: 'https://status.anthropic.com',
+      sourceNames: ['Anthropic Status'],
+      sourceCount: 1,
+      isPrimarySource: true,
+      consequenceScore: 0.94,
+      entities: [{ type: 'org', key: 'anthropic', label: 'Anthropic' }],
+      publishedAt: now,
+      fannedOutAt: null,
+      createdAt: now,
+      expiresAt: now + 86_400_000,
+    };
+    const mockEventB: WorldEventRecord = {
+      ...mockEventA,
+      id: 'ev-b',
+      clusterKey: 'ck-b',
+      eventType: 'outage',
+      title: 'GitHub major outage',
+      entities: [{ type: 'org', key: 'github', label: 'GitHub' }],
+    };
+    const u1Stakes = await listUserWorldStakes(db, 'u1', { nowMs: now });
+    const anthStake = u1Stakes.find((s) => s.canonicalKey === 'anthropic')!;
+    const ghStake = u1Stakes.find((s) => s.canonicalKey === 'github')!;
+    assert.ok(getSharedDraftCacheKey(mockEventA, anthStake)?.startsWith('ev-a|t1:'));
+
+    const batchRes = await evaluateUserWorldBatch({
+      userId: 'u1',
+      candidates: [
+        { event: mockEventA, stake: anthStake, matchedEntity: { type: 'org', key: 'anthropic', label: 'Anthropic' } },
+        { event: mockEventB, stake: ghStake, matchedEntity: { type: 'org', key: 'github', label: 'GitHub' } },
+      ],
+      recentChatSummary: '',
+      modelConfig: {
+        openaiApiKey: 'test-key',
+        fetchImpl: async (_url, init) => {
+          decisionHttpCalls += 1;
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            prompt_cache_key?: string;
+            questions?: Array<{ name: string }>;
+          };
+          capturedCacheKey = body.prompt_cache_key ?? '';
+          capturedQuestionCount = body.questions?.length ?? 0;
+          return new Response(
+            JSON.stringify({
+              answers: [
+                { type: 'predicate', name: 'ev_0_affects', probability: 0.94 },
+                { type: 'predicate', name: 'ev_0_signal', probability: 0.95 },
+                { type: 'choice', name: 'ev_0_mode', choice: 'push_now' },
+                { type: 'predicate', name: 'ev_1_affects', probability: 0.88 },
+                { type: 'predicate', name: 'ev_1_signal', probability: 0.9 },
+                { type: 'choice', name: 'ev_1_mode', choice: 'push_now' },
+              ],
+              usage: { input_tokens: 1500, input_tokens_details: { cached_tokens: 1200 } },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        },
+      },
+    });
+    assert.equal(decisionHttpCalls, 1);
+    assert.equal(capturedCacheKey, WORLD_DECISION_PROMPT_CACHE_KEY);
+    assert.equal(capturedQuestionCount, 6);
+    assert.equal(batchRes.get('ev-a')?.recommendedMode, 'push_now');
+    assert.equal(batchRes.get('ev-b')?.recommendedMode, 'push_now');
+
+    // Full overnight pulse: u1 (3 AM) gets Anthropic breach pushed immediately, GitHub outage held overnight,
+    // and u2 reuses u1's Tier 1 shared Anthropic draft (only 1 draft LLM call total!).
+    let draftCalls = 0;
+    const pushes: Array<{ userId: string; title: string }> = [];
+    const pulseRes = await runWorldPulseCycle({
+      db,
+      syncUsers: false,
+      nowMs: now,
+      preFetchedItems: [
+        {
+          feedId: 'security:hibp_breaches',
+          feedName: 'Have I Been Pwned',
+          feedKind: 'hibp_breaches',
+          isPrimarySource: true,
+          guid: 'hibp-anth-1',
+          title: 'Anthropic data breach disclosed',
+          summary: 'Anthropic confirmed a data breach affecting user accounts.',
+          url: 'https://haveibeenpwned.com',
+          publishedAt: now,
+          extraEntities: [{ type: 'org', key: 'anthropic', label: 'Anthropic' }],
+        },
+        {
+          feedId: 'status:github',
+          feedName: 'GitHub Status',
+          feedKind: 'statuspage',
+          isPrimarySource: true,
+          guid: 'gh-out-3am',
+          title: 'GitHub major outage affecting Actions',
+          summary: 'Investigating major outage.',
+          url: 'https://githubstatus.com',
+          publishedAt: now,
+          fixedEntity: { type: 'org', key: 'github', label: 'GitHub' },
+        },
+      ],
+      modelConfig: {
+        draftUserMessage: async () => {
+          draftCalls += 1;
+          return 'Anthropic disclosed a data breach affecting some user accounts.';
+        },
+      },
+      deliverPush: async (p) => {
+        pushes.push({ userId: p.userId, title: p.title });
+        return { ok: true, alertId: `a-${pushes.length}` };
+      },
+    });
+
+    assert.equal(pulseRes.fanOut.pushed, 2); // u1 + u2 for Anthropic breach
+    assert.equal(draftCalls, 1); // Shared Tier 1 draft reused!
+    assert.equal(pulseRes.fanOut.sharedDraftHits, 1);
+    assert.equal(pulseRes.fanOut.overnightHeld, 1); // u1's 3 AM GitHub outage held to morning pulse!
+    assert.equal(pulseRes.fanOut.foldedIntoPulse, 1);
+
+    // Day-2 follow-up headline on Anthropic breach -> suppressed to passive_context, 0 pushes!
+    const day2Res = await runWorldPulseCycle({
+      db,
+      syncUsers: false,
+      nowMs: now + 26 * 60 * 60_000,
+      preFetchedItems: [
+        {
+          feedId: 'gnews:breaches',
+          feedName: 'Google News Breaches',
+          feedKind: 'google_news_rss',
+          isPrimarySource: false,
+          guid: 'gnews-anth-day2',
+          title: 'Anthropic data breach disclosed: new details emerge',
+          summary: 'Follow-up details on Anthropic data breach.',
+          url: 'https://news.google.com/day2',
+          publishedAt: now + 26 * 60 * 60_000,
+        },
+      ],
+      deliverPush: async () => ({ ok: true }),
+    });
+    assert.equal(day2Res.fanOut.pushed, 0);
   } finally {
     db.close();
   }

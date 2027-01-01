@@ -1,14 +1,17 @@
 /**
- * Shared global world-awareness engine for Eevee.
+ * Shared global world-awareness engine for Eevee (v2).
  *
- * Inverted, cost-efficient pipeline:
- * 1. Global Ingest ($0 feeds) -> Cluster & Corroborate (1 primary source OR >=2 outlets)
- *    -> One-time global extraction (`gpt-6-luna` / deterministic primary fast-path)
+ * Inverted, ultra-efficient pipeline:
+ * 1. Global Ingest ($0 zero-auth JSON + pre-clustered Google News RSS + HN velocity + statuspages)
+ *    -> Cluster & Corroborate (1 primary source OR >=2 outlets OR pre-clustered Google News / HN >=300)
+ *    -> Deterministic $0-LLM extraction for structured primary feeds (HIBP, CISA KEV, NWS, statuspages)
+ *    -> Single global `gpt-6-luna` extraction for unstructured news clusters
  * 2. D1 Inverted Index Match (`user_world_stakes`) excluding hard-muted (`tier = -1`) stakes
- * 3. Per-user Decisions Gate (`gpt-6-luna` `/v1/decisions` with shared `prompt_cache_key`
- *    for $0.01/1M cached input, $0 output, or Gemini Decision 2 fallback)
- * 4. Three-speed delivery:
- *    - `push_now`: high-consequence, time-sensitive hits (drafted in Eevee's voice, optional Exa lite verify)
+ *    + 72-hour Day-2 lexical duplicate suppression
+ * 3. Per-user Batched Decisions Gate (`gpt-6-luna` `/v1/decisions` with >=1,024-token shared
+ *    few-shot rubric prefix via `prompt_cache_key` to hit $0.01/1M cached input, $0 output)
+ * 4. Three-speed delivery + Overnight Local-Hour Taste Guard + Shared Tier 1 Drafts:
+ *    - `push_now`: high-consequence, time-sensitive hits (non-emergencies held overnight into morning pulse)
  *    - `fold_into_pulse`: medium-urgency updates folded into morning/evening ambient pulse
  *    - `passive_context`: background awareness injected silently into chat turns (72h TTL)
  *    - `drop`: filtered out completely
@@ -19,9 +22,11 @@
 import { EEVEE_CORE_STYLE_RULES, EEVEE_TEXTING_RULES, stripChatMarkdown } from '@eevee/shared';
 import { LIGHT_CHAT_MODEL } from '../chat/constants.js';
 import { runExaLiteSearch } from '../chat/search-quota.js';
+import { loadUserLocation } from '../context/ambient.js';
 import { embedText, hasEmbeddingProvider } from '../memory/embeddings.js';
 import { runOpenAiLunaCompletion } from '../openai/responses-chat.js';
 import { runGeminiDecision, runOpenAiDecision, type DecisionQuestionSpec } from '../proactive/decision-model.js';
+import { getLocalHour } from '../proactive/engine.js';
 import {
   DEFAULT_WORLD_FEEDS,
   extractUnambiguousEntitiesFromText,
@@ -38,7 +43,9 @@ import {
   hasRecentEntityWorldPush,
   hasUserReceivedWorldEvent,
   listPendingFanOutWorldEvents,
+  listRecentUserEntityEventTitles,
   listRecentWorldEvents,
+  listStaleStakeSyncUserIds,
   markWorldEventFannedOut,
   pruneExpiredWorldRows,
   recordUserWorldDelivery,
@@ -91,8 +98,106 @@ const VALID_ENTITY_TYPES = new Set<WorldEntityType>(['org', 'product', 'place', 
 const MAX_NEW_EVENTS_PER_INGEST = 16;
 const MAX_FANOUT_EVENTS_PER_RUN = 12;
 const MAX_USERS_PER_EVENT_FANOUT = 200;
+const MAX_EVENTS_PER_DECISION_BATCH = 6;
 const FEED_BACKOFF_BASE_MS = 30 * 60_000;
 const WEEK_MS = 7 * 24 * 60 * 60_000;
+const STALE_SYNC_INTERVAL_MS = 24 * 60 * 60_000;
+const DAY2_DEDUP_WINDOW_MS = 72 * 60 * 60_000;
+
+export const WORLD_DECISION_PROMPT_CACHE_KEY = 'eevee-world-gate-rubric-v2';
+
+/**
+ * Shared >=1,024-token calibration rubric + few-shot examples placed at the start of every
+ * `/v1/decisions` request so OpenAI's $0.01/1M cached-input tier stays warm across ALL users
+ * and ALL events (10x cheaper than uncached $0.10/1M while sharply reducing false positives).
+ */
+export const WORLD_DECISION_SHARED_RUBRIC_PREFIX = `EEVEE WORLD-AWARENESS NOTIFICATION CALIBRATION RUBRIC (v2)
+
+ROLE AND OBJECTIVE
+You are the strict precision gate for Eevee, a personal AI assistant that texts the user like a sharp, thoughtful coworker-friend. Your job is to evaluate a batch of corroborated real-world events matched against ONE user's typed Stakes Graph and decide, for each candidate event, whether it truly affects this user and which delivery speed is appropriate:
+1. push_now — Interrupt the user immediately with a short 1-2 line chat message + phone notification.
+2. fold_into_pulse — Do NOT interrupt mid-day; queue for Eevee's next morning or evening ambient pulse if still relevant.
+3. passive_context — Do NOT notify at all; keep silently in Eevee's 72-hour background chat context so if the user brings up the topic, Eevee already knows.
+4. drop — Discard completely (irrelevant, wrong topic, entity collision, commentary/punditry, rumor, or already discussed in recent chat).
+
+CORE DESIGN PRINCIPLE: HIGH SIGNAL, ZERO NEWSLETTER SPAM
+Sending ONE annoying irrelevant notification destroys trust far faster than missing ten mildly interesting tech headlines. When in doubt between push_now and fold_into_pulse, choose fold_into_pulse. When in doubt between fold_into_pulse and passive_context, choose passive_context. When in doubt between passive_context and drop, choose drop.
+
+STAKE TIERS AND HOW THEY INTERACT WITH EVENT TYPES
+- Tier 1 (Direct Exposure): The user directly holds an account, connected MCP integration, Vault login/API key, current city/region, or confirmed upcoming travel destination.
+  - Eligible for push_now:
+    * Confirmed data breach, credential exposure, or unintended user-data sharing at a service they directly use (e.g. Anthropic/Claude, GitHub, Stripe, 1Password, bank, airline).
+    * Active major service outage affecting a tool they actively rely on for work (e.g. GitHub Actions/API down, Cloudflare widespread 5xx, Stripe checkout down, Claude/OpenAI API down).
+    * Severe local safety/weather emergency or major transit/airport disruption in their current city or an upcoming trip destination.
+    * Sudden product recall or immediate shutdown / breaking pricing shock requiring fast action.
+  - Better as fold_into_pulse:
+    * Pricing or Terms of Service changes taking effect weeks or months from now.
+    * Major new product/model launches or acquisitions by a Tier 1 vendor that do not require immediate action.
+    * Minor degraded performance or incidents that are already mostly mitigated.
+  - Better as passive_context:
+    * Notable corporate news, executive changes, or feature launches at a Tier 1 company that are good background knowledge if the user mentions the tool later.
+- Tier 2 (Active Reinforced Stake): A company, competitor, framework, client, or project the user has discussed multiple times in active memory threads or explicit watches (NOT a single passing mention).
+  - Eligible for push_now ONLY for extreme, time-sensitive material shocks (consequence >= 0.85: breach, acquisition/shutdown shock, critical actively exploited vulnerability affecting their stack).
+  - Usually fold_into_pulse or passive_context for launches, funding rounds, lawsuits, or strategic shifts.
+- Entity Disambiguation & Wrong-Topic Rejection (CRITICAL):
+  - Reject homonym/context collisions immediately (e.g., "Apple" fruit/pie vs Apple Inc.; "Linear" algebra vs Linear app; "Slack" demand vs Slack software; "Mercury" planet/thermometer vs Mercury bank; "Meta" analysis vs Meta Platforms; "Stripe" fabric vs Stripe payments; "Delta" river/math vs Delta Air Lines).
+  - Reject political hot takes, op-eds, culture-war commentary, speculative rumors ("may", "reportedly considering", "analysts expect"), minor patch releases, routine quarterly earnings beats/misses (unless the user has an explicit investment/employer stake), and listicles.
+  - Reject anything already discussed by the user or Eevee in the Recent Chat excerpt below.
+
+CALIBRATION EXAMPLES (FEW-SHOT ANCHORS)
+
+Example 1 — CLEAR push_now (directly_affects=0.95, high_signal=0.95, mode=push_now)
+Event: [breach] "Anthropic says it shared some Claude users' data by mistake" (corroborated by 2+ outlets)
+Stake: Tier 1 — Saved Anthropic / Claude account in Vault.
+Why: Direct user account + real privacy/security consequence requiring checking whether their account was impacted.
+
+Example 2 — CLEAR push_now (directly_affects=0.90, high_signal=0.92, mode=push_now)
+Event: [outage] "GitHub Status: Major outage affecting Git Actions and Pull Requests" (primary statuspage)
+Stake: Tier 1 — Connected GitHub MCP.
+Why: Active disruption to a primary work tool right now.
+
+Example 3 — CLEAR push_now (directly_affects=0.92, high_signal=0.94, mode=push_now)
+Event: [local_emergency] "NWS Severe Alert: Flash Flood Warning for Austin, TX" (primary NWS alert)
+Stake: Tier 1 — Upcoming trip: Flying to Austin on Friday.
+Why: Concrete safety and travel impact tied directly to confirmed travel city.
+
+Example 4 — fold_into_pulse (directly_affects=0.80, high_signal=0.82, mode=fold_into_pulse)
+Event: [pricing_tos_shock] "Stripe announces updated international card fee schedule taking effect in 60 days"
+Stake: Tier 1 — Connected Stripe account.
+Why: Real material impact, but 60 days away — zero reason to buzz their phone mid-afternoon; mention calmly in morning/evening pulse.
+
+Example 5 — fold_into_pulse (directly_affects=0.74, high_signal=0.80, mode=fold_into_pulse)
+Event: [major_launch] "Cloudflare launches new D1 read replicas and Workers Builds tier"
+Stake: Tier 2 — Active memory: migrating backend services on Cloudflare Workers and D1.
+Why: Relevant to an active technical thread, not an emergency.
+
+Example 6 — passive_context (directly_affects=0.62, high_signal=0.75, mode=passive_context)
+Event: [corporate_material] "Vercel hires new CFO ahead of potential IPO next year"
+Stake: Tier 1 — Saved Vercel account in Vault.
+Why: Interesting company news, zero action required; keep quietly in background chat memory in case they discuss Vercel.
+
+Example 7 — CLEAR drop (directly_affects=0.10, high_signal=0.25, mode=drop)
+Event: [general_news] "Opinion: Why AI coding assistants might change hiring over the next decade"
+Stake: Tier 1 — Saved Anthropic account in Vault.
+Why: Punditry/commentary with no concrete event or user action.
+
+Example 8 — CLEAR drop (directly_affects=0.05, high_signal=0.15, mode=drop)
+Event: [corporate_material] "Rumor: Next iPhone could come in a slightly darker shade of blue"
+Stake: Tier 1 — Signed in with Apple.
+Why: Unverified hardware rumor, trivial consumer chatter.
+
+Example 9 — CLEAR drop (directly_affects=0.15, high_signal=0.85, mode=drop)
+Event: [breach] "Anthropic says it shared some Claude users' data by mistake"
+Recent Chat: User: "Did you see that Anthropic data bug?" / Eevee: "Yeah, they confirmed a config bug exposed some chats."
+Why: Already discussed in recent chat — never repeat what the user already knows!
+
+Example 10 — CLEAR drop (directly_affects=0.05, high_signal=0.40, mode=drop)
+Event: [outage] "GitHub Status: Scheduled maintenance completed and resolved"
+Stake: Tier 1 — Connected GitHub MCP.
+Why: Already resolved routine maintenance; no impact now.
+
+EVALUATION FORMAT
+Below this rubric you will receive the user's recent chat context and 1 to 6 candidate (event + matched stake) pairs indexed #0, #1, etc. Evaluate each candidate independently using the numbered predicate/choice questions.`;
 
 export interface WorldEngineModelConfig {
   openaiApiKey?: string;
@@ -159,10 +264,12 @@ function tokenizeHeadline(text: string): string[] {
     .filter((w) => w.length >= 3 && !CLUSTER_STOP_WORDS.has(w));
 }
 
-function tokenJaccard(a: string[], b: string[]): number {
-  if (a.length === 0 || b.length === 0) return 0;
-  const setA = new Set(a);
-  const setB = new Set(b);
+export function headlineTokenJaccard(a: string, b: string): number {
+  const toksA = tokenizeHeadline(a);
+  const toksB = tokenizeHeadline(b);
+  if (toksA.length === 0 || toksB.length === 0) return 0;
+  const setA = new Set(toksA);
+  const setB = new Set(toksB);
   let inter = 0;
   for (const t of setA) {
     if (setB.has(t)) inter += 1;
@@ -184,13 +291,12 @@ function buildStableClusterKey(title: string, entities: CanonicalWorldEntity[], 
 
 /**
  * Clusters raw feed items from multiple sources into canonical stories ($0 LLM).
- * Items belong to the same cluster when they share at least one canonical entity
- * with overlapping headline tokens (Jaccard >= 0.25) OR strong headline overlap (Jaccard >= 0.45).
+ * Preserves structured `fixedEntity` and `extraEntities` (e.g. HIBP domains, NWS cities).
  */
 export function clusterRawWorldItems(items: ReadonlyArray<RawWorldFeedItem>): RawStoryCluster[] {
   const clusters: Array<{
     items: RawWorldFeedItem[];
-    tokens: string[];
+    leadTitle: string;
     entityKeys: Set<string>;
     entities: Map<string, CanonicalWorldEntity>;
     sources: Set<string>;
@@ -199,8 +305,8 @@ export function clusterRawWorldItems(items: ReadonlyArray<RawWorldFeedItem>): Ra
   }> = [];
 
   for (const item of items) {
-    const tokens = tokenizeHeadline(item.title);
     const extracted = extractUnambiguousEntitiesFromText(`${item.title} ${item.summary}`);
+    if (item.extraEntities?.length) extracted.unshift(...item.extraEntities);
     if (item.fixedEntity) extracted.unshift(item.fixedEntity);
     const itemEntityKeys = new Set(extracted.map((e) => `${e.type}:${normalizeEntityKey(e.key)}`));
 
@@ -213,7 +319,7 @@ export function clusterRawWorldItems(items: ReadonlyArray<RawWorldFeedItem>): Ra
           break;
         }
       }
-      const jaccard = tokenJaccard(tokens, c.tokens);
+      const jaccard = headlineTokenJaccard(item.title, c.leadTitle);
       const within48h = Math.abs(item.publishedAt - c.latestPublishedAt) <= 48 * 60 * 60_000;
       if (within48h && (jaccard >= 0.45 || (sharedEntity && jaccard >= 0.22))) {
         matchedCluster = c;
@@ -238,7 +344,7 @@ export function clusterRawWorldItems(items: ReadonlyArray<RawWorldFeedItem>): Ra
       }
       clusters.push({
         items: [item],
-        tokens,
+        leadTitle: item.title,
         entityKeys: itemEntityKeys,
         entities: entityMap,
         sources: new Set([item.feedName]),
@@ -263,27 +369,52 @@ export function clusterRawWorldItems(items: ReadonlyArray<RawWorldFeedItem>): Ra
 }
 
 /**
- * Global corroboration gate ($0 LLM): requires either an authoritative primary source
- * (statuspage, CISA KEV, GDACS/NWS alert) OR >= 2 independent publishers covering the story.
+ * Global corroboration gate ($0 LLM):
+ * - Authoritative primary source (statuspages, HIBP, CISA KEV, NWS, GDACS) -> passes.
+ * - >= 2 independent publishers covering the same cluster -> passes.
+ * - Pre-clustered Google News RSS topic query OR high-velocity HN story (>=300 pts) -> passes.
+ * - Single-outlet raw RSS blog/rumor -> rejected!
  */
 export function isCorroboratedCluster(cluster: RawStoryCluster): boolean {
   if (cluster.isPrimarySource) return true;
-  return cluster.sourceNames.length >= 2;
+  if (cluster.sourceNames.length >= 2) return true;
+  if (cluster.items.some((i) => i.feedKind === 'google_news_rss')) return true;
+  if (cluster.items.some((i) => i.feedKind === 'hn_top' && (i.velocityScore ?? 0) >= 300)) return true;
+  return false;
 }
 
 /**
  * Deterministic $0-LLM structured extraction for authoritative primary feeds
- * (official statuspages, CISA KEV, GDACS severe disaster alerts).
- * Filters out resolved/minor statuspage chatter automatically.
+ * (official statuspages, HIBP breaches, CISA KEV, NWS extreme/severe alerts, GDACS).
  */
 export function tryDeterministicPrimaryExtract(cluster: RawStoryCluster): ExtractedWorldEvent | null {
   const lead = cluster.items[0];
   if (!lead || !cluster.isPrimarySource) return null;
 
+  if (lead.feedKind === 'hibp_breaches') {
+    return {
+      eventType: 'breach',
+      title: lead.title,
+      summary: (lead.summary || lead.title).slice(0, 320),
+      consequenceScore: 0.92,
+      entities: cluster.entities,
+    };
+  }
+
+  if (lead.feedKind === 'nws_alerts') {
+    return {
+      eventType: 'local_emergency',
+      title: lead.title,
+      summary: (lead.summary || lead.title).slice(0, 320),
+      consequenceScore: 0.9,
+      entities: cluster.entities,
+    };
+  }
+
   if (lead.feedKind === 'statuspage') {
     const combined = `${lead.title} ${lead.summary}`;
-    // Ignore resolved/scheduled-maintenance noise; only flag active disruptions/outages/degraded service.
-    const isResolvedOnly = /\b(resolved|completed|postmortem|scheduled maintenance)\b/i.test(combined) &&
+    const isResolvedOnly =
+      /\b(resolved|completed|postmortem|scheduled maintenance)\b/i.test(combined) &&
       !/\b(investigating|identified|major outage|elevated error|disruption|degraded)\b/i.test(lead.title);
     if (isResolvedOnly) {
       return {
@@ -344,10 +475,6 @@ function parseJsonLoose<T>(raw: string): T | null {
   }
 }
 
-/**
- * One-time global event extraction via `gpt-6-luna` ($0.10/1M in, $0.50/1M out).
- * Classifies event_type, consequence_score (0..1), canonical entities, and a 1-sentence factual summary.
- */
 async function extractEventWithLlm(
   cluster: RawStoryCluster,
   modelConfig: WorldEngineModelConfig,
@@ -361,7 +488,6 @@ async function extractEventWithLlm(
 
   const lead = cluster.items[0]!;
   if (!modelConfig.openaiApiKey) {
-    // Cheap heuristic fallback when no OpenAI key is configured.
     const text = `${lead.title} ${lead.summary}`;
     const isBreach = /\b(data breach|breach|leaked|shared .* data|exposed .* users|hacked|ransomware|zero-day)\b/i.test(text);
     const isOutage = /\b(outage|down for users|service disruption|offline)\b/i.test(text);
@@ -459,7 +585,6 @@ async function extractEventWithLlm(
 export async function ingestGlobalWorldEvents(input: {
   db: D1Database;
   feeds?: ReadonlyArray<WorldFeedDefinition>;
-  /** Optional pre-fetched items (useful for tests or webhook-pushed monitors). */
   preFetchedItems?: ReadonlyArray<RawWorldFeedItem>;
   modelConfig?: WorldEngineModelConfig;
   forceAllFeeds?: boolean;
@@ -502,7 +627,6 @@ export async function ingestGlobalWorldEvents(input: {
       dueFeeds.push({ feed, cursor });
     }
 
-    // Bounded concurrency batches of 5 so Workers stay fast and polite.
     const BATCH_SIZE = 5;
     for (let i = 0; i < dueFeeds.length; i += BATCH_SIZE) {
       const batch = dueFeeds.slice(i, i + BATCH_SIZE);
@@ -563,7 +687,7 @@ export async function ingestGlobalWorldEvents(input: {
   const clusters = clusterRawWorldItems(freshItems);
   summary.clustersEvaluated = clusters.length;
 
-  const recentEvents = await listRecentWorldEvents(input.db, now - 48 * 60 * 60_000, 60);
+  const recentEvents = await listRecentWorldEvents(input.db, now - DAY2_DEDUP_WINDOW_MS, 80);
   const embeddingConfig = {
     ...(modelConfig.geminiApiKey ? { geminiApiKey: modelConfig.geminiApiKey } : {}),
     ...(modelConfig.openaiApiKey ? { openaiApiKey: modelConfig.openaiApiKey } : {}),
@@ -592,12 +716,23 @@ export async function ingestGlobalWorldEvents(input: {
       if (emb?.vector) vector = emb.vector;
     }
 
-    // Semantic deduplication across publishers over the last 48h.
+    // Semantic + lexical 72h deduplication across publishers & day-2 follow-ups.
     let clusterKey = cluster.clusterKey;
     if (vector) {
       const semanticDup = findSimilarClusterByVector(vector, recentEvents, 0.82);
       if (semanticDup) {
         clusterKey = semanticDup.clusterKey;
+      }
+    }
+    if (clusterKey === cluster.clusterKey) {
+      const lexicalDup = recentEvents.find(
+        (re) =>
+          re.entities.some((reEnt) =>
+            extracted.entities.some((exEnt) => exEnt.key === reEnt.key),
+          ) && headlineTokenJaccard(re.title, extracted.title) >= 0.48,
+      );
+      if (lexicalDup) {
+        clusterKey = lexicalDup.clusterKey;
       }
     }
 
@@ -632,115 +767,124 @@ export async function ingestGlobalWorldEvents(input: {
   return summary;
 }
 
-/**
- * Evaluates a single `(user, event)` candidate match using Eevee's Decisions API
- * (`gpt-6-luna` `/v1/decisions` with shared `prompt_cache_key` for $0.01/1M cached input,
- * $0 output, falling back to `gemini-decision-2`).
- */
-async function evaluateUserWorldDecision(input: {
+export interface BatchedUserCandidate {
   event: WorldEventRecord;
   stake: UserWorldStake;
   matchedEntity: CanonicalWorldEntity;
+}
+
+/**
+ * Evaluates up to 6 matched world events for ONE user in a single `/v1/decisions` forward pass.
+ *
+ * Uses `WORLD_DECISION_SHARED_RUBRIC_PREFIX` (>=1,024 tokens) + `promptCacheKey` so OpenAI's
+ * $0.01/1M cached-input tier stays warm across all users and events!
+ */
+export async function evaluateUserWorldBatch(input: {
+  userId: string;
+  candidates: ReadonlyArray<BatchedUserCandidate>;
   recentChatSummary: string;
   modelConfig: WorldEngineModelConfig;
-}): Promise<WorldUserDecision | null> {
+}): Promise<Map<string, WorldUserDecision>> {
+  const results = new Map<string, WorldUserDecision>();
+  if (input.candidates.length === 0) return results;
+
+  // Test hook override (evaluates per item)
   if (input.modelConfig.decideUserDelivery) {
-    return input.modelConfig.decideUserDelivery({
-      event: input.event,
-      stake: input.stake,
-      matchedEntity: input.matchedEntity,
-      recentChatSummary: input.recentChatSummary,
-    });
+    for (const c of input.candidates) {
+      const dec = await input.modelConfig.decideUserDelivery({
+        event: c.event,
+        stake: c.stake,
+        matchedEntity: c.matchedEntity,
+        recentChatSummary: input.recentChatSummary,
+      });
+      if (dec) results.set(c.event.id, dec);
+    }
+    return results;
   }
 
   const openaiKey = input.modelConfig.openaiApiKey?.trim();
   const geminiKey = input.modelConfig.geminiApiKey?.trim();
   if (!openaiKey && !geminiKey) {
     // Deterministic fallback when no decision API key is configured.
-    const isUrgentType = WORLD_HIGH_CONSEQUENCE_TYPES.has(input.event.eventType);
-    const recommendedMode: WorldDeliveryMode =
-      input.stake.tier === 1 && isUrgentType && input.event.consequenceScore >= 0.78
-        ? 'push_now'
-        : input.event.consequenceScore >= 0.7
-          ? 'fold_into_pulse'
-          : 'passive_context';
-    return {
-      directlyAffectsUser: input.stake.tier === 1 ? 0.82 : 0.68,
-      highSignalFact: input.event.consequenceScore,
-      recommendedMode,
-    };
+    for (const c of input.candidates) {
+      const isUrgentType = WORLD_HIGH_CONSEQUENCE_TYPES.has(c.event.eventType);
+      const recommendedMode: WorldDeliveryMode =
+        c.stake.tier === 1 && isUrgentType && c.event.consequenceScore >= 0.78
+          ? 'push_now'
+          : c.event.consequenceScore >= 0.7
+            ? 'fold_into_pulse'
+            : 'passive_context';
+      results.set(c.event.id, {
+        directlyAffectsUser: c.stake.tier === 1 ? 0.82 : 0.68,
+        highSignalFact: c.event.consequenceScore,
+        recommendedMode,
+      });
+    }
+    return results;
   }
 
-  // Shared event prefix comes FIRST so OpenAI `/v1/decisions` prompt caching hits across users!
-  const sharedEventPrefix = [
-    'GLOBAL WORLD EVENT EVALUATION RUBRIC:',
-    'You are deciding whether a corroborated real-world event should interrupt a specific user right now, be folded into their morning/evening pulse, saved quietly as background chat context, or dropped.',
-    'Strict anti-spam rules:',
-    '- push_now ONLY when the event directly affects the user\'s real accounts, security/data, active workday tools, money, safety, or travel AND is time-sensitive (e.g., data breach at a service they use, active outage, severe local emergency, urgent recall, sudden pricing/shutdown shock).',
-    '- fold_into_pulse for genuinely material updates that matter to them but do not need an immediate mid-day push (e.g., upcoming pricing/policy change, major launch or acquisition of a tool/company they actively track).',
-    '- passive_context for useful background facts worth knowing if the user brings the topic up in chat, without interrupting them.',
-    '- drop for rumors, punditry, unrelated entity collisions, minor tweaks, or anything already discussed in recent chat.',
+  const batch = input.candidates.slice(0, MAX_EVENTS_PER_DECISION_BATCH);
+  const candidateBlocks = batch.map((c, idx) =>
+    [
+      `CANDIDATE #${idx}:`,
+      `- Event Type: ${c.event.eventType}`,
+      `- Title: ${c.event.title}`,
+      `- Summary: ${c.event.summary}`,
+      `- Sources (${c.event.sourceCount}, primary=${c.event.isPrimarySource}): ${c.event.sourceNames.join(', ')}`,
+      `- Consequence Score: ${c.event.consequenceScore.toFixed(2)}`,
+      `- Matched Entity: ${c.matchedEntity.type}:${c.matchedEntity.key} (${c.matchedEntity.label})`,
+      `- User Stake: Tier ${c.stake.tier} (${c.stake.reason}) | weight=${c.stake.weight.toFixed(2)} engaged=${c.stake.engagedCount} ignored=${c.stake.ignoredCount}`,
+    ].join('\n'),
+  );
+
+  const fullInput = [
+    WORLD_DECISION_SHARED_RUBRIC_PREFIX,
     '',
-    `Event Type: ${input.event.eventType}`,
-    `Title: ${input.event.title}`,
-    `Summary: ${input.event.summary}`,
-    `Sources (${input.event.sourceCount}, primary=${input.event.isPrimarySource}): ${input.event.sourceNames.join(', ')}`,
-    `Consequence Score: ${input.event.consequenceScore.toFixed(2)}`,
-    `Entities: ${input.event.entities.map((e) => `${e.type}:${e.key} (${e.label})`).join(', ')}`,
+    'USER RECENT CHAT EXCERPT:',
+    input.recentChatSummary || '(none relevant)',
+    '',
+    candidateBlocks.join('\n\n'),
   ].join('\n');
 
-  const userSuffix = [
-    '',
-    'USER STAKE CONTEXT:',
-    `Matched Entity: ${input.matchedEntity.type}:${input.matchedEntity.key} (${input.matchedEntity.label})`,
-    `Stake Tier: ${input.stake.tier === 1 ? 'Tier 1 (Direct exposure)' : 'Tier 2 (Active reinforced stake)'}`,
-    `Stake Reason: ${input.stake.reason}`,
-    `Stake Affinity Weight: ${input.stake.weight.toFixed(2)} (engaged=${input.stake.engagedCount}, ignored=${input.stake.ignoredCount})`,
-    input.recentChatSummary ? `Recent Chat:\n${input.recentChatSummary}` : 'Recent Chat: (none relevant)',
-  ].join('\n');
-
-  const questions: Record<string, DecisionQuestionSpec> = {
-    directly_affects_user: {
+  const questions: Record<string, DecisionQuestionSpec> = {};
+  for (let idx = 0; idx < batch.length; idx += 1) {
+    const label = batch[idx]!.event.title.slice(0, 100);
+    questions[`ev_${idx}_affects`] = {
       type: 'noul',
-      instructions:
-        'Does this event concretely affect this user\'s accounts, data security, workday tools, safety, travel, money, or active projects (not mere curiosity or entity-name coincidence)?',
+      instructions: `For CANDIDATE #${idx} ("${label}"), does this event concretely affect this user's accounts, data security, workday tools, safety, travel, money, or active projects (and NOT already discussed in recent chat)?`,
       criteria: {
-        true_description: 'Real direct exposure or active stake with clear practical impact on the user.',
-        false_description: 'Generic industry news, loose coincidence, or already covered in their recent chat.',
+        true_description: 'Concrete exposure or active stake with practical impact, not already discussed.',
+        false_description: 'Generic news, homonym collision, trivial update, or already discussed in recent chat.',
       },
-    },
-    high_signal_fact: {
+    };
+    questions[`ev_${idx}_signal`] = {
       type: 'noul',
-      instructions:
-        'Is this a verified, material, high-signal development (not rumor, opinion, routine PR, or minor update)?',
+      instructions: `For CANDIDATE #${idx} ("${label}"), is this a verified, material, high-signal development (not rumor, opinion, routine PR, or resolved maintenance)?`,
       criteria: {
-        true_description: 'Concrete, corroborated material incident, breach, outage, policy shock, or major shift.',
-        false_description: 'Speculation, commentary, routine marketing, or trivial patch.',
+        true_description: 'Verified breach, active outage, severe alert, recall, pricing shock, or major material shift.',
+        false_description: 'Speculation, commentary, routine marketing, or resolved incident.',
       },
-    },
-    delivery_mode: {
+    };
+    questions[`ev_${idx}_mode`] = {
       type: 'choice',
-      instructions: 'Best delivery mode for this user:',
+      instructions: `Best delivery mode for CANDIDATE #${idx} ("${label}"):`,
       criteria: {
-        push_now: 'Urgent/high-consequence direct impact worth interrupting right now (breach, outage, emergency, travel disruption, urgent shock).',
+        push_now: 'Urgent/high-consequence direct impact worth interrupting right now.',
         fold_into_pulse: 'Material update for their stake, better mentioned calmly in morning/evening pulse.',
-        passive_context: 'Keep quietly in chat memory for 72h in case they bring it up; do not notify.',
+        passive_context: 'Keep silently in 72h chat memory in case they bring it up; do not notify.',
         drop: 'Irrelevant, low-signal, wrong topic, or already discussed.',
       },
-    },
-  };
-
-  const promptCacheKey = `world-event:${input.event.id}`;
-  const fullInput = `${sharedEventPrefix}\n${userSuffix}`;
+    };
+  }
 
   const res = openaiKey
     ? await runOpenAiDecision({
         apiKey: openaiKey,
         inputText: fullInput,
         questions,
-        promptCacheKey,
+        promptCacheKey: WORLD_DECISION_PROMPT_CACHE_KEY,
         feature: 'world_gate',
-        userId: input.stake.userId,
+        userId: input.userId,
         ...(input.modelConfig.fetchImpl ? { fetchImpl: input.modelConfig.fetchImpl } : {}),
       }).then((r) =>
         r ??
@@ -750,7 +894,7 @@ async function evaluateUserWorldDecision(input: {
               inputText: fullInput,
               questions,
               feature: 'world_gate',
-              userId: input.stake.userId,
+              userId: input.userId,
               ...(input.modelConfig.fetchImpl ? { fetchImpl: input.modelConfig.fetchImpl } : {}),
             })
           : null),
@@ -760,29 +904,48 @@ async function evaluateUserWorldDecision(input: {
         inputText: fullInput,
         questions,
         feature: 'world_gate',
-        userId: input.stake.userId,
+        userId: input.userId,
         ...(input.modelConfig.fetchImpl ? { fetchImpl: input.modelConfig.fetchImpl } : {}),
       });
 
-  if (!res) return null;
-  const directlyAffectsUser = res.answers.directly_affects_user?.noul ?? 0;
-  const highSignalFact = res.answers.high_signal_fact?.noul ?? 0;
-  const rawChoice = res.answers.delivery_mode?.choice;
-  const recommendedMode: WorldDeliveryMode =
-    rawChoice === 'push_now' || rawChoice === 'fold_into_pulse' || rawChoice === 'passive_context' || rawChoice === 'drop'
-      ? rawChoice
-      : 'drop';
+  if (!res) return results;
 
-  return {
-    directlyAffectsUser,
-    highSignalFact,
-    recommendedMode,
-  };
+  for (let idx = 0; idx < batch.length; idx += 1) {
+    const directlyAffectsUser = res.answers[`ev_${idx}_affects`]?.noul ?? 0;
+    const highSignalFact = res.answers[`ev_${idx}_signal`]?.noul ?? 0;
+    const rawChoice = res.answers[`ev_${idx}_mode`]?.choice;
+    const recommendedMode: WorldDeliveryMode =
+      rawChoice === 'push_now' ||
+      rawChoice === 'fold_into_pulse' ||
+      rawChoice === 'passive_context' ||
+      rawChoice === 'drop'
+        ? rawChoice
+        : 'drop';
+    results.set(batch[idx]!.event.id, {
+      directlyAffectsUser,
+      highSignalFact,
+      recommendedMode,
+    });
+  }
+
+  return results;
 }
 
 /**
- * Applies deterministic code guardrails over the model's decision so Eevee never
- * overspams push notifications even under noisy model outputs.
+ * Returns true during typical overnight sleeping hours (22:00..07:59 local time)
+ * when a known user timezone is available.
+ */
+export function isOvernightLocalHour(nowMs: number, timeZone?: string | null): boolean {
+  if (!timeZone?.trim()) return false;
+  const hour = getLocalHour(nowMs, timeZone.trim());
+  return hour >= 22 || hour < 8;
+}
+
+/**
+ * Applies deterministic code guardrails over the model's decision:
+ * - Confidence thresholds + Tier rules
+ * - Weekly push cap & per-entity cooldown (breaches/local_emergency bypass caps)
+ * - Overnight local-hour taste guard (holds non-emergency outages/shocks until morning pulse)
  */
 export function resolveGuardedDeliveryMode(input: {
   event: WorldEventRecord;
@@ -790,10 +953,13 @@ export function resolveGuardedDeliveryMode(input: {
   decision: WorldUserDecision;
   recentWeeklyPushes: number;
   entityOnCooldown: boolean;
-}): WorldDeliveryMode {
-  const { event, stake, decision, recentWeeklyPushes, entityOnCooldown } = input;
-  if (decision.recommendedMode === 'drop') return 'drop';
-  if (decision.highSignalFact < 0.55 || decision.directlyAffectsUser < 0.5) return 'drop';
+  isOvernight?: boolean;
+}): { mode: WorldDeliveryMode; heldOvernight: boolean } {
+  const { event, stake, decision, recentWeeklyPushes, entityOnCooldown, isOvernight = false } = input;
+  if (decision.recommendedMode === 'drop') return { mode: 'drop', heldOvernight: false };
+  if (decision.highSignalFact < 0.55 || decision.directlyAffectsUser < 0.5) {
+    return { mode: 'drop', heldOvernight: false };
+  }
 
   const isEmergencyOrBreach = event.eventType === 'breach' || event.eventType === 'local_emergency';
 
@@ -806,20 +972,29 @@ export function resolveGuardedDeliveryMode(input: {
     const passesQuota = isEmergencyOrBreach || recentWeeklyPushes < WORLD_MAX_WEEKLY_PUSHES;
     const passesCooldown = isEmergencyOrBreach || !entityOnCooldown;
 
-    if (passesThreshold && passesTierRule && passesQuota && passesCooldown) {
-      return 'push_now';
+    if (!passesThreshold || !passesTierRule || !passesQuota || !passesCooldown) {
+      return { mode: 'fold_into_pulse', heldOvernight: false };
     }
-    // Gracefully downgrade instead of dropping a genuinely relevant item.
-    return 'fold_into_pulse';
+    if (isOvernight && !isEmergencyOrBreach) {
+      return { mode: 'fold_into_pulse', heldOvernight: true };
+    }
+    return { mode: 'push_now', heldOvernight: false };
   }
 
-  return decision.recommendedMode;
+  return { mode: decision.recommendedMode, heldOvernight: false };
 }
 
 /**
- * Drafts a 1–2 line plain-text Eevee notification (no "Breaking news:" framing,
- * no markdown fluff, clearly stating what happened and why it affects this user).
+ * Computes a shared draft cache key for Tier 1 stakes (e.g. `eventId|tier1:vault:anthropic`)
+ * so 500 users with identical Tier 1 exposure reuse ONE drafted message instead of calling
+ * the LLM 500 times. Unique Tier 2 memory reasons return `null` to draft individually.
  */
+export function getSharedDraftCacheKey(event: WorldEventRecord, stake: UserWorldStake): string | null {
+  if (stake.tier !== 1) return null;
+  if (stake.source === 'memory') return null;
+  return `${event.id}|t1:${stake.source}:${stake.canonicalKey}`;
+}
+
 async function draftWorldPushMessage(input: {
   event: WorldEventRecord;
   stake: UserWorldStake;
@@ -852,7 +1027,6 @@ async function draftWorldPushMessage(input: {
         '- 1 to 2 crisp plain-text sentences max. Zero markdown (**bold**, *italics*, headings, bullets) and no em-dashes.',
         '- NEVER start with "Breaking news:", "Alert:", "Heads up:", or sound like a newsletter.',
         '- State clearly what happened and connect it naturally to why it matters to them (without exposing internal database/vault/system terms).',
-        '- Include the source URL cleanly only if helpful, or keep it super crisp.',
       ].join('\n'),
       prompt: [
         `Event (${input.event.eventType}): ${input.event.title}`,
@@ -870,14 +1044,16 @@ async function draftWorldPushMessage(input: {
     }
   }
 
-  // Deterministic fallback in Eevee's plain voice.
   const base = input.event.summary.endsWith('.') ? input.event.summary : `${input.event.summary}.`;
   return stripChatMarkdown(base, { preserveLinks: true }).trim();
 }
 
 /**
- * Step 2: Fans out pending corroborated global world events to affected users via D1
- * inverted-index matching, Decisions API gating, and three-speed delivery.
+ * Step 2: Fans out pending corroborated global world events to affected users via:
+ * - D1 inverted-index matching (grouped by user for batched cached `/v1/decisions` gating)
+ * - 72h Day-2 lexical duplicate guard
+ * - Overnight local-hour taste guard
+ * - Shared Tier 1 draft cache (1 LLM draft reused across all users with identical Tier 1 stake)
  */
 export async function fanOutPendingWorldEvents(input: {
   db: D1Database;
@@ -893,6 +1069,9 @@ export async function fanOutPendingWorldEvents(input: {
   const summary: WorldFanOutSummary = {
     eventsProcessed: 0,
     candidateMatches: 0,
+    decisionBatches: 0,
+    sharedDraftHits: 0,
+    overnightHeld: 0,
     pushed: 0,
     foldedIntoPulse: 0,
     savedPassive: 0,
@@ -907,118 +1086,193 @@ export async function fanOutPendingWorldEvents(input: {
   );
   if (pendingEvents.length === 0) return summary;
 
+  // Group all candidate matches across pending events by userId so each user pays ONE batched Decisions call!
+  const candidatesByUser = new Map<string, BatchedUserCandidate[]>();
   for (const event of pendingEvents) {
     summary.eventsProcessed += 1;
     try {
-      const candidates = (await findCandidateStakesForEvent(input.db, event, now)).slice(
+      const matched = (await findCandidateStakesForEvent(input.db, event, now)).slice(
         0,
         MAX_USERS_PER_EVENT_FANOUT,
       );
-      summary.candidateMatches += candidates.length;
+      summary.candidateMatches += matched.length;
+      for (const { userId, stake, matchedEntity } of matched) {
+        const list = candidatesByUser.get(userId) ?? [];
+        list.push({ event, stake, matchedEntity });
+        candidatesByUser.set(userId, list);
+      }
+    } catch (err) {
+      summary.errors.push(`match ${event.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
-      let sharedVerificationSnippet: string | undefined;
+  const sharedDraftCache = new Map<string, string>();
+  const sharedVerificationCache = new Map<string, string>();
 
-      for (const { userId, stake, matchedEntity } of candidates) {
-        try {
-          // Skip if user already saw this event or cluster.
-          const alreadyDelivered = await hasUserReceivedWorldEvent(
-            input.db,
+  for (const [userId, rawCandidates] of candidatesByUser.entries()) {
+    try {
+      // Pre-filter already-delivered events and day-2 lexical follow-up duplicates BEFORE any LLM call.
+      const eligible: BatchedUserCandidate[] = [];
+      for (const cand of rawCandidates) {
+        const alreadyDelivered = await hasUserReceivedWorldEvent(
+          input.db,
+          userId,
+          cand.event.id,
+          cand.event.clusterKey,
+        );
+        if (alreadyDelivered) continue;
+
+        // 72h day-2 follow-up lexical duplicate check on same entity
+        const recentTitles = await listRecentUserEntityEventTitles(
+          input.db,
+          userId,
+          cand.matchedEntity.key,
+          now - DAY2_DEDUP_WINDOW_MS,
+        );
+        const isDay2Dup = recentTitles.some((t) => headlineTokenJaccard(t, cand.event.title) >= 0.45);
+        if (isDay2Dup) {
+          summary.savedPassive += 1;
+          await recordUserWorldDelivery(input.db, {
+            id: `wd_${crypto.randomUUID()}`,
             userId,
-            event.id,
-            event.clusterKey,
-          );
-          if (alreadyDelivered) continue;
-
-          const [recentWeeklyPushes, entityOnCooldown, recentChatRows] = await Promise.all([
-            countRecentUserWorldPushes(input.db, userId, now - WEEK_MS),
-            hasRecentEntityWorldPush(input.db, userId, matchedEntity.key, now - WORLD_ENTITY_COOLDOWN_MS),
-            input.db
-              .prepare(
-                'select role, text from chat_messages where user_id = ? order by created_at desc limit 6',
-              )
-              .bind(userId)
-              .all<{ role: string; text: string }>()
-              .then((r) => (r.results ?? []).reverse())
-              .catch(() => []),
-          ]);
-
-          const recentChatSummary = recentChatRows
-            .map((r) => `${r.role === 'assistant' ? 'Eevee' : 'User'}: ${r.text.slice(0, 180)}`)
-            .join('\n');
-
-          const decision = await evaluateUserWorldDecision({
-            event,
-            stake,
-            matchedEntity,
-            recentChatSummary,
-            modelConfig,
+            eventId: cand.event.id,
+            clusterKey: cand.event.clusterKey,
+            matchedEntityKey: cand.matchedEntity.key,
+            deliveryMode: 'passive_context',
+            decisionScore: 0.5,
+            deliveredText: null,
+            alertId: null,
+            pulseConsumedAt: null,
+            engagedAt: null,
+            dismissedAt: null,
+            createdAt: now,
+            expiresAt: now + WORLD_PASSIVE_TTL_MS,
           });
+          continue;
+        }
+        eligible.push(cand);
+      }
+
+      if (eligible.length === 0) continue;
+
+      const [recentWeeklyPushes, location, recentChatRows] = await Promise.all([
+        countRecentUserWorldPushes(input.db, userId, now - WEEK_MS),
+        loadUserLocation(input.db, userId, now).catch(() => null),
+        input.db
+          .prepare('select role, text from chat_messages where user_id = ? order by created_at desc limit 6')
+          .bind(userId)
+          .all<{ role: string; text: string }>()
+          .then((r) => (r.results ?? []).reverse())
+          .catch(() => []),
+      ]);
+
+      const recentChatSummary = recentChatRows
+        .map((r) => `${r.role === 'assistant' ? 'Eevee' : 'User'}: ${r.text.slice(0, 180)}`)
+        .join('\n');
+      const overnight = isOvernightLocalHour(now, location?.timezone);
+
+      let userWeeklyPushes = recentWeeklyPushes;
+
+      // Evaluate in batches of MAX_EVENTS_PER_DECISION_BATCH using the cached rubric prefix.
+      for (let i = 0; i < eligible.length; i += MAX_EVENTS_PER_DECISION_BATCH) {
+        const batch = eligible.slice(i, i + MAX_EVENTS_PER_DECISION_BATCH);
+        summary.decisionBatches += 1;
+        const decisions = await evaluateUserWorldBatch({
+          userId,
+          candidates: batch,
+          recentChatSummary,
+          modelConfig,
+        });
+
+        for (const cand of batch) {
+          const decision = decisions.get(cand.event.id);
           if (!decision) {
             summary.dropped += 1;
             continue;
           }
 
-          const finalMode = resolveGuardedDeliveryMode({
-            event,
-            stake,
+          const entityOnCooldown = await hasRecentEntityWorldPush(
+            input.db,
+            userId,
+            cand.matchedEntity.key,
+            now - WORLD_ENTITY_COOLDOWN_MS,
+          );
+
+          const guarded = resolveGuardedDeliveryMode({
+            event: cand.event,
+            stake: cand.stake,
             decision,
-            recentWeeklyPushes,
+            recentWeeklyPushes: userWeeklyPushes,
             entityOnCooldown,
+            isOvernight: overnight,
           });
+          if (guarded.heldOvernight) summary.overnightHeld += 1;
+          const finalMode = guarded.mode;
 
           let deliveredText: string | null = null;
           let alertId: string | null = null;
 
           if (finalMode === 'push_now') {
-            // Optional single shared Exa lite verification when details are thin (cached across users for this event).
-            if (
-              sharedVerificationSnippet === undefined &&
-              modelConfig.exaApiKey &&
-              event.summary.length < 120 &&
-              !event.isPrimarySource
-            ) {
-              const exaRes = await runExaLiteSearch(modelConfig.exaApiKey, event.title, {
-                today: new Date(now).toISOString().slice(0, 10),
-                searchType: 'lite',
-                numResults: 3,
-                reason: 'exa_primary',
-                ...(modelConfig.fetchImpl ? { fetchImpl: modelConfig.fetchImpl } : {}),
-              }).catch(() => null);
-              const rawSummary =
-                exaRes && exaRes.ok && typeof exaRes.payload.summary === 'string'
-                  ? exaRes.payload.summary
-                  : '';
-              sharedVerificationSnippet = rawSummary.slice(0, 400);
+            const draftCacheKey = getSharedDraftCacheKey(cand.event, cand.stake);
+            const cachedDraft = draftCacheKey ? sharedDraftCache.get(draftCacheKey) : undefined;
+            if (cachedDraft) {
+              deliveredText = cachedDraft;
+              summary.sharedDraftHits += 1;
+            } else {
+              let extraVerification = sharedVerificationCache.get(cand.event.id);
+              if (
+                extraVerification === undefined &&
+                modelConfig.exaApiKey &&
+                cand.event.summary.length < 120 &&
+                !cand.event.isPrimarySource
+              ) {
+                const exaRes = await runExaLiteSearch(modelConfig.exaApiKey, cand.event.title, {
+                  today: new Date(now).toISOString().slice(0, 10),
+                  searchType: 'lite',
+                  numResults: 3,
+                  reason: 'exa_primary',
+                  ...(modelConfig.fetchImpl ? { fetchImpl: modelConfig.fetchImpl } : {}),
+                }).catch(() => null);
+                extraVerification =
+                  exaRes && exaRes.ok && typeof exaRes.payload.summary === 'string'
+                    ? exaRes.payload.summary.slice(0, 400)
+                    : '';
+                sharedVerificationCache.set(cand.event.id, extraVerification);
+              }
+
+              deliveredText = await draftWorldPushMessage({
+                event: cand.event,
+                stake: cand.stake,
+                ...(extraVerification ? { extraVerification } : {}),
+                modelConfig,
+              });
+              if (draftCacheKey) {
+                sharedDraftCache.set(draftCacheKey, deliveredText);
+              }
             }
 
-            deliveredText = await draftWorldPushMessage({
-              event,
-              stake,
-              ...(sharedVerificationSnippet ? { extraVerification: sharedVerificationSnippet } : {}),
-              modelConfig,
-            });
-
             const urgency: 'critical' | 'timely' | 'fyi' =
-              event.eventType === 'breach' || event.eventType === 'local_emergency'
+              cand.event.eventType === 'breach' || cand.event.eventType === 'local_emergency'
                 ? 'critical'
                 : 'timely';
 
             const delivered = await input.deliverPush({
               userId,
-              eventId: event.id,
-              clusterKey: event.clusterKey,
-              category: `world_${event.eventType}`,
+              eventId: cand.event.id,
+              clusterKey: cand.event.clusterKey,
+              category: `world_${cand.event.eventType}`,
               urgency,
-              title: event.title,
+              title: cand.event.title,
               text: deliveredText,
-              sourceUrl: event.sourceUrl,
+              sourceUrl: cand.event.sourceUrl,
             });
 
             if (delivered.ok) {
-              alertId = delivered.alertId ?? `world-${event.id}-${userId}`;
+              alertId = delivered.alertId ?? `world-${cand.event.id}-${userId}`;
               summary.pushed += 1;
+              userWeeklyPushes += 1;
             } else {
-              summary.errors.push(`deliver failed for ${userId}/${event.id}`);
+              summary.errors.push(`deliver failed for ${userId}/${cand.event.id}`);
               continue;
             }
           } else if (finalMode === 'fold_into_pulse') {
@@ -1032,9 +1286,9 @@ export async function fanOutPendingWorldEvents(input: {
           await recordUserWorldDelivery(input.db, {
             id: `wd_${crypto.randomUUID()}`,
             userId,
-            eventId: event.id,
-            clusterKey: event.clusterKey,
-            matchedEntityKey: matchedEntity.key,
+            eventId: cand.event.id,
+            clusterKey: cand.event.clusterKey,
+            matchedEntityKey: cand.matchedEntity.key,
             deliveryMode: finalMode,
             decisionScore: decision.directlyAffectsUser,
             deliveredText,
@@ -1045,17 +1299,15 @@ export async function fanOutPendingWorldEvents(input: {
             createdAt: now,
             expiresAt: now + WORLD_PASSIVE_TTL_MS,
           });
-        } catch (err) {
-          summary.errors.push(
-            `user ${userId}/${event.id}: ${err instanceof Error ? err.message : String(err)}`,
-          );
         }
       }
-
-      await markWorldEventFannedOut(input.db, event.id, now);
     } catch (err) {
-      summary.errors.push(`event ${event.id}: ${err instanceof Error ? err.message : String(err)}`);
+      summary.errors.push(`user ${userId}: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  for (const event of pendingEvents) {
+    await markWorldEventFannedOut(input.db, event.id, now).catch(() => {});
   }
 
   return summary;
@@ -1063,10 +1315,10 @@ export async function fanOutPendingWorldEvents(input: {
 
 /**
  * Orchestrates a complete global world pulse cycle:
- * 1. Syncs stakes for a small batch of active users (throttled per user to 6h)
+ * 1. Syncs stakes ONLY for users who haven't synced in 24h (bounded batch of 25 via persistent D1 cursor)
  * 2. Decays ignored world alerts older than 24h
  * 3. Ingests & corroborates global feeds once
- * 4. Fans out new events to affected users via inverted index + Decisions API
+ * 4. Fans out new events via batched cached Decisions API + shared Tier 1 drafts
  */
 export async function runWorldPulseCycle(input: {
   db: D1Database;
@@ -1082,12 +1334,13 @@ export async function runWorldPulseCycle(input: {
   await ensureWorldAwarenessTables(input.db);
 
   if (input.syncUsers !== false) {
-    const { results } = await input.db
-      .prepare('select id from "user" order by "updatedAt" desc limit 200')
-      .all<{ id: string }>()
-      .catch(() => ({ results: [] }));
-    for (const u of results ?? []) {
-      await syncUserWorldStakes(input.db, u.id, { nowMs: now }).catch(() => {});
+    const staleUserIds = await listStaleStakeSyncUserIds(
+      input.db,
+      now - STALE_SYNC_INTERVAL_MS,
+      25,
+    );
+    for (const userId of staleUserIds) {
+      await syncUserWorldStakes(input.db, userId, { nowMs: now }).catch(() => {});
     }
   }
 
