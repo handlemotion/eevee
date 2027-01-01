@@ -203,6 +203,7 @@ interface DesktopBridge {
     user?: { name: string; email: string } | null;
     platform?: string;
     updateStatus?: DesktopUpdateStatus;
+    supportsChatReply?: boolean;
   }>;
   getChatState(): Promise<DesktopChatSnapshot>;
   sendChatPrompt(input: {
@@ -210,6 +211,7 @@ interface DesktopBridge {
     mode: 'chat' | 'task';
     thinking: 'auto' | 'fast' | 'deep';
     attachments?: ChatAttachment[];
+    replyTo?: ReplyTo;
   }): Promise<void>;
   cancelChatTask(entryId: string): Promise<void>;
   deleteChatEntry?(entryId: string): Promise<void>;
@@ -657,6 +659,8 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
   const isWindowsDesktop = isDesktop && desktopPlatform === 'win32';
 
   const [desktopUser, setDesktopUser] = useState<SessionUser | null>(null);
+  const [desktopSupportsReply, setDesktopSupportsReply] = useState(false);
+  const [desktopPendingReplies, setDesktopPendingReplies] = useState<UserChatEntry[]>([]);
   const [desktopCloudTasks, setDesktopCloudTasks] = useState<TaskChatEntry[]>([]);
   const [desktopCloudMeta, setDesktopCloudMeta] = useState<CloudMetaById>(new Map());
   const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
@@ -833,10 +837,22 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     });
   }, [chatState.entries, desktopCloudTasks, isDesktop]);
 
-  const chatEntries = useMemo(
-    () => (bridge ? withCloudMeta(chatState.entries, desktopCloudMeta) : chatState.entries),
-    [bridge, chatState.entries, desktopCloudMeta],
-  );
+  const chatEntries = useMemo(() => {
+    if (!bridge) return chatState.entries;
+    const merged = withCloudMeta(chatState.entries, desktopCloudMeta);
+    if (desktopPendingReplies.length === 0) return merged;
+    const knownIds = new Set(merged.map((e) => e.id));
+    const pending = desktopPendingReplies.filter((e) => !knownIds.has(e.id));
+    return pending.length > 0 ? [...merged, ...pending] : merged;
+  }, [bridge, chatState.entries, desktopCloudMeta, desktopPendingReplies]);
+
+  useEffect(() => {
+    if (desktopPendingReplies.length === 0) return;
+    const knownIds = new Set(chatState.entries.map((e) => e.id));
+    if (desktopPendingReplies.some((e) => knownIds.has(e.id))) {
+      setDesktopPendingReplies((prev) => prev.filter((e) => !knownIds.has(e.id)));
+    }
+  }, [chatState.entries, desktopPendingReplies]);
   const conversation = useMemo(() => {
     const items = buildTimelineItems(
       chatEntries.filter((entry) => !isReplyHidden(entry, chatState.receipt)),
@@ -1204,6 +1220,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
         if (boot.updateStatus) {
           setUpdateStatus(boot.updateStatus);
         }
+        setDesktopSupportsReply(Boolean(boot.supportsChatReply));
         if (boot.user?.email) {
           setDesktopUser((prev) => ({
             name: boot.user!.name,
@@ -2260,11 +2277,57 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
     setStickToBottom(true);
 
     if (bridge) {
+      if (currentReply && !desktopSupportsReply && desktopUser) {
+        // Installed desktop binaries built before sendChatPrompt accepted replyTo silently
+        // drop the quote. Send directly through bridge.apiFetch -> /v1/chat/send so replies
+        // work over OTA immediately; the server broadcasts chat.upsert and chat.turn back
+        // over desktop's sync WebSocket.
+        const now = Date.now();
+        const userId = crypto.randomUUID();
+        const userEntry: UserChatEntry = {
+          id: userId,
+          kind: 'user',
+          text,
+          at: now,
+          source: 'text',
+          ...(currentAttachments.length > 0 ? { attachments: currentAttachments } : {}),
+          replyTo: currentReply,
+        };
+        setDesktopPendingReplies((prev) => [...prev, userEntry]);
+        setDesktopCloudMeta((prev) => {
+          const next = new Map(prev);
+          next.set(userId, { ...(next.get(userId) ?? {}), replyTo: currentReply });
+          return next;
+        });
+        try {
+          await sendDurableChatMessage({
+            id: userId,
+            text: text || ATTACHMENT_ONLY_TEXT,
+            at: now,
+            replyTo: currentReply,
+            ...(currentAttachments.length > 0
+              ? {
+                  attachments: currentAttachments.map((att) => ({
+                    name: att.name,
+                    mimeType: att.mimeType,
+                    dataBase64: att.dataBase64,
+                  })),
+                }
+              : {}),
+            mode: 'auto',
+          });
+        } catch (err) {
+          setDesktopPendingReplies((prev) => prev.filter((e) => e.id !== userId));
+          notify.error(err instanceof Error ? err.message : 'Could not send reply.');
+        }
+        return;
+      }
       await bridge.sendChatPrompt({
         text,
         mode: 'chat',
         thinking: 'auto',
         attachments: currentAttachments,
+        ...(currentReply ? { replyTo: currentReply } : {}),
       });
       return;
     }
@@ -2771,9 +2834,7 @@ export function EeveeShell({ user: externalUser, initialBootstrap, onUserUpdated
                           const openExisting = entry.replyTo
                             ? () => openReplyThread(entry, false)
                             : undefined;
-                          const startReply = !bridge
-                            ? () => openReplyThread(entry, true)
-                            : undefined;
+                          const startReply = () => openReplyThread(entry, true);
                           row =
                             entry.kind === 'user' ? (
                               <UserBubble

@@ -20,6 +20,7 @@ import {
   trackReceipt,
   type ChatReceipt,
   type ReceiptTracker,
+  type ReplyTo,
 } from '@eevee/shared';
 import type { BackendClient, CloudTaskRecord, SyncedChatMessage } from '../backend-client.js';
 import type { ComputerTaskRunner } from '../cua/task-runner.js';
@@ -768,16 +769,19 @@ export class ChatService {
                 cur.kind === 'user' ? { ...cur, images: uploaded } : cur,
               );
             }
+            const backfillMeta: Record<string, unknown> = {
+              ...(uploaded && uploaded.length > 0 ? { images: uploaded } : {}),
+              ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
+            };
             toPush.push({
               id: entry.id,
               role: 'user',
               text: entry.text.trim() || ATTACHMENT_ONLY_TEXT,
               source: entry.source ?? 'text',
-              ...(uploaded && uploaded.length > 0
-                ? { meta: { images: uploaded } }
-                : entry.attachments && entry.attachments.length > 0
-                  ? { attachments: entry.attachments }
-                  : {}),
+              ...(Object.keys(backfillMeta).length > 0 ? { meta: backfillMeta } : {}),
+              ...(!(uploaded && uploaded.length > 0) && entry.attachments && entry.attachments.length > 0
+                ? { attachments: entry.attachments }
+                : {}),
               at: entry.at,
             });
           } else if (entry.kind === 'assistant' && !entry.streaming && !entry.error && entry.text.trim()) {
@@ -1111,11 +1115,13 @@ export class ChatService {
     text: string;
     thinking: ChatThinkingMode;
     attachments?: ChatAttachment[];
+    replyTo?: ReplyTo;
     /** Lightweight metadata about what the user has open (app, window, URL; clipboard only when asked). */
     desktopContext?: DesktopContext | Promise<DesktopContext | undefined>;
   }): Promise<void> {
     const trimmed = input.text.trim();
     const attachments = input.attachments ?? [];
+    const replyTo = parseReplyTo(input.replyTo);
     if (!trimmed && attachments.length === 0) return;
 
     const cloudSession = this.deps.desktopStore.getCloudSession();
@@ -1135,6 +1141,7 @@ export class ChatService {
         source: 'text',
         mode: 'chat',
         ...(attachments.length > 0 ? { attachments } : {}),
+        ...(replyTo ? { replyTo } : {}),
       };
       this.deps.chatStore.append(userEntry);
 
@@ -1143,6 +1150,7 @@ export class ChatService {
         id: userId,
         text: trimmed || ATTACHMENT_ONLY_TEXT,
         at: now,
+        ...(replyTo ? { replyTo } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         mode: input.thinking,
         attempts: 0,
@@ -1175,6 +1183,7 @@ export class ChatService {
       source: 'text',
       mode: 'chat',
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(replyTo ? { replyTo } : {}),
     };
     this.deps.chatStore.append(userEntry);
 
@@ -1217,10 +1226,15 @@ export class ChatService {
       source: 'text' as const,
       at: now,
     };
-    const userMessageWithImages =
-      uploadedImages && uploadedImages.length > 0
-        ? { ...savedUserBase, meta: { images: uploadedImages } }
-        : { ...savedUserBase, ...(attachments.length > 0 ? { attachments } : {}) };
+    const userMeta: Record<string, unknown> = {
+      ...(uploadedImages && uploadedImages.length > 0 ? { images: uploadedImages } : {}),
+      ...(replyTo ? { replyTo } : {}),
+    };
+    const userMessageWithImages = {
+      ...savedUserBase,
+      ...(Object.keys(userMeta).length > 0 ? { meta: userMeta } : {}),
+      ...(!(uploadedImages && uploadedImages.length > 0) && attachments.length > 0 ? { attachments } : {}),
+    };
 
     let userMessageSaved: Promise<boolean> = Promise.resolve(false);
     if (cloudSession !== undefined) {

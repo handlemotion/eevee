@@ -652,3 +652,83 @@ test('desktop durable outbox holds Sending (clock) across network drops with no 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('desktop sendChatMessage preserves replyTo on durable cloud and local streaming paths', async () => {
+  const dir = makeTempDir();
+  try {
+    const replyTo = { id: 'a1', role: 'assistant' as const, text: 'nope, paid Grok plans include API access' };
+
+    // 1. Durable cloud path: stores replyTo on the local user entry and sends it to /v1/chat/send
+    const cloudStore = new ChatStore(join(dir, 'cloud'));
+    const cloudDesktopStore = {
+      getCloudSession: () => ({ token: 'tok', user: { id: 'u1', email: 'a@b.com', name: 'A' } }),
+      getOrCreateDeviceId: () => 'mac-1',
+      getApiKey: () => ({}),
+      getSettings: () => ({ systemInstruction: '' }),
+    } as unknown as DesktopStore;
+
+    const sentPayloads: Array<{ id: string; text: string; replyTo?: unknown }> = [];
+    const mockBackend = {
+      sendDurableChatMessage: async (input: { id: string; text: string; replyTo?: unknown }) => {
+        sentPayloads.push(input);
+        return {
+          ok: true as const,
+          status: 'accepted' as const,
+          message: { id: input.id, role: 'user' as const, text: input.text, at: Date.now() },
+          turn: { id: 'turn-1', userMessageId: input.id, replyId: 'reply-1', status: 'queued' as const },
+        };
+      },
+      listChatMessages: async () => ({ messages: [], activeTurn: null }),
+      listTasks: async () => ({ tasks: [] }),
+    } as unknown as BackendClient;
+
+    const cloudService = new ChatService({
+      chatStore: cloudStore,
+      desktopStore: cloudDesktopStore,
+      getBackend: () => mockBackend,
+      onStateChange: () => undefined,
+    });
+
+    await cloudService.sendChatMessage({ text: 'good to know', thinking: 'auto', replyTo });
+    assert.equal(sentPayloads.length, 1);
+    assert.deepEqual(sentPayloads[0]?.replyTo, replyTo);
+    const savedUser = cloudStore.list().find((e) => e.kind === 'user');
+    assert.ok(savedUser && savedUser.kind === 'user');
+    assert.deepEqual(savedUser.replyTo, replyTo);
+    cloudService.dispose();
+
+    // 2. Local streaming path: stores replyTo on user entry and passes reply context to the model
+    const localStore = new ChatStore(join(dir, 'local'));
+    const localDesktopStore = new DesktopStore({
+      userDataDir: join(dir, 'local'),
+      cipher: makeCipher(),
+      defaults: loadDesktopConfig(),
+      env: {},
+    });
+    localDesktopStore.saveApiKey('test-gemini-key');
+
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const localService = new ChatService({
+      chatStore: localStore,
+      desktopStore: localDesktopStore,
+      getBackend: () => new BackendClient('http://127.0.0.1:0'),
+      onStateChange: () => undefined,
+      fetchImpl: async (_url, init) => {
+        seenBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return makeSseResponse(['data: {"candidates":[{"content":{"parts":[{"text":"Got it"}]}}]}\n']);
+      },
+    });
+
+    await localService.sendChatMessage({ text: 'what about OpenAI?', thinking: 'auto', replyTo });
+    const localUser = localStore.list().find((e) => e.kind === 'user');
+    assert.ok(localUser && localUser.kind === 'user');
+    assert.deepEqual(localUser.replyTo, replyTo);
+    const contents = seenBodies[0]?.contents as Array<{ parts?: Array<{ text?: string }> }> | undefined;
+    const sentText = contents?.[0]?.parts?.[0]?.text ?? '';
+    assert.match(sentText, /Replying to your message: "nope, paid Grok plans include API access"/);
+    assert.match(sentText, /what about OpenAI\?/);
+    localService.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
