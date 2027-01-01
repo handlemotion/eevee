@@ -141,6 +141,7 @@ import {
   formatVaultMetadataContext,
 } from './turn-context.js';
 import { processUserChatWorldFeedback } from '../world/stakes.js';
+import { executeSendEeveeEmail } from '../email/outbound.js';
 
 export interface UnifiedChatInputMessage {
   id?: string;
@@ -1211,6 +1212,37 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         required: ['links'],
       }),
     },
+    {
+      name: 'send_email',
+      description:
+        'Send an email or reply to a received email from the user\'s Eevee address (<handle>@eevee.work). When sending to the user\'s own email address, send immediately. When sending to anyone else, first call with confirmed: false (or ask the user to confirm recipient, subject, and message), and ONLY pass confirmed: true after the user explicitly approves sending.',
+      parameters: toGeminiRestSchema({
+        type: 'object',
+        properties: {
+          to: {
+            type: 'string',
+            description: 'Recipient email address. Optional when replyToEmailId is provided.',
+          },
+          subject: {
+            type: 'string',
+            description: 'Email subject line. Optional when replyToEmailId is provided (defaults to "Re: ...").',
+          },
+          body: {
+            type: 'string',
+            description: 'Plain-text email body.',
+          },
+          replyToEmailId: {
+            type: 'string',
+            description: 'Optional inbound email ID (em_...) from recent received emails to thread via In-Reply-To and References.',
+          },
+          confirmed: {
+            type: 'boolean',
+            description: 'Set true ONLY after the user explicitly confirmed sending to an external recipient.',
+          },
+        },
+        required: ['body'],
+      }),
+    },
     ...TIMER_REFLEX_TOOLS.map((tool) => ({
       name: tool.name!,
       description: tool.description ?? tool.name!,
@@ -1580,6 +1612,17 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         const resolved = await resolveReplyTarget(messageId);
         if (resolved) return quoteMessage(messageId, resolved);
         return { error: `Message "${messageId}" was not found.` };
+      }
+
+      if (name === 'send_email') {
+        const userRow = await env.DB.prepare('select "id" as id, "email" as email, "name" as name from "user" where "id" = ? limit 1')
+          .bind(userId)
+          .first<{ id: string; email: string; name: string }>()
+          .catch(() => null);
+        if (!userRow) {
+          return { ok: false, error: 'Could not load user account for sending email.' };
+        }
+        return (await executeSendEeveeEmail(env, userRow, args)) as unknown as Record<string, unknown>;
       }
 
       if (name === 'send_message') {

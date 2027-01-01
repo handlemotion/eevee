@@ -660,6 +660,8 @@ export class TextSession extends DurableObject<Env> {
           title?: string;
           text?: string;
           sourceUrl?: string;
+          images?: ProactiveDeliveryPayload['images'];
+          files?: ProactiveDeliveryPayload['files'];
         };
         if (!body.userId || !body.text?.trim()) {
           return Response.json({ ok: false, error: 'missing_fields' }, { status: 400 });
@@ -697,6 +699,8 @@ export class TextSession extends DurableObject<Env> {
           category,
           title,
           ...(body.sourceUrl ? { sourceRef: body.sourceUrl } : {}),
+          ...(Array.isArray(body.images) && body.images.length > 0 ? { images: body.images } : {}),
+          ...(Array.isArray(body.files) && body.files.length > 0 ? { files: body.files } : {}),
           createdAt: now,
         });
         return Response.json({ ok: true, alertId });
@@ -870,6 +874,8 @@ export class TextSession extends DurableObject<Env> {
       title: payload.title,
       ...(payload.sourceRef ? { sourceRef: payload.sourceRef } : {}),
       ...(payload.watchId ? { watchId: payload.watchId } : {}),
+      ...(payload.images && payload.images.length > 0 ? { images: payload.images } : {}),
+      ...(payload.files && payload.files.length > 0 ? { files: payload.files } : {}),
     };
     const metaJson = JSON.stringify(meta);
 

@@ -201,6 +201,8 @@ devRoutes.post('/email/simulate', async (c) => {
     title: string;
     text: string;
     sourceUrl?: string;
+    images?: unknown[];
+    files?: unknown[];
   }) => {
     const stub = c.env.TEXT_SESSIONS.get(c.env.TEXT_SESSIONS.idFromName(`user:${payload.userId}`));
     const res = await stub.fetch('https://text-session/proactive/deliver-world', {
@@ -215,6 +217,8 @@ devRoutes.post('/email/simulate', async (c) => {
         title: payload.title,
         text: payload.text,
         ...(payload.sourceUrl ? { sourceUrl: payload.sourceUrl } : {}),
+        ...(payload.images && payload.images.length > 0 ? { images: payload.images } : {}),
+        ...(payload.files && payload.files.length > 0 ? { files: payload.files } : {}),
       }),
     });
     if (!res.ok) return { ok: false };
@@ -224,11 +228,21 @@ devRoutes.post('/email/simulate', async (c) => {
 
   const result = await handleInboundEmail({
     db: c.env.DB,
+    ...(c.env.ARTIFACTS ? { artifacts: c.env.ARTIFACTS } : {}),
     raw,
     envelopeFrom: from,
     envelopeTo: to,
     deliverWorldPush: deliverToDo,
     deliverUserEmailAlert: deliverToDo,
+    createUserWatch: async (uid, watch) => {
+      const stub = c.env.TEXT_SESSIONS.get(c.env.TEXT_SESSIONS.idFromName(`user:${uid}`));
+      const r = await stub.fetch('https://text-session/proactive/watches', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ userId: uid, ...watch }),
+      });
+      return r.ok;
+    },
     nowMs: now,
   });
 

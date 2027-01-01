@@ -109,6 +109,90 @@ function r2KeyFor(userId: string, id: string): string {
   return `chat-attachments/${userId}/${id}`;
 }
 
+/** Safe non-image file MIME allowlist for inbound email / chat document attachments. */
+const ALLOWED_CHAT_FILE_MIME_RE =
+  /^(application\/(pdf|json|zip|x-zip-compressed|gzip|rtf|msword|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet|presentationml\.presentation)|vnd\.ms-(excel|powerpoint))|text\/(plain|csv|markdown|calendar|rtf))$/i;
+
+export function isValidChatFileMimeType(mimeType: unknown): mimeType is string {
+  return typeof mimeType === 'string' && ALLOWED_CHAT_FILE_MIME_RE.test(mimeType.split(';')[0]!.trim());
+}
+
+/**
+ * Stores an arbitrary allowed chat file attachment (PDF, Office doc, CSV, ICS, ZIP, etc.)
+ * in the same R2 `ARTIFACTS` bucket + `chat_attachments` D1 metadata table as chat images,
+ * served through `/v1/chat/attachments/:id/raw`.
+ */
+export async function saveChatFileBytes(
+  env: ChatAttachmentEnv,
+  userId: string,
+  input: {
+    id?: string;
+    messageId?: string;
+    name?: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  },
+): Promise<StoredChatImage | null> {
+  if (!isValidChatFileMimeType(input.mimeType) && !isValidChatImageMimeType(input.mimeType)) return null;
+  if (input.bytes.byteLength === 0 || input.bytes.byteLength > MAX_CHAT_IMAGE_BYTES) return null;
+
+  await ensureTable(env.DB);
+  const id = sanitizeAttachmentId(input.id);
+  const messageId = typeof input.messageId === 'string' ? input.messageId.trim().slice(0, 128) : '';
+  const mimeType = normalizeChatImageMimeType(input.mimeType);
+  const title = sanitizeTitle(input.name);
+  const sizeBytes = input.bytes.byteLength;
+  const now = Date.now();
+
+  if (env.ARTIFACTS) {
+    const r2Key = r2KeyFor(userId, id);
+    await env.ARTIFACTS.put(r2Key, input.bytes, {
+      httpMetadata: { contentType: mimeType },
+    });
+    await env.DB.prepare('delete from chat_attachments where user_id = ? and id = ? and seq > 0')
+      .bind(userId, id)
+      .run();
+    await env.DB.prepare(
+      `insert into chat_attachments (user_id, id, message_id, seq, mime_type, data, r2_key, title, size_bytes, created_at)
+       values (?, ?, ?, 0, ?, '', ?, ?, ?, ?)
+       on conflict(user_id, id, seq) do update set
+         message_id = case when excluded.message_id != '' then excluded.message_id else chat_attachments.message_id end,
+         mime_type = excluded.mime_type,
+         data = '',
+         r2_key = excluded.r2_key,
+         title = excluded.title,
+         size_bytes = excluded.size_bytes`,
+    )
+      .bind(userId, id, messageId, mimeType, r2Key, title, sizeBytes, now)
+      .run();
+  } else {
+    const dataBase64 = encodeBytesToBase64(input.bytes);
+    await env.DB.prepare('delete from chat_attachments where user_id = ? and id = ?')
+      .bind(userId, id)
+      .run();
+    for (let seq = 0; seq * D1_FALLBACK_CHUNK_CHARS < dataBase64.length; seq += 1) {
+      await env.DB.prepare(
+        `insert or replace into chat_attachments (user_id, id, message_id, seq, mime_type, data, r2_key, title, size_bytes, created_at)
+         values (?, ?, ?, ?, ?, ?, null, ?, ?, ?)`,
+      )
+        .bind(
+          userId,
+          id,
+          messageId,
+          seq,
+          mimeType,
+          dataBase64.slice(seq * D1_FALLBACK_CHUNK_CHARS, (seq + 1) * D1_FALLBACK_CHUNK_CHARS),
+          title,
+          sizeBytes,
+          now,
+        )
+        .run();
+    }
+  }
+
+  return { id, title, mimeType, attachmentId: id, sizeBytes };
+}
+
 /**
  * Stores one chat image's raw bytes in R2 (`ARTIFACTS` bucket) and records a lightweight
  * metadata row in D1. Safe to call again with the same `id`.

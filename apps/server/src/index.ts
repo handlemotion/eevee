@@ -4725,9 +4725,11 @@ app.get('/v1/chat/attachments/:id/raw', async (c) => {
       },
     });
   }
+  const isDownload = c.req.query('download') === '1';
+  const safeFilename = (raw.title || 'attachment').replace(/["\r\n\\]/g, '_').slice(0, 120);
   const headers: Record<string, string> = {
     'content-type': raw.mimeType,
-    'content-disposition': 'inline',
+    'content-disposition': isDownload ? `attachment; filename="${safeFilename}"` : 'inline',
     'cache-control': 'private, max-age=31536000, immutable',
     'x-content-type-options': 'nosniff',
   };
@@ -5215,11 +5217,32 @@ async function deliverInboundEmailToTextSession(
       urgency: payload.urgency,
       title: payload.title,
       text: payload.text,
+      ...(payload.images && payload.images.length > 0 ? { images: payload.images } : {}),
+      ...(payload.files && payload.files.length > 0 ? { files: payload.files } : {}),
     }),
   });
   if (!res.ok) return { ok: false };
   const data = (await res.json().catch(() => ({}))) as { ok?: boolean; alertId?: string };
   return { ok: data.ok !== false, alertId: data.alertId ?? null };
+}
+
+async function createAutoWatchOnTextSession(
+  env: Env,
+  userId: string,
+  watch: { title: string; details: string; dueAtIso: string; kind: string },
+): Promise<boolean> {
+  const res = await textSessionStub(env, userId).fetch('https://text-session/proactive/watches', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      userId,
+      title: watch.title,
+      details: watch.details,
+      dueAtIso: watch.dueAtIso,
+      kind: watch.kind,
+    }),
+  });
+  return res.ok;
 }
 
 export default {
@@ -5235,6 +5258,7 @@ export default {
     const raw = await new Response(message.raw).text();
     const res = await handleInboundEmail({
       db: env.DB,
+      ...(env.ARTIFACTS ? { artifacts: env.ARTIFACTS } : {}),
       raw,
       envelopeFrom: message.from,
       envelopeTo: message.to,
@@ -5245,6 +5269,7 @@ export default {
       },
       deliverWorldPush: (payload) => deliverWorldPushToTextSession(env, payload),
       deliverUserEmailAlert: (payload) => deliverInboundEmailToTextSession(env, payload),
+      createUserWatch: (userId, watch) => createAutoWatchOnTextSession(env, userId, watch),
     });
     if (!res.ok && res.action === 'rejected') {
       message.setReject(`Unknown recipient: ${message.to}`);

@@ -5,46 +5,11 @@
 
 export const EEVEE_EMAIL_DOMAIN = 'eevee.work';
 
-export const WORLD_INBOX_HANDLES: ReadonlySet<string> = new Set(['world', 'alerts', 'feeds']);
+export const WORLD_INBOX_HANDLES: ReadonlySet<string> = new Set(['world']);
 
 export const RESERVED_EMAIL_HANDLES: ReadonlySet<string> = new Set([
   'world',
-  'alerts',
-  'feeds',
   'sign-in',
-  'signin',
-  'login',
-  'auth',
-  'noreply',
-  'no-reply',
-  'admin',
-  'administrator',
-  'support',
-  'postmaster',
-  'abuse',
-  'security',
-  'eevee',
-  'mail',
-  'email',
-  'hello',
-  'help',
-  'billing',
-  'ops',
-  'info',
-  'notifications',
-  'team',
-  'root',
-  'hostmaster',
-  'webmaster',
-  'privacy',
-  'legal',
-  'dmca',
-  'status',
-  'api',
-  'www',
-  'system',
-  'bot',
-  'assistant',
 ]);
 
 export interface UserEmailHandleView {
