@@ -754,7 +754,15 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         });
         if (!searchRes.error && typeof searchRes.summary === 'string' && searchRes.summary !== 'No results found.') {
           searchQueries.push(latestUserQuery);
-          prefetchedLookupContext = `Prefetched live web search result for "${latestUserQuery}" (answer directly from this in one step without calling web_search again unless you need different details):\n${JSON.stringify(searchRes).slice(0, 2_800)}`;
+          const boundedPrefetch = {
+            query: typeof searchRes.query === 'string' ? searchRes.query : latestUserQuery,
+            ...(typeof searchRes.asOf === 'string' ? { asOf: searchRes.asOf } : {}),
+            summary: searchRes.summary.slice(0, 2_400),
+            ...(Array.isArray(searchRes.sources) && searchRes.sources.length > 0
+              ? { sources: searchRes.sources.slice(0, 6) }
+              : {}),
+          };
+          prefetchedLookupContext = `Prefetched web search result for "${latestUserQuery}" (covers only what appears in these snippets: answer directly in one step if this fully answers the user, and NEVER assert, deny, or correct facts about any other product, plan, or premise not covered here from memory — either call web_search to verify it first or stick strictly to what these snippets show):\n${JSON.stringify(boundedPrefetch)}`;
         }
       }
     } catch {
@@ -794,11 +802,16 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const declarations: GeminiFunctionDeclaration[] = [
     {
       name: 'web_search',
-      description: 'Search the live web for current facts, news, docs, prices, weather, or places.',
+      description:
+        'Search the live web for current facts, news, docs, product plans, pricing, features, weather, or places. Also call this before contradicting or commenting on another product or plan the user mentioned if earlier search snippets did not cover it.',
       parameters: toGeminiRestSchema({
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Concise web search query.' },
+          query: {
+            type: 'string',
+            description:
+              'Concise, neutral web search query focused on one topic or product (avoid stuffing unrelated products or baking an assumed answer into the query).',
+          },
         },
         required: ['query'],
       }),

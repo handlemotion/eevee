@@ -115,7 +115,20 @@ test('speculative prefetch injects web_fact result into volatile context for a 1
     }
     if (u.includes('api.exa.ai/search')) {
       return Response.json({
-        results: [{ title: 'F1', url: 'https://f1.com/2026', highlights: ['Lando Norris won the 2026 F1 championship.'] }],
+        results: [
+          {
+            title: 'F1',
+            url: 'https://f1.com/2026',
+            publishedDate: '2026-12-06T18:00:00.000Z',
+            highlights: [`Lando Norris won the 2026 F1 championship. ${'detail '.repeat(500)}`],
+          },
+          {
+            title: 'FIA Official',
+            url: 'https://fia.com/2026-standings',
+            publishedDate: '2026-12-07T00:00:00.000Z',
+            highlights: ['Official 2026 standings confirmed.'],
+          },
+        ],
         costDollars: { total: 0.004 },
       });
     }
@@ -141,8 +154,11 @@ test('speculative prefetch injects web_fact result into volatile context for a 1
   assert.equal(res.toolCallsUsed, 0);
   assert.deepEqual(res.searchQueries, ['who won the 2026 f1 championship']);
   assert.ok(seenUrls.some((u) => u.includes('api.exa.ai/search')));
-  assert.match(JSON.stringify(modelPayload), /Prefetched live web search result/);
-  assert.match(JSON.stringify(modelPayload), /Lando Norris won/);
+  const serializedPayload = JSON.stringify(modelPayload);
+  assert.match(serializedPayload, /Prefetched web search result/);
+  assert.match(serializedPayload, /NEVER assert, deny, or correct facts about any other product, plan, or premise not covered here from memory/);
+  assert.match(serializedPayload, /\[2026-12-06\] F1: Lando Norris won/);
+  assert.match(serializedPayload, /https:\/\/fia\.com\/2026-standings/, 'long summary must not truncate away sources JSON');
 });
 
 test('Anthropic claude-haiku-5-5 routes routine tool turns, streams SSE, caches 1h static + 5m history, and runs tools', async () => {

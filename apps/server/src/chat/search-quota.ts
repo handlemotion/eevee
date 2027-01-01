@@ -134,6 +134,7 @@ interface ExaAnswerResponse {
 interface ExaSearchResultItem {
   url?: unknown;
   title?: unknown;
+  publishedDate?: unknown;
   highlights?: unknown;
   text?: unknown;
 }
@@ -242,8 +243,11 @@ export async function runExaLiteSearch(
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, maxCharacters);
+      const rawDate = typeof item?.publishedDate === 'string' ? item.publishedDate.trim() : '';
+      const dateMatch = /^(\d{4}-\d{2}-\d{2})/.exec(rawDate);
+      const datePrefix = dateMatch ? `[${dateMatch[1]}] ` : '';
       if (excerpt) {
-        snippets.push(title ? `${title}: ${excerpt}` : excerpt);
+        snippets.push(title ? `${datePrefix}${title}: ${excerpt}` : `${datePrefix}${excerpt}`);
       }
     }
 
@@ -273,7 +277,10 @@ export async function runExaLiteSearch(
       ok: true,
       payload: {
         query,
-        asOf: `${opts.today}, live results. Trust them over what you remember, even when they are newer.`,
+        asOf:
+          searchType === 'auto'
+            ? `${opts.today}, live results. Trust them over what you remember, even when they are newer. Only state claims supported by these snippets; verify any other product or premise before stating or denying it.`
+            : `${opts.today}, indexed web snippets (check [YYYY-MM-DD] dates when shown). Trust recent snippets over what you remember, and never fill gaps or deny uncovered products/premises from memory without calling web_search.`,
         summary: summary || 'No results found.',
         ...(sources.length > 0 ? { sources } : {}),
       },
