@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.8.0](https://github.com/handlemotion/eevee/compare/mobile-v1.7.0...mobile-v1.8.0) (2027-01-01)
+
+
+### Features
+
+* **email:** attachments & .ics parsing, single-call auto-watches/stakes, send_email tool, and simplified handles ([#210](https://github.com/handlemotion/eevee/issues/210)) ([61ebf4d](https://github.com/handlemotion/eevee/commit/61ebf4d70bb8694d61df9fa4a9df211b9bb4b63f))
+* **email:** per-user [@eevee](https://github.com/eevee).work handles, inbound Email Worker, and Settings UI ([#209](https://github.com/handlemotion/eevee/issues/209)) ([4d82d14](https://github.com/handlemotion/eevee/commit/4d82d143a34de52a630cd66a640734d3de4d0289))
+* **ui:** add interruptible on-brand pull-to-refresh across iPhone, web, and desktop ([#189](https://github.com/handlemotion/eevee/issues/189)) ([016795e](https://github.com/handlemotion/eevee/commit/016795e6f4410c87fd6fa8270f5d5c9e667e6514))
+
+
+### Performance
+
+* **app:** revert pull-to-refresh and optimize cold-start load speed across iOS and web ([#191](https://github.com/handlemotion/eevee/issues/191)) ([fe3a4a0](https://github.com/handlemotion/eevee/commit/fe3a4a0f68982fc73fee2dbf4fabe7ccc80c164f))
+
 ## [1.7.0](https://github.com/handlemotion/eevee/compare/mobile-v1.6.0...mobile-v1.7.0) (2026-12-29)
 
 
