@@ -256,7 +256,7 @@ export async function routeChatTurnWithDecision(input: {
           'Does answering the latest User message require calling any tool (web search, timers, nearby places, travel time, memory recall, email, calendar, files, reminders, TV, clipboard, or background work) rather than replying directly from conversation or general knowledge?',
         criteria: {
           true_description:
-            'Needs live web info, current news/scores/prices, nearby places, travel ETA, setting/checking a timer or reminder, checking/changing email/calendar/files/apps, looking up saved personal info, or taking an action.',
+            'Needs live web info, current news/scores/prices/products/plans/features, nearby places, travel ETA, setting/checking a timer or reminder, checking/changing email/calendar/files/apps, looking up saved personal info, or taking an action.',
           false_description:
             'Pure greetings, thanks, banter, emotional reactions, jokes, translations, unit conversions, static general knowledge, or quick opinion/banter with no tool needed.',
         },

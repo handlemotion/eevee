@@ -1430,7 +1430,7 @@ export async function runEdgeWebSearch(
 
   const fetchImpl = opts?.fetchImpl;
   const fallbackModel = opts?.fallbackModel ?? standardAgentModel(now);
-  const systemInstruction = `Run at most one concise web search query and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Today is ${today}: "last", "latest" and "current" mean as of today. Plain text only.`;
+  const systemInstruction = `Run at most one concise web search query and return a concise, factual summary (2 to 4 short sentences) with key numbers, dates, or names. Today is ${today}, which is newer than your training data: always trust and prefer the newest official docs or announcements from search results over older articles or memory, and note clearly if a queried product was not covered. Plain text only.`;
   const exaApiKey = opts?.exaApiKey?.trim() || '';
   const monthlyLimit = opts?.googleMonthlyLimit ?? GOOGLE_GROUNDING_FREE_MONTHLY_LIMIT;
   const timeoutMs = opts?.timeoutMs ?? WEB_SEARCH_TIMEOUT_MS;

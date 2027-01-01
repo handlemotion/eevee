@@ -108,6 +108,7 @@ test('prefers Exa /search type=lite first for evergreen queries whenever EXA_API
               {
                 title: 'Breville',
                 url: 'https://www.breville.com/bambino',
+                publishedDate: '2026-11-15T12:34:56.000Z',
                 highlights: ['The Breville Bambino heats in 3 seconds and retails around $299 USD.'],
               },
               { title: 'Dup', url: 'https://WWW.BREVILLE.COM/bambino', highlights: ['Duplicate URL'] },
@@ -124,7 +125,9 @@ test('prefers Exa /search type=lite first for evergreen queries whenever EXA_API
       },
     });
 
-    assert.match(String(res.summary), /Breville Bambino heats in 3 seconds/);
+    assert.match(String(res.summary), /^\[2026-11-15\] Breville: The Breville Bambino heats in 3 seconds/);
+    assert.match(String(res.asOf), /check \[YYYY-MM-DD\] dates/);
+    assert.match(String(res.asOf), /never fill gaps or deny uncovered products\/premises from memory/i);
     const sources = res.sources as Array<{ title: string; url: string }>;
     assert.equal(sources.length, 8);
     assert.deepEqual(sources[0], { title: 'Breville', url: 'https://www.breville.com/bambino' });
