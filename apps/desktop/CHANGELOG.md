@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.18.3](https://github.com/handlemotion/eevee/compare/desktop-v0.18.2...desktop-v0.18.3) (2027-01-01)
+
+
+### Fixes
+
+* **chat:** wrap iOS composer vertically and deepen light-mode Eevee bubble tint ([#171](https://github.com/handlemotion/eevee/issues/171)) ([0d416a5](https://github.com/handlemotion/eevee/commit/0d416a590602ae5517106016bfc20c1dcb3a59f6))
+* **desktop:** enable chat replies on desktop ([#204](https://github.com/handlemotion/eevee/issues/204)) ([7c04a78](https://github.com/handlemotion/eevee/commit/7c04a7898c4a73b2cc2e75d32a8356e74a667144))
+
+
+### Performance
+
+* **llm,infra:** 12h OpenAI prompt cache TTL, luna effort none, expanded tool_search deferrals, minimal vision, and 5GB Fly volumes ([#183](https://github.com/handlemotion/eevee/issues/183)) ([a2c29c2](https://github.com/handlemotion/eevee/commit/a2c29c2c528f1860090d02806fa290111c19f00a))
+* **llm,search:** Exa-first web_search, tool_search defer_loading, slim global-cached light prompt, and GPT-Live/CUA/Fly tuning ([#181](https://github.com/handlemotion/eevee/issues/181)) ([59ea6bb](https://github.com/handlemotion/eevee/commit/59ea6bb58b8ca3afa37e44557bc73c80d65bd87c))
+* **routing:** expand Decision 2 authority, Haiku 5.5 advisor/tool_search, OpenAI decisions fallback, and faster Desktop CUA ([#199](https://github.com/handlemotion/eevee/issues/199)) ([65ba6bb](https://github.com/handlemotion/eevee/commit/65ba6bb25277e27c70c32bdcd6a66fada9fdb734))
+
 ## [0.18.2](https://github.com/handlemotion/eevee/compare/desktop-v0.18.1...desktop-v0.18.2) (2026-12-26)
 
 
