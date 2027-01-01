@@ -19,14 +19,21 @@
  * Pure module (zero `cloudflare:workers` imports) so Workers and Node unit tests share exact logic.
  */
 
-import { EEVEE_CORE_STYLE_RULES, EEVEE_TEXTING_RULES, stripChatMarkdown } from '@eevee/shared';
-import { LIGHT_CHAT_MODEL } from '../chat/constants.js';
+import {
+  EEVEE_CHARACTER,
+  EEVEE_CORE_STYLE_RULES,
+  EEVEE_TEXTING_RULES,
+  LIVE_INTERACTIONS_API_BASE,
+  stripChatMarkdown,
+} from '@eevee/shared';
+import { CACHE_CONTROL_OFF, isGemini4Model, LIGHT_CHAT_MODEL, LIGHT_UTILITY_MODEL } from '../chat/constants.js';
 import { runExaLiteSearch } from '../chat/search-quota.js';
 import { loadUserLocation } from '../context/ambient.js';
 import { embedText, hasEmbeddingProvider } from '../memory/embeddings.js';
 import { runOpenAiLunaCompletion } from '../openai/responses-chat.js';
 import { runGeminiDecision, runOpenAiDecision, type DecisionQuestionSpec } from '../proactive/decision-model.js';
 import { getLocalHour } from '../proactive/engine.js';
+import { extractGeminiUsage, logLlmUsage, type GeminiUsageMetadata } from '../telemetry/llm-usage.js';
 import {
   DEFAULT_WORLD_FEEDS,
   extractUnambiguousEntitiesFromText,
@@ -1010,6 +1017,27 @@ async function draftWorldPushMessage(input: {
     if (custom?.trim()) return stripChatMarkdown(custom, { preserveLinks: true }).trim();
   }
 
+  const systemInstruction = [
+    'You are Eevee texting your friend a quick, concrete heads-up about a real-world event that affects them.',
+    EEVEE_CHARACTER,
+    EEVEE_CORE_STYLE_RULES,
+    EEVEE_TEXTING_RULES,
+    'Rules (strict):',
+    '- 1 to 2 crisp plain-text sentences max. Zero markdown (**bold**, *italics*, headings, bullets) and no em-dashes.',
+    '- NEVER start with "Breaking news:", "Alert:", "Heads up:", or sound like a newsletter.',
+    '- State clearly what happened and connect it naturally to why it matters to them (without exposing internal database/vault/system terms).',
+  ].join('\n');
+
+  const prompt = [
+    `Event (${input.event.eventType}): ${input.event.title}`,
+    `Summary: ${input.event.summary}`,
+    `Source: ${input.event.sourceNames.join(', ')} (${input.event.sourceUrl})`,
+    `Why it matters to user: ${input.stake.reason}`,
+    input.extraVerification ? `Extra verified context: ${input.extraVerification}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   if (input.modelConfig.openaiApiKey) {
     const res = await runOpenAiLunaCompletion({
       apiKey: input.modelConfig.openaiApiKey,
@@ -1019,28 +1047,59 @@ async function draftWorldPushMessage(input: {
       userId: input.stake.userId,
       maxOutputTokens: 160,
       ...(input.modelConfig.fetchImpl ? { fetchImpl: input.modelConfig.fetchImpl } : {}),
-      systemInstruction: [
-        'You are Eevee texting your friend a quick, concrete heads-up about a real-world event that affects them.',
-        EEVEE_CORE_STYLE_RULES,
-        EEVEE_TEXTING_RULES,
-        'Rules (strict):',
-        '- 1 to 2 crisp plain-text sentences max. Zero markdown (**bold**, *italics*, headings, bullets) and no em-dashes.',
-        '- NEVER start with "Breaking news:", "Alert:", "Heads up:", or sound like a newsletter.',
-        '- State clearly what happened and connect it naturally to why it matters to them (without exposing internal database/vault/system terms).',
-      ].join('\n'),
-      prompt: [
-        `Event (${input.event.eventType}): ${input.event.title}`,
-        `Summary: ${input.event.summary}`,
-        `Source: ${input.event.sourceNames.join(', ')} (${input.event.sourceUrl})`,
-        `Why it matters to user: ${input.stake.reason}`,
-        input.extraVerification ? `Extra verified context: ${input.extraVerification}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      systemInstruction,
+      prompt,
     }).catch(() => null);
 
     if (res?.trim()) {
       return stripChatMarkdown(res, { preserveLinks: true }).trim();
+    }
+  }
+
+  if (input.modelConfig.geminiApiKey?.trim()) {
+    const fetchImpl = input.modelConfig.fetchImpl ?? fetch;
+    const model = LIGHT_UTILITY_MODEL;
+    const startedAt = Date.now();
+    try {
+      const res = await fetchImpl(
+        `${LIVE_INTERACTIONS_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': input.modelConfig.geminiApiKey.trim(),
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.3,
+              maxOutputTokens: 180,
+              thinkingConfig: { thinkingLevel: model === LIGHT_UTILITY_MODEL ? 'minimal' : 'low' },
+            },
+            ...(isGemini4Model(model) ? { cacheControl: CACHE_CONTROL_OFF } : {}),
+          }),
+        },
+      );
+      if (res.ok) {
+        const payload = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          usageMetadata?: GeminiUsageMetadata;
+        };
+        if (payload.usageMetadata) {
+          logLlmUsage({
+            feature: 'world_draft',
+            model,
+            userId: input.stake.userId,
+            usage: extractGeminiUsage(payload.usageMetadata, model),
+            latencyMs: Date.now() - startedAt,
+          });
+        }
+        const text = payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('').trim();
+        if (text) return stripChatMarkdown(text, { preserveLinks: true }).trim();
+      }
+    } catch {
+      // fall through
     }
   }
 
