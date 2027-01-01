@@ -4,8 +4,9 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { Menu } from '@base-ui/react/menu';
 import { Select } from '@base-ui/react/select';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { faviconPath } from '@eevee/shared';
+import { getApiOrigin, resolveApiUrl, subscribeApiOrigin } from '../api.js';
 import {
   CheckIcon,
   ChevronGrabberVerticalIcon,
@@ -38,14 +39,12 @@ export function ServiceFavicon({
   className?: string;
   fallback?: ReactNode;
 }) {
-  const [failed, setFailed] = useState(false);
-  const src = faviconPath(url);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const apiOrigin = useSyncExternalStore(subscribeApiOrigin, getApiOrigin, () => '');
+  const path = faviconPath(url);
+  const src = path ? resolveApiUrl(path, apiOrigin) : null;
 
-  useEffect(() => {
-    setFailed(false);
-  }, [url]);
-
-  if (!src || failed) {
+  if (!src || failedSrc === src) {
     return <>{fallback ?? <PlugIcon />}</>;
   }
 
@@ -58,7 +57,7 @@ export function ServiceFavicon({
       aria-hidden="true"
       draggable={false}
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(src)}
       style={{ width: size, height: size }}
       className={`rounded-[5px] object-contain block select-none pointer-events-none shrink-0 ${className}`}
     />
