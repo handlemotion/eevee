@@ -408,6 +408,7 @@ async function fetchActiveChatTurn(
 app.get('/v1/bootstrap', async (c) => {
   const session = await checkSession(c.req.raw, c.env);
   if (!session.ok) return c.json({ error: 'unauthorized', message: 'Sign in required' }, 401);
+  warmAmbientFromRequest(c, session.user.id);
   const rawLimit = Number(c.req.query('limit') ?? 40);
   const msgLimit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 40;
   const rawTaskLimit = Number(c.req.query('taskLimit') ?? 30);
@@ -4387,6 +4388,7 @@ app.get('/v1/chat/ws', async (c) => {
   if (c.req.header('upgrade')?.toLowerCase() !== 'websocket') {
     return c.json({ error: 'upgrade_required' }, 426);
   }
+  warmAmbientFromRequest(c, user.id);
   const deviceId = c.req.query('deviceId') ?? c.req.header('x-eevee-device-id') ?? '';
   const stub = c.env.TEXT_SESSIONS.get(c.env.TEXT_SESSIONS.idFromName(`user:${user.id}`));
   const doUrl = new URL('https://text-session/chat/ws');
