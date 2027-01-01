@@ -120,12 +120,12 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
       worth_notifying: {
         type: 'noul',
         instructions:
-          'Do any of these updates contain a genuinely urgent, time-sensitive, or actionable change worth interrupting the user right now (urgent personal message/email, schedule conflict, weather impacting an upcoming plan, expiring deadline/bill/cancel window, flight/delivery/CI/security alert, or update tied to active user memory)?',
+          'Do any of these updates contain a genuinely urgent, time-sensitive, or actionable change worth interrupting the user right now (urgent personal message/email, schedule conflict, weather impacting an upcoming plan, expiring deadline/bill/cancel window, flight/delivery/CI issue, genuinely suspicious security alert from an unexpected location or unauthorized account change, or update tied to active user memory)?',
         criteria: {
           true_description:
-            'Concrete, actionable, time-sensitive change or urgent message from a real person that has real consequences if missed soon (e.g. failed payment, imminent deadline within days, active disruption, or direct human message).',
+            'Concrete, actionable, time-sensitive change or urgent message from a real person that has real consequences if missed soon (e.g. failed payment, imminent deadline within days, active disruption, direct human message, or a suspicious sign-in from an unexpected city/country or unauthorized password/email/2FA/account change).',
           false_description:
-            'Newsletters, marketing, promotions, routine receipts with no issue, upcoming auto-renewals with no payment failure, automated reminders weeks before a deadline, trial-ending upsells, automated FYI notifications, spam, already-handled items, or normal chatter the user can safely ignore.',
+            'Newsletters, marketing, promotions, routine receipts with no issue, upcoming auto-renewals with no payment failure, automated reminders weeks before a deadline, trial-ending upsells, routine sign-in/new-IP/new-device/OTP notifications matching the user\'s current or home location/metro area or a service they were just discussing in recent chat, automated FYI notifications, spam, already-handled items, or normal chatter the user can safely ignore.',
         },
       },
     };
@@ -138,18 +138,19 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
         instructions: `Is update #${d.index + 1} (${label}) genuinely urgent, time-sensitive, or actionable enough to interrupt the user right now?`,
         criteria: {
           true_description:
-            'Needs attention soon with real consequence: urgent message from a real person, failed payment/charge, imminent deadline within days, schedule conflict, travel/delivery/security/CI issue.',
+            'Needs attention soon with real consequence: urgent message from a real person, failed payment/charge, imminent deadline within days, schedule conflict, travel/delivery/CI issue, or suspicious security alert (unexpected city/country, unauthorized password/email/2FA change, or account compromise).',
           false_description:
-            'Routine vendor notice, upcoming auto-renewal with no failure, reminder weeks away, trial/upgrade nag, newsletter, promo, routine receipt, or spam.',
+            'Routine vendor notice, routine login/new-IP/new-device/verification-code alert matching the user\'s location/metro area or recent chat activity, upcoming auto-renewal with no failure, reminder weeks away, trial/upgrade nag, newsletter, promo, routine receipt, or spam.',
         },
       };
       questions[`delta_${d.index}_urgency`] = {
         type: 'choice',
         instructions: `Urgency of update #${d.index + 1}:`,
         criteria: {
-          critical: 'Imminent loss/risk, <24h cancel window, failed payment, outage, security alert, missed flight/deadline, customs hold.',
+          critical:
+            'Imminent loss/risk, <24h cancel window, failed payment, outage, suspicious security alert (unexpected city/country or unauthorized password/2FA/account change), missed flight/deadline, customs hold.',
           timely: 'Concrete issue requiring action within the next few days or an urgent message from a real person.',
-          fyi: 'Low urgency, routine notice, upcoming auto-renewal with no payment failure, reminder weeks away, trial upsell, promo, or safe to ignore.',
+          fyi: 'Low urgency, routine notice, routine login/new-IP/new-device/OTP alert from the user\'s own city/metro area or for a service just discussed in chat, upcoming auto-renewal with no payment failure, reminder weeks away, trial upsell, promo, or safe to ignore.',
         },
       };
       questions[`delta_${d.index}_category`] = {

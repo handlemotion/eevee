@@ -11,6 +11,7 @@ import {
   runProactiveCheck,
   type ConnectedMcpSource,
 } from '../src/proactive/engine.js';
+import { GeminiProactiveAdapter } from '../src/proactive/model.js';
 import {
   buildTemplateContext,
   extractSourceDeltas,
@@ -1315,4 +1316,119 @@ test('watch web_search is capped and a failed check retries quickly instead of w
   assert.equal(remaining.length, 1);
   const retryDelayMs = remaining[0]!.dueAt - now;
   assert.ok(retryDelayMs > 0 && retryDelayMs <= 3 * 60_000, `expected quick retry <= 3m, got ${retryDelayMs}ms`);
+});
+
+test('proactive gate and verify stages pass timestamped chat + location and suppress expected local login alerts', async () => {
+  const storage = makeInMemoryStorage();
+  const now = Date.parse('2027-01-01T16:45:00Z'); // 10:45 AM America/Mexico_City
+  const grokChatAt = Date.parse('2027-01-01T16:43:00Z'); // 10:43 AM (2m ago)
+
+  let capturedDecisionBody: Record<string, unknown> | null = null;
+  const mockDecisionFetch: typeof fetch = async (_url, init) => {
+    capturedDecisionBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return Response.json({
+      answers: {
+        worth_notifying: { noul: 0.12, confidence: 0.91 },
+        delta_0: { noul: 0.12 },
+        delta_0_urgency: { choice: 'fyi' },
+        delta_0_category: { choice: 'security' },
+      },
+      usageMetadata: { promptTokenCount: 250 },
+    });
+  };
+
+  const gateAdapter = new GeminiProactiveAdapter({ apiKey: 'test-key', fetchImpl: mockDecisionFetch });
+  const gateRes = await gateAdapter.shouldNotify({
+    prompt: 'Approximate user location: Zapopan, Jalisco, MX (20.72, -103.39).',
+    deltas: [{ index: 0, summary: '[Gmail / list] Grok: New login from a new IP (Chrome on Mac, Zapopan)' }],
+  });
+
+  assert.equal(gateRes?.notify, false);
+  const questions = (capturedDecisionBody as { questions?: Record<string, { criteria?: Record<string, string> }> } | null)?.questions;
+  assert.match(questions?.worth_notifying?.criteria?.false_description ?? '', /routine sign-in\/new-IP/i);
+  assert.match(questions?.worth_notifying?.criteria?.true_description ?? '', /unexpected city\/country/i);
+  assert.match(questions?.delta_0?.criteria?.false_description ?? '', /location\/metro area/i);
+  assert.match(questions?.delta_0_urgency?.criteria?.fyi ?? '', /own city\/metro area/i);
+
+  let triageSystem = '';
+  let triagePrompt = '';
+  let verifySystem = '';
+  let verifyPrompt = '';
+  const delivered: string[] = [];
+
+  const adapter: ProactiveModelAdapter = {
+    id: 'mock:proactive',
+    async generateJson<T>(input: { feature: string; systemInstruction: string; prompt: string }): Promise<T | null> {
+      if (input.feature === 'proactive_plan') {
+        return {
+          enabled: true,
+          calls: [{ toolName: 'mcp_gmail_list', args: {}, description: 'Check inbox' }],
+        } as T;
+      }
+      triageSystem = input.systemInstruction;
+      triagePrompt = input.prompt;
+      return {
+        decision: 'notify',
+        candidates: [
+          {
+            fingerprint: 'grok-new-ip-login',
+            urgency: 'critical',
+            category: 'security',
+            title: 'Grok new IP login',
+            summary: 'New login email arrived from Grok.',
+            sourceHints: ['read full email'],
+            dueAt: null,
+          },
+        ],
+      } as T;
+    },
+    async runWithTools(input) {
+      verifySystem = input.systemInstruction;
+      verifyPrompt = input.prompt;
+      return { ok: true, text: '[NO_REPLY]', suppressed: true, toolCallsUsed: 1 };
+    },
+  };
+
+  const sources: ConnectedMcpSource[] = [
+    {
+      id: 'conn-gmail',
+      name: 'Gmail',
+      enabledTools: [tool({ name: 'list', qualifiedName: 'mcp_gmail_list', readOnlyHint: true })],
+      readOnlyTools: [tool({ name: 'list', qualifiedName: 'mcp_gmail_list', readOnlyHint: true })],
+    },
+  ];
+
+  const summary = await runProactiveCheck({
+    adapter,
+    storage,
+    settings: DEFAULT_PROACTIVE_SETTINGS,
+    sources,
+    callMcpTool: async () => ({
+      result: {
+        items: [{ id: 'm-grok', subject: 'Grok: New login from a new IP (Chrome on Mac, Zapopan)' }],
+      },
+    }),
+    memoryContext: '',
+    timeContext: 'Current local time: Friday, Jan 1, 2027, 10:45 AM (America/Mexico_City)',
+    ambientContext: 'Approximate user location: Zapopan, Jalisco, MX (20.72, -103.39).',
+    timeZone: 'America/Mexico_City',
+    recentChatMessages: [
+      {
+        role: 'user',
+        text: 'do any of the grok xai plans include api credits $$ like openai or claude do',
+        createdAt: grokChatAt,
+      },
+    ],
+    onDeliver: async (p) => void delivered.push(p.text),
+    now,
+  });
+
+  assert.equal(summary.sent, 0);
+  assert.equal(delivered.length, 0);
+  assert.match(triageSystem, /routine sign-in\/new-IP\/new-device\/OTP/i);
+  assert.match(triagePrompt, /Approximate user location: Zapopan, Jalisco, MX/);
+  assert.match(triagePrompt, /\[10:43 AM, 2m ago\] user: do any of the grok xai plans/);
+  assert.match(verifySystem, /Never ask "was that you\?"/i);
+  assert.match(verifySystem, /assume it was the user and reply with exactly \[NO_REPLY\]/i);
+  assert.match(verifyPrompt, /\[10:43 AM, 2m ago\] user: do any of the grok xai plans/);
 });
