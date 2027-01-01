@@ -95,7 +95,7 @@ export class TextSession extends DurableObject<Env> {
   private proactiveCheckInFlight = false;
   private chatDrainInFlight = false;
   private proactiveStorage: DurableObjectProactiveStorage | null = null;
-  private warmRoute: { model: string; thinkingLevel: 'low' | 'medium' | 'high'; at: number } | null = null;
+  private warmRoute: { model: string; thinkingLevel: 'minimal' | 'low' | 'medium' | 'high'; at: number } | null = null;
 
   private getProactiveStorage(): DurableObjectProactiveStorage {
     if (!this.proactiveStorage) {
@@ -411,6 +411,7 @@ export class TextSession extends DurableObject<Env> {
         }
 
         const earlyBroadcastIds = new Set<string>();
+        const proactiveStorage = this.getProactiveStorage();
         const outcome = await executeDurableChatTurn({
           env: this.env,
           userId: primary.userId,
@@ -422,6 +423,16 @@ export class TextSession extends DurableObject<Env> {
           ...(primary.serverOrigin ? { serverOrigin: primary.serverOrigin } : {}),
           ...(desktopContext ? { desktopContext } : {}),
           waitUntil: (p) => this.ctx.waitUntil(p),
+          proactiveContext: {
+            watches: proactiveStorage.listActiveWatches(now),
+            recentAlerts: proactiveStorage.listRecentAlerts(now - 24 * 60 * 60_000, 8),
+            ...(this.warmRoute ? { warmRoute: this.warmRoute } : {}),
+          },
+          onWarmRoute: (route) => {
+            if (!this.warmRoute || route.at >= this.warmRoute.at) {
+              this.warmRoute = route;
+            }
+          },
           onTypingChange: (active) => {
             this.broadcastToChatClients({
               type: 'chat.turn',

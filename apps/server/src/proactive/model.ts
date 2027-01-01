@@ -14,6 +14,7 @@ import {
   isGemini4Model,
   LIGHT_CHAT_MODEL,
   LIGHT_UTILITY_MODEL,
+  ROUTINE_TOOLS_CHAT_MODEL,
   STANDARD_CHAT_MODEL,
   standardAgentModel,
 } from '../chat/constants.js';
@@ -67,6 +68,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   private readonly model: string;
   private readonly apiKey: string;
   private readonly openaiApiKey?: string;
+  private readonly anthropicApiKey?: string;
   private readonly exaApiKey?: string;
   private readonly db?: D1Database;
   private readonly userId?: string;
@@ -76,6 +78,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   constructor(opts: {
     apiKey: string;
     openaiApiKey?: string;
+    anthropicApiKey?: string;
     exaApiKey?: string;
     db?: D1Database;
     model?: string;
@@ -90,6 +93,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
     this.id = `google:${this.model}`;
     this.apiKey = opts.apiKey;
     this.openaiApiKey = opts.openaiApiKey?.trim() || undefined;
+    this.anthropicApiKey = opts.anthropicApiKey?.trim() || undefined;
     this.exaApiKey = opts.exaApiKey;
     this.db = opts.db;
     this.userId = opts.userId;
@@ -453,24 +457,38 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
   }> {
     const thinkingLevel: ThinkingLevel = input.effort === 'medium' ? 'medium' : 'low';
     const startedAt = Date.now();
+    const useAnthropic = Boolean(this.anthropicApiKey);
     const useOpenAi = Boolean(this.openaiApiKey);
-    const activeModel = useOpenAi
-      ? input.light
-        ? LIGHT_CHAT_MODEL
-        : STANDARD_CHAT_MODEL
-      : input.light
-        ? LIGHT_UTILITY_MODEL
-        : this.model;
-    const fallbackModel = useOpenAi
-      ? input.light
-        ? LIGHT_UTILITY_MODEL
-        : this.model
-      : input.light
-        ? this.model
-        : LIGHT_UTILITY_MODEL;
+    // Prefer Claude Haiku 5.5 ($0.10/$0.50, $0.01 cached) for routine read-only MCP verification
+    // and watch checks when configured (10x cheaper than Terra $1/$5 and stronger at MCP tool use).
+    const activeModel = useAnthropic
+      ? ROUTINE_TOOLS_CHAT_MODEL
+      : useOpenAi
+        ? input.light
+          ? LIGHT_CHAT_MODEL
+          : STANDARD_CHAT_MODEL
+        : input.light
+          ? LIGHT_UTILITY_MODEL
+          : this.model;
+    const fallbackModel = useAnthropic
+      ? useOpenAi
+        ? input.light
+          ? LIGHT_CHAT_MODEL
+          : STANDARD_CHAT_MODEL
+        : input.light
+          ? LIGHT_UTILITY_MODEL
+          : this.model
+      : useOpenAi
+        ? input.light
+          ? LIGHT_UTILITY_MODEL
+          : this.model
+        : input.light
+          ? this.model
+          : LIGHT_UTILITY_MODEL;
     const result = await runEdgeChatTurn({
       apiKey: this.apiKey,
       ...(this.openaiApiKey ? { openaiApiKey: this.openaiApiKey } : {}),
+      ...(this.anthropicApiKey ? { anthropicApiKey: this.anthropicApiKey } : {}),
       model: activeModel,
       fallbackModel,
       thinkingLevel,
@@ -484,6 +502,7 @@ export class GeminiProactiveAdapter implements ProactiveModelAdapter {
       executeTool: input.executeTool,
       maxRounds: input.maxRounds ?? 4,
       timeoutMs: input.timeoutMs ?? 30_000,
+      ...(this.userId && input.tools.length > 0 ? { promptCacheKey: `user:${this.userId}:proactive` } : {}),
       // Single-round / toolless proactive checks are never reused within cache TTL: opt out of 1.25x writes.
       ...(input.tools.length === 0 ? { cacheControlOff: true } : {}),
       ...(input.answerByMs !== undefined ? { answerByMs: input.answerByMs } : {}),
@@ -641,11 +660,13 @@ export async function resolveProactiveModelAdapter(
   const fetchOpt = opts?.fetchImpl ? { fetchImpl: opts.fetchImpl } : {};
   const geminiKey = env.GEMINI_API_KEY?.trim() || '';
   const openaiApiKey = env.OPENAI_API_KEY?.trim() || undefined;
+  const anthropicApiKey = env.ANTHROPIC_API_KEY?.trim() || undefined;
   const exaApiKey = env.EXA_API_KEY?.trim() || undefined;
   if (geminiKey) {
     return new GeminiProactiveAdapter({
       apiKey: geminiKey,
       ...(openaiApiKey ? { openaiApiKey } : {}),
+      ...(anthropicApiKey ? { anthropicApiKey } : {}),
       ...(exaApiKey ? { exaApiKey } : {}),
       ...(env.DB ? { db: env.DB } : {}),
       model: standardAgentModel(),

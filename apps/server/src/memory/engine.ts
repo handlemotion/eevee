@@ -202,7 +202,19 @@ function isCoveredByProfile(itemText: string, profileLower: string, profileToken
   return overlap / itemTokens.size >= 0.75;
 }
 
-function formatMemoryBullet(item: MemoryItem, nowMs: number): string {
+function formatStableDateCue(atMs: number): string {
+  const d = new Date(atMs);
+  return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : '';
+}
+
+function formatMemoryBullet(item: MemoryItem, nowMs: number, opts?: { stable?: boolean }): string {
+  if (opts?.stable) {
+    // Stable prompt-cache sections use a fixed date instead of relative age ("2h ago" -> "3h ago")
+    // so cached system prefixes are never invalidated every hour.
+    const dateCue =
+      item.kind === 'episode' || item.kind === 'thread' ? formatStableDateCue(item.lastReinforcedAt) : '';
+    return `- [${item.kind}] ${item.text}${dateCue ? ` (${dateCue})` : ''}`;
+  }
   const ageMs = Math.max(0, nowMs - item.lastReinforcedAt);
   const needsAgeCue = (item.kind === 'episode' || item.kind === 'thread') && ageMs >= 2 * 60 * 60 * 1000;
   const ageTag = needsAgeCue ? ` (${formatRelativeAge(item.lastReinforcedAt, nowMs)})` : '';
@@ -741,27 +753,51 @@ export class MemoryEngine {
         : Promise.resolve(new Map<string, { model: string; vector: number[] }>()),
     ]);
 
-    let preferredModel: string | undefined;
+    let hasOpenAiVec = false;
+    let hasGeminiVec = false;
     if (canEmbed && storedVecs.size > 0) {
-      let hasOpenAiVec = false;
-      let hasGeminiVec = false;
       for (const v of storedVecs.values()) {
         if (v.model === DEFAULT_OPENAI_EMBEDDING_MODEL) hasOpenAiVec = true;
         else if (v.model === DEFAULT_GEMINI_EMBEDDING_MODEL) hasGeminiVec = true;
       }
-      if (!hasOpenAiVec && hasGeminiVec && this.embeddings?.geminiApiKey?.trim()) {
-        preferredModel = DEFAULT_GEMINI_EMBEDDING_MODEL;
-      }
     }
 
-    const queryVec =
-      canEmbed && storedVecs.size > 0
-        ? await embedText(input.text, this.embeddings, {
+    const queryVecByModel = new Map<string, number[]>();
+    if (canEmbed && storedVecs.size > 0) {
+      const hasBothKeys =
+        Boolean(this.embeddings?.openaiApiKey?.trim()) &&
+        Boolean(this.embeddings?.geminiApiKey?.trim()) &&
+        !this.embeddings?.embedFn;
+      if (hasOpenAiVec && hasGeminiVec && hasBothKeys) {
+        // User has mixed legacy Gemini + newer OpenAI vectors: embed both in parallel so older
+        // memories stay semantically recallable until hygiene finishes migrating them.
+        const [openAiQuery, geminiQuery] = await Promise.all([
+          embedText(input.text, this.embeddings, {
             taskType: 'RETRIEVAL_QUERY',
-            ...(preferredModel ? { preferredModel } : {}),
+            preferredModel: DEFAULT_OPENAI_EMBEDDING_MODEL,
             ...(input.semanticTimeoutMs !== undefined ? { timeoutMs: input.semanticTimeoutMs } : {}),
-          })
-        : null;
+          }),
+          embedText(input.text, this.embeddings, {
+            taskType: 'RETRIEVAL_QUERY',
+            preferredModel: DEFAULT_GEMINI_EMBEDDING_MODEL,
+            ...(input.semanticTimeoutMs !== undefined ? { timeoutMs: input.semanticTimeoutMs } : {}),
+          }),
+        ]);
+        if (openAiQuery) queryVecByModel.set(openAiQuery.model, openAiQuery.vector);
+        if (geminiQuery) queryVecByModel.set(geminiQuery.model, geminiQuery.vector);
+      } else {
+        const preferredModel =
+          !hasOpenAiVec && hasGeminiVec && this.embeddings?.geminiApiKey?.trim()
+            ? DEFAULT_GEMINI_EMBEDDING_MODEL
+            : undefined;
+        const single = await embedText(input.text, this.embeddings, {
+          taskType: 'RETRIEVAL_QUERY',
+          ...(preferredModel ? { preferredModel } : {}),
+          ...(input.semanticTimeoutMs !== undefined ? { timeoutMs: input.semanticTimeoutMs } : {}),
+        });
+        if (single) queryVecByModel.set(single.model, single.vector);
+      }
+    }
 
     // Build lexical candidate ranks. SQLite FTS5 bm25() returns negative values where more negative = stronger match.
     const candidateMap = new Map<
@@ -808,7 +844,7 @@ export class MemoryEngine {
       candidateMap.set(item.id, { item, lexRank: i + 1, lexQuality });
     }
 
-    if (queryVec && storedVecs.size > 0) {
+    if (queryVecByModel.size > 0 && storedVecs.size > 0) {
       const activeItems =
         input.preloadedActive !== undefined
           ? input.kind
@@ -816,23 +852,27 @@ export class MemoryEngine {
             : input.preloadedActive
           : await this.listActiveItems({ ...(input.kind ? { kind: input.kind } : {}), limit: 200 });
 
-      const matchThreshold = semanticThresholdForModel(queryVec.model);
-      const semanticScored: Array<{ item: MemoryItem; rawSim: number; calSim: number }> = [];
+      const semanticScored: Array<{ item: MemoryItem; rawSim: number; calSim: number; matchThreshold: number }> = [];
       for (const item of activeItems) {
         const stored = storedVecs.get(item.id);
-        if (!stored || stored.model !== queryVec.model) continue;
-        const rawSim = cosineSimilarity(queryVec.vector, stored.vector);
+        if (!stored) continue;
+        const qVec = queryVecByModel.get(stored.model);
+        if (!qVec) continue;
+        const matchThreshold = semanticThresholdForModel(stored.model);
+        const rawSim = cosineSimilarity(qVec, stored.vector);
         if (rawSim >= matchThreshold || candidateMap.has(item.id)) {
           semanticScored.push({
             item,
             rawSim: Math.max(0, rawSim),
-            calSim: calibrateSemanticScore(rawSim, queryVec.model),
+            calSim: calibrateSemanticScore(rawSim, stored.model),
+            matchThreshold,
           });
         }
       }
-      semanticScored.sort((a, b) => b.rawSim - a.rawSim);
+      // Rank by calibrated score so Gemini and OpenAI vectors share a comparable [0, 1] scale.
+      semanticScored.sort((a, b) => b.calSim - a.calSim || b.rawSim - a.rawSim);
       for (let i = 0; i < semanticScored.length; i += 1) {
-        const { item, rawSim, calSim } = semanticScored[i]!;
+        const { item, rawSim, calSim, matchThreshold } = semanticScored[i]!;
         const existing = candidateMap.get(item.id);
         if (existing) {
           if (rawSim >= matchThreshold) {
@@ -1193,10 +1233,14 @@ export class MemoryEngine {
       stableSections.push(`People you know:\n${peopleSplit.stableLines.join('\n')}`);
     }
     if (openLoops.length > 0) {
-      stableSections.push(`Open loops:\n${openLoops.map(({ item }) => formatMemoryBullet(item, now)).join('\n')}`);
+      stableSections.push(
+        `Open loops:\n${openLoops.map(({ item }) => formatMemoryBullet(item, now, { stable: true })).join('\n')}`,
+      );
     }
     if (ranked.length > 0) {
-      stableSections.push(`Recent notes:\n${ranked.map(({ item }) => formatMemoryBullet(item, now)).join('\n')}`);
+      stableSections.push(
+        `Recent notes:\n${ranked.map(({ item }) => formatMemoryBullet(item, now, { stable: true })).join('\n')}`,
+      );
     }
 
     const dynamicSections: string[] = [];
@@ -1529,11 +1573,12 @@ export class MemoryEngine {
    * 3. Archives heavily decayed, unreinforced auto-captured one-off episodes.
    * 4. Prunes orphaned embedding rows for archived/superseded items.
    */
-  async runHygienePass(): Promise<{ expired: number; deduped: number; pruned: number }> {
+  async runHygienePass(): Promise<{ expired: number; deduped: number; pruned: number; migratedEmbeddings?: number }> {
     const now = this.now();
     let expired = 0;
     let deduped = 0;
     let pruned = 0;
+    let migratedEmbeddings = 0;
 
     // 1. Archive all expired TTL items in one SQL update instead of N round-trips.
     const expRes = await this.db
@@ -1649,12 +1694,16 @@ export class MemoryEngine {
     }
 
     // 3. Prune heavily decayed, unreinforced auto-captured one-off episodes.
+    const prunedIds = new Set<string>();
     for (const item of surviving) {
       if (item.kind !== 'episode') continue;
       if (item.source === 'explicit' || item.mentionCount > 1) continue;
       if (computeDecayScore(item, now) < 0.08) {
         const changed = await this.archiveItem(item.id);
-        if (changed) pruned += 1;
+        if (changed) {
+          pruned += 1;
+          prunedIds.add(item.id);
+        }
       }
     }
 
@@ -1663,6 +1712,41 @@ export class MemoryEngine {
       await pruneOrphanedMemoryEmbeddings(this.db, this.userId).catch(() => 0);
     }
 
-    return { expired, deduped, pruned };
+    // 5. Lazily migrate legacy embedding vectors (e.g. gemini-embedding-001 -> text-embedding-3-small)
+    // in bounded batches so mixed-model users converge to one embedding space automatically.
+    if (hasEmbeddingProvider(this.embeddings) && !this.embeddings?.embedFn) {
+      const targetModel = this.embeddings?.openaiApiKey?.trim()
+        ? DEFAULT_OPENAI_EMBEDDING_MODEL
+        : DEFAULT_GEMINI_EMBEDDING_MODEL;
+      const toMigrate = surviving
+        .filter((item) => {
+          if (prunedIds.has(item.id)) return false;
+          const emb = embeddings.get(item.id);
+          return Boolean(emb && emb.model !== targetModel);
+        })
+        .slice(0, 15);
+      for (let i = 0; i < toMigrate.length; i += 5) {
+        const chunk = toMigrate.slice(i, i + 5);
+        const results = await Promise.all(
+          chunk.map(async (item) => {
+            const embedded = await embedText(item.text, this.embeddings, {
+              taskType: 'RETRIEVAL_DOCUMENT',
+              preferredModel: targetModel,
+              timeoutMs: 1_500,
+            });
+            if (!embedded || embedded.model !== targetModel) return false;
+            await upsertMemoryEmbedding(this.db, this.userId, item.id, embedded.model, embedded.vector, now).catch(
+              () => {},
+            );
+            return true;
+          }),
+        );
+        for (const ok of results) {
+          if (ok) migratedEmbeddings += 1;
+        }
+      }
+    }
+
+    return { expired, deduped, pruned, ...(migratedEmbeddings > 0 ? { migratedEmbeddings } : {}) };
   }
 }

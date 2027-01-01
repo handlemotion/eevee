@@ -173,6 +173,14 @@ export interface UnifiedChatInput {
   /** Optional callback when the agent pauses typing to run background tools (false) or composes the final reply (true). */
   onTypingChange?: (typing: boolean) => void;
   waitUntil?: (promise: Promise<unknown>) => void;
+  /** Optional pre-loaded proactive/warm-route state from `TextSession` DO to avoid re-entrant self-RPC timeouts. */
+  proactiveContext?: {
+    watches?: ProactiveWatchRecord[];
+    recentAlerts?: ProactiveAlertRecord[];
+    warmRoute?: WarmRoute;
+  };
+  /** Optional direct callback to update `TextSession`'s warm route without a self-RPC. */
+  onWarmRoute?: (route: WarmRoute) => void;
   /** Override whether canonical Decision 2 turn routing runs (defaults to true in production). */
   enableDecisionRouting?: boolean;
   fetchImpl?: typeof fetch;
@@ -346,6 +354,66 @@ export function formatChatToolTimeout(name: string, timeoutMs: number): Record<s
   };
 }
 
+const GENERIC_TRAVEL_DEST_RE =
+  /^(?:there|here|home|work|office|my\s+(?:house|home|place|office|work)|all[aá]|ah[ií]|aqu[ií]|casa|mi\s+casa|la\s+oficina|el\s+trabajo|trabajo)$/i;
+
+/**
+ * Conservatively extracts `{ destination, origin?, mode }` from a standalone travel-time question
+ * so `quick_lookup_kind === 'travel_time'` can be prefetched in 1 round without false positives.
+ */
+export function parseTravelTimePrefetchQuery(
+  rawQuery: string,
+): { destination: string; origin?: string; mode: 'driving' | 'walking' | 'transit' | 'bicycling' } | null {
+  const cleaned = rawQuery.trim().replace(/[?!.]+$/g, '').trim();
+  if (!cleaned || cleaned.length > 140) return null;
+
+  const mode: 'driving' | 'walking' | 'transit' | 'bicycling' =
+    /\b(walk(?:ing)?|on\s+foot|caminando|a\s+pie)\b/i.test(cleaned)
+      ? 'walking'
+      : /\b(transit|subway|metro|train|bus|public\s+transport|transporte(?:\s+p[uú]blico)?|cam[ií][oó]n)\b/i.test(cleaned)
+        ? 'transit'
+        : /\b(bik(?:e|ing)|bicycl(?:e|ing)|cycling|bici(?:cleta)?)\b/i.test(cleaned)
+          ? 'bicycling'
+          : 'driving';
+
+  const stripTrailingModifiers = (value: string): string =>
+    value
+      .replace(
+        /\b(?:right\s+now|now|currently|today|at\s+this\s+time|with\s+(?:live\s+)?traffic|by\s+(?:car|driving|walking|foot|transit|bus|train|metro|bike|bicycle)|driving|walking|ahora|ahorita|en\s+este\s+momento|con\s+tr[aá]fico|en\s+(?:coche|carro|auto|bici|metro|transporte)|caminando|a\s+pie)\b.*$/i,
+        '',
+      )
+      .replace(/^[\s,:-]+|[\s,:-]+$/g, '')
+      .trim();
+
+  const fromToMatch =
+    /\b(?:from|desde|de)\s+([^,?.!]{2,60}?)\s+(?:to|a|hacia|hasta)\s+([^?.!]{2,80})$/i.exec(cleaned);
+  if (fromToMatch?.[1] && fromToMatch?.[2]) {
+    const origin = stripTrailingModifiers(fromToMatch[1]);
+    const destination = stripTrailingModifiers(fromToMatch[2]);
+    if (
+      origin.length >= 2 &&
+      destination.length >= 2 &&
+      !GENERIC_TRAVEL_DEST_RE.test(origin) &&
+      !GENERIC_TRAVEL_DEST_RE.test(destination)
+    ) {
+      return { destination, origin, mode };
+    }
+  }
+
+  const destMatch =
+    /\b(?:how\s+long\s+(?:does\s+it\s+take\s+|is\s+it\s+)?(?:to\s+)?(?:get\s+to|drive\s+to|walk\s+to|bike\s+to|reach|get|to)|get\s+to|drive\s+to|walk\s+to|bike\s+to|commute\s+to|eta\s+(?:to|for)|traffic\s+(?:to|toward|towards)|directions\s+to|how\s+far\s+is|para\s+llegar\s+(?:a|al)|llegar\s+(?:a|al)|tr[aá]fico\s+(?:a|al|hacia|para)|tiempo\s+(?:a|al|hasta|hacia)|(?:to|hacia|hasta|al))\s+([^?.!]{2,80})$/i.exec(
+      cleaned,
+    );
+  if (destMatch?.[1]) {
+    const destination = stripTrailingModifiers(destMatch[1]).replace(/^(?:get\s+to|get|to)\s+/i, '').trim();
+    if (destination.length >= 2 && !GENERIC_TRAVEL_DEST_RE.test(destination)) {
+      return { destination, mode };
+    }
+  }
+
+  return null;
+}
+
 export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<UnifiedChatResult> {
   const { env, userId, apiKey } = input;
   const openaiApiKey = env.OPENAI_API_KEY?.trim();
@@ -383,39 +451,45 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
     onlineDesktopOnly: false,
   });
-  const proactiveCtxPromise = env.TEXT_SESSIONS
-    ? Promise.race([
-        env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`))
-          .fetch('https://text-session/proactive/context')
-          .then((res) =>
-            res.ok
-              ? (res.json() as Promise<{
+  const proactiveCtxPromise: Promise<{
+    watches?: ProactiveWatchRecord[];
+    recentAlerts?: ProactiveAlertRecord[];
+    warmRoute?: WarmRoute;
+  }> = input.proactiveContext
+    ? Promise.resolve(input.proactiveContext)
+    : env.TEXT_SESSIONS
+      ? Promise.race([
+          env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`))
+            .fetch('https://text-session/proactive/context')
+            .then((res) =>
+              res.ok
+                ? (res.json() as Promise<{
+                    watches?: ProactiveWatchRecord[];
+                    recentAlerts?: ProactiveAlertRecord[];
+                    warmRoute?: WarmRoute;
+                  }>)
+                : ({ watches: [], recentAlerts: [] } as {
+                    watches?: ProactiveWatchRecord[];
+                    recentAlerts?: ProactiveAlertRecord[];
+                    warmRoute?: WarmRoute;
+                  }),
+            )
+            .catch(
+              () =>
+                ({ watches: [], recentAlerts: [] }) as {
                   watches?: ProactiveWatchRecord[];
                   recentAlerts?: ProactiveAlertRecord[];
                   warmRoute?: WarmRoute;
-                }>)
-              : ({ watches: [], recentAlerts: [] } as {
-                  watches?: ProactiveWatchRecord[];
-                  recentAlerts?: ProactiveAlertRecord[];
-                  warmRoute?: WarmRoute;
-                }),
-          )
-          .catch(
-            () =>
-              ({ watches: [], recentAlerts: [] }) as {
-                watches?: ProactiveWatchRecord[];
-                recentAlerts?: ProactiveAlertRecord[];
-                warmRoute?: WarmRoute;
-              },
+                },
+            ),
+          new Promise<{ watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[]; warmRoute?: WarmRoute }>(
+            (resolve) => setTimeout(() => resolve({ watches: [], recentAlerts: [] }), 250),
           ),
-        new Promise<{ watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[]; warmRoute?: WarmRoute }>(
-          (resolve) => setTimeout(() => resolve({ watches: [], recentAlerts: [] }), 250),
-        ),
-      ])
-    : Promise.resolve({
-        watches: [] as ProactiveWatchRecord[],
-        recentAlerts: [] as ProactiveAlertRecord[],
-      } as { watches: ProactiveWatchRecord[]; recentAlerts: ProactiveAlertRecord[]; warmRoute?: WarmRoute });
+        ])
+      : Promise.resolve({
+          watches: [] as ProactiveWatchRecord[],
+          recentAlerts: [] as ProactiveAlertRecord[],
+        });
 
   const routeDecision = (input.enableDecisionRouting ?? input.fetchImpl === undefined)
     ? await routeChatTurnWithDecision({
@@ -666,9 +740,9 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     return `Recent message IDs you can reference with reply_to_message (your choice, and usually no: ONLY when several topics are open and the user could not tell which message you mean):\n${lines.join('\n')}`;
   })();
 
-  // Keep systemInstruction strictly static + semi-static so Gemini's implicit prefix cache
-  // (tools -> systemInstruction -> contents[0..N-2]) stays warm across turns and tool rounds.
-  const systemInstruction = assemblePromptSections({
+  // Keep static rules separate from per-user semi-static context so OpenAI (12h vs 30m) and
+  // Anthropic (1h vs 5m) keep the global static prefix warm even when memory/MCP/vault updates.
+  const staticSystemInstruction = assemblePromptSections({
     staticSections: [
       resolveUnifiedChatSystemInstruction(input.systemInstruction),
       PROACTIVE_FOLLOW_THROUGH_GUIDANCE,
@@ -676,6 +750,9 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       memorySeed.enabled ? SOFT_MEMORY_GUIDANCE_INSTRUCTION : '',
       planAwarenessContext ? EEVEE_PLAN_AWARENESS_GUIDANCE : '',
     ],
+  });
+  const semiStaticSystemInstruction = assemblePromptSections({
+    staticSections: [],
     semiStaticSections: [
       mcpToolset.contextHint,
       `Built-in MCP integrations you can request inline with request_mcp_connection (or configure any custom https:// remote MCP server for the user and send the auth prompt): ${RECOMMENDED_MCPS.map((p) => p.id).join(', ')}. Use request_mcp_connection whenever the user needs an unconnected service or needs to re-authenticate an MCP server instead of telling them to go to Settings.`,
@@ -692,6 +769,10 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         : '',
       memorySeed.enabled && memorySeed.stableContext.trim() ? memorySeed.stableContext.trim() : '',
     ],
+  });
+  const systemInstruction = assemblePromptSections({
+    staticSections: [staticSystemInstruction],
+    semiStaticSections: [semiStaticSystemInstruction],
   });
 
   // Slim, globally identical prompt for light turns so every user shares one warm OpenAI cache
@@ -713,7 +794,10 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
   const canSpeculativelyPrefetch =
     !input.chatgptAccessToken &&
     routeDecision.source === 'decision_model' &&
-    (prefetchKind === 'web_fact' || prefetchKind === 'web_live' || prefetchKind === 'places') &&
+    (prefetchKind === 'web_fact' ||
+      prefetchKind === 'web_live' ||
+      prefetchKind === 'places' ||
+      prefetchKind === 'travel_time') &&
     !(prefetchKind === 'web_live' && routeDecision.fastLane?.needsWeather && turnContext.weather) &&
     trailingUserCount === 1 &&
     latestUserQuery.length >= 3 &&
@@ -723,7 +807,31 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
 
   if (canSpeculativelyPrefetch) {
     try {
-      if (prefetchKind === 'places') {
+      if (prefetchKind === 'travel_time') {
+        const parsedTravel = parseTravelTimePrefetchQuery(latestUserQuery);
+        if (parsedTravel && (parsedTravel.origin || location)) {
+          const travelRes = await executePlacesTool(
+            env,
+            userId,
+            'get_travel_time',
+            {
+              destination: parsedTravel.destination,
+              ...(parsedTravel.origin ? { origin: parsedTravel.origin } : {}),
+              mode: parsedTravel.mode,
+              liveTraffic: parsedTravel.mode === 'driving',
+            },
+            {
+              location,
+              ...(apiKey ? { geminiApiKey: apiKey } : {}),
+              model: LIGHT_UTILITY_MODEL,
+              ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+            },
+          );
+          if (travelRes.ok === true) {
+            prefetchedLookupContext = `Prefetched live travel time result for "${latestUserQuery}" (answer directly from this in one step without calling get_travel_time again unless the user asks for another route/mode; attach the Google Maps link via attach_links):\n${JSON.stringify(travelRes).slice(0, 2_400)}`;
+          }
+        }
+      } else if (prefetchKind === 'places') {
         const wantOpenNow = /\b(open|abiert[oa]s?|right now|ahora|ahorita)\b/i.test(latestUserQuery);
         const placesRes = await executePlacesTool(
           env,
@@ -1993,7 +2101,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         Parameters<typeof runEdgeChatTurn>[0],
         'onTextDelta' | 'onTypingChange' | 'canRunTool' | 'maxRounds' | 'timeoutMs' | 'answerByMs' | 'promptCacheKey' | 'promptCacheTtl' | 'cacheControlOff'
       > &
-        Partial<Pick<Parameters<typeof runEdgeChatTurn>[0], 'systemInstruction' | 'functionDeclarations'>>,
+        Partial<Pick<Parameters<typeof runEdgeChatTurn>[0], 'systemInstruction' | 'semiStaticSystemInstruction' | 'functionDeclarations'>>,
       runTool = executeTool,
     ) =>
       runEdgeChatTurn({
@@ -2012,7 +2120,8 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
               : model === DEFAULT_EDGE_CHAT_MODEL
                 ? FALLBACK_EDGE_CHAT_MODEL
                 : DEFAULT_EDGE_CHAT_MODEL,
-        systemInstruction,
+        systemInstruction: staticSystemInstruction,
+        ...(semiStaticSystemInstruction ? { semiStaticSystemInstruction } : {}),
         contents: turnContents,
         functionDeclarations: declarations,
         promptCacheKey: `user:${userId}:chat`,
@@ -2061,6 +2170,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
         lightContents,
         {
           systemInstruction: lightSystemInstruction,
+          semiStaticSystemInstruction: undefined,
           functionDeclarations: lightDecls,
           canRunTool: (name) => LIGHT_TURN_TOOLS.has(name),
           promptCacheKey: lightCacheKey,
@@ -2143,7 +2253,9 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       if (result.ok) {
         const now = Date.now();
         rememberWarmRoute(userId, result.modelUsed, thinkingLevel, now);
-        if (env.TEXT_SESSIONS && input.waitUntil) {
+        if (input.onWarmRoute) {
+          input.onWarmRoute({ model: result.modelUsed, thinkingLevel, at: now });
+        } else if (env.TEXT_SESSIONS && input.waitUntil) {
           input.waitUntil(
             env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`))
               .fetch('https://text-session/chat/warm-route', {
