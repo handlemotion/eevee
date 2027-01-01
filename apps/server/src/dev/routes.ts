@@ -232,6 +232,11 @@ devRoutes.post('/email/simulate', async (c) => {
     raw,
     envelopeFrom: from,
     envelopeTo: to,
+    modelConfig: {
+      ...(c.env.OPENAI_API_KEY?.trim() ? { openaiApiKey: c.env.OPENAI_API_KEY.trim() } : {}),
+      ...(c.env.GEMINI_API_KEY?.trim() ? { geminiApiKey: c.env.GEMINI_API_KEY.trim() } : {}),
+      ...(c.env.EXA_API_KEY?.trim() ? { exaApiKey: c.env.EXA_API_KEY.trim() } : {}),
+    },
     deliverWorldPush: deliverToDo,
     deliverUserEmailAlert: deliverToDo,
     createUserWatch: async (uid, watch) => {

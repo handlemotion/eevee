@@ -196,7 +196,7 @@ test('handleInboundEmail routes self-forwarded emails, drops external spam, dedu
     const userDeliveries: Array<{ userId: string; text: string }> = [];
     const worldDeliveries: Array<{ userId: string; text: string }> = [];
 
-    // 1. Self-forwarded flight email to rodrigo@eevee.work
+    // 1. Self-forwarded flight email with conscious Eevee reply
     const selfRaw = [
       'From: Rodrigo <rodrigo@handlemotion.com>',
       'To: rodrigo@eevee.work',
@@ -213,6 +213,10 @@ test('handleInboundEmail routes self-forwarded emails, drops external spam, dedu
       raw: selfRaw,
       envelopeFrom: 'rodrigo@handlemotion.com',
       envelopeTo: 'rodrigo@eevee.work',
+      analyzeInboundEmail: async () => ({
+        shouldMessage: true,
+        replyText: 'saved UA 849 out of SFO at 8:05 am, i will keep an eye on it',
+      }),
       deliverWorldPush: async (p) => {
         worldDeliveries.push({ userId: p.userId, text: p.text });
         return { ok: true, alertId: 'w-1' };
@@ -226,6 +230,7 @@ test('handleInboundEmail routes self-forwarded emails, drops external spam, dedu
     assert.equal(res1.ok, true);
     assert.equal(res1.action, 'delivered');
     assert.equal(userDeliveries.length, 1);
+    assert.doesNotMatch(userDeliveries[0]!.text, /got "Fwd:|emailed your Eevee address/i);
 
     // 2. Duplicate Message-ID is ignored
     const dup = await handleInboundEmail({
@@ -411,16 +416,22 @@ test('parses PDF attachments + .ics invites, persists to chat_attachments, auto-
     const watches: InboundAutoWatchSpec[] = [];
     let deliveredFilesCount = 0;
     let deliveredFileUrl = '';
+    let deliveredText = '';
 
     const res = await handleInboundEmail({
       db,
       raw,
       envelopeFrom: 'rodrigo@handlemotion.com',
       envelopeTo: 'rodrigo@eevee.work',
+      analyzeInboundEmail: async () => ({
+        shouldMessage: true,
+        replyText: 'kept your austin boarding pass here and set a reminder for UA 849 next sunday',
+      }),
       deliverWorldPush: async () => ({ ok: true }),
       deliverUserEmailAlert: async (payload) => {
         deliveredFilesCount = payload.files?.length ?? 0;
         deliveredFileUrl = payload.files?.[0]?.url ?? '';
+        deliveredText = payload.text;
         return { ok: true, alertId: 'em-alert-1' };
       },
       createUserWatch: async (_uid, watch) => {
@@ -435,6 +446,7 @@ test('parses PDF attachments + .ics invites, persists to chat_attachments, auto-
     assert.equal(res.attachmentsSaved, 1); // PDF saved, 7-byte pixel skipped!
     assert.equal(deliveredFilesCount, 1);
     assert.match(deliveredFileUrl, /^\/v1\/chat\/attachments\/.*\/raw$/);
+    assert.doesNotMatch(deliveredText, /got "Fwd:|emailed your Eevee address/i);
     assert.equal(res.watchCreated, true);
     assert.equal(watches.length, 1);
     assert.match(watches[0]!.title, /Flight UA 849 to Austin/);
@@ -442,6 +454,160 @@ test('parses PDF attachments + .ics invites, persists to chat_attachments, auto-
 
     const stakes = await listUserWorldStakes(db, 'u_rodrigo', { nowMs: now });
     assert.ok(stakes.some((s) => s.entityType === 'place' && s.canonicalKey === 'austin' && s.tier === 1));
+  } finally {
+    db.close();
+  }
+});
+
+test('never posts dummy webhook fallbacks: files quietly when no model key or shouldMessage=false, and uses Gemini fallback with recent chat context', async () => {
+  const db = createTestD1();
+  try {
+    const now = Date.parse('2027-01-01T19:00:00Z');
+    db.sqlite.prepare('insert into "user" ("id", "name", "email", "createdAt", "updatedAt") values (?, ?, ?, ?, ?)').run(
+      'u_rodrigo',
+      'Rodrigo',
+      'rodrigo@handlemotion.com',
+      '2026-01-01T00:00:00Z',
+      '2026-01-01T00:00:00Z',
+    );
+    await ensureUserEmailHandle(db, { id: 'u_rodrigo', email: 'rodrigo@handlemotion.com', name: 'Rodrigo' }, now);
+    db.sqlite
+      .prepare('insert into chat_messages (id, user_id, role, text, created_at) values (?, ?, ?, ?, ?)')
+      .run('m1', 'u_rodrigo', 'user', 'oye voy a Austin el domingo', now - 60_000);
+
+    const delivered: Array<{ text: string }> = [];
+
+    // 1. No model key configured -> files quietly (zero dummy "got ..." spam!), still saves email + trip stake
+    const noKeyRaw = [
+      'From: Rodrigo <rodrigo@handlemotion.com>',
+      'To: rodrigo@eevee.work',
+      'Subject: Fwd: Flying to Tokyo receipt',
+      'Message-ID: <nokey-1@handlemotion.com>',
+      'Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass',
+      'Content-Type: text/plain; charset=UTF-8',
+      '',
+      'Receipt for flying to Tokyo next month.',
+    ].join('\r\n');
+
+    const quietRes = await handleInboundEmail({
+      db,
+      raw: noKeyRaw,
+      envelopeFrom: 'rodrigo@handlemotion.com',
+      envelopeTo: 'rodrigo@eevee.work',
+      deliverWorldPush: async () => ({ ok: true }),
+      deliverUserEmailAlert: async (p) => {
+        delivered.push({ text: p.text });
+        return { ok: true, alertId: 'should-not-happen' };
+      },
+      nowMs: now,
+    });
+    assert.equal(quietRes.ok, true);
+    assert.equal(quietRes.action, 'filed_quietly');
+    assert.equal(quietRes.text, null);
+    assert.equal(delivered.length, 0);
+    assert.ok((quietRes.stakesUpserted ?? 0) >= 1);
+
+    const recentAfterQuiet = await listRecentInboundEmails(db, 'u_rodrigo');
+    assert.equal(recentAfterQuiet.length, 1);
+    assert.match(formatRecentInboundEmailsContext(recentAfterQuiet), /filed quietly/);
+
+    // 2. Gemini fallback receives recent chat context and can consciously choose silence (shouldMessage: false)
+    let capturedPrompt = '';
+    const geminiQuietFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedPrompt = String(init?.body ?? '');
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ shouldMessage: false, replyText: null, watch: null, worldStakes: [] }) }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const silentReceiptRaw = [
+      'From: Rodrigo <rodrigo@handlemotion.com>',
+      'To: rodrigo@eevee.work',
+      'Subject: Fwd: Coffee receipt $5.50',
+      'Message-ID: <coffee-1@handlemotion.com>',
+      'Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass',
+      'Content-Type: text/plain; charset=UTF-8',
+      '',
+      'Thanks for your order at Blue Bottle.',
+    ].join('\r\n');
+
+    const silentRes = await handleInboundEmail({
+      db,
+      raw: silentReceiptRaw,
+      envelopeFrom: 'rodrigo@handlemotion.com',
+      envelopeTo: 'rodrigo@eevee.work',
+      modelConfig: { geminiApiKey: 'test-gemini-key', fetchImpl: geminiQuietFetch },
+      deliverWorldPush: async () => ({ ok: true }),
+      deliverUserEmailAlert: async (p) => {
+        delivered.push({ text: p.text });
+        return { ok: true, alertId: 'nope' };
+      },
+      nowMs: now + 1_000,
+    });
+    assert.equal(silentRes.action, 'filed_quietly');
+    assert.equal(delivered.length, 0);
+    assert.match(capturedPrompt, /oye voy a Austin el domingo/);
+
+    // 3. Gemini fallback chooses shouldMessage: true -> delivers natural Eevee reply
+    const geminiSpeakFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      shouldMessage: true,
+                      replyText: 'te guardé el pase de abordar a austin, te aviso si cambia la puerta',
+                      watch: null,
+                      worldStakes: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as typeof fetch;
+
+    const speakRaw = [
+      'From: Rodrigo <rodrigo@handlemotion.com>',
+      'To: rodrigo@eevee.work',
+      'Subject: Fwd: Boarding pass',
+      'Message-ID: <speak-1@handlemotion.com>',
+      'Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass',
+      'Content-Type: text/plain; charset=UTF-8',
+      '',
+      'United UA 849 to Austin, seat 12A.',
+    ].join('\r\n');
+
+    const speakRes = await handleInboundEmail({
+      db,
+      raw: speakRaw,
+      envelopeFrom: 'rodrigo@handlemotion.com',
+      envelopeTo: 'rodrigo@eevee.work',
+      modelConfig: { geminiApiKey: 'test-gemini-key', fetchImpl: geminiSpeakFetch },
+      deliverWorldPush: async () => ({ ok: true }),
+      deliverUserEmailAlert: async (p) => {
+        delivered.push({ text: p.text });
+        return { ok: true, alertId: 'em-real-1' };
+      },
+      nowMs: now + 2_000,
+    });
+    assert.equal(speakRes.action, 'delivered');
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0]!.text, 'te guardé el pase de abordar a austin, te aviso si cambia la puerta');
   } finally {
     db.close();
   }
