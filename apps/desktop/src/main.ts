@@ -36,11 +36,13 @@ import {
   REMEMBER_SPEAKER_VOICE_TOOL_NAME,
   SPEAKER_EMBEDDING_MODEL_ID,
   formatDesktopContextHint,
+  parseReplyTo,
   summarizeVoiceProfile,
   validateVoiceEmbeddings,
   type DesktopClientAction,
   type DesktopContext,
   type DiscoveredTv,
+  type ReplyTo,
   type SpeakerConversationState,
   type SyncedTvConfig,
   type VoiceProfile,
@@ -1592,6 +1594,7 @@ function registerIpcHandlers(): void {
       shortcutLabel: SHORTCUT_LABEL,
       appVersion: app.getVersion(),
       updateStatus: updater?.getStatus() ?? { phase: 'idle', currentVersion: app.getVersion() },
+      supportsChatReply: true,
     };
   });
 
@@ -2199,6 +2202,7 @@ function registerIpcHandlers(): void {
         thinking: ChatThinkingMode;
         shareScreen?: boolean;
         attachments?: ChatAttachment[];
+        replyTo?: ReplyTo;
         fromComposer?: boolean;
       },
     ) => {
@@ -2226,10 +2230,12 @@ function registerIpcHandlers(): void {
         ]).then(([window, clip]) =>
           buildDesktopContext({ window, clipboard: clip, capabilities: currentDesktopChatCapabilities() }),
         );
+        const replyTo = parseReplyTo(input.replyTo);
         void chatService.sendChatMessage({
           text: input.text,
           thinking: input.thinking ?? 'auto',
           attachments,
+          ...(replyTo ? { replyTo } : {}),
           desktopContext,
         });
       }

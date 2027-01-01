@@ -1,5 +1,6 @@
 import type {
   ConfirmationRequest,
+  ReplyTo,
   SpeakerConversationState,
   VoiceProfileSummary,
 } from '@eevee/shared';
@@ -58,6 +59,7 @@ export interface DesktopBootstrap {
   shortcutLabel: string;
   appVersion: string;
   updateStatus: UpdateStatus;
+  supportsChatReply?: boolean;
 }
 
 export interface SaveApiKeyResult {
@@ -161,6 +163,7 @@ export interface GranolaBridge {
     thinking: ChatThinkingMode;
     shareScreen?: boolean;
     attachments?: ChatAttachment[];
+    replyTo?: ReplyTo;
     fromComposer?: boolean;
   }): Promise<void>;
   cancelChatTask(entryId: string): Promise<void>;

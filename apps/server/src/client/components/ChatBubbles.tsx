@@ -866,8 +866,8 @@ export const TaskBubble = memo(function TaskBubble({
   );
 });
 
-/** Message rows clip their paint (content-visibility), so they widen into the side gutters to fit the hover time. */
-const MESSAGE_ROW_CLASS = 'chat-row md:-mx-24 md:px-24';
+/** Message rows clip their paint (content-visibility), so they widen into the 112px side gutters to fit the hover time and Reply button. */
+const MESSAGE_ROW_CLASS = 'chat-row md:-mx-28 md:px-28';
 
 /** Text bubbles stop short of the far side. Attachments do not: like every card, they get the chat's full width. */
 const MESSAGE_MAX_WIDTH_CLASS = 'max-w-[86%] sm:max-w-[80%]';
@@ -995,8 +995,10 @@ function MessageWithTime({
       <div
         // 4px from the bottom centers the 32px-tall date/time against a 41px single-line bubble
         // while keeping it anchored near the bottom of taller multi-line bubbles.
-        className={`absolute bottom-[4px] hidden items-center gap-1.5 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:opacity-100 md:flex ${
-          side === 'left' ? 'right-full mr-3 flex-row-reverse text-right' : 'left-full ml-3 flex-row text-left'
+        // Use padding (not margin) between the bubble and the actions so moving the pointer
+        // from the bubble to the Reply button never crosses an unhovered gap.
+        className={`pointer-events-none absolute bottom-[4px] hidden items-center gap-1.5 text-[12px] leading-[16px] whitespace-nowrap text-[var(--muted)] tabular-nums opacity-0 transition-opacity duration-150 ease-out select-none group-hover/message:pointer-events-auto group-hover/message:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 md:flex ${
+          side === 'left' ? 'right-full pr-3 flex-row-reverse text-right' : 'left-full pl-3 flex-row text-left'
         }`}
       >
         {onReply ? (
