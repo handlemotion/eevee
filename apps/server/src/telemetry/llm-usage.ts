@@ -30,7 +30,9 @@ export type LlmFeature =
   | 'reflex_places'
   | 'world_extract'
   | 'world_gate'
-  | 'world_draft';
+  | 'world_draft'
+  | 'email_gate'
+  | 'email_summary';
 
 export interface GeminiUsageMetadata {
   promptTokenCount?: number;

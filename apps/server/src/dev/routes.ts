@@ -10,6 +10,8 @@ import {
   upsertUserWorldStake,
 } from '../world/store.js';
 import type { RawWorldFeedItem } from '../world/types.js';
+import { ensureUserEmailHandle, listRecentInboundEmails } from '../email/handles.js';
+import { handleInboundEmail } from '../email/inbound.js';
 import { DEFAULT_DEV_EMAIL, DEV_OTP } from './local-dev.js';
 import { seedDevData } from './seed.js';
 
@@ -147,4 +149,89 @@ devRoutes.post('/world/simulate', async (c) => {
   ]);
 
   return c.json({ ok: true, syncSummary, pulse, stakes, deliveries, passive });
+});
+
+/**
+ * Local-dev-only inbound email simulation endpoint (compiled out of prod via IS_LOCAL_DEV).
+ * Feeds a raw RFC 5322 email through the exact Cloudflare Email Worker handler.
+ */
+devRoutes.post('/email/simulate', async (c) => {
+  const email = (c.req.query('email') || DEFAULT_DEV_EMAIL).trim().toLowerCase();
+  const userRow = await c.env.DB.prepare('select id, email, name from "user" where lower(email) = ? limit 1')
+    .bind(email)
+    .first<{ id: string; email: string; name: string }>();
+  if (!userRow?.id) {
+    return c.json({ error: 'user_not_found', message: 'Sign in via /api/dev/sign-in first.' }, 404);
+  }
+  const emailHandle = await ensureUserEmailHandle(c.env.DB, userRow);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    to?: string;
+    from?: string;
+    subject?: string;
+    text?: string;
+    raw?: string;
+  };
+  const now = Date.now();
+  const to = (body.to?.trim() || emailHandle.address).toLowerCase();
+  const from = (body.from?.trim() || userRow.email).toLowerCase();
+  const subject = body.subject?.trim() || 'Fwd: Flight UA 849 SFO to EWR confirmation';
+  const text =
+    body.text?.trim() ||
+    'United confirmation UA-849201. Departs SFO Thu Nov 12 at 8:05 AM, arrives EWR 4:41 PM. Gate B14.';
+  const raw =
+    body.raw?.trim() ||
+    [
+      `From: ${from}`,
+      `To: ${to}`,
+      `Subject: ${subject}`,
+      `Message-ID: <sim-${now}@eevee.work>`,
+      `Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass`,
+      `Content-Type: text/plain; charset=UTF-8`,
+      '',
+      text,
+    ].join('\r\n');
+
+  const deliverToDo = async (payload: {
+    userId: string;
+    eventId?: string;
+    emailId?: string;
+    clusterKey?: string;
+    category: string;
+    urgency: 'critical' | 'timely' | 'fyi';
+    title: string;
+    text: string;
+    sourceUrl?: string;
+  }) => {
+    const stub = c.env.TEXT_SESSIONS.get(c.env.TEXT_SESSIONS.idFromName(`user:${payload.userId}`));
+    const res = await stub.fetch('https://text-session/proactive/deliver-world', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        userId: payload.userId,
+        eventId: payload.eventId ?? payload.emailId,
+        clusterKey: payload.clusterKey ?? `email:${payload.emailId ?? now}`,
+        category: payload.category,
+        urgency: payload.urgency,
+        title: payload.title,
+        text: payload.text,
+        ...(payload.sourceUrl ? { sourceUrl: payload.sourceUrl } : {}),
+      }),
+    });
+    if (!res.ok) return { ok: false };
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; alertId?: string };
+    return { ok: data.ok !== false, alertId: data.alertId ?? null };
+  };
+
+  const result = await handleInboundEmail({
+    db: c.env.DB,
+    raw,
+    envelopeFrom: from,
+    envelopeTo: to,
+    deliverWorldPush: deliverToDo,
+    deliverUserEmailAlert: deliverToDo,
+    nowMs: now,
+  });
+
+  const inbound = await listRecentInboundEmails(c.env.DB, userRow.id, { limit: 10, includeSpam: true });
+  return c.json({ ok: true, emailHandle, result, inbound });
 });

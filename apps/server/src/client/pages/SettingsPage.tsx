@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { formatUsdPrice, isCloudWorkerDevice, sortDevicesCloudFirst, type BillingSummary, type VoiceProfileSummary } from '@eevee/shared';
+import {
+  EEVEE_EMAIL_DOMAIN,
+  formatUsdPrice,
+  isCloudWorkerDevice,
+  sortDevicesCloudFirst,
+  validateEmailHandle,
+  type BillingSummary,
+  type UserEmailHandleView,
+  type VoiceProfileSummary,
+} from '@eevee/shared';
 import {
   api,
   openOAuthUrl,
@@ -295,6 +304,13 @@ export function SettingsPage({
   const [emailSaving, setEmailSaving] = useState(false);
   const [emailError, setEmailError] = useState('');
 
+  // Eevee inbound email handle (<handle>@eevee.work)
+  const [emailHandle, setEmailHandle] = useState<UserEmailHandleView | null>(null);
+  const [handleDialogOpen, setHandleDialogOpen] = useState(false);
+  const [handleDraft, setHandleDraft] = useState('');
+  const [handleSaving, setHandleSaving] = useState(false);
+  const [handleError, setHandleError] = useState('');
+
   function handleTabChange(next: SettingsTab) {
     setActiveTab(next);
     setVisitedTabs((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
@@ -518,11 +534,13 @@ export function SettingsPage({
       autoWakeConfigured?: boolean;
       voiceProfile?: VoiceProfileSummary | null;
       billing?: BillingSummary | null;
+      emailHandle?: UserEmailHandleView | null;
     }>('/v1/settings/overview')
       .then((res) => {
         if (cancelled) return;
         if (res.settings) setAccountSettings(res.settings);
         setSettingsLoaded(true);
+        if (res.emailHandle) setEmailHandle(res.emailHandle);
         if (res.onePassword) {
           setOnePassword(res.onePassword);
           if (res.onePassword.lastFailure?.reason) {
@@ -947,6 +965,47 @@ export function SettingsPage({
     setProfileEmail(user.email);
     setEmailError('');
     setEmailDialogOpen(true);
+  }
+
+  function openHandleEditor() {
+    setHandleDraft(emailHandle?.handle ?? '');
+    setHandleError('');
+    setHandleDialogOpen(true);
+  }
+
+  function handleCopyEeveeEmail() {
+    const addr = emailHandle?.address;
+    if (!addr) return;
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(addr).catch(() => {});
+    }
+    notify.success('Eevee email copied', { description: addr, id: 'copy-eevee-email', duration: 2500 });
+  }
+
+  async function handleSaveEmailHandle(e: React.FormEvent) {
+    e.preventDefault();
+    const checked = validateEmailHandle(handleDraft);
+    if (!checked.ok) {
+      setHandleError(checked.message);
+      return;
+    }
+    setHandleSaving(true);
+    setHandleError('');
+    try {
+      const { emailHandle: updated } = await api<{ emailHandle: UserEmailHandleView }>('/v1/email/handle', {
+        method: 'PATCH',
+        body: JSON.stringify({ handle: checked.handle }),
+      });
+      setEmailHandle(updated);
+      setHandleDialogOpen(false);
+      notify.success('Eevee email updated', { description: updated.address });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not update handle';
+      setHandleError(msg);
+      notify.error('Could not update handle', { description: msg });
+    } finally {
+      setHandleSaving(false);
+    }
   }
 
   async function handleEmailSave(e: React.FormEvent) {
@@ -1614,6 +1673,27 @@ export function SettingsPage({
               </div>
               <RowDivider />
               <div className="flex items-center justify-between gap-3 h-[52px] px-3">
+                <div className="flex items-center justify-between gap-3 min-w-0 flex-1">
+                  <span className="text-[13.5px] font-normal text-[var(--text)] shrink-0">Eevee email</span>
+                  {emailHandle?.address ? (
+                    <button
+                      type="button"
+                      onClick={handleCopyEeveeEmail}
+                      title="Copy Eevee email address"
+                      className="text-[13px] text-[var(--muted)] hover:text-[var(--text)] truncate bg-transparent border-0 p-0 cursor-pointer transition-colors duration-150"
+                    >
+                      {emailHandle.address}
+                    </button>
+                  ) : (
+                    <span className="text-[13px] text-[var(--muted)] opacity-70 truncate">Not set</span>
+                  )}
+                </div>
+                <Button aria-label="Edit Eevee email handle" onClick={openHandleEditor}>
+                  Edit
+                </Button>
+              </div>
+              <RowDivider />
+              <div className="flex items-center justify-between gap-3 h-[52px] px-3">
                 <span className="text-[13.5px] font-normal text-[var(--text)]">Theme</span>
                 <ThemeSelect value={theme} onChange={handleThemeChange} />
               </div>
@@ -1808,6 +1888,56 @@ export function SettingsPage({
             </Button>
             <Button type="submit" variant="primary" disabled={emailSaving}>
               {emailSaving ? 'Saving…' : 'Save'}
+            </Button>
+          </div>
+        </form>
+      </SettingsDialog>
+
+      {/* Edit Eevee Email Handle Dialog */}
+      <SettingsDialog
+        open={handleDialogOpen}
+        onOpenChange={setHandleDialogOpen}
+        title="Edit Eevee email"
+        description={`Forward emails or CC this address to send them straight to Eevee.`}
+      >
+        <form onSubmit={(e) => void handleSaveEmailHandle(e)} className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--muted)] px-0.5">Handle</span>
+            <div className="flex items-center gap-1.5">
+              <TextInput
+                type="text"
+                value={handleDraft}
+                onChange={(e) => {
+                  setHandleDraft(e.target.value);
+                  setHandleError('');
+                }}
+                placeholder="rodrigo"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                maxLength={32}
+                autoFocus
+                disabled={handleSaving}
+                required
+              />
+              <span className="text-[13px] text-[var(--muted)] shrink-0 select-none">
+                @{EEVEE_EMAIL_DOMAIN}
+              </span>
+            </div>
+          </label>
+
+          {handleError ? (
+            <div role="alert" className="text-[12.5px] text-[var(--err)]">
+              {handleError}
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button disabled={handleSaving} onClick={() => setHandleDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={handleSaving}>
+              {handleSaving ? 'Saving…' : 'Save'}
             </Button>
           </div>
         </form>

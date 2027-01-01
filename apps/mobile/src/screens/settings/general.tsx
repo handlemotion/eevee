@@ -2,9 +2,9 @@ import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import * as WebBrowser from 'expo-web-browser';
 import { useState } from 'react';
-import { formatUsdPrice } from '@eevee/shared';
+import { EEVEE_EMAIL_DOMAIN, formatUsdPrice, validateEmailHandle } from '@eevee/shared';
 import { api, errorMessage } from '@/api/client';
-import type { AccountSettings, SessionUser } from '@/api/types';
+import type { AccountSettings, SessionUser, UserEmailHandleView } from '@/api/types';
 import { Avatar, Button, Page, Row, Section, SelectRow } from '@/components/kit';
 import { useAppearance, type AppearanceChoice } from '@/providers/appearance';
 import { useAccount } from '@/providers/eevee';
@@ -29,7 +29,7 @@ const THINKING: { value: AccountSettings['thinkingLevel']; label: string }[] = [
 export function General() {
   const toast = useToast();
   const { user, setUser } = useAccount();
-  const { overview, refresh, update } = useSettings();
+  const { overview, refresh, update, setPart } = useSettings();
   const { choice, setChoice } = useAppearance();
   const updates = Updates.useUpdates();
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -137,6 +137,25 @@ export function General() {
       onSubmit: (value) => save({ [field]: value }),
     });
 
+  const editHandle = () =>
+    promptForValue({
+      title: 'Eevee email',
+      message: `Choose your handle before @${EEVEE_EMAIL_DOMAIN}. Forward or CC this address to send emails straight to Eevee.`,
+      initial: overview?.emailHandle?.handle ?? '',
+      onSubmit: async (value) => {
+        const checked = validateEmailHandle(value);
+        if (!checked.ok) {
+          throw new Error(checked.message);
+        }
+        const res = await api<{ emailHandle: UserEmailHandleView }>('/v1/email/handle', {
+          method: 'PATCH',
+          body: { handle: checked.handle },
+        });
+        setPart({ emailHandle: res.emailHandle });
+        toast.success('Eevee email updated', res.emailHandle.address);
+      },
+    });
+
   const canManage = !isLegacyGrace && Boolean(billing?.active || billing?.hasCustomer);
 
   return (
@@ -195,6 +214,11 @@ export function General() {
         <Row title="Photo" trailing={<Avatar user={user} size={32} />} onPress={() => void changePhoto()} />
         <Row title="Name" value={user?.name ?? ''} onPress={() => edit('name')} />
         <Row title="Email" value={user?.email ?? ''} onPress={() => edit('email')} />
+        <Row
+          title="Eevee email"
+          value={overview?.emailHandle?.address ?? ''}
+          onPress={editHandle}
+        />
       </Section>
       <Section title="Preferences">
         <SelectRow title="Theme" value={choice} options={THEMES} onChange={setChoice} />

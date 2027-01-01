@@ -247,6 +247,12 @@ import { opsRoutes } from './ops/secrets.js';
 import { runWorldPulseCycle, type DeliverWorldPushPayload } from './world/engine.js';
 import { syncUserWorldStakes, upsertServiceStakeOnWrite } from './world/stakes.js';
 import { listRecentUserWorldDeliveries, listUserWorldStakes } from './world/store.js';
+import {
+  ensureUserEmailHandle,
+  listRecentInboundEmails,
+  setUserEmailHandle,
+} from './email/handles.js';
+import { handleInboundEmail, type DeliverInboundEmailPushPayload } from './email/inbound.js';
 
 export { ConfirmationStoreObject } from './do/confirmation-object.js';
 export { TaskCoordinator } from './do/task-coordinator.js';
@@ -599,6 +605,7 @@ app.use('/v1/chat/*', requireUser);
 app.use('/v1/proactive/*', requireUser);
 app.use('/v1/proactive', requireUser);
 app.use('/v1/world/status', requireUser);
+app.use('/v1/email/*', requireUser);
 app.use('/v1/mcp/connections/*', requireUser);
 app.use('/v1/mcp/connections', requireUser);
 app.use('/v1/push/*', requireUser);
@@ -1911,6 +1918,7 @@ app.get('/v1/settings/overview', async (c) => {
     devicesPayload,
     voiceProfile,
     billing,
+    emailHandle,
   ] = await Promise.all([
     loadAccountSettings(c.env, user.id).catch(() => normalizeAccountSettings(undefined)),
     getOnePasswordStatus(c.env, user.id).catch(() => ({
@@ -1922,6 +1930,7 @@ app.get('/v1/settings/overview', async (c) => {
     loadUserComputers(c.env, user.id).catch(() => ({ computers: [], autoWakeConfigured: false })),
     loadVoiceProfile(c.env, user.id).catch(() => null),
     getBillingSummary(c.env.DB, user.id).catch(() => null),
+    ensureUserEmailHandle(c.env.DB, user).catch(() => null),
   ]);
 
   return c.json({
@@ -1932,6 +1941,7 @@ app.get('/v1/settings/overview', async (c) => {
     autoWakeConfigured: devicesPayload.autoWakeConfigured,
     voiceProfile: summarizeVoiceProfile(voiceProfile),
     billing,
+    ...(emailHandle ? { emailHandle } : {}),
     hostedProviders: {
       gemini: Boolean(c.env.GEMINI_API_KEY?.trim()),
       openai: Boolean(c.env.OPENAI_API_KEY?.trim()),
@@ -5163,6 +5173,55 @@ app.get('/v1/world/status', async (c) => {
   return c.json({ ok: true, stakes, deliveries });
 });
 
+// --- Per-User Eevee Email Handles (<handle>@eevee.work) & Inbound Email Worker ---
+
+app.get('/v1/email/handle', async (c) => {
+  const user = c.get('user');
+  const emailHandle = await ensureUserEmailHandle(c.env.DB, user);
+  return c.json({ emailHandle });
+});
+
+app.patch('/v1/email/handle', async (c) => {
+  const user = c.get('user');
+  const body = await readBody<{ handle?: unknown }>(c);
+  if (typeof body.handle !== 'string') {
+    return c.json({ error: 'invalid_handle', message: 'Enter a handle.' }, 400);
+  }
+  const res = await setUserEmailHandle(c.env.DB, user.id, body.handle);
+  if (!res.ok) {
+    return c.json({ error: res.code, message: res.message }, res.status);
+  }
+  return c.json({ emailHandle: res.emailHandle });
+});
+
+app.get('/v1/email/inbound', async (c) => {
+  const user = c.get('user');
+  const emails = await listRecentInboundEmails(c.env.DB, user.id, { limit: 20 });
+  return c.json({ emails });
+});
+
+async function deliverInboundEmailToTextSession(
+  env: Env,
+  payload: DeliverInboundEmailPushPayload,
+): Promise<{ ok: boolean; alertId?: string | null }> {
+  const res = await textSessionStub(env, payload.userId).fetch('https://text-session/proactive/deliver-world', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      userId: payload.userId,
+      eventId: payload.emailId,
+      clusterKey: `email:${payload.emailId}`,
+      category: payload.category,
+      urgency: payload.urgency,
+      title: payload.title,
+      text: payload.text,
+    }),
+  });
+  if (!res.ok) return { ok: false };
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; alertId?: string };
+  return { ok: data.ok !== false, alertId: data.alertId ?? null };
+}
+
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -5171,5 +5230,25 @@ export default {
         console.error('world_pulse_scheduled_failed', err instanceof Error ? err.message : String(err));
       }),
     );
+  },
+  async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext): Promise<void> {
+    const raw = await new Response(message.raw).text();
+    const res = await handleInboundEmail({
+      db: env.DB,
+      raw,
+      envelopeFrom: message.from,
+      envelopeTo: message.to,
+      modelConfig: {
+        ...(env.OPENAI_API_KEY?.trim() ? { openaiApiKey: env.OPENAI_API_KEY.trim() } : {}),
+        ...(env.GEMINI_API_KEY?.trim() ? { geminiApiKey: env.GEMINI_API_KEY.trim() } : {}),
+        ...(env.EXA_API_KEY?.trim() ? { exaApiKey: env.EXA_API_KEY.trim() } : {}),
+      },
+      deliverWorldPush: (payload) => deliverWorldPushToTextSession(env, payload),
+      deliverUserEmailAlert: (payload) => deliverInboundEmailToTextSession(env, payload),
+    });
+    if (!res.ok && res.action === 'rejected') {
+      message.setReject(`Unknown recipient: ${message.to}`);
+    }
+    void ctx;
   },
 };
