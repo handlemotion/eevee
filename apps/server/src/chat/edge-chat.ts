@@ -95,6 +95,8 @@ export interface EdgeChatTurnInput {
   thinkingLevel?: ThinkingLevel;
   fallbackModel?: string;
   systemInstruction: string;
+  /** Optional per-user semi-static system block cached at a shorter TTL (30m OpenAI / 5m Anthropic) than global static rules. */
+  semiStaticSystemInstruction?: string;
   contents: GeminiContent[];
   functionDeclarations: GeminiFunctionDeclaration[];
   executeTool: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -568,6 +570,8 @@ async function callGenerateContent(opts: {
   model: string;
   thinkingLevel?: ThinkingLevel;
   systemInstruction: string;
+  /** Optional per-user semi-static system block cached at a shorter TTL (30m OpenAI / 5m Anthropic) than global static rules. */
+  semiStaticSystemInstruction?: string;
   contents: GeminiContent[];
   tools?: Array<Record<string, unknown>>;
   temperature?: number;
@@ -602,9 +606,13 @@ async function callGenerateContent(opts: {
   const effectiveCacheControl =
     opts.cacheControl ?? (opts.cacheControlOff && isGemini4Model(opts.model) ? CACHE_CONTROL_OFF : undefined);
 
+  const combinedSystem = opts.semiStaticSystemInstruction?.trim()
+    ? `${opts.systemInstruction}\n\n${opts.semiStaticSystemInstruction.trim()}`
+    : opts.systemInstruction;
+
   const body: Record<string, unknown> = {
     systemInstruction: {
-      parts: [{ text: opts.systemInstruction }],
+      parts: [{ text: combinedSystem }],
     },
     contents: withoutAnthropicParts(withoutOpenAiParts(opts.contents)),
     ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
@@ -652,6 +660,8 @@ async function callGenerateContentStream(opts: {
   model: string;
   thinkingLevel?: ThinkingLevel;
   systemInstruction: string;
+  /** Optional per-user semi-static system block cached at a shorter TTL (30m OpenAI / 5m Anthropic) than global static rules. */
+  semiStaticSystemInstruction?: string;
   contents: GeminiContent[];
   tools?: Array<Record<string, unknown>>;
   temperature?: number;
@@ -675,9 +685,13 @@ async function callGenerateContentStream(opts: {
     generationConfig.thinkingConfig = { thinkingLevel: opts.thinkingLevel };
   }
 
+  const combinedSystem = opts.semiStaticSystemInstruction?.trim()
+    ? `${opts.systemInstruction}\n\n${opts.semiStaticSystemInstruction.trim()}`
+    : opts.systemInstruction;
+
   const body: Record<string, unknown> = {
     systemInstruction: {
-      parts: [{ text: opts.systemInstruction }],
+      parts: [{ text: combinedSystem }],
     },
     contents: withoutAnthropicParts(withoutOpenAiParts(opts.contents)),
     ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
@@ -930,6 +944,9 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           model: modelName,
           thinkingLevel: thinking,
           systemInstruction: input.systemInstruction,
+          ...(input.semiStaticSystemInstruction
+            ? { semiStaticSystemInstruction: input.semiStaticSystemInstruction }
+            : {}),
           contents: roundContents,
           tools: roundTools,
           ...(input.promptCacheKey ? { promptCacheKey: input.promptCacheKey } : {}),
@@ -946,6 +963,9 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
           model: modelName,
           thinkingLevel: thinking,
           systemInstruction: input.systemInstruction,
+          ...(input.semiStaticSystemInstruction
+            ? { semiStaticSystemInstruction: input.semiStaticSystemInstruction }
+            : {}),
           contents: roundContents,
           tools: roundTools,
           ...(input.promptCacheKey ? { promptCacheKey: input.promptCacheKey } : {}),
@@ -1146,6 +1166,9 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
             model: activeModel,
             thinkingLevel: retryThinking,
             systemInstruction: input.systemInstruction,
+            ...(input.semiStaticSystemInstruction
+              ? { semiStaticSystemInstruction: input.semiStaticSystemInstruction }
+              : {}),
             contents: conversationContents,
             tools: dropToolsForRetry ? undefined : tools,
             signal: controller.signal,
@@ -1173,6 +1196,9 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
             systemInstruction: firstBlock
               ? MINIMAL_CHAT_INSTRUCTION
               : input.systemInstruction,
+            ...(!firstBlock && input.semiStaticSystemInstruction
+              ? { semiStaticSystemInstruction: input.semiStaticSystemInstruction }
+              : {}),
             contents: fallbackContents,
             tools: dropToolsForRetry || firstBlock ? undefined : tools,
             signal: controller.signal,
@@ -1311,6 +1337,9 @@ export async function runEdgeChatTurn(input: EdgeChatTurnInput): Promise<EdgeCha
       model: activeModel,
       thinkingLevel: activeThinkingLevel,
       systemInstruction: input.systemInstruction,
+      ...(input.semiStaticSystemInstruction
+        ? { semiStaticSystemInstruction: input.semiStaticSystemInstruction }
+        : {}),
       contents: [
         ...conversationContents,
         {

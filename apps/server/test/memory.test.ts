@@ -620,7 +620,12 @@ test('MemoryEngine v3: single People header, stable vs dynamic cache split, rele
   // Core profile & Open loops live in cacheable stableContext; query-relevant hits live in dynamicContext.
   assert.match(ramenSeed.stableContext, /Background awareness:/);
   assert.match(ramenSeed.stableContext, /María González \(mom\)/);
-  assert.match(ramenSeed.stableContext, /Waiting on Alex.*\(3d ago\)/);
+  // Open loops in stableContext use a fixed UTC date instead of hourly-changing relative age ("3d ago").
+  assert.match(ramenSeed.stableContext, /Waiting on Alex.*\(\d{4}-\d{2}-\d{2}\)/);
+  // Advancing the clock by 6 hours must leave stableContext byte-for-byte identical (no prompt-cache bust).
+  clock += 6 * 60 * 60 * 1000;
+  const laterSeed = await engine.loadSessionMemorySeed({ queryText: 'where should we get ramen tonight?' });
+  assert.equal(laterSeed.stableContext, ramenSeed.stableContext);
   // Rich Core Profile should suppress unrelated Recent notes dump and deduplicate oat milk via token overlap.
   assert.equal(ramenSeed.stableContext.includes('Recent notes:'), false);
   assert.equal(ramenSeed.stableContext.includes('Kazu Kitchen'), false);

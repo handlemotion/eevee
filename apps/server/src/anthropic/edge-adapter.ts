@@ -67,8 +67,14 @@ export function toAnthropicMessages(
   opts?: { cacheControlOff?: boolean },
 ): Array<{ role: 'user' | 'assistant'; content: Block[] }> {
   const markCache = !opts?.cacheControlOff;
+  const toolResultTurns = contents.flatMap((c, i) =>
+    c.role === 'user' && c.parts.some((p) => Boolean(p.functionResponse)) ? [i] : [],
+  );
+  const lastToolResultTurn = markCache ? toolResultTurns.at(-1) : undefined;
   const typed = contents.flatMap((c, i) => (c.role === 'user' && c.parts.some((p) => typeof p.text === 'string') ? [i] : []));
-  const lastStable = markCache ? typed.at(-2) : undefined;
+  // On multi-round tool loops, move the single message cache breakpoint to the latest `tool_result`
+  // so intermediate tool outputs are cached at 0.1x across rounds 2..N while staying within Anthropic's 4-breakpoint cap.
+  const lastStable = markCache && lastToolResultTurn === undefined ? typed.at(-2) : undefined;
 
   const pendingIdsByName = new Map<string, string[]>();
   const recordCallId = (name: string, id: string) => {
@@ -133,7 +139,10 @@ export function toAnthropicMessages(
 
     if (blocks.length === 0) return;
 
-    if (index === lastStable) {
+    if (index === lastToolResultTurn) {
+      const lastToolResult = [...blocks].reverse().find((b) => b.type === 'tool_result');
+      if (lastToolResult) lastToolResult.cache_control = CACHE_5M;
+    } else if (index === lastStable) {
       const lastText = [...blocks].reverse().find((b) => b.type === 'text');
       if (lastText) lastText.cache_control = CACHE_5M;
     }
@@ -335,6 +344,8 @@ export async function callAnthropicRound(opts: {
   model: string;
   thinkingLevel?: ThinkingLevel;
   systemInstruction: string;
+  /** Optional per-user semi-static system block cached at 5m separately from 1h static rules. */
+  semiStaticSystemInstruction?: string;
   contents: GeminiContent[];
   tools?: Array<Record<string, unknown>>;
   maxOutputTokens?: number;
@@ -347,11 +358,23 @@ export async function callAnthropicRound(opts: {
   const staticTtl: '5m' | '1h' = opts.promptCacheTtl === '1h' || opts.promptCacheTtl === '12h' ? '1h' : '5m';
   const tools = toAnthropicTools(opts.tools, { cacheControlOff: opts.cacheControlOff, staticTtl });
   const messages = toAnthropicMessages(opts.contents, { cacheControlOff: opts.cacheControlOff });
-  const systemBlock: Block = {
-    type: 'text',
-    text: opts.systemInstruction,
-    ...(!opts.cacheControlOff ? { cache_control: staticTtl === '1h' ? CACHE_1H : CACHE_5M } : {}),
-  };
+  const semiStatic = opts.semiStaticSystemInstruction?.trim();
+  const systemBlocks: Block[] = [
+    {
+      type: 'text',
+      text: opts.systemInstruction,
+      ...(!opts.cacheControlOff ? { cache_control: staticTtl === '1h' ? CACHE_1H : CACHE_5M } : {}),
+    },
+    ...(semiStatic
+      ? [
+          {
+            type: 'text',
+            text: semiStatic,
+            ...(!opts.cacheControlOff ? { cache_control: CACHE_5M } : {}),
+          },
+        ]
+      : []),
+  ];
 
   const useThinking = opts.thinkingLevel === 'low' || opts.thinkingLevel === 'medium' || opts.thinkingLevel === 'high';
   let streamed = false;
@@ -369,7 +392,7 @@ export async function callAnthropicRound(opts: {
       body: JSON.stringify({
         model: opts.model,
         max_tokens: opts.maxOutputTokens ?? DEFAULT_MAX_TOKENS,
-        system: [systemBlock],
+        system: systemBlocks,
         messages,
         ...(tools.length > 0 ? { tools } : {}),
         ...(useThinking

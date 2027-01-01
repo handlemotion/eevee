@@ -29,7 +29,7 @@ import { ensureD1Columns } from '../db-schema.js';
 import type { Env } from '../env.js';
 import { resolveVoiceKey } from '../live/interactions.js';
 import { parseSettingsJson } from '../settings.js';
-import { runUnifiedChatTurn, type StartedTaskNotice, type UnifiedChatInputMessage } from './agent.js';
+import { runUnifiedChatTurn, type StartedTaskNotice, type UnifiedChatInput, type UnifiedChatInputMessage } from './agent.js';
 import { withStoredChatImages } from './attachments.js';
 
 export const MAX_DURABLE_TURN_ATTEMPTS = 4;
@@ -51,6 +51,10 @@ export interface DurableTurnInput {
   onMessageSent?: (message: PersistedAssistantMessage) => void;
   /** Optional callback when Eevee pauses typing to run tools (false) or resumes composing (true). */
   onTypingChange?: (typing: boolean) => void;
+  /** Pre-loaded DO proactive context + warm route so turns inside `TextSession` skip self-RPCs. */
+  proactiveContext?: UnifiedChatInput['proactiveContext'];
+  /** Direct callback to persist `warmRoute` in `TextSession` memory without a self-RPC. */
+  onWarmRoute?: UnifiedChatInput['onWarmRoute'];
   /** Optional dependency injection for unit tests. */
   runChatTurnImpl?: typeof runUnifiedChatTurn;
   resolveApiKeyImpl?: (env: Env, userId: string) => Promise<string | undefined>;
@@ -276,6 +280,8 @@ export async function executeDurableChatTurn(input: DurableTurnInput): Promise<D
       ...(desktopContext ? { desktopContext } : {}),
       ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
       ...(input.onTypingChange ? { onTypingChange: input.onTypingChange } : {}),
+      ...(input.proactiveContext ? { proactiveContext: input.proactiveContext } : {}),
+      ...(input.onWarmRoute ? { onWarmRoute: input.onWarmRoute } : {}),
       onSendMessage: async (msg, index) => {
         const msgId = index === 0 ? replyId : `${replyId}:${index + 1}`;
         const msgAt = Date.now() + index;

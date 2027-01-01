@@ -31,7 +31,13 @@ export type OpenAiRoundResult =
 
 const CACHE_BREAKPOINT = { prompt_cache_breakpoint: { mode: 'explicit' } };
 const CACHE_BREAKPOINT_30M = { prompt_cache_breakpoint: { mode: 'explicit', ttl: '30m' } };
+const CACHE_BREAKPOINT_12H = { prompt_cache_breakpoint: { mode: 'explicit', ttl: '12h' } };
 const PROMPT_CACHE_EXPLICIT = { mode: 'explicit' as const };
+const PROMPT_CACHE_IMPLICIT_30M = { mode: 'implicit' as const, ttl: '30m' as const };
+
+function hasToolResponseTurn(contents: GeminiContent[]): boolean {
+  return contents.some((c) => c.parts.some((p) => Boolean(p.functionResponse)));
+}
 
 /** Maps Eevee's ThinkingLevel to OpenAI's supported `reasoning.effort` values (`minimal` -> `none`). */
 function toOpenAiReasoningEffort(level?: ThinkingLevel): 'none' | 'low' | 'medium' | 'high' {
@@ -80,15 +86,24 @@ function sourceItem(part: GeminiContentPart): Item | undefined {
 export function toOpenAiInput(
   systemInstruction: string,
   contents: GeminiContent[],
-  opts?: { cacheControlOff?: boolean; promptCacheTtl?: '30m' | '12h' },
+  opts?: {
+    cacheControlOff?: boolean;
+    promptCacheTtl?: '30m' | '12h';
+    semiStaticSystemInstruction?: string;
+  },
 ): Item[] {
   const markCache = !opts?.cacheControlOff;
-  // Static systemInstruction inherits request-level TTL (e.g. 12h), while the moving conversation
-  // history breakpoint stays at 30m (1.25x vs 2.5x) so active turns don't overpay 12h writes.
-  const historyBreakpoint = opts?.promptCacheTtl === '12h' ? CACHE_BREAKPOINT_30M : CACHE_BREAKPOINT;
-  // The last typed message carries this turn's clock and context, so the reusable prefix ends before it.
+  const hasToolRound = hasToolResponseTurn(contents);
+  // Static global instructions keep 12h TTL; per-user semi-static context and moving history
+  // stay at 30m (1.25x vs 2.5x) so memory/MCP updates never overpay 12h writes.
+  const staticBreakpoint =
+    hasToolRound && opts?.promptCacheTtl === '12h' ? CACHE_BREAKPOINT_12H : CACHE_BREAKPOINT;
+  const historyBreakpoint = opts?.promptCacheTtl === '12h' || hasToolRound ? CACHE_BREAKPOINT_30M : CACHE_BREAKPOINT;
+  // On round 1, the last typed message carries this turn's clock/context so the cached prefix ends
+  // before it (`typed.at(-2)`). Once tool rounds begin, that user message is frozen and reused across
+  // rounds 2..N, so the breakpoint advances to `typed.at(-1)`.
   const typed = contents.flatMap((c, i) => (c.role === 'user' && c.parts.some((p) => typeof p.text === 'string') ? [i] : []));
-  const lastStable = markCache ? typed.at(-2) : undefined;
+  const lastStable = markCache ? (hasToolRound ? typed.at(-1) : typed.at(-2)) : undefined;
 
   // Keep the most recent image turn at full/auto detail; downgrade older retained images to `detail: 'low'`.
   let lastImageTurnIdx = -1;
@@ -99,11 +114,19 @@ export function toOpenAiInput(
     }
   }
 
+  const semiStatic = opts?.semiStaticSystemInstruction?.trim();
+  const developerContent: Item[] = [
+    { type: 'input_text', text: systemInstruction, ...(markCache ? staticBreakpoint : {}) },
+    ...(semiStatic
+      ? [{ type: 'input_text', text: semiStatic, ...(markCache ? CACHE_BREAKPOINT_30M : {}) }]
+      : []),
+  ];
+
   const items: Item[] = [
     {
       type: 'message',
       role: 'developer',
-      content: [{ type: 'input_text', text: systemInstruction, ...(markCache ? CACHE_BREAKPOINT : {}) }],
+      content: developerContent,
     },
   ];
   // Track pending function calls from the preceding model turn so callers that omit `functionResponse.id` still match `call_id`.
@@ -317,6 +340,8 @@ export async function callOpenAiRound(opts: {
   model: string;
   thinkingLevel?: ThinkingLevel;
   systemInstruction: string;
+  /** Optional per-user semi-static system block cached at 30m separately from global 12h rules. */
+  semiStaticSystemInstruction?: string;
   contents: GeminiContent[];
   tools?: Array<Record<string, unknown>>;
   maxOutputTokens?: number;
@@ -334,10 +359,17 @@ export async function callOpenAiRound(opts: {
   if (!opts.openaiApiKey) return { ok: false, status: 503, message: 'OPENAI_API_KEY is not set' };
   const tools = toOpenAiTools(opts.tools, { enableToolSearch: supportsToolSearch(opts.model) });
   const verbosity = opts.verbosity === undefined ? 'low' : opts.verbosity;
-  const promptCacheOptions =
-    !opts.cacheControlOff && opts.promptCacheTtl
-      ? { mode: 'explicit' as const, ttl: opts.promptCacheTtl }
-      : PROMPT_CACHE_EXPLICIT;
+  const hasToolRound = hasToolResponseTurn(opts.contents);
+  // On round 1, stay strictly explicit so we never pay cache-write multipliers on the volatile trailing turn.
+  // Once tool rounds begin (rounds 2..N), switch to `implicit` at 30m so OpenAI caches intermediate
+  // `function_call_output` payloads at 0.05x on subsequent rounds while preserving the 12h static breakpoint.
+  const promptCacheOptions = opts.cacheControlOff
+    ? PROMPT_CACHE_EXPLICIT
+    : hasToolRound
+      ? PROMPT_CACHE_IMPLICIT_30M
+      : opts.promptCacheTtl
+        ? { mode: 'explicit' as const, ttl: opts.promptCacheTtl }
+        : PROMPT_CACHE_EXPLICIT;
   let streamed = false;
   try {
     const res = await (opts.fetchImpl ?? globalThis.fetch)(RESPONSES_URL, {
@@ -348,6 +380,7 @@ export async function callOpenAiRound(opts: {
         input: toOpenAiInput(opts.systemInstruction, opts.contents, {
           ...(opts.cacheControlOff ? { cacheControlOff: true } : {}),
           ...(opts.promptCacheTtl ? { promptCacheTtl: opts.promptCacheTtl } : {}),
+          ...(opts.semiStaticSystemInstruction ? { semiStaticSystemInstruction: opts.semiStaticSystemInstruction } : {}),
         }),
         ...(tools.length > 0 ? { tools } : {}),
         reasoning: { effort: toOpenAiReasoningEffort(opts.thinkingLevel) },
