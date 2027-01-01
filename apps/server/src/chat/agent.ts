@@ -140,6 +140,7 @@ import {
   formatTvDevicesContext,
   formatVaultMetadataContext,
 } from './turn-context.js';
+import { processUserChatWorldFeedback } from '../world/stakes.js';
 
 export interface UnifiedChatInputMessage {
   id?: string;
@@ -690,7 +691,14 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
     vaultItems,
     planAwarenessContext,
     taskSetupContext,
+    passiveWorldContext,
   } = turnContext;
+
+  if (latestUserQuery) {
+    const feedbackPromise = processUserChatWorldFeedback(env.DB, userId, latestUserQuery).catch(() => {});
+    if (input.waitUntil) input.waitUntil(feedbackPromise);
+    else void feedbackPromise;
+  }
 
   const hasMcpTvTool = mcpToolset.declarations.some(
     (d) => typeof d.name === 'string' && /(^|_)tv_control$/i.test(d.name),
@@ -891,6 +899,7 @@ export async function runUnifiedChatTurn(input: UnifiedChatInput): Promise<Unifi
       formatDesktopContextHint(input.desktopContext),
       memorySeed.enabled && memorySeed.dynamicContext.trim() ? memorySeed.dynamicContext.trim() : '',
       crossChannelContinuity,
+      passiveWorldContext,
       activeWatchesHint,
       recentProactiveHint,
       leadingModelTurns.length > 0

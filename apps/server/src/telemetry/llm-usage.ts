@@ -27,7 +27,10 @@ export type LlmFeature =
   | 'task_decision'
   | 'task_llm'
   | 'agent_turn'
-  | 'reflex_places';
+  | 'reflex_places'
+  | 'world_extract'
+  | 'world_gate'
+  | 'world_draft';
 
 export interface GeminiUsageMetadata {
   promptTokenCount?: number;

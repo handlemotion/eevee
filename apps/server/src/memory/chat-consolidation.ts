@@ -8,6 +8,7 @@
 
 import { MemoryEngine } from './engine.js';
 import { runGeminiDecision } from '../proactive/decision-model.js';
+import { syncUserWorldStakes } from '../world/stakes.js';
 import type { MemoryItem, SessionTranscriptTurn } from './types.js';
 
 export const DEFAULT_CHAT_CONSOLIDATION_MIN_TURNS = 6;
@@ -174,6 +175,9 @@ export async function maybeConsolidateChatTurns(
     // Ensure cooldown timestamp advances even when the consolidator decided on a NOOP.
     if (res.applied === 0 && !res.profileUpdated) {
       await memoryEngine.updateProfile({ lastConsolidatedAt: nowMs });
+    } else {
+      // Refresh typed user world stakes whenever memory actually changed.
+      await syncUserWorldStakes(opts.db, opts.userId, { force: true, nowMs }).catch(() => {});
     }
 
     return {

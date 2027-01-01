@@ -41,6 +41,13 @@ import type { ProactiveAlertStatus, ProactiveDeliveryPayload, ProactiveRunSummar
 import { sendPush } from '../push/apns.js';
 import { executeGetTravelTime } from '../reflex/places.js';
 import { normalizeAccountSettings, parseSettingsJson } from '../settings.js';
+import { syncUserWorldStakes } from '../world/stakes.js';
+import {
+  formatWorldEventsForPulse,
+  listPendingPulseWorldEvents,
+  markPulseWorldEventsConsumed,
+  recordWorldDeliveryFeedback,
+} from '../world/store.js';
 
 type SessionRow = {
   [key: string]: SqlStorageValue;
@@ -643,6 +650,57 @@ export class TextSession extends DurableObject<Env> {
         const watchId = decodeURIComponent(url.pathname.slice('/proactive/watches/'.length));
         return Response.json(await this.handleProactiveDeleteWatch(userId, watchId));
       }
+      if (request.method === 'POST' && url.pathname === '/proactive/deliver-world') {
+        const body = (await request.json().catch(() => ({}))) as {
+          userId?: string;
+          eventId?: string;
+          clusterKey?: string;
+          category?: string;
+          urgency?: 'critical' | 'timely' | 'fyi';
+          title?: string;
+          text?: string;
+          sourceUrl?: string;
+        };
+        if (!body.userId || !body.text?.trim()) {
+          return Response.json({ ok: false, error: 'missing_fields' }, { status: 400 });
+        }
+        const now = Date.now();
+        const storage = this.getProactiveStorage();
+        const fingerprint = body.clusterKey ? `world:${body.clusterKey}` : `world:${body.eventId ?? crypto.randomUUID()}`;
+        const existing = storage.findAlertByFingerprint(fingerprint);
+        if (existing) {
+          return Response.json({ ok: true, alertId: existing.id, deduplicated: true });
+        }
+        const alertId = `world-${crypto.randomUUID()}`;
+        const urgency =
+          body.urgency === 'critical' || body.urgency === 'timely' || body.urgency === 'fyi'
+            ? body.urgency
+            : 'timely';
+        const title = (body.title ?? 'World update').slice(0, 140);
+        const category = (body.category ?? 'world_update').slice(0, 60);
+        const text = body.text.trim();
+        storage.saveAlert({
+          id: alertId,
+          fingerprint,
+          category,
+          urgency,
+          title,
+          text,
+          status: 'sent',
+          sentAt: now,
+          expiresAt: now + 72 * 60 * 60_000,
+        });
+        await this.deliverProactiveWebMessage(body.userId, {
+          alertId,
+          text,
+          urgency,
+          category,
+          title,
+          ...(body.sourceUrl ? { sourceRef: body.sourceUrl } : {}),
+          createdAt: now,
+        });
+        return Response.json({ ok: true, alertId });
+      }
       return Response.json({ error: 'not_found' }, { status: 404 });
     } catch (err) {
       return Response.json(
@@ -1172,8 +1230,9 @@ export class TextSession extends DurableObject<Env> {
       }
 
       const memoryEngine = new MemoryEngine(this.env.DB, userId);
-      const isMorningPulse = detectAmbientPulseWindow(now, location?.timezone) === 'morning';
-      const [weather, activeMemoryItems, upcomingPhysicalEvents] = await Promise.all([
+      const pulseWindow = detectAmbientPulseWindow(now, location?.timezone);
+      const isMorningPulse = pulseWindow === 'morning';
+      const [weather, activeMemoryItems, upcomingPhysicalEvents, pendingPulseWorldEvents] = await Promise.all([
         location
           ? fetchFastWeather(location, {
               timeoutMs: 800,
@@ -1182,13 +1241,20 @@ export class TextSession extends DurableObject<Env> {
           : Promise.resolve(null),
         isMorningPulse ? memoryEngine.listActiveItems({ limit: 15 }).catch(() => []) : Promise.resolve([]),
         this.loadUpcomingPhysicalCalendarEvents(userId, sources, now).catch(() => []),
+        pulseWindow ? listPendingPulseWorldEvents(this.env.DB, userId, now, 4).catch(() => []) : Promise.resolve([]),
       ]);
+      // Keep user's typed world stakes fresh in the background (internally throttled to 6h).
+      this.ctx.waitUntil(syncUserWorldStakes(this.env.DB, userId, { nowMs: now }).catch(() => {}));
       const { timeContext, ambientContext } = buildAmbientContextStrings({ location, weather });
       const openLoopsBlock = isMorningPulse ? formatOpenLoopsForPulse(activeMemoryItems, 5) : '';
-      const effectiveMemoryContext =
-        openLoopsBlock && !memoryContext.includes(openLoopsBlock)
-          ? [memoryContext.trim(), openLoopsBlock].filter(Boolean).join('\n\n')
-          : memoryContext;
+      const worldPulseBlock = pulseWindow ? formatWorldEventsForPulse(pendingPulseWorldEvents) : '';
+      const effectiveMemoryContext = [
+        memoryContext.trim(),
+        openLoopsBlock && !memoryContext.includes(openLoopsBlock) ? openLoopsBlock : '',
+        worldPulseBlock,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
       const leaveNow =
         upcomingPhysicalEvents.length > 0
           ? {
@@ -1307,6 +1373,13 @@ export class TextSession extends DurableObject<Env> {
         force,
         now,
       });
+      if (summary.ambientPulse && pendingPulseWorldEvents.length > 0) {
+        await markPulseWorldEventsConsumed(
+          this.env.DB,
+          pendingPulseWorldEvents.map((e) => e.deliveryId),
+          now,
+        ).catch(() => {});
+      }
       if (summary.errors.length > 0) {
         console.error('proactive_check_errors', JSON.stringify({ userId, errors: summary.errors }));
       }
@@ -1365,6 +1438,11 @@ export class TextSession extends DurableObject<Env> {
 
     // Reflect dismissal in D1 chat_messages.meta_json and sync across open web/desktop tabs.
     if (input.userId && input.status === 'dismissed') {
+      await recordWorldDeliveryFeedback(this.env.DB, {
+        userId: input.userId,
+        alertId: input.alertId,
+        outcome: 'dismissed',
+      }).catch(() => {});
       await this.ensureChatMessagesColumns();
       const row = await this.env.DB.prepare(
         'select id, role, text, source, meta_json as metaJson, created_at as at from chat_messages where user_id = ? and id = ?',

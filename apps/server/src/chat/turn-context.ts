@@ -18,6 +18,7 @@ import { upsertPerson, type PersonRecord } from '../memory/people.js';
 import { listTaskRuntimeStatesByTaskIds, resolveEffectiveTaskStatus } from '../tasks/runtime-state.js';
 import { getCloudTaskSetup } from '../tasks/cloud-worker.js';
 import { listVault } from '../vault/store.js';
+import { formatPassiveWorldContext, listPassiveWorldContextForUser } from '../world/store.js';
 
 export type EeveeTurnChannel = 'chat' | 'voice';
 
@@ -104,6 +105,8 @@ export interface EeveeTurnContext {
   planAwarenessContext: string;
   /** Says what to connect when no browser work can start; empty when it can. */
   taskSetupContext: string;
+  /** Recent background world events affecting the user's tools/location (passive context). */
+  passiveWorldContext: string;
 }
 
 export interface AssemblePromptSectionsInput {
@@ -421,6 +424,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     vaultItems,
     billingSummary,
     taskSetup,
+    passiveWorldEvents,
   ] = await Promise.all([
     getCloudMcpLiveToolset(env, userId).catch(
       (): CloudMcpToolset => ({
@@ -459,6 +463,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     includeVault ? listVault(env, userId).catch(() => []) : Promise.resolve([]),
     getBillingSummary(env.DB, userId).catch(() => null),
     getCloudTaskSetup(env, userId).catch(() => null),
+    listPassiveWorldContextForUser(env.DB, userId, Date.now(), 5).catch(() => []),
   ]);
 
   const { timeContext, ambientContext } = buildAmbientContextStrings({
@@ -492,6 +497,7 @@ export async function buildEeveeTurnContext(opts: BuildEeveeTurnContextOptions):
     billingSummary,
     planAwarenessContext,
     taskSetupContext: formatTaskSetupContext(taskSetup?.missing?.name),
+    passiveWorldContext: formatPassiveWorldContext(passiveWorldEvents),
   };
 }
 

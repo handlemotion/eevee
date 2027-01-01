@@ -1,4 +1,4 @@
-import { bindings, defineConfig, exports } from 'cf/config';
+import { bindings, defineConfig, exports, triggers } from 'cf/config';
 import * as entrypoint from './src/index.ts' with { type: 'cf-worker' };
 
 const WORKER_NAME = 'eevee';
@@ -10,6 +10,7 @@ export default defineConfig({
     entrypoint,
     compatibilityDate: '2026-12-19',
     compatibilityFlags: ['nodejs_compat'],
+    triggers: [triggers.scheduled({ schedule: '*/20 * * * *' })],
     assets: {
       notFoundHandling: 'single-page-application',
       runWorkerFirst: ['/api/*', '/v1/*', '/health', '/token', '/signin'],
