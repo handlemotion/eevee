@@ -46,7 +46,16 @@ export interface CanonicalWorldEntity {
   label: string;
 }
 
-export type WorldFeedKind = 'statuspage' | 'security_advisory' | 'cisa_kev' | 'disaster_alert' | 'breaking_rss' | 'hn_top';
+export type WorldFeedKind =
+  | 'statuspage'
+  | 'security_advisory'
+  | 'cisa_kev'
+  | 'hibp_breaches'
+  | 'disaster_alert'
+  | 'nws_alerts'
+  | 'google_news_rss'
+  | 'breaking_rss'
+  | 'hn_top';
 
 export interface WorldFeedDefinition {
   id: string;
@@ -72,6 +81,10 @@ export interface RawWorldFeedItem {
   url: string;
   publishedAt: number;
   fixedEntity?: CanonicalWorldEntity;
+  /** Optional pre-parsed structured entities (e.g. HIBP breach domain, NWS alert area). */
+  extraEntities?: CanonicalWorldEntity[];
+  /** Optional velocity/engagement metric (e.g. HN points). */
+  velocityScore?: number;
 }
 
 export interface WorldEventRecord {
@@ -162,6 +175,9 @@ export interface WorldIngestSummary {
 export interface WorldFanOutSummary {
   eventsProcessed: number;
   candidateMatches: number;
+  decisionBatches: number;
+  sharedDraftHits: number;
+  overnightHeld: number;
   pushed: number;
   foldedIntoPulse: number;
   savedPassive: number;

@@ -16,15 +16,28 @@ const DEFAULT_FEED_TIMEOUT_MS = 4_500;
 const MAX_ITEMS_PER_FEED = 20;
 const MAX_FEED_BODY_CHARS = 512_000;
 
+/** Builds a pre-clustered $0 Google News RSS search URL for high-consequence topics. */
+export function buildGoogleNewsRssUrl(
+  query: string,
+  opts: { hl?: string; gl?: string } = {},
+): string {
+  const hl = opts.hl ?? 'en-US';
+  const gl = opts.gl ?? 'US';
+  const lang = hl.split('-')[0] ?? 'en';
+  const ceid = `${gl}:${lang}`;
+  return `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=${encodeURIComponent(hl)}&gl=${encodeURIComponent(gl)}&ceid=${encodeURIComponent(ceid)}`;
+}
+
 /**
  * Curated $0 high-signal global feed registry.
  *
- * Prioritizes primary sources (official statuspages, CISA KEV, GDACS alerts)
- * plus a lean set of reputable breaking wire & tech feeds for multi-source
- * corroboration.
+ * Prioritizes zero-auth structured JSON primary sources (HIBP breaches, CISA KEV,
+ * NWS extreme/severe weather alerts, GDACS, official statuspages) plus pre-clustered
+ * Google News RSS topic queries and crowd-filtered HN Algolia velocity stories
+ * (so we get broad coverage from ~18 lean endpoints instead of babysitting 50+ blogs).
  */
 export const DEFAULT_WORLD_FEEDS: readonly WorldFeedDefinition[] = [
-  // --- Tier A: Official primary statuspages (incident/outage Atom/RSS feeds) ---
+  // --- Tier A: Official primary statuspages (incident/outage Atom/JSON feeds) ---
   {
     id: 'status:anthropic',
     name: 'Anthropic Status',
@@ -106,26 +119,16 @@ export const DEFAULT_WORLD_FEEDS: readonly WorldFeedDefinition[] = [
     fixedEntity: { type: 'org', key: 'notion', label: 'Notion' },
     pollIntervalMinutes: 20,
   },
-  {
-    id: 'status:figma',
-    name: 'Figma Status',
-    url: 'https://status.figma.com/history.atom',
-    kind: 'statuspage',
-    isPrimarySource: true,
-    fixedEntity: { type: 'org', key: 'figma', label: 'Figma' },
-    pollIntervalMinutes: 20,
-  },
-  {
-    id: 'status:supabase',
-    name: 'Supabase Status',
-    url: 'https://status.supabase.com/history.atom',
-    kind: 'statuspage',
-    isPrimarySource: true,
-    fixedEntity: { type: 'org', key: 'supabase', label: 'Supabase' },
-    pollIntervalMinutes: 20,
-  },
 
-  // --- Tier B: Primary security & disaster advisories ---
+  // --- Tier B: Zero-auth structured primary JSON (breaches, CVEs, extreme weather/disasters) ---
+  {
+    id: 'security:hibp_breaches',
+    name: 'Have I Been Pwned',
+    url: 'https://haveibeenpwned.com/api/v3/breaches',
+    kind: 'hibp_breaches',
+    isPrimarySource: true,
+    pollIntervalMinutes: 60,
+  },
   {
     id: 'security:cisa_kev',
     name: 'CISA KEV',
@@ -135,20 +138,12 @@ export const DEFAULT_WORLD_FEEDS: readonly WorldFeedDefinition[] = [
     pollIntervalMinutes: 60,
   },
   {
-    id: 'security:bleepingcomputer',
-    name: 'BleepingComputer',
-    url: 'https://www.bleepingcomputer.com/feed/',
-    kind: 'security_advisory',
-    isPrimarySource: false,
-    pollIntervalMinutes: 30,
-  },
-  {
-    id: 'security:krebs',
-    name: 'Krebs on Security',
-    url: 'https://krebsonsecurity.com/feed/',
-    kind: 'security_advisory',
-    isPrimarySource: false,
-    pollIntervalMinutes: 60,
+    id: 'disaster:nws_severe',
+    name: 'NWS Severe Alerts',
+    url: 'https://api.weather.gov/alerts/active?severity=Extreme,Severe&status=actual&limit=25',
+    kind: 'nws_alerts',
+    isPrimarySource: true,
+    pollIntervalMinutes: 20,
   },
   {
     id: 'disaster:gdacs',
@@ -159,20 +154,36 @@ export const DEFAULT_WORLD_FEEDS: readonly WorldFeedDefinition[] = [
     pollIntervalMinutes: 30,
   },
 
-  // --- Tier C: Curated breaking wire & tech RSS (requires 2+ sources for corroboration) ---
+  // --- Tier C: Pre-clustered Google News RSS + crowd-filtered HN Algolia velocity ($0) ---
   {
-    id: 'rss:bbc_world',
-    name: 'BBC News',
-    url: 'https://feeds.bbci.co.uk/news/world/rss.xml',
-    kind: 'breaking_rss',
+    id: 'gnews:breaches',
+    name: 'Google News Breaches',
+    url: buildGoogleNewsRssUrl('("data breach" OR "shared user data" OR "users data exposed" OR "security incident") when:1d'),
+    kind: 'google_news_rss',
+    isPrimarySource: false,
+    pollIntervalMinutes: 25,
+  },
+  {
+    id: 'gnews:outages_shocks',
+    name: 'Google News Outages & Shocks',
+    url: buildGoogleNewsRssUrl('("major outage" OR "service outage" OR "shutting down" OR "pricing change" OR "recall") (tech OR cloud OR AI OR bank OR airline) when:1d'),
+    kind: 'google_news_rss',
     isPrimarySource: false,
     pollIntervalMinutes: 30,
   },
   {
-    id: 'rss:bbc_tech',
-    name: 'BBC Tech',
-    url: 'https://feeds.bbci.co.uk/news/technology/rss.xml',
-    kind: 'breaking_rss',
+    id: 'hn:velocity',
+    name: 'Hacker News Top Velocity',
+    url: 'https://hn.algolia.com/api/v1/search_by_date?tags=story&numericFilters=points>180&hitsPerPage=20',
+    kind: 'hn_top',
+    isPrimarySource: false,
+    pollIntervalMinutes: 25,
+  },
+  {
+    id: 'security:bleepingcomputer',
+    name: 'BleepingComputer',
+    url: 'https://www.bleepingcomputer.com/feed/',
+    kind: 'security_advisory',
     isPrimarySource: false,
     pollIntervalMinutes: 30,
   },
@@ -180,22 +191,6 @@ export const DEFAULT_WORLD_FEEDS: readonly WorldFeedDefinition[] = [
     id: 'rss:arstechnica',
     name: 'Ars Technica',
     url: 'https://feeds.arstechnica.com/arstechnica/index',
-    kind: 'breaking_rss',
-    isPrimarySource: false,
-    pollIntervalMinutes: 30,
-  },
-  {
-    id: 'rss:theverge',
-    name: 'The Verge',
-    url: 'https://www.theverge.com/rss/index.xml',
-    kind: 'breaking_rss',
-    isPrimarySource: false,
-    pollIntervalMinutes: 30,
-  },
-  {
-    id: 'rss:techcrunch',
-    name: 'TechCrunch',
-    url: 'https://techcrunch.com/feed/',
     kind: 'breaking_rss',
     isPrimarySource: false,
     pollIntervalMinutes: 30,
@@ -833,6 +828,191 @@ export function parseStripeStatusJson(
   }
 }
 
+/**
+ * Parses Have I Been Pwned public breach catalog (`GET /api/v3/breaches`, $0, zero auth).
+ * Maps each recently added verified breach's `Domain` directly into canonical `org` entities
+ * that match Vault/MCP domains 1:1 with zero LLM extraction.
+ */
+export function parseHibpBreachesJson(
+  rawJson: string,
+  feed: WorldFeedDefinition,
+  nowMs = Date.now(),
+): RawWorldFeedItem[] {
+  try {
+    const parsed = JSON.parse(rawJson) as Array<{
+      Name?: string;
+      Title?: string;
+      Domain?: string;
+      BreachDate?: string;
+      AddedDate?: string;
+      PwnCount?: number;
+      Description?: string;
+      DataClasses?: string[];
+      IsVerified?: boolean;
+      IsSpamList?: boolean;
+      IsFabricated?: boolean;
+    }>;
+    if (!Array.isArray(parsed)) return [];
+    const recentCutoff = nowMs - 7 * 24 * 60 * 60_000;
+    const recent = parsed
+      .filter((b) => b && b.IsVerified !== false && !b.IsSpamList && !b.IsFabricated)
+      .map((b) => ({
+        b,
+        addedTs: b.AddedDate ? Date.parse(b.AddedDate) : b.BreachDate ? Date.parse(b.BreachDate) : 0,
+      }))
+      .filter((x) => Number.isFinite(x.addedTs) && x.addedTs >= recentCutoff)
+      .sort((a, b) => b.addedTs - a.addedTs)
+      .slice(0, MAX_ITEMS_PER_FEED);
+
+    const out: RawWorldFeedItem[] = [];
+    for (const { b, addedTs } of recent) {
+      const title = (b.Title ?? b.Name ?? '').trim();
+      if (!title) continue;
+      const entities = resolveEntitiesFromService({
+        name: title,
+        url: b.Domain ? `https://${b.Domain}` : null,
+      });
+      const classes = Array.isArray(b.DataClasses) ? b.DataClasses.slice(0, 5).join(', ') : '';
+      const countText =
+        typeof b.PwnCount === 'number' && b.PwnCount > 0
+          ? `${b.PwnCount.toLocaleString('en-US')} accounts`
+          : 'user accounts';
+      const summary = `${title} confirmed a data breach affecting ${countText}${classes ? ` (exposed: ${classes})` : ''}.`;
+      out.push({
+        feedId: feed.id,
+        feedName: feed.name,
+        feedKind: 'hibp_breaches',
+        isPrimarySource: true,
+        guid: `hibp:${b.Name ?? title}:${b.AddedDate ?? b.BreachDate ?? ''}`,
+        title: `${title} data breach disclosed`,
+        summary: summary.slice(0, 500),
+        url: 'https://haveibeenpwned.com/PwnedWebsites',
+        publishedAt: addedTs,
+        ...(entities.length > 0 ? { extraEntities: entities } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Parses Hacker News Algolia velocity API (`points>180`, $0, zero auth).
+ * Crowd-filtered breaking tech/AI shifts without maintaining dozens of tech blogs.
+ */
+export function parseHnAlgoliaJson(
+  rawJson: string,
+  feed: WorldFeedDefinition,
+  nowMs = Date.now(),
+): RawWorldFeedItem[] {
+  try {
+    const parsed = JSON.parse(rawJson) as {
+      hits?: Array<{
+        objectID?: string;
+        title?: string;
+        url?: string;
+        points?: number;
+        num_comments?: number;
+        created_at_i?: number;
+      }>;
+    };
+    const hits = Array.isArray(parsed?.hits) ? parsed.hits : [];
+    const cutoff = nowMs - 48 * 60 * 60_000;
+    const out: RawWorldFeedItem[] = [];
+    for (const hit of hits.slice(0, MAX_ITEMS_PER_FEED)) {
+      const title = (hit.title ?? '').trim();
+      if (!title) continue;
+      const points = typeof hit.points === 'number' ? hit.points : 0;
+      if (points < 180) continue;
+      const ts = typeof hit.created_at_i === 'number' ? hit.created_at_i * 1000 : nowMs;
+      if (ts < cutoff) continue;
+      const url = (hit.url ?? '').trim() || `https://news.ycombinator.com/item?id=${hit.objectID ?? ''}`;
+      out.push({
+        feedId: feed.id,
+        feedName: feed.name,
+        feedKind: 'hn_top',
+        isPrimarySource: false,
+        guid: `hn:${hit.objectID ?? title}`,
+        title: title.slice(0, 240),
+        summary: `Trending on Hacker News (${points} points, ${hit.num_comments ?? 0} comments).`,
+        url: url.slice(0, 500),
+        publishedAt: ts,
+        velocityScore: points,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Parses NWS Active Severe/Extreme Weather & Emergency Alerts GeoJSON ($0, zero auth).
+ * Extracts affected cities/areas directly into `place` entities for zero-LLM matching.
+ */
+export function parseNwsAlertsJson(
+  rawJson: string,
+  feed: WorldFeedDefinition,
+  nowMs = Date.now(),
+): RawWorldFeedItem[] {
+  try {
+    const parsed = JSON.parse(rawJson) as {
+      features?: Array<{
+        id?: string;
+        properties?: {
+          id?: string;
+          event?: string;
+          headline?: string;
+          description?: string;
+          severity?: string;
+          areaDesc?: string;
+          sent?: string;
+          effective?: string;
+          '@id'?: string;
+        };
+      }>;
+    };
+    const features = Array.isArray(parsed?.features) ? parsed.features : [];
+    const out: RawWorldFeedItem[] = [];
+    for (const f of features.slice(0, MAX_ITEMS_PER_FEED)) {
+      const p = f?.properties;
+      if (!p?.event) continue;
+      const sev = (p.severity ?? '').toLowerCase();
+      if (sev !== 'extreme' && sev !== 'severe') continue;
+      const areaParts = (p.areaDesc ?? '')
+        .split(/[;,]/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 3 && s.length <= 40)
+        .slice(0, 8);
+      const placeEntities: CanonicalWorldEntity[] = [];
+      const seen = new Set<string>();
+      for (const area of areaParts) {
+        const key = normalizeEntityKey(area);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        placeEntities.push({ type: 'place', key, label: area });
+      }
+      const ts = parseTimestamp(p.sent ?? p.effective ?? '', nowMs);
+      out.push({
+        feedId: feed.id,
+        feedName: feed.name,
+        feedKind: 'nws_alerts',
+        isPrimarySource: true,
+        guid: (p.id ?? f.id ?? p.headline ?? p.event).slice(0, 240),
+        title: (p.headline ?? `${p.event} (${p.areaDesc ?? 'US'})`).slice(0, 240),
+        summary: (p.description ?? p.headline ?? p.event).replace(/\s+/g, ' ').trim().slice(0, 420),
+        url: 'https://alerts.weather.gov/',
+        publishedAt: ts,
+        ...(placeEntities.length > 0 ? { extraEntities: placeEntities } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export interface FetchFeedResult {
   ok: boolean;
   notModified: boolean;
@@ -891,6 +1071,12 @@ export async function fetchWorldFeed(
     let items: RawWorldFeedItem[];
     if (feed.kind === 'cisa_kev') {
       items = parseCisaKevJson(body, feed, nowMs);
+    } else if (feed.kind === 'hibp_breaches') {
+      items = parseHibpBreachesJson(body, feed, nowMs);
+    } else if (feed.kind === 'hn_top') {
+      items = parseHnAlgoliaJson(body, feed, nowMs);
+    } else if (feed.kind === 'nws_alerts') {
+      items = parseNwsAlertsJson(body, feed, nowMs);
     } else if (feed.id === 'status:stripe' || body.trimStart().startsWith('{')) {
       items = parseStripeStatusJson(body, feed, nowMs);
     } else {

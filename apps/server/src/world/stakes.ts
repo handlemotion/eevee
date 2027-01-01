@@ -18,6 +18,8 @@ import {
 } from './feeds.js';
 import {
   ensureWorldAwarenessTables,
+  getUserWorldLastSyncedAt,
+  markUserWorldSynced,
   recordWorldDeliveryFeedback,
   upsertUserWorldStake,
 } from './store.js';
@@ -30,13 +32,116 @@ export interface SyncUserStakesSummary {
   userId: string;
   tier1Upserted: number;
   tier2Upserted: number;
+  skipped?: boolean;
 }
 
 const SYNC_THROTTLE_MS = 6 * 60 * 60_000;
+const TRIP_STAKE_DEFAULT_TTL_MS = 14 * 24 * 60 * 60_000;
 const lastSyncedAtByUser = new Map<string, number>();
 
 export function clearStakesSyncCache(): void {
   lastSyncedAtByUser.clear();
+}
+
+const TRIP_DESTINATION_RE =
+  /\b(?:[Ff]lying to|[Ff]light to|[Tt]rip to|[Tt]raveling to|[Tt]ravelling to|[Hh]eading to|[Gg]oing to|[Vv]isiting|[Hh]otel in|[Cc]onference in)\s+([A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z]{2,}){0,2})\b/g;
+
+const TRIP_NON_PLACES = new Set([
+  'the', 'this', 'next', 'friday', 'monday', 'tuesday', 'wednesday', 'thursday',
+  'saturday', 'sunday', 'work', 'home', 'office', 'school', 'gym', 'dinner',
+  'lunch', 'meeting', 'airport', 'hotel', 'terminal', 'gate', 'downtown',
+]);
+
+/**
+ * Extracts upcoming travel destination cities from active memory threads/facts
+ * (e.g. "Flying to Tokyo next Friday", "Trip to New York") as temporary Tier 1
+ * `place` stakes so severe weather/travel disruptions alert the user before departure.
+ */
+export function extractUpcomingTripPlaces(text: string): CanonicalWorldEntity[] {
+  const out = new Map<string, CanonicalWorldEntity>();
+  TRIP_DESTINATION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = TRIP_DESTINATION_RE.exec(text)) !== null) {
+    const rawWords = (match[1] ?? '').trim().split(/\s+/);
+    // Drop trailing temporal/non-place words like "Tokyo Friday" -> "Tokyo".
+    while (rawWords.length > 0 && TRIP_NON_PLACES.has(rawWords[rawWords.length - 1]!.toLowerCase())) {
+      rawWords.pop();
+    }
+    if (rawWords.length === 0 || rawWords.some((w) => TRIP_NON_PLACES.has(w.toLowerCase()))) continue;
+    const rawCity = rawWords.join(' ');
+    if (rawCity.length < 3) continue;
+    const key = normalizeEntityKey(rawCity);
+    if (!key || key.length < 3) continue;
+    out.set(key, { type: 'place', key, label: rawCity });
+  }
+  return [...out.values()];
+}
+
+/**
+ * Fast single-item write-time stake upsert when a user saves a Vault item, connects an MCP,
+ * or moves to a new city — avoids needing cron to poll all users.
+ */
+export async function upsertServiceStakeOnWrite(
+  db: D1Database,
+  input: {
+    userId: string;
+    source: 'mcp' | 'vault';
+    name?: string | null;
+    url?: string | null;
+    nowMs?: number;
+  },
+): Promise<number> {
+  const now = input.nowMs ?? Date.now();
+  const entities = resolveEntitiesFromService({ name: input.name, url: input.url });
+  let count = 0;
+  for (const ent of entities) {
+    const ok = await upsertUserWorldStake(db, {
+      userId: input.userId,
+      entityType: ent.type,
+      canonicalKey: ent.key,
+      label: ent.label,
+      tier: 1,
+      source: input.source,
+      reason:
+        input.source === 'vault'
+          ? `Saved ${ent.label} account in Vault`
+          : `Connected ${input.name?.trim() || ent.label}`,
+      weight: 1.0,
+      expiresAt: null,
+      nowMs: now,
+    });
+    if (ok) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Fast write-time stake upsert when `saveUserLocation` persists a new city.
+ */
+export async function upsertLocationStakeOnWrite(
+  db: D1Database,
+  userId: string,
+  location: { city?: string | null; region?: string | null; country?: string | null },
+  nowMs = Date.now(),
+): Promise<number> {
+  const entities = resolveEntitiesFromLocation(location);
+  let count = 0;
+  for (const ent of entities) {
+    const ok = await upsertUserWorldStake(db, {
+      userId,
+      entityType: ent.type,
+      canonicalKey: ent.key,
+      label: ent.label,
+      tier: 1,
+      source: 'location',
+      reason: `Current location (${ent.label})`,
+      weight: 1.0,
+      expiresAt: null,
+      nowMs,
+    });
+    if (ok) count += 1;
+  }
+  return count;
 }
 
 /**
@@ -46,9 +151,10 @@ export function clearStakesSyncCache(): void {
  * - `account` (OAuth providers like Google, GitHub, Apple)
  * - `vault_items` (ONLY title & url metadata — never decrypts values)
  * - `user_settings.lastLocation` (city/region)
- * - `memory_items` (only reinforced facts/threads with `mention_count >= 2` or `salience >= 0.78`)
+ * - `memory_items` (reinforced facts/threads + upcoming trip destinations)
  *
- * Never overwrites explicit negative/muted stakes (`tier = -1`).
+ * Uses a persistent D1 `user_world_sync_state` cursor (plus hot isolate cache) so cold
+ * Worker isolates never re-scan already-synced users. Never overwrites explicit mutes (`tier = -1`).
  */
 export async function syncUserWorldStakes(
   db: D1Database,
@@ -56,12 +162,19 @@ export async function syncUserWorldStakes(
   opts: { force?: boolean; nowMs?: number } = {},
 ): Promise<SyncUserStakesSummary> {
   const now = opts.nowMs ?? Date.now();
-  const prevSync = lastSyncedAtByUser.get(userId);
-  if (!opts.force && prevSync !== undefined && now - prevSync < SYNC_THROTTLE_MS) {
-    return { userId, tier1Upserted: 0, tier2Upserted: 0 };
+  const prevHot = lastSyncedAtByUser.get(userId);
+  if (!opts.force && prevHot !== undefined && now - prevHot < SYNC_THROTTLE_MS) {
+    return { userId, tier1Upserted: 0, tier2Upserted: 0, skipped: true };
   }
 
   await ensureWorldAwarenessTables(db);
+  if (!opts.force) {
+    const prevPersisted = await getUserWorldLastSyncedAt(db, userId);
+    if (prevPersisted !== null && now - prevPersisted < SYNC_THROTTLE_MS) {
+      lastSyncedAtByUser.set(userId, prevPersisted);
+      return { userId, tier1Upserted: 0, tier2Upserted: 0, skipped: true };
+    }
+  }
   let tier1Upserted = 0;
   let tier2Upserted = 0;
 
@@ -197,7 +310,7 @@ export async function syncUserWorldStakes(
     }
   }
 
-  // 5. Tier 2: Reinforced memory items (explicitly skips single passing mentions)
+  // 5. Tier 2: Reinforced memory items + Tier 1 upcoming trip cities (skips single passing mentions)
   for (const item of memoryRows) {
     const entities = extractUnambiguousEntitiesFromText(item.text);
     const expiresAt = item.expiresAt ?? now + WORLD_TIER2_DECAY_MS;
@@ -220,8 +333,26 @@ export async function syncUserWorldStakes(
         else tier2Upserted += 1;
       }
     }
+
+    // Upcoming trip destinations -> temporary Tier 1 place stakes with automatic expiry
+    for (const tripPlace of extractUpcomingTripPlaces(item.text)) {
+      const ok = await upsertUserWorldStake(db, {
+        userId,
+        entityType: 'place',
+        canonicalKey: tripPlace.key,
+        label: tripPlace.label,
+        tier: 1,
+        source: 'memory',
+        reason: `Upcoming trip: ${item.text.replace(/\s+/g, ' ').trim().slice(0, 110)}`,
+        weight: 0.95,
+        expiresAt: item.expiresAt ?? now + TRIP_STAKE_DEFAULT_TTL_MS,
+        nowMs: now,
+      });
+      if (ok) tier1Upserted += 1;
+    }
   }
 
+  await markUserWorldSynced(db, userId, now).catch(() => {});
   lastSyncedAtByUser.set(userId, now);
   return { userId, tier1Upserted, tier2Upserted };
 }

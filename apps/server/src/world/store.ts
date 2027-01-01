@@ -110,6 +110,12 @@ export async function ensureWorldAwarenessTables(db: D1Database): Promise<void> 
       on user_world_deliveries(user_id, matched_entity_key, created_at desc)`,
     `create index if not exists idx_user_world_deliveries_alert
       on user_world_deliveries(alert_id)`,
+    `create table if not exists user_world_sync_state (
+      user_id text primary key,
+      last_synced_at integer not null
+    )`,
+    `create index if not exists idx_user_world_sync_state_synced
+      on user_world_sync_state(last_synced_at asc)`,
   ];
 
   for (const sql of statements) {
@@ -797,6 +803,81 @@ export async function recordWorldDeliveryFeedback(
       .run();
   }
   return true;
+}
+
+export async function getUserWorldLastSyncedAt(db: D1Database, userId: string): Promise<number | null> {
+  await ensureWorldAwarenessTables(db);
+  const row = await db
+    .prepare('select last_synced_at as lastSyncedAt from user_world_sync_state where user_id = ?')
+    .bind(userId)
+    .first<{ lastSyncedAt: number }>()
+    .catch(() => null);
+  return typeof row?.lastSyncedAt === 'number' ? row.lastSyncedAt : null;
+}
+
+export async function markUserWorldSynced(db: D1Database, userId: string, nowMs = Date.now()): Promise<void> {
+  await ensureWorldAwarenessTables(db);
+  await db
+    .prepare(
+      `insert into user_world_sync_state (user_id, last_synced_at) values (?, ?)
+       on conflict(user_id) do update set last_synced_at = excluded.last_synced_at`,
+    )
+    .bind(userId, nowMs)
+    .run();
+}
+
+/**
+ * Returns only users whose stakes have NEVER been synced or whose last sync is older
+ * than `staleBeforeMs` (e.g. 24h), preventing cold Worker isolates from re-scanning all users.
+ */
+export async function listStaleStakeSyncUserIds(
+  db: D1Database,
+  staleBeforeMs: number,
+  limit = 25,
+): Promise<string[]> {
+  await ensureWorldAwarenessTables(db);
+  const { results } = await db
+    .prepare(
+      `select u."id" as id
+       from "user" u
+       left join user_world_sync_state s on s.user_id = u."id"
+       where s.last_synced_at is null or s.last_synced_at < ?
+       order by coalesce(s.last_synced_at, 0) asc
+       limit ?`,
+    )
+    .bind(staleBeforeMs, limit)
+    .all<{ id: string }>()
+    .catch(() => ({ results: [] }));
+  return (results ?? []).map((r) => r.id);
+}
+
+/**
+ * Returns titles of world events already delivered (`push_now` or `fold_into_pulse`)
+ * to a user for a given entity within the last 72h for day-2 follow-up deduplication.
+ */
+export async function listRecentUserEntityEventTitles(
+  db: D1Database,
+  userId: string,
+  entityKey: string,
+  sinceMs: number,
+): Promise<string[]> {
+  await ensureWorldAwarenessTables(db);
+  const { results } = await db
+    .prepare(
+      `select e.title
+       from user_world_deliveries d
+       join world_events e on e.id = d.event_id
+       where d.user_id = ?
+         and d.matched_entity_key = ?
+         and d.delivery_mode in ('push_now', 'fold_into_pulse')
+         and d.created_at >= ?
+       order by d.created_at desc
+       limit 8`,
+    )
+    .bind(userId, normalizeEntityKey(entityKey), sinceMs)
+    .all<{ title: string }>()
+    .catch(() => ({ results: [] }));
+  return (results ?? []).map((r) => r.title);
 }
 
 export async function listRecentUserWorldDeliveries(
