@@ -244,6 +244,9 @@ import { DictationError, mintDictationGrant } from './dictation.js';
 import { IS_LOCAL_DEV } from './dev/local-dev.js';
 import { devRoutes } from './dev/routes.js';
 import { opsRoutes } from './ops/secrets.js';
+import { runWorldPulseCycle, type DeliverWorldPushPayload } from './world/engine.js';
+import { syncUserWorldStakes } from './world/stakes.js';
+import { listRecentUserWorldDeliveries, listUserWorldStakes } from './world/store.js';
 
 export { ConfirmationStoreObject } from './do/confirmation-object.js';
 export { TaskCoordinator } from './do/task-coordinator.js';
@@ -595,6 +598,7 @@ app.use('/v1/dictation/*', requireUser);
 app.use('/v1/chat/*', requireUser);
 app.use('/v1/proactive/*', requireUser);
 app.use('/v1/proactive', requireUser);
+app.use('/v1/world/status', requireUser);
 app.use('/v1/mcp/connections/*', requireUser);
 app.use('/v1/mcp/connections', requireUser);
 app.use('/v1/push/*', requireUser);
@@ -5076,4 +5080,72 @@ function textSessionStub(env: Env, userId: string): DurableObjectStub {
   return env.TEXT_SESSIONS.get(env.TEXT_SESSIONS.idFromName(`user:${userId}`));
 }
 
-export default app;
+// --- Shared World Awareness Pulse (global ingest + inverted-index fan-out) ---
+
+async function deliverWorldPushToTextSession(
+  env: Env,
+  payload: DeliverWorldPushPayload,
+): Promise<{ ok: boolean; alertId?: string | null }> {
+  const res = await textSessionStub(env, payload.userId).fetch('https://text-session/proactive/deliver-world', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) return { ok: false };
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; alertId?: string };
+  return { ok: data.ok !== false, alertId: data.alertId ?? null };
+}
+
+async function runScheduledWorldPulse(
+  env: Env,
+  opts: { forceAllFeeds?: boolean } = {},
+) {
+  return runWorldPulseCycle({
+    db: env.DB,
+    modelConfig: {
+      ...(env.OPENAI_API_KEY?.trim() ? { openaiApiKey: env.OPENAI_API_KEY.trim() } : {}),
+      ...(env.GEMINI_API_KEY?.trim() ? { geminiApiKey: env.GEMINI_API_KEY.trim() } : {}),
+      ...(env.EXA_API_KEY?.trim() ? { exaApiKey: env.EXA_API_KEY.trim() } : {}),
+    },
+    deliverPush: (payload) => deliverWorldPushToTextSession(env, payload),
+    ...(opts.forceAllFeeds ? { forceAllFeeds: true } : {}),
+  });
+}
+
+app.post('/v1/world/poll', async (c) => {
+  const cronSecret = c.env.BILLING_CRON_SECRET?.trim();
+  const providedSecret = c.req.header('x-billing-cron-secret')?.trim();
+  const hasCronAuth = Boolean(cronSecret && providedSecret && providedSecret === cronSecret);
+  if (!hasCronAuth) {
+    const session = await checkSession(c.req.raw, c.env);
+    if (!session.ok) {
+      return c.json({ error: 'unauthorized', message: 'Sign in or provide valid cron secret.' }, 401);
+    }
+  }
+  const body = await readBody<{ forceAllFeeds?: boolean }>(c);
+  const summary = await runScheduledWorldPulse(c.env, {
+    forceAllFeeds: body.forceAllFeeds === true,
+  });
+  return c.json(summary);
+});
+
+app.get('/v1/world/status', async (c) => {
+  const user = c.get('user');
+  await syncUserWorldStakes(c.env.DB, user.id, { force: c.req.query('sync') === '1' }).catch(() => {});
+  const [stakes, deliveries] = await Promise.all([
+    listUserWorldStakes(c.env.DB, user.id, { includeMuted: true }),
+    listRecentUserWorldDeliveries(c.env.DB, user.id, 20),
+  ]);
+  return c.json({ ok: true, stakes, deliveries });
+});
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      runScheduledWorldPulse(env).catch((err) => {
+        console.error('world_pulse_scheduled_failed', err instanceof Error ? err.message : String(err));
+      }),
+    );
+  },
+};
